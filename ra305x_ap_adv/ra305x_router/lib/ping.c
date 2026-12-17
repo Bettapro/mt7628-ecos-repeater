@@ -30,8 +30,14 @@ typedef struct
     unsigned short seq;
     unsigned short id;
     unsigned char trace;    /* traceroute probe: trace_ping_id, ping_id untouched */
-    char outpack[256];
+    /* LV-WR01M: aligned, as the ICMP header and the 64-bit time written in it: after the
+     * one-byte "trace" the buffer started at an odd offset, and the 16-bit checksum and the
+     * time stamp were unaligned accesses, an exception (restart) at every ping and
+     * traceroute probe */
+    char outpack[256] __attribute__((aligned(8)));
 } pinger_t;
+/* compile-time check: the packet buffer stays aligned whatever fields come before it */
+typedef char pinger_outpack_aligned[((unsigned long)&((pinger_t *)0)->outpack % 8) == 0 ? 1 : -1];
 
 static pinger(pinger_t *);
 static int show_icmp(unsigned char *pkt, int len, 
