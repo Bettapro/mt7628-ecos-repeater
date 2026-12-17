@@ -12,6 +12,10 @@
 
 	The three switches below can be overridden from the compiler command line (-D...), or by
 	editing the number on the line of the #define.
+
+	LV-WR01M 3.6.21: the diagnostics have a runtime log level (lvwr_txd_log), set with
+	"iwpriv ra0 set TxdLog=N" (0 off, 1 error, 2 info, 3 trace; default 2 at every boot, not saved).
+	What each level costs and prints is in the LVWR_LOG_NEED_* table below.
 */
 #ifndef __LVWR_TXD_DIAG_H__
 #define __LVWR_TXD_DIAG_H__
@@ -23,7 +27,7 @@
 #endif
 
 /* D1-D5: self-test of the cache operations, stale line probe, TXD guard, poison check
- * and counters; messages start with "lvwr:" and are rate limited */
+ * and counters; messages start with "lvwr:", are rate limited and follow the runtime log level */
 #ifndef LVWR_TXD_DIAG
 #define LVWR_TXD_DIAG 1
 #endif
@@ -35,8 +39,78 @@
 #endif
 
 /*
+ * Runtime log level of the diagnostics (variable lvwr_txd_log of rt_rbus_pci_util.c).
+ * The D3 snapshot and compare and all the counters run at every level; the level only decides
+ * what is printed and which extra checks (D2 probe, D4 poison) run at all.
+ */
+#define LVWR_LOG_OFF		0	/* nothing printed */
+#define LVWR_LOG_ERROR		1	/* + D3 "TXD clobbered" events */
+#define LVWR_LOG_INFO		2	/* + the summary line, once per hour (default) */
+#define LVWR_LOG_TRACE		3	/* + summary every 5 minutes, frame types, D1 selftest, D2 probe and lines, D4 poison */
+#define LVWR_LOG_DEFAULT	LVWR_LOG_INFO
+
+/* minimum level of each output / check */
+#define LVWR_LOG_NEED_CLOBBER	LVWR_LOG_ERROR	/* D3 event lines */
+#define LVWR_LOG_NEED_SUMMARY	LVWR_LOG_INFO	/* D5 counters line */
+#define LVWR_LOG_NEED_TYPES	LVWR_LOG_TRACE	/* D5 frames by type/subtype */
+#define LVWR_LOG_NEED_SELFTEST	LVWR_LOG_TRACE	/* D1 */
+#define LVWR_LOG_NEED_PROBE	LVWR_LOG_TRACE	/* D2 stale probe and D4 poison: not run below this level */
+
+/* summary period in ticks (100 Hz) */
+#define LVWR_SUMMARY_TICKS_INFO		360000	/* 1 hour */
+#define LVWR_SUMMARY_TICKS_TRACE	30000	/* 5 min */
+
+/*
  * Pure helpers (no driver types, tested on the host by tools/txd_diag_test.c)
  */
+
+static inline int lvwr_log_at(unsigned int level, unsigned int need)
+{
+	return level >= need;
+}
+
+static inline const char *lvwr_log_name(unsigned int level)
+{
+	return (level == LVWR_LOG_OFF) ? "off" : (level == LVWR_LOG_ERROR) ? "error" :
+		(level == LVWR_LOG_INFO) ? "info" : (level == LVWR_LOG_TRACE) ? "trace" : "?";
+}
+
+/* "0".."3" and nothing else (no sign, no space, no second digit); returns 1 and sets *level when valid */
+static inline int lvwr_log_parse(const char *s, unsigned int *level)
+{
+	if (s == 0 || s[0] < '0' || s[0] > '0' + LVWR_LOG_TRACE || s[1] != 0)
+		return 0;
+	*level = (unsigned int)(s[0] - '0');
+	return 1;
+}
+
+/* "TxdLog=" with an empty value shows the level instead of changing it */
+static inline int lvwr_log_is_show(const char *s)
+{
+	return s != 0 && s[0] == 0;
+}
+
+/* Going from a level without the D2/D4 checks to one with them: the poison map must be cleared first */
+static inline int lvwr_log_enters_probe(unsigned int old_level, unsigned int new_level)
+{
+	return !lvwr_log_at(old_level, LVWR_LOG_NEED_PROBE) && lvwr_log_at(new_level, LVWR_LOG_NEED_PROBE);
+}
+
+/* Ticks between two summaries at this level, 0 = no summary */
+static inline unsigned int lvwr_summary_interval(unsigned int level)
+{
+	if (!lvwr_log_at(level, LVWR_LOG_NEED_SUMMARY))
+		return 0;
+	return lvwr_log_at(level, LVWR_LOG_TRACE) ? LVWR_SUMMARY_TICKS_TRACE : LVWR_SUMMARY_TICKS_INFO;
+}
+
+/* Is a summary due? last = tick of the previous one (0 before the first; the first comes one interval after boot) */
+static inline int lvwr_summary_due(unsigned int level, unsigned int now, unsigned int last)
+{
+	unsigned int iv = lvwr_summary_interval(level);
+
+	return iv != 0 && (unsigned int)(now - last) >= iv;
+}
 
 /* Number of 32-byte lines (of nlines) in which the two views differ; *first is the index of the first one */
 static inline unsigned int lvwr_line_diff(const volatile unsigned int *a, const volatile unsigned int *b,
@@ -135,6 +209,8 @@ static inline int lvwr_rl_ok(struct lvwr_rl *r, unsigned int now, unsigned int i
 #define LVWR_RING_MGMT	NUM_OF_TX_RING
 
 #if LVWR_TXD_DIAG
+extern volatile unsigned int lvwr_txd_log;	/* LVWR_LOG_*, set by "iwpriv ra0 set TxdLog=N" */
+INT Set_TxdLog_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
 extern unsigned int lvwr_stat_bar[3];	/* calls of SendRefreshBAR: PS retrieve end, STA wake-up, ADDBA */
 extern unsigned int lvwr_stat_mmfail;	/* management frames not sent: no cluster, ring full */
 void lvwr_txd_snap(unsigned int ring, unsigned int cell, void *frm, unsigned int hw_len, unsigned int pa);

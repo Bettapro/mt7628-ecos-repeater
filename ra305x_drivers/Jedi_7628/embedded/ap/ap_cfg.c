@@ -628,6 +628,9 @@ static struct {
 	{"RADIUS_Port",					Set_RADIUS_Port_Proc},
 	{"RADIUS_Key",					Set_RADIUS_Key_Proc},
 #endif /* DOT1X_SUPPORT */
+#if LVWR_TXD_DIAG
+	{"TxdLog",					Set_TxdLog_Proc},
+#endif /* LVWR_TXD_DIAG */
 #ifdef DBG
 	{"Debug",					Set_Debug_Proc},
 	{"DebugFunc",					Set_DebugFunc_Proc},

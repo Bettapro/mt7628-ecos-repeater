@@ -47,7 +47,6 @@
 #define LVWR_POISON		0xa5
 #define LVWR_LATE_TICKS		10	/* 100 ms from queueing to TX done */
 #define LVWR_MSG_TICKS		1000	/* 10 s between two messages of one kind */
-#define LVWR_SUMMARY_TICKS	30000	/* 5 min */
 
 /* first 16 bytes of a queued TX buffer (TMAC TXD words 0-3), one entry per ring cell: a whole
  * cache line each, and aligned, so the table is never read or written as a part of a line */
@@ -64,6 +63,9 @@ static struct lvwr_snap_ent lvwr_snap[NUM_OF_TX_RING + 1][LVWR_CELLS] __attribut
 static UINT32 lvwr_selftest_buf[16] __attribute__((aligned(32)));
 static UINT32 lvwr_poison_map[LVWR_PAGES / 32];
 static struct lvwr_rl lvwr_rl_stale, lvwr_rl_clobber, lvwr_rl_poison;
+
+/* runtime log level (LVWR_LOG_*): "iwpriv ra0 set TxdLog=N", not saved, LVWR_LOG_DEFAULT at every boot */
+volatile unsigned int lvwr_txd_log = LVWR_LOG_DEFAULT;
 
 unsigned int lvwr_stat_bar[3];
 unsigned int lvwr_stat_mmfail;
@@ -121,26 +123,37 @@ static void lvwr_cache_selftest(void)
 		LVWR_CLUSTER_INVALIDATE, LVWR_STALE_INJECT);
 }
 
-/* D5: one summary line every 5 minutes (called from the TX done handlers). The D1 selftest line goes out
- * once, with the first summary (5 minutes after the start): at the first cluster allocation (Wi-Fi start)
- * it did not reach the console log of the web page. */
+/* D5: one summary line per hour at level info, every 5 minutes at level trace, none below info (called from the
+ * TX done handlers). At level trace it is followed by the frame types, and the D1 selftest line goes out once,
+ * before the first summary printed at that level (at the first cluster allocation, Wi-Fi start, it did not reach
+ * the console log of the web page). */
 static void lvwr_summary(UINT32 now)
 {
 	static UINT32 last;
 	static int selftest_done;
-	char buf[160];
-	UINT32 t, s, len = 0;
+	char buf[160], st[24], po[12];
+	UINT32 t, s, len = 0, level = lvwr_txd_log;
 
-	if ((UINT32)(now - last) < LVWR_SUMMARY_TICKS)
+	if (!lvwr_summary_due(level, now, last))
 		return;
 	last = now;
-	if (!selftest_done) {
+	if (lvwr_log_at(level, LVWR_LOG_NEED_SELFTEST) && !selftest_done) {
 		selftest_done = 1;
 		lvwr_cache_selftest();
 	}
-	diag_printf("lvwr: txd diag: bar=%u/%u/%u mm=%u mmfail=%u stale=%u/%u clobber=%u late=%u poison=%u snaps=%u\n",
+	/* D2 and D4 only run at level trace: below it their counters are not measured, not zero */
+	if (lvwr_log_at(level, LVWR_LOG_NEED_PROBE)) {
+		sprintf(st, "%u/%u", lvwr_st_stale_lines, lvwr_st_stale_ev);
+		sprintf(po, "%u", lvwr_st_poison);
+	} else {
+		strcpy(st, "off");
+		strcpy(po, "off");
+	}
+	diag_printf("lvwr: txd diag: bar=%u/%u/%u mm=%u mmfail=%u stale=%s clobber=%u late=%u poison=%s snaps=%u level=%u inv=%d inj=%d\n",
 		lvwr_stat_bar[0], lvwr_stat_bar[1], lvwr_stat_bar[2], lvwr_st_mm, lvwr_stat_mmfail,
-		lvwr_st_stale_lines, lvwr_st_stale_ev, lvwr_st_clobber, lvwr_st_late, lvwr_st_poison, lvwr_st_snaps);
+		st, lvwr_st_clobber, lvwr_st_late, po, lvwr_st_snaps, level, LVWR_CLUSTER_INVALIDATE, LVWR_STALE_INJECT);
+	if (!lvwr_log_at(level, LVWR_LOG_NEED_TYPES))
+		return;
 	buf[0] = 0;
 	for (t = 0; t < 4; t++)
 		for (s = 0; s < 16; s++) {
@@ -221,9 +234,12 @@ static void lvwr_poison_set(struct mbuf *m)
 	lvwr_bit_set(lvwr_poison_map, LVWR_PAGES, lvwr_page(m));
 }
 
-/* what RTMP_MemPool_AllocEx adds for a cluster, before F1 drops its lines */
+/* what RTMP_MemPool_AllocEx adds for a cluster, before F1 drops its lines. D2 and D4 only run at level trace:
+ * below it nothing is probed and no poison is written (lvwr_mm_free), so the poison map stays empty. */
 static void lvwr_cluster_diag(struct mbuf *m, ULONG Length, BOOLEAN Alloc2)
 {
+	if (!lvwr_log_at(lvwr_txd_log, LVWR_LOG_NEED_PROBE))
+		return;
 	if (Alloc2) {
 		lvwr_stale_probe(m, Length);
 		lvwr_poison_check(m);
@@ -274,6 +290,8 @@ void lvwr_txd_done(unsigned int ring, unsigned int cell, unsigned int sdptr0)
 	if (mask == 0 && s->pa == sdptr0)
 		return;
 	lvwr_st_clobber++;
+	if (!lvwr_log_at(lvwr_txd_log, LVWR_LOG_NEED_CLOBBER))
+		return;
 	if (!lvwr_rl_ok(&lvwr_rl_clobber, now, LVWR_MSG_TICKS, &lost))
 		return;
 	cv = (volatile UINT32 *)CYGARC_CACHED_ADDRESS((CYG_ADDRESS)s->pa);
@@ -287,6 +305,26 @@ void lvwr_txd_done(unsigned int ring, unsigned int cell, unsigned int sdptr0)
 	diag_printf("lvwr:   queued %08x %08x %08x %08x\n", s->txd[0], s->txd[1], s->txd[2], s->txd[3]);
 	diag_printf("lvwr:   memory %08x %08x %08x %08x\n", mem[0], mem[1], mem[2], mem[3]);
 	diag_printf("lvwr:   cached %08x %08x %08x %08x\n", cv[0], cv[1], cv[2], cv[3]);
+}
+
+/* "iwpriv ra0 set TxdLog=N": 0 off, 1 error, 2 info, 3 trace. Not saved. "TxdLog=" (empty) shows the level. */
+INT Set_TxdLog_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
+{
+	unsigned int level = lvwr_txd_log;
+
+	if (!lvwr_log_is_show(arg)) {
+		if (!lvwr_log_parse(arg, &level)) {
+			diag_printf("lvwr: txd log level unchanged (%u, %s): use TxdLog=0..3, 0 off, 1 error, 2 info, 3 trace\n",
+				lvwr_txd_log, lvwr_log_name(lvwr_txd_log));
+			return FALSE;
+		}
+		/* clusters freed while poisoning was off, or before an earlier trace period, must not be checked */
+		if (lvwr_log_enters_probe(lvwr_txd_log, level))
+			memset(lvwr_poison_map, 0, sizeof(lvwr_poison_map));
+		lvwr_txd_log = level;
+	}
+	diag_printf("lvwr: txd log level %u (%s): 0 off, 1 error, 2 info, 3 trace\n", level, lvwr_log_name(level));
+	return TRUE;
 }
 #endif /* LVWR_TXD_DIAG */
 
@@ -318,7 +356,8 @@ static void lvwr_mm_free(PECOS_PKT_BUFFER pPkt)
 	if ((CYG_ADDRESS)pPkt->pDataPtr != CYGARC_UNCACHED_ADDRESS((CYG_ADDRESS)m->m_ext.ext_buf) + LVWR_MM_OFF)
 		return;
 #if LVWR_TXD_DIAG
-	lvwr_poison_set(m);
+	if (lvwr_log_at(lvwr_txd_log, LVWR_LOG_NEED_PROBE))
+		lvwr_poison_set(m);
 #endif
 #if LVWR_STALE_INJECT
 	lvwr_stale_inject(m);

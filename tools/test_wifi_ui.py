@@ -1391,7 +1391,7 @@ assert selftest.index('HAL_DISABLE_INTERRUPTS(irq);') < selftest.index('HAL_DCAC
 assert 'static UINT32 lvwr_selftest_buf[16] __attribute__((aligned(32)));' in pool_src
 assert 'selftest' not in c_function(pool_src, 'static void lvwr_cluster_diag(')
 summary_fn = c_function(pool_src, 'static void lvwr_summary(UINT32 now)')
-assert 'static int selftest_done;' in summary_fn and summary_fn.index('if ((UINT32)(now - last) < LVWR_SUMMARY_TICKS)') < summary_fn.index('last = now;') < summary_fn.index('if (!selftest_done)') < summary_fn.index('lvwr_cache_selftest();') < summary_fn.index('diag_printf("lvwr: txd diag: bar='), 'D1 selftest printed once, with the first summary (after 5 minutes), not at boot'
+assert 'static int selftest_done;' in summary_fn and summary_fn.index('if (!lvwr_summary_due(level, now, last))') < summary_fn.index('last = now;') < summary_fn.index('!selftest_done') < summary_fn.index('lvwr_cache_selftest();') < summary_fn.index('diag_printf("lvwr: txd diag: bar='), 'D1 selftest printed once, before the first summary at level trace, not at boot'
 # D3: 32-byte entries, aligned table; snapshot after the frame is complete, check before the driver check
 assert 'typedef char lvwr_txd_snap_size_check[(sizeof(struct lvwr_snap_ent) == 32) ? 1 : -1];' in pool_src
 assert 'static struct lvwr_snap_ent lvwr_snap[NUM_OF_TX_RING + 1][LVWR_CELLS] __attribute__((aligned(32)));' in pool_src
@@ -1425,12 +1425,60 @@ assert 'CYGARC_UNCACHED_ADDRESS' in poison and 'HAL_DCACHE' not in poison
 for sig in ('static void lvwr_stale_probe(', 'static void lvwr_poison_check(', 'void lvwr_txd_done('):
     fn = c_function(pool_src, sig)
     assert fn.index('lvwr_rl_ok(') < fn.index('diag_printf("lvwr: '), sig
-assert 'if ((UINT32)(now - last) < LVWR_SUMMARY_TICKS)\n\t\treturn;' in c_function(pool_src, 'static void lvwr_summary(UINT32 now)')
+assert 'if (!lvwr_summary_due(level, now, last))\n\t\treturn;' in c_function(pool_src, 'static void lvwr_summary(UINT32 now)')
 maint_js = source_of('websrc/web/maint.js')
 noise = re.compile(re.search(r'var logNoise = /(.*)/;', maint_js).group(1))
 block = pool_src[pool_src.index('LV-WR01M 3.6.20: cache coherency'):pool_src.index('static PUCHAR RTMP_MemPool_AllocEx (')]
 msgs = re.findall(r'diag_printf\("((?:[^"\\]|\\.)*)"', block)
-assert len(msgs) == 10 and all(m.startswith('lvwr: ') for m in msgs), msgs
+assert len(msgs) == 12 and all(m.startswith('lvwr: ') for m in msgs), msgs
 assert not any(noise.search(m) for m in msgs), 'the page must not hide the lvwr: lines'
 assert all(len(m) < 200 for m in msgs)
 print('PASS: 3.6.20 TX buffer cache coherency (F1 whole-cluster invalidate after MCLGET, D1 KSEG1 self-test, D2 stale probe, D3 TXD guard, D4 poison, D5 counters, D6 injector off; helpers tested on the host)')
+
+# 3.6.21: runtime log level of the diagnostics ("iwpriv ra0 set TxdLog=N"), default info, D2 and D4 only at trace
+# (parser, gating of each output and the summary interval are tested on the host above, in tools/txd_diag_test.c)
+for name, value in (('LVWR_LOG_OFF', 0), ('LVWR_LOG_ERROR', 1), ('LVWR_LOG_INFO', 2), ('LVWR_LOG_TRACE', 3)):
+    assert f'#define {name}\t\t{value}\t' in txd_h, name
+assert '#define LVWR_LOG_DEFAULT\tLVWR_LOG_INFO\n' in txd_h
+for name, level in (('CLOBBER', 'ERROR'), ('SUMMARY', 'INFO'), ('TYPES', 'TRACE'), ('SELFTEST', 'TRACE'), ('PROBE', 'TRACE')):
+    assert re.search(r'#define LVWR_LOG_NEED_%s\s+LVWR_LOG_%s\t' % (name, level), txd_h), name
+assert '#define LVWR_SUMMARY_TICKS_INFO\t\t360000\t' in txd_h and '#define LVWR_SUMMARY_TICKS_TRACE\t30000\t' in txd_h
+assert 'LVWR_SUMMARY_TICKS\t' not in pool_src, 'the 5 minute constant moved to the header'
+assert 'volatile unsigned int lvwr_txd_log = LVWR_LOG_DEFAULT;' in pool_src and 'extern volatile unsigned int lvwr_txd_log;' in txd_h
+assert 'INT Set_TxdLog_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);' in txd_h
+# the setting is not saved: no configuration key
+assert not re.search(r'TxdLog|txd_log', source_of('include/cfg_id.h') + source_of('cfg/cfg_data.c') + source_of('config/ap_router/outline/profile.txt'))
+# private set parameter of the driver, next to "Debug" (not tied to RTDebugLevel), only when the diagnostics are compiled
+ap_cfg = drv_src('ap/ap_cfg.c')
+assert '#if LVWR_TXD_DIAG\n\t{"TxdLog",\t\t\t\t\tSet_TxdLog_Proc},\n#endif /* LVWR_TXD_DIAG */\n#ifdef DBG\n\t{"Debug",' in ap_cfg
+assert ap_cfg.count('Set_TxdLog_Proc') == 1
+setproc = c_function(pool_src, 'INT Set_TxdLog_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)')
+assert 'RTDebugLevel' not in setproc
+assert setproc.index('lvwr_log_parse(arg, &level)') < setproc.index('return FALSE;') < setproc.index('memset(lvwr_poison_map, 0, sizeof(lvwr_poison_map));') < setproc.index('lvwr_txd_log = level;') < setproc.index('return TRUE;'), 'invalid value: level unchanged; poison map cleared when entering trace, before the level changes'
+assert 'if (lvwr_log_enters_probe(lvwr_txd_log, level))\n\t\t\tmemset(lvwr_poison_map' in setproc
+assert setproc.index('if (!lvwr_log_is_show(arg)) {') < setproc.index('lvwr_log_parse(arg, &level)') < setproc.index('diag_printf("lvwr: txd log level %u (%s)'), 'empty value: no parse, no change, same answer line, returns TRUE'
+assert setproc.count('return FALSE;') == 1 and 'unsigned int level = lvwr_txd_log;' in setproc
+assert setproc.count('diag_printf(') == 2 and 'RTDebugLevel' not in pool_src
+# D2 and D4 do not run at all below trace: no probe, no check, no poison written
+cdiag = c_function(pool_src, 'static void lvwr_cluster_diag(struct mbuf *m, ULONG Length, BOOLEAN Alloc2)')
+assert cdiag.index('if (!lvwr_log_at(lvwr_txd_log, LVWR_LOG_NEED_PROBE))\n\t\treturn;') < cdiag.index('lvwr_stale_probe(') < cdiag.index('lvwr_poison_check(')
+assert 'lvwr_log_at(lvwr_txd_log, LVWR_LOG_NEED_PROBE)' not in c_function(pool_src, 'static void lvwr_stale_probe(')
+assert '#if LVWR_TXD_DIAG\n\tif (lvwr_log_at(lvwr_txd_log, LVWR_LOG_NEED_PROBE))\n\t\tlvwr_poison_set(m);\n#endif' in mmfree
+assert mmfree.index('lvwr_poison_set(m);') < mmfree.index('lvwr_stale_inject(m);'), 'the injector (compile switch) does not depend on the level'
+# D3 snapshot, compare and counters at every level; the message from level error, rate limited as before
+done_fn = c_function(pool_src, 'void lvwr_txd_done(unsigned int ring, unsigned int cell, unsigned int sdptr0)')
+assert done_fn.index('lvwr_st_late++;') < done_fn.index('lvwr_word_mask(') < done_fn.index('lvwr_st_clobber++;') < done_fn.index('if (!lvwr_log_at(lvwr_txd_log, LVWR_LOG_NEED_CLOBBER))\n\t\treturn;') < done_fn.index('lvwr_rl_ok(&lvwr_rl_clobber') < done_fn.index('diag_printf("lvwr: TXD clobbered')
+snapfn = c_function(pool_src, 'void lvwr_txd_snap(')
+assert 'lvwr_txd_log' not in snapfn and 'lvwr_st_snaps++;' in snapfn
+# summary: gated by the interval of the level, types line only at trace, selftest only at trace and once
+summary_fn = c_function(pool_src, 'static void lvwr_summary(UINT32 now)')
+assert 'if (lvwr_log_at(level, LVWR_LOG_NEED_SELFTEST) && !selftest_done) {' in summary_fn
+assert summary_fn.index('diag_printf("lvwr: txd diag: bar=') < summary_fn.index('if (!lvwr_log_at(level, LVWR_LOG_NEED_TYPES))\n\t\treturn;') < summary_fn.index('diag_printf("lvwr: txd diag: frames by type/subtype')
+assert 'snaps=%u level=%u inv=%d inj=%d\\n",' in summary_fn and 'stale=%s clobber=%u late=%u poison=%s' in summary_fn
+assert summary_fn.index('if (lvwr_log_at(level, LVWR_LOG_NEED_PROBE)) {') < summary_fn.index('strcpy(st, "off");') < summary_fn.index('strcpy(po, "off");') < summary_fn.index('diag_printf("lvwr: txd diag: bar='), 'stale and poison print off when D2/D4 do not run'
+assert 'LVWR_CLUSTER_INVALIDATE, LVWR_STALE_INJECT);' in summary_fn, 'compile switches in the summary'
+# every message (including the two of the set command) stays visible in the page log
+block = pool_src[pool_src.index('LV-WR01M 3.6.20: cache coherency'):pool_src.index('static PUCHAR RTMP_MemPool_AllocEx (')]
+assert any(m.startswith('lvwr: txd log level ') for m in re.findall(r'diag_printf\("((?:[^"\\]|\\.)*)"', block))
+assert 'SYS_INTERNEL_VER_STR\t"3.6.21"' in source_of('include/version.h')
+print('PASS: 3.6.21 TX diagnostics log level (TxdLog 0 off, 1 error, 2 info default, 3 trace; D2/D4 only at trace, D3 counts at every level, summary hourly at info and every 5 minutes at trace, parser and gating tested on the host)')
