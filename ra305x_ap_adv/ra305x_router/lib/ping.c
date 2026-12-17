@@ -151,7 +151,10 @@ int icmp_ping (unsigned int dst, int seq, int timeout)
             
             if ((icp->icmp_seq == pc.seq) && (icp->icmp_id == pc.id))
             {
-                show_icmp(packet, packetlen, &from, dst);            
+                /* LV-WR01M: the destination as an address (dst was passed as the pointer: any
+                 * reply made it read memory at the IP address, an exception that restarted the
+                 * device), and the length received */
+                show_icmp(packet, cc, &from, to);
                 free(packet);
                 close(pc.s);
                 return 0;

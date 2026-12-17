@@ -215,6 +215,11 @@ assert '"ERROR: OP must be disconnect, block, allow or remove"' in cgi_src and '
 assert '### Wi-Fi access lists' in llms_txt and 'ALLOW_NETS' in llms_txt and 'OP=<disconnect|block|allow|remove>' in llms_txt and '"mac;mac"' not in llms_txt
 print('PASS: Wi-Fi access lists (parsing, keys, lockout checks, card, CGI, apply order, docs)')
 
+# ping reply: show_icmp gets the destination sockaddr, not the IP address as a pointer (crash on any reply)
+ping_src = (router / 'lib/ping.c').read_text(errors='replace')
+assert 'show_icmp(packet, cc, &from, to);' in ping_src and 'show_icmp(packet, packetlen, &from, dst)' not in ping_src
+print('PASS: ping reply handled without reading memory at the IP address')
+
 # Startup script executor (cli/cmd_boot.c) with a fake command tree
 with tempfile.TemporaryDirectory(prefix='tomada-boot-tests-') as temp:
     binary = Path(temp) / 'cli_boot_test'
