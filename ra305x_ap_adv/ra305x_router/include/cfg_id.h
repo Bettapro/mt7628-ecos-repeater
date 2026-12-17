@@ -401,6 +401,15 @@
 #define CFG_SYS_WIFI_ALLOW4	CFG_SYS_(207,CFG_TYPE_STR)
 #define CFG_SYS_WIFI_ALLOW5	CFG_SYS_(208,CFG_TYPE_STR)
 #define CFG_SYS_WIFI_ALLOWNET	CFG_SYS_(209,CFG_TYPE_STR)
+/* Group of nodes with shared settings (init/group.c, include/group.h): ROLE off|controller|member,
+ * KEY = key derived from the passphrase (64 hex digits), SET = what the controller shares
+ * ("wifi:1,3;clients;fw;time;admin", empty: wifi:1;clients;fw;time), GEN = "<generation>:<hash>"
+ * (controller: published; member: last applied), MANAGED = member: what it was sent */
+#define CFG_SYS_GROUP_ROLE	CFG_SYS_(210,CFG_TYPE_STR)
+#define CFG_SYS_GROUP_KEY	CFG_SYS_(211,CFG_TYPE_STR)
+#define CFG_SYS_GROUP_SET	CFG_SYS_(212,CFG_TYPE_STR)
+#define CFG_SYS_GROUP_GEN	CFG_SYS_(213,CFG_TYPE_STR)
+#define CFG_SYS_GROUP_MANAGED	CFG_SYS_(214,CFG_TYPE_STR)
 /* Static routes of the page: the SDK's RT_ENTRY1..16 (init/static_rt.c, include/static_rt.h) */
 /* WireGuard client (wg/wg_ecos.c) */
 #define CFG_SYS_WG_EN	CFG_SYS_(50,CFG_TYPE_STR)

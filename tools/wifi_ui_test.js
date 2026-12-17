@@ -83,7 +83,7 @@ async function fixture(state, opts = {}) {
   const calls = [], loc = {hash: opts.hash || '', reloads: 0, reload() { loc.reloads++; }}, copied = [];
   let current = Object.assign({}, state), stateFails = opts.stateFails || 0;
   const context = {TextEncoder, TextDecoder, URLSearchParams, Uint8Array, AbortSignal: opts.noTimeout ? {} : AbortSignal, AbortController, navigator: opts.navigator || {}, FormData: class { append(k, v) { this[k] = v; } }, console, Promise, Object, Math, Date, JSON,
-    setTimeout(fn) { fn(); }, setInterval() {},
+    setTimeout(fn) { fn(); }, setInterval() {}, clearInterval() {},
     window: {confirm() { return opts.confirm !== false; }, getSelection: opts.getSelection},
     location: loc, history: {replaceState() {}},
     document: {hidden: false, body: {appendChild() {}}, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
@@ -254,7 +254,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(fbase, {hash: '#uplink'}); assert(!f.els['tab-status'].hidden, 'an id that is not a pane selects nothing else');
   for (const [hash, tab, h] of [['#admin', 'tab-system', 'h-admin'], ['#networks', 'tab-network', 'h-networks'], ['#firewall', 'tab-network', 'h-fwr-rules'],
     ['#startup', 'tab-system', 'h-startup'], ['#wireguard', 'tab-vpn', 'h-wg'], ['#radio', 'tab-network', 'h-radio'], ['#clients', 'tab-network', 'h-clacc'], ['#settings', 'tab-maint', 'h-backup'], ['#autorestart', 'tab-maint', 'h-reboot-at'], ['#restart', 'tab-maint', 'h-system'],
-    ['#portfwd', 'tab-network', 'h-pfwd'], ['#routes', 'tab-network', 'h-routes'], ['#leds', 'tab-system', 'h-led'], ['#buttons', 'tab-system', 'h-btn']]) {
+    ['#portfwd', 'tab-network', 'h-pfwd'], ['#routes', 'tab-network', 'h-routes'], ['#leds', 'tab-system', 'h-led'], ['#buttons', 'tab-system', 'h-btn'], ['#group', 'tab-system', 'h-group']]) {
     f = await fixture(fbase, {hash});
     assert(!f.els[tab].hidden && f.els['tab-status'].hidden && f.pane(h).open, hash);
   }
@@ -266,7 +266,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(order, [
       ['tab-status', 'h-status', 'h-uplink', 'h-device', 'h-clients', 'h-events'],
       ['tab-network', 'h-internet', 'h-networks', 'h-radio', 'h-address', 'h-dhcpres', 'h-fwr-rules', 'h-pfwd', 'h-routes', 'h-clacc'],
-      ['tab-vpn', 'h-wg'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
+      ['tab-vpn', 'h-wg'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup', 'h-group']]);
     /* every card is a pane whose summary holds its h2, except Overview and the connection to the
      * main router: plain cards, always open */
     assert.deepStrictEqual([...page.matchAll(/<section class="card" aria-labelledby="([^"]+)"/g)].map(m => m[1]), ['h-status', 'h-uplink']);
@@ -899,6 +899,87 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.loc.reloads, 1); assert.strictEqual(await asks(), true, 'the restart is over: the page asks again');
   }
 
+  /* Group of devices: banners on a member, the pane, the role and what the controller shares */
+  {
+    const tick = () => new Promise(r => setImmediate(r));
+    f = await fixture(Object.assign({}, base, {group_role: 'member', group_managed: 'wifi:1,3;fw', admin_password_set: 1}));
+    assert(!f.els['grp-m-networks'].hidden && /Wi-Fi networks 1, 3 /.test(f.els['grp-m-networks'].textContent), 'member: managed networks named');
+    assert(!f.els['grp-m-firewall'].hidden && f.els['grp-m-clients'].hidden && f.els['grp-m-time'].hidden && f.els['grp-m-leds'].hidden && f.els['grp-m-admin'].hidden);
+    f = await fixture(Object.assign({}, base, {group_role: 'controller', group_managed: ''}));
+    assert(['networks', 'firewall', 'clients', 'time', 'leds', 'admin'].every(k => f.els['grp-m-' + k].hidden), 'no banners outside a member');
+    const gs = {role: 'controller', key: true, port: 4388, state: 'controller', set: 'wifi:1;clients', managed: '', gen: 4, hash: 'aabbccdd', gap: 0, last: '',
+      peers: [{mac: '00:11:22:33:44:55', ip: '192.168.1.20', name: 'kitchen', fw: '3.6.0', role: 'member', uplink: 'cable', gen: 4, hash: 'aabbccdd', age: 3, sync: true}]};
+    const o = {json: {'/group_state.html': gs}};
+    f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
+    f.toggle('h-group'); await tick(); await tick();
+    assert.strictEqual(f.els['grp-role'].value, 'controller');
+    assert(f.els['grp-c-wifi'].checked && f.els['grp-c-clients'].checked && !f.els['grp-c-fw'].checked);
+    assert(f.els['grp-nets'].children[0].children[0].checked && !f.els['grp-nets'].children[2].children[0].checked);
+    assert(/Generation 4; shares Wi-Fi network 1, client access\./.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
+    assert(/^kitchen: member, 192\.168\.1\.20, cable, firmware 3\.6\.0, generation 4 /.test(f.els['grp-peers'].children[0].textContent));
+    assert.strictEqual(f.els['grp-peers'].children[0].children[0].textContent, 'in sync');
+    assert(!f.els['grp-share'].hidden && f.els['grp-sync'].hidden && !f.els['grp-cfg'].hidden);
+    /* networks 1 and 3 and the traffic rules, no more client access: the members are warned of what they replace */
+    f.els['grp-c-fw'].checked = true; f.els['grp-c-clients'].checked = false;
+    f.els['grp-nets'].children[2].children[0].checked = true;
+    let asked = '';
+    f.ctx.window.confirm = q => { asked = q; return true; };
+    await f.els['grp-save'].listeners.click();
+    let p = f.posts().pop();
+    assert.strictEqual(p.url, '/group_apply.html');
+    assert.strictEqual(p.options.body.get('ROLE'), 'controller');
+    assert.strictEqual(p.options.body.get('SET'), 'wifi:1,3;fw');
+    assert(!p.options.body.has('KEY'), 'an empty passphrase keeps the saved one');
+    assert(/replace their Wi-Fi network 3, traffic rules with/.test(asked), asked);
+    assert(/members copy: Wi-Fi networks 1, 3, traffic rules\./.test(f.els['grp-msg'].textContent), f.els['grp-msg'].textContent);
+    /* Wi-Fi ticked without a network */
+    f.els['grp-nets'].children.forEach(l => { l.children[0].checked = false; });
+    const before = f.posts().length;
+    await f.els['grp-save'].listeners.click();
+    assert(f.posts().length === before && /at least one Wi-Fi network/.test(f.els['grp-msg'].textContent));
+    /* nothing shared at all (after a save the form shows what the device answers again) */
+    ['wifi', 'clients', 'fw', 'time', 'admin'].forEach(c => { f.els['grp-c-' + c].checked = false; });
+    await f.els['grp-save'].listeners.click();
+    assert.strictEqual(f.posts().pop().options.body.get('SET'), 'none');
+    /* a new member: passphrase required and checked */
+    o.json['/group_state.html'] = Object.assign({}, gs, {role: 'off', key: false, peers: [], state: 'off'});
+    f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
+    f.toggle('h-group'); await tick(); await tick();
+    assert(f.els['grp-cfg'].hidden && f.els['grp-state'].textContent === 'Not in a group.');
+    f.els['grp-role'].value = 'member'; f.els['grp-role'].listeners.change();
+    assert(!f.els['grp-cfg'].hidden && f.els['grp-share'].hidden);
+    await f.els['grp-save'].listeners.click();
+    assert(/Enter the group passphrase/.test(f.els['grp-msg'].textContent) && !f.posts().length);
+    f.els['grp-key'].value = 'short';
+    await f.els['grp-save'].listeners.click();
+    assert(/8–63 printable/.test(f.els['grp-msg'].textContent) && !f.posts().length);
+    f.els['grp-key'].value = 'long enough pass';
+    await f.els['grp-save'].listeners.click();
+    p = f.posts().pop();
+    assert(p.options.body.get('ROLE') === 'member' && p.options.body.get('KEY') === 'long enough pass' && !p.options.body.has('SET'));
+    assert(/fetches the controller/.test(f.els['grp-msg'].textContent));
+    /* a refused save shows the device's reason */
+    o.reply = 'ERROR: set an admin password before joining a group';
+    await f.els['grp-save'].listeners.click();
+    assert.strictEqual(f.els['grp-msg'].textContent, 'set an admin password before joining a group');
+    delete o.reply;
+    /* no admin password: refused in the page */
+    f = await fixture(Object.assign({}, base, {admin_password_set: 0}), o);
+    f.toggle('h-group'); await tick(); await tick();
+    f.els['grp-role'].value = 'controller'; f.els['grp-key'].value = 'long enough pass';
+    await f.els['grp-save'].listeners.click();
+    assert(/admin password first/.test(f.els['grp-msg'].textContent) && !f.posts().length);
+    /* a member shows what could not follow, and offers Sync now */
+    o.json['/group_state.html'] = Object.assign({}, gs, {role: 'member', set: '', managed: 'wifi:2,3', gap: 4, state: 'in sync, some networks could not follow', last: 'generation 4 applied (wifi:2,3)'});
+    f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
+    f.toggle('h-group'); await tick(); await tick();
+    assert(/from the group: Wi-Fi networks 2, 3\. Wi-Fi network 3: not switched on or off/.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
+    assert(!f.els['grp-sync'].hidden);
+    await f.els['grp-sync'].listeners.click();
+    assert.strictEqual(f.posts().pop().options.body.get('SYNC'), '1');
+  }
+
   console.log('PASS: channel occupancy, port forwarding, static routes and LED cards (night setting, LED functions)');
+  console.log('PASS: group of devices (banners on a member, role, passphrase, what the controller shares, state and devices heard)');
   console.log('PASS: status rendering, mode, scan parsing and selection, tabs and collapsible panes (defaults, remembered state, links, attention, validation), client limits, Internet (cable/Wi-Fi) and networks (NAT/bridge) setup, admin, WireGuard and startup script validation, POST fields, system actions');
 })().catch(e => { console.error(e); process.exitCode = 1; });

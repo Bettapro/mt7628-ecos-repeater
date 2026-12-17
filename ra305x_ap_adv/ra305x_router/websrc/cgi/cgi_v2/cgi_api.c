@@ -372,6 +372,16 @@ void CGI_wifi_state(http_req *req)
     val[0] = '\0'; CFG_get_str(CFG_SYS_TELNET_OFF, val);
     WEB_printf(req, ",\"telnet_off\":%d", !strcmp(val, "1"));
     {
+        /* group of nodes (init/group.c): the role and, on a member, what the controller
+         * manages there (the page marks those settings as coming from the group) */
+        char g[96];
+        g[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_ROLE, g, sizeof g);
+        WEB_printf(req, ",\"group_role\":"); wifi_ui_json(req, g[0] ? g : "off");
+        if (strcmp(g, "member")) g[0] = '\0';
+        else CFG_get_strn(CFG_SYS_GROUP_MANAGED, g, sizeof g);
+        WEB_printf(req, ",\"group_managed\":"); wifi_ui_json(req, g);
+    }
+    {
         /* logging: quiet serial console (init/logbuf.c) and Wi-Fi driver message level */
         extern int logbuf_serial_quiet_get(void);
         extern int logbuf_serial_sleeping(void);
@@ -9348,4 +9358,74 @@ void CGI_routes_apply(http_req *req)
         WEB_printf(req,"OK");
     }
     rt_routes_apply();
+}
+
+/* ---------------- group of nodes with shared settings (init/group.c) ---------------- */
+#include <group.h>
+
+/* GET /group_state.html: role, state, what is shared (controller) or managed (member),
+ * the other nodes heard */
+void CGI_group_state(http_req *req)
+{
+    extern int httpd_write(http_req *req, char *buf, int len);
+    char *buf = malloc(3072);
+    int n;
+    if (!buf) { WEB_printf(req,"{\"error\":\"insufficient memory\"}"); return; }
+    n = group_state_json(buf, 3072);
+    httpd_write(req, buf, n);
+    free(buf);
+}
+
+/* POST /group_apply.html ROLE=off|controller|member, KEY=<group passphrase> (empty: keep the
+ * stored key), SET=<what a controller shares, as SYS_GROUP_SET>; or SYNC=1 (a member fetches
+ * the package now). A role needs an admin password: the group carries the Wi-Fi passwords. */
+void CGI_group_apply(http_req *req)
+{
+    static const char hexd[] = "0123456789abcdef";
+    char cur[80], old[32], v[96], hex[65];
+    char *role = WEB_query(req,"ROLE"), *key = WEB_query(req,"KEY"), *set = WEB_query(req,"SET"), *sync = WEB_query(req,"SYNC");
+    struct group_set g;
+    unsigned char k[32];
+    int i, on;
+
+    if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (sync && !strcmp(sync, "1")) { group_sync_now(); WEB_printf(req,"OK"); return; }
+    if (!role || (strcmp(role,"off") && strcmp(role,"controller") && strcmp(role,"member"))) { WEB_printf(req,"ERROR: ROLE must be off, controller or member"); return; }
+    on = strcmp(role, "off") != 0;
+    if (on) {
+        cur[0] = '\0'; CFG_get_strn(CFG_SYS_ADMPASS, cur, sizeof cur);
+        if (!cur[0]) { WEB_printf(req,"ERROR: set an admin password before joining a group"); return; }
+        if (key && *key) {
+            int n = (int)strlen(key);
+            for (i = 0; i < n; i++)
+                if ((unsigned char)key[i] < 32 || (unsigned char)key[i] > 126) break;
+            if (n < 8 || n > 63 || i < n) { WEB_printf(req,"ERROR: KEY must be the group passphrase, 8-63 printable ASCII characters"); return; }
+        } else {
+            v[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_KEY, v, sizeof v);
+            if (strlen(v) != 64) { WEB_printf(req,"ERROR: KEY must be the group passphrase, 8-63 printable ASCII characters"); return; }
+        }
+    }
+    if (set && !strcmp(role, "controller") && group_set_parse(set, &g)) { WEB_printf(req,"ERROR: SET must be categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, or none"); return; }
+    old[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_ROLE, old, sizeof old);
+    if (on && key && *key) {
+        group_key_derive(key, k);
+        for (i = 0; i < 32; i++) { hex[2 * i] = hexd[k[i] >> 4]; hex[2 * i + 1] = hexd[k[i] & 15]; }
+        hex[64] = '\0';
+        if (CFG_set_str(CFG_SYS_GROUP_KEY, hex) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+    }
+    if (strcmp(old[0] ? old : "off", role)) {
+        if (CFG_set_str(CFG_SYS_GROUP_ROLE, role) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        /* a member that leaves keeps what it was sent, as its own settings; a new member
+         * starts from no package, so it fetches the controller's at once */
+        CFG_set_str(CFG_SYS_GROUP_MANAGED, "");
+        if (!strcmp(role, "member")) CFG_set_str(CFG_SYS_GROUP_GEN, "");
+    }
+    if (set && !strcmp(role, "controller")) {
+        group_set_format(&g, v, sizeof v);
+        if (CFG_set_str(CFG_SYS_GROUP_SET, v) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+    }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+    diag_printf("group: role %s saved\n", role);
+    group_wake();
+    WEB_printf(req,"OK");
 }

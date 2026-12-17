@@ -179,6 +179,10 @@ int main(void)
 		extern void sched_start(void);
 		sched_start(); /* networks 2..7 on only inside their SYS_NETn_SCHED window */
 	}
+	{
+		extern void group_start(void);
+		group_start(); /* group of nodes with shared settings; nothing without a role */
+	}
 #ifdef CONFIG_FILE_SYSTEM
 	usb_fs_dm_init();
 #endif

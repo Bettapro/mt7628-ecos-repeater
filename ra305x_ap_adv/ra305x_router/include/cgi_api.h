@@ -658,6 +658,8 @@ extern void CGI_port_fwd(http_req *req);
 extern void CGI_port_fwd_apply(http_req *req);
 extern void CGI_routes(http_req *req);
 extern void CGI_routes_apply(http_req *req);
+extern void CGI_group_state(http_req *req);
+extern void CGI_group_apply(http_req *req);
 #define CGI_WIFI_STATE() CGI_wifi_state(req)
 #define CGI_WIFI_APPLY() CGI_wifi_apply(req)
 #define CGI_ADMIN_APPLY() CGI_admin_apply(req)
@@ -679,6 +681,8 @@ extern void CGI_routes_apply(http_req *req);
 #define CGI_PORT_FWD_APPLY() CGI_port_fwd_apply(req)
 #define CGI_ROUTES() CGI_routes(req)
 #define CGI_ROUTES_APPLY() CGI_routes_apply(req)
+#define CGI_GROUP_STATE() CGI_group_state(req)
+#define CGI_GROUP_APPLY() CGI_group_apply(req)
 extern int CGI_do_cmd(http_req *req);
 
 extern void CGI_get_cfg(http_req *req, int tag);

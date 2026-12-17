@@ -189,6 +189,7 @@
 </div>
 </details>
 <details class="pane" aria-labelledby="h-networks" id="networks"><summary><h2 id="h-networks">Wi-Fi networks</h2></summary>
+<p class="banner" id="grp-m-networks" hidden></p>
 <p class="lead">The networks this device offers. <strong>Bridge</strong>: clients get their addresses from the main router. <strong>NAT</strong>: its own address range behind this device, with the access you allow. Up to 7 networks share the radio.</p>
 <label for="net-count">Active networks</label>
 <select id="net-count" class="short"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select>
@@ -320,6 +321,7 @@
 
 <!-- its code is loaded by index.js on the first opening of the pane -->
 <details class="pane" aria-labelledby="h-fwr-rules" id="firewall"><summary><h2 id="h-fwr-rules">Traffic rules <small id="fwr-count" class="fwr-count"></small></h2></summary>
+<p class="banner" id="grp-m-firewall" hidden></p>
 <p class="lead">Accept, reject or drop traffic from the NAT networks of this device. Applied at once and saved, without a restart.</p>
 <ul class="fwr-notes">
 <li>The rules are checked in order: the first matching rule wins.</li>
@@ -415,6 +417,7 @@
 </details>
 
 <details class="pane" aria-labelledby="h-clacc" id="clients"><summary><h2 id="h-clacc">Client access</h2></summary>
+<p class="banner" id="grp-m-clients" hidden></p>
 <p class="lead">For the devices connected to the Wi-Fi networks of this device. Applied at once, without a restart.</p>
 <h3>Speed limit per client</h3>
 <div class="grid2">
@@ -618,6 +621,7 @@
 <!-- ============================== System ============================== -->
 <div class="tab" id="tab-system" role="tabpanel">
 <details class="pane" aria-labelledby="h-admin" id="admin"><summary><h2 id="h-admin">Access</h2></summary>
+<p class="banner" id="grp-m-admin" hidden></p>
 <form id="admin-form" novalidate>
 <p class="lead">The credentials protect this page and Telnet.</p>
 <label for="admin-user">User name</label>
@@ -650,6 +654,7 @@
 </details>
 
 <details class="pane" aria-labelledby="h-name" id="name"><summary><h2 id="h-name">Time, name and region</h2></summary>
+<p class="banner" id="grp-m-time" hidden></p>
 <label for="tz-offset">Time zone</label>
 <select id="tz-offset">
 <optgroup label="Europe, with automatic summer time">
@@ -686,6 +691,7 @@
 </details>
 
 <details class="pane" aria-labelledby="h-led" id="leds"><summary><h2 id="h-led">LEDs</h2></summary>
+<p class="banner" id="grp-m-leds" hidden></p>
 <label for="led-mode">LEDs</label>
 <select id="led-mode">
 <option value="on">On</option>
@@ -875,6 +881,37 @@
 <div class="row actions"><button type="submit">Save script</button></div>
 <p id="startup-msg" class="msg" role="status" aria-live="polite"></p>
 </form>
+</details>
+
+<details class="pane" aria-labelledby="h-group" id="group"><summary><h2 id="h-group">Group of devices</h2></summary>
+<p class="lead">Devices with this firmware on the same network can share chosen settings: you change them on the controller and the members copy them. Each member keeps all its other settings.</p>
+<label for="grp-role">Role of this device</label>
+<select id="grp-role">
+<option value="off">Not in a group</option>
+<option value="controller">Controller (its chosen settings are shared)</option>
+<option value="member">Member (copies the settings the controller shares)</option>
+</select>
+<div id="grp-cfg" hidden>
+<label for="grp-key">Group passphrase</label>
+<input id="grp-key" type="password" maxlength="63" autocomplete="new-password" spellcheck="false">
+<small>The same on every device of the group, 8–63 printable characters. Empty: keep the one saved.</small>
+<fieldset id="grp-share" hidden><legend>Shared with the members</legend>
+<label class="check"><input type="checkbox" id="grp-c-wifi"> Wi-Fi networks</label>
+<div class="checks" id="grp-nets"></div>
+<small>Name, security, password, hidden, client isolation, on/off; for networks 2–7 also address, schedule and access to other networks. The members' other networks stay theirs.</small>
+<label class="check"><input type="checkbox" id="grp-c-clients"> Client access (blocked and allowed devices, minimum signal, speed limits)</label>
+<label class="check"><input type="checkbox" id="grp-c-fw"> Traffic rules</label>
+<label class="check"><input type="checkbox" id="grp-c-time"> Time zone and LED mode</label>
+<label class="check"><input type="checkbox" id="grp-c-admin"> Admin user name and password</label>
+<small>Never shared: Internet connection (uplink), address, name, Wi-Fi channel and radio, WireGuard, port forwarding, routes, startup script.</small>
+</fieldset>
+</div>
+<div class="row actions"><button type="button" id="grp-save">Save</button><button type="button" class="secondary" id="grp-sync" hidden>Sync now</button></div>
+<p id="grp-msg" class="msg" role="status" aria-live="polite"></p>
+<h3>State</h3>
+<p id="grp-state">–</p>
+<ul id="grp-peers" class="plain"></ul>
+<small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. Announcements: UDP 4388 broadcast; transfer: TCP 4388, encrypted with the passphrase.</small>
 </details>
 </div>
 

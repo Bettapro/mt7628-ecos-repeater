@@ -57,7 +57,7 @@ assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', '
 assert page.count('<details class="pane"') == page.count('<summary><h2 id="h-')
 assert re.findall(r'<section class="card" aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink'] and page.count('<section') == 2, 'Overview and connection: plain cards, first in Status'
 tab_system = page[page.index('id="tab-system"'):]
-assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']
+assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup', 'h-group']
 form = page[page.index('<form id="setup-form"'):]
 form = form[:form.index('</form>')]
 assert 'id="h-internet"' in form and 'id="h-networks"' in form and form.count('type="submit"') == 1
@@ -254,6 +254,14 @@ with tempfile.TemporaryDirectory(prefix='tomada-static-rt-') as temp:
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DSTATIC_RT_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/static_rt_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
 
+# Group of nodes (init/group.c): what is shared, how a member applies it, sealed messages
+with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
+    binary = Path(temp) / 'group_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DGROUP_HOST_TEST', f'-I{router}/init', f'-I{router}/include', f'-I{router}/crypto', '-o', str(binary),
+                    str(repo / 'tools/group_test.c'), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c')], check=True)
+    subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
+    print('PASS: group of nodes (shared settings and networks, member writes only the manifest, networks without gaps, sealed announcements and transfer, replay, when to fetch)')
+
 # Request query table (httpd/src/http_api.c): no write past NUM_QUERYVAR entries, with 300 or 10000 '&'
 api = (router / 'httpd/src/http_api.c').read_bytes().decode('latin1').replace('\r\n', '\n')
 api_start = api.index('void query_init(http_req *req)')
@@ -294,5 +302,24 @@ assert 'httpd_read_by(req, buf, MIN(sizeof(buf), total_len - c), body_deadline)'
 print('PASS: 3.5.17 stability fixes (ping bounds, schedule reset, policy routing reset, firewall reload, button stack, HTTP timeouts)')
 diag = source_of('websrc/cgi/cgi_v2/cgi_api.c')
 assert r'WEB_printf(req, "ping %d: <10 ms\n", i + 1);' in diag and 'if (rtt == 0)' in diag, 'a reply within one 10 ms tick is shown as <10 ms'
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.5\.18"', source_of('include/version.h'))
-print('PASS: 3.5.18 ping times below the 10 ms timer step (<10 ms), version')
+print('PASS: 3.5.18 ping times below the 10 ms timer step (<10 ms)')
+# 3.6.4: group of nodes wired into the firmware
+cfg_ids = source_of('include/cfg_id.h')
+for i, k in enumerate(['ROLE', 'KEY', 'SET', 'GEN', 'MANAGED']):
+    assert re.search(r'#define CFG_SYS_GROUP_%s\s+CFG_SYS_\(%d,CFG_TYPE_STR\)' % (k, 210 + i), cfg_ids), k
+    assert f'CFG_STR_ENTRY_( SYS_GROUP_{k} )' in source_of('cfg/cfg_data.c') and f'\nSYS_GROUP_{k}=\n' in source_of('config/ap_router/outline/profile.txt'), k
+assert len(re.findall(r'CFG_SYS_\(21[0-4],', cfg_ids)) == 5, 'indexes 210-214 used once'
+assert 'group_start();' in source_of('init/main.c') and ' group.o' in source_of('init/Makefile') and 'CFLAGS_group.o' in source_of('init/Makefile')
+group_src = source_of('init/group.c')
+keys = c_function(group_src, 'static int grp_keys(')
+assert all(w not in keys for w in ('ApCli', 'SYS_NAME', 'SYS_GROUP', 'PFWD', 'WG_', 'VLAN', 'REBOOT', 'Channel', 'SYS_LED1')), 'never shared'
+assert 'if (n >= 2)' in keys, 'network 1 address settings are not shared'
+assert c_function(group_src, 'static void grp_serve(').count('grp_on_lan(from.sin_addr.s_addr)') == 1 and 'n > 0 && grp_on_lan(from.sin_addr.s_addr)' in group_src, 'only the LAN talks to the group'
+start = c_function(group_src, 'void group_start(void)')
+assert start.index('return;\t\t/* no role') < start.index('cyg_thread_create'), 'no thread without a role'
+assert (router / 'websrc/web/group_state.html').read_text() == '<% CGI_GROUP_STATE(); %>' and (router / 'websrc/web/group_apply.html').read_text() == '<% CGI_GROUP_APPLY(); %>'
+apply_cgi = c_function(diag, 'void CGI_group_apply(http_req *req)')
+assert apply_cgi.index('CFG_SYS_ADMPASS') < apply_cgi.index('group_key_derive'), 'a role needs an admin password'
+assert '\\"group_managed\\"' in diag and 'CGI_group_state' in source_of('include/cgi_api.h')
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.4"', source_of('include/version.h'))
+print('PASS: 3.6.4 group of nodes in the firmware (keys 210-214, start, never-shared settings, endpoints, admin password), version')
