@@ -32,7 +32,7 @@
 #define	SYS_SW_VER_STR	xstr(CONFIG_MODEL) "." xstr(_VER_MAJOR) "." xstr(_VER_MINOR) "." xstr(_VER_PATCH)
 
 /* 3.x: LV-WR01M support and the changes in patches/ (3.1.0.0 was the original repository) */
-#define	SYS_INTERNEL_VER_STR	"3.5.17"
+#define	SYS_INTERNEL_VER_STR	"3.5.18"
 
 #ifndef	CONFIG_CUST_VER_STR
 #define	SYS_CUST_VER_STR	SYS_INTERNEL_VER_STR

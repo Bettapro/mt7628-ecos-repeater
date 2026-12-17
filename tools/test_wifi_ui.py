@@ -291,5 +291,8 @@ assert 'SO_SNDTIMEO' in httpd_src and 'HTTPD_SEND_TIMEOUT_S' in httpd_src, 'send
 httpd_write = c_function(httpd_src, 'int httpd_write(http_req *req, char *buf, int len)')
 assert httpd_write.index('if (ferror(req->conn_fp))') < httpd_write.index('fwrite(') and 'shutdown(req->conn_fd, SHUT_WR)' in httpd_write, 'after a write error the rest of the answer is dropped'
 assert 'httpd_read_by(req, buf, MIN(sizeof(buf), total_len - c), body_deadline)' in httpd_src and 'body_deadline = cyg_current_time() + HTTPD_BODY_TICKS_BASE' in httpd_src, 'overall deadline for the POST body'
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.5\.17"', source_of('include/version.h'))
-print('PASS: 3.5.17 stability fixes (ping bounds, schedule reset, policy routing reset, firewall reload, button stack, HTTP timeouts, version)')
+print('PASS: 3.5.17 stability fixes (ping bounds, schedule reset, policy routing reset, firewall reload, button stack, HTTP timeouts)')
+diag = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+assert r'WEB_printf(req, "ping %d: <10 ms\n", i + 1);' in diag and 'if (rtt == 0)' in diag, 'a reply within one 10 ms tick is shown as <10 ms'
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.5\.18"', source_of('include/version.h'))
+print('PASS: 3.5.18 ping times below the 10 ms timer step (<10 ms), version')

@@ -703,6 +703,16 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(aclClean(' Jo;hn=s iPhone 15 Pro '), 'Johns iPhone 15 ');
     assert.strictEqual(new TextEncoder().encode(aclClean('è'.repeat(12))).length, 16);
   }
+  {
+    /* traceroute times: the firmware counts 10 ms ticks, so 0 is shown as under 10 ms */
+    const src = /function rttText\(ms\) \{[\s\S]*?\n\}\n/.exec(code.replace(/\r\n/g, '\n'))[0];
+    const rttText = vm.runInNewContext(src + 'rttText', {});
+    assert.strictEqual(rttText(0), '<10 ms');
+    assert.strictEqual(rttText(10), '10 ms');
+    assert.strictEqual(rttText(230), '230 ms');
+    assert(code.includes("rttText(+f[2])"), 'traceroute rows use rttText');
+  }
+  console.log('PASS: ping and traceroute times below the 10 ms timer step shown as <10 ms');
   console.log('PASS: Wi-Fi access lists (policy per network, allowed and blocked devices, manual add, refusals)');
 
   /* ---- usability and efficiency fixes of the page (3.5.17) ---- */

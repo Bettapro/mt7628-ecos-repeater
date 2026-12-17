@@ -8320,7 +8320,11 @@ void CGI_system_apply(http_req *req)
             if (rtt < 0)
                 WEB_printf(req, "ping %d: no reply\n", i + 1);
             else {
-                WEB_printf(req, "ping %d: %d ms\n", i + 1, rtt * 10);
+                /* rtt counts 10 ms system ticks: 0 means a reply within the same tick */
+                if (rtt == 0)
+                    WEB_printf(req, "ping %d: <10 ms\n", i + 1);
+                else
+                    WEB_printf(req, "ping %d: %d ms\n", i + 1, rtt * 10);
                 ok++;
             }
         }

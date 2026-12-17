@@ -994,6 +994,10 @@ $('diag-run').addEventListener('click', async function () {
   } catch (err) { out.textContent = err.message || 'The test did not complete.'; }
   btn.disabled = false;
 });
+/* Round-trip time from the firmware, measured in 10 ms system ticks: 0 means under 10 ms */
+function rttText(ms) {
+  return ms > 0 ? ms + ' ms' : '<10 ms';
+}
 /* Traceroute: one request per hop (ACTION=trace&TTL=n), each row shown as it arrives */
 var traceBusy = false;
 $('trace-run').addEventListener('click', async function () {
@@ -1010,7 +1014,7 @@ $('trace-run').addEventListener('click', async function () {
       if (!/^OK\n/.test(text)) throw new Error(text.replace(/^ERROR:\s*/, ''));
       var lines = text.split('\n'), f = (lines[2] || '').split(' ');
       if (ttl === 1) { dst = lines[1]; out.textContent = 'Traceroute to ' + (host || 'the main router') + (host && host !== dst ? ' (' + dst + ')' : '') + ', up to 30 hops'; }
-      out.textContent += '\n' + (ttl < 10 ? ' ' : '') + ttl + '  ' + (f[1] === '*' ? '*' : f[1] + '  ' + f[2] + ' ms');
+      out.textContent += '\n' + (ttl < 10 ? ' ' : '') + ttl + '  ' + (f[1] === '*' ? '*' : f[1] + '  ' + rttText(+f[2]));
       silent = f[1] === '*' ? silent + 1 : 0;
       if (f[3] === '1') { out.textContent += '\nReached in ' + ttl + (ttl === 1 ? ' hop.' : ' hops.'); break; }
       if (silent >= 5) { out.textContent += '\nNo answer from 5 routers in a row: stopped (the destination or a router may ignore these requests).'; break; }
