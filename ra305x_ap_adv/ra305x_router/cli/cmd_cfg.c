@@ -30,6 +30,7 @@
 #include <version.h>
 #include <stdio.h>
 #include <cfg_def.h>
+#include "cmd_cfg_secret.h"
 
 //==============================================================================
 //                          LOCAL FUNCTION PROTOTYPES
@@ -90,6 +91,20 @@ static int cfg_cmds_init(int argc, char* argv[])
 }
 
 
+/* prints name=value; keys and passwords only as "<set, N chars>": the CLI output
+ * goes to the console log and to syslog. canon: the name as the table knows it
+ * (name may be an alias), or NULL */
+static void cfg_print_value(const char *name, const char *canon, const char *var)
+{
+	char masked[32];
+
+	if (cfg_name_is_secret(name) || cfg_name_is_secret(canon)) {
+		cfg_mask_value(masked, sizeof masked, var);
+		var = masked;
+	}
+	printf("%s=%s\n", name, var);
+}
+
 static int cfg_get_cmd(int argc, char* argv[])
 {
 	char var[256]="\0\0";
@@ -107,12 +122,12 @@ static int cfg_get_cmd(int argc, char* argv[])
     if(!sscanf( argv[0], "%x",  &id ) || id < 256 )
     {
         rc = CFG_get_str( CFG_str2id(argv[0]), var);
-	    printf("%s=%s\n", argv[0], var);
+	    cfg_print_value(argv[0], CFG_id2str(CFG_str2id(argv[0])), var);
     }
     else
     {
         rc = CFG_get_str( id, var );
-        printf("%s=%s\n", CFG_id2str(id), var);
+        cfg_print_value(CFG_id2str(id), NULL, var);
     }
 
     CHK_RET_CODE(rc);
@@ -235,8 +250,15 @@ static int cfg_show_prof(char *hint)
 			if (hint != NULL && strncmp(hint, sp, hint_len) != 0)
 				continue;
 
-			/*  Show matched items  */
-			printf("%s\n", sp);
+			/*  Show matched items; keys and passwords are masked  */
+			{
+				char *eq = strchr(sp, '=');
+				if (eq) {
+					*eq = 0;
+					cfg_print_value(sp, NULL, eq + 1);
+				} else
+					printf("%s\n", sp);
+			}
 			line_cnt ++;
 		}
 	}

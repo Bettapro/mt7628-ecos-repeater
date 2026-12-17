@@ -50,7 +50,7 @@ function element(id) {
     children: [], listeners: {}, focused: false,
     appendChild(c) { this.children.push(c); return c; },
     addEventListener(name, fn) { this.listeners[name] = fn; },
-    setAttribute() {}, select() {}, remove() {},
+    attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); }, select() {}, remove() {},
     /* contains(): itself or a descendant */
     contains(n) { const has = e => e === n || (e.children || []).some(has); return has(el); },
     focus() { this.focused = true; }};
@@ -425,6 +425,51 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f.radios.cable.checked = false; f.radios.wifi.checked = true; f.els.ethernet.value = 'internet'; f.els.uplink.value = 'Home'; f.els['uplink-password'].value = 'uplink-pass-1'; f.els['setup-form'].listeners.change();
   assert(f.els['net2-vlan-box'].hidden && f.els['net2-vlan'].disabled, 'Wi-Fi uplink: VLAN hidden');
   await submit(f); p = f.posts()[0].options.body; assert.strictEqual(p.get('UPLINK'), 'wifi'); assert.strictEqual(p.get('VLAN2'), '', 'Wi-Fi uplink: no VLAN sent');
+
+  /* Network boxes: collapsible, with a summary when closed */
+  const cnets = fnets.map(x => Object.assign({}, x));
+  cnets[0] = Object.assign({}, cnets[0], {ssid: 'WIFI-N-1', security: 'wpa2'});
+  cnets[1] = {id: 2, enabled: 1, ssid: 'WIFI-N-GUEST', security: 'wpa2', isolate: 0, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan'};
+  cnets[2] = {id: 3, enabled: 1, ssid: 'open-one', security: 'open', isolate: 0, type: 'bridge', address: '', reach: '', internet: 1, via: 'wan', off: 1};
+  const open = (f, n) => !f.els['net' + n + '-body'].hidden, sum = (f, n) => f.els['net' + n + '-sum'].textContent;
+  f = await fixture(Object.assign({}, fbase, {networks: cnets}));
+  assert(!open(f, 1) && !open(f, 2) && !open(f, 3), 'two or more active networks: all boxes closed');
+  assert.strictEqual(f.els['net1-head'].attrs['aria-expanded'], 'false'); assert.strictEqual(f.els['net1-head'].attrs['aria-controls'], 'net1-body');
+  assert.strictEqual(f.els['net1-head'].type, 'button'); assert(!f.els['net2-sum'].hidden);
+  assert.strictEqual(sum(f, 1), 'WIFI-N-1 · WPA2 · NAT 192.168.11.1/24');
+  assert.strictEqual(sum(f, 2), 'WIFI-N-GUEST · WPA2 · NAT 10.0.2.1/24');
+  assert.strictEqual(sum(f, 3), 'open-one · open · Bridge · off', 'bridge, open, switched off');
+  /* the header opens and closes the box (the summary shows only when closed) */
+  f.els['net2-head'].listeners.click(); assert(open(f, 2) && f.els['net2-sum'].hidden && f.els['net2-head'].attrs['aria-expanded'] === 'true');
+  f.els['net2-head'].listeners.click(); assert(!open(f, 2) && !f.els['net2-sum'].hidden);
+  /* the summary follows the fields */
+  f.els['net2-ssid'].value = ''; f.els['net2-security'].value = 'open'; f.els['net2-address'].value = '10.0.9.1/24'; f.els['setup-form'].listeners.input();
+  assert.strictEqual(sum(f, 2), 'no name · open · NAT 10.0.9.1/24');
+  f.els['net2-type'].value = 'bridge'; f.els['setup-form'].listeners.change(); assert.strictEqual(sum(f, 2), 'no name · open · Bridge');
+  f.els['net3-on'].checked = true; f.els['setup-form'].listeners.change(); assert.strictEqual(sum(f, 3), 'open-one · open · Bridge');
+  /* one active network: network 1 open */
+  f = await fixture(fbase);
+  assert(open(f, 1) && !f.els['net1-sum'].textContent, 'one network: open');
+  assert.strictEqual(f.els['net1-head'].attrs['aria-expanded'], 'true');
+  /* more active networks: the new boxes open, the others keep their state */
+  f.els['net1-head'].listeners.click(); assert(!open(f, 1));
+  f.els['net-count'].value = '3'; f.els['setup-form'].listeners.change();
+  assert(!open(f, 1) && open(f, 2) && open(f, 3) && !open(f, 4), 'a box made visible opens');
+  f.els['net2-head'].listeners.click(); f.els['net-count'].value = '2'; f.els['setup-form'].listeners.change();
+  f.els['net-count'].value = '3'; f.els['setup-form'].listeners.change(); assert(open(f, 3) && !open(f, 2), 'opens again on a new increase, others stay as they are');
+  /* a wrong field opens its box and gets the focus */
+  f = await fixture(Object.assign({}, fbase, {networks: cnets}));
+  f.els['net2-address'].value = 'bad'; await submit(f);
+  assert.strictEqual(f.posts().length, 0); assert(open(f, 2) && !open(f, 1) && f.els['net2-address'].focused && f.els['setup-msg'].textContent.includes('address/prefix'), 'invalid field: its box opens');
+  f.els['net2-head'].listeners.click(); f.els['net2-address'].value = '10.0.2.1/24'; f.els['net3-ssid'].value = '';
+  await submit(f); assert(open(f, 3) && f.els['net3-ssid'].focused && f.posts().length === 0, 'empty name: box 3 opens');
+  /* closed boxes are saved like open ones: same request body */
+  f = await fixture(Object.assign({}, fbase, {networks: cnets})); f.els['net2-password'].value = 'guest-pass-1'; f.els['net1-password'].value = 'main-pass-1'; f.els['net3-password'].value = '';
+  const closedBody = (await (async () => { await submit(f); return f.posts()[0].options.body.toString(); })());
+  f = await fixture(Object.assign({}, fbase, {networks: cnets})); f.els['net2-password'].value = 'guest-pass-1'; f.els['net1-password'].value = 'main-pass-1';
+  [1, 2, 3].forEach(n => f.els['net' + n + '-head'].listeners.click());
+  await submit(f); assert.strictEqual(f.posts()[0].options.body.toString(), closedBody, 'collapsing does not change the request');
+  assert(/COUNT=3/.test(closedBody) && /SSID2=WIFI-N-GUEST/.test(closedBody) && /ADDRESS2=10\.0\.2\.1%2F24/.test(closedBody));
 
   /* Startup script: one field, one command per line, results of the last boot */
   f = await fixture(Object.assign({}, base, {startup: [{command: 'net route add a b c', result: 'ok'}, {command: 'bogus', result: 'unknown command'}].concat(Array(14).fill({command: '', result: ''}))}));

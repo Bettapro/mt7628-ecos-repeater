@@ -17,6 +17,7 @@
 #include <common_subr.h>
 #include <packet.h>
 #include <cfg_dns.h>
+#include <net_extra.h>
 #include <cfg_def.h>
 
 extern int LIB_etherpacket_send(struct ifnet *ifp, struct mbuf *m, unsigned char *dst_hwaddr, char *data, int len);
@@ -218,7 +219,7 @@ static void reply(struct net *n, const struct dhcpd *req, int type, unsigned lon
 		dhcpd_add_option(d->options, DHCP_ROUTER, 4, &n->ip);
 		/* upstream DNS as of now: at boot the WAN may not have a lease yet */
 		{
-			unsigned long dns = n->dns ? n->dns : DNS_group_get(0);
+			unsigned long dns = n->dns ? n->dns : net_extra_dns();
 			if (dns) dhcpd_add_option(d->options, DHCP_DNS_SERVER, 4, &dns);
 		}
 	}

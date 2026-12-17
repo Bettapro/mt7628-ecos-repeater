@@ -337,6 +337,9 @@ void net_extra_apply(void)
  * driver initialises shifted the boot timing enough to expose a driver race
  * (TX before the BSS is ready -> crash in ParseTxSPacket). */
 static volatile int wifi_ready, fw_applied;
+/* First upstream DNS server: DHCP announces it to the routed networks, and
+ * their isolation rules must let it through. */
+unsigned long net_extra_dns(void) { return DNS_group_get(0); }
 void net_extra_fw_ready(void) { wifi_ready = 1; }
 
 #ifndef NET_EXTRA_HOST_TEST
@@ -352,7 +355,7 @@ void net_extra_lan_changed(void)
 	char names[NET_EXTRA_MAX][8];
 	int s, val = 1;
 	if (!wifi_ready || !net_extra_ifnames(names, NET_EXTRA_MAX)) return;
-	diag_printf("net: LAN address changed, reloading isolation rules\n");
+	diag_printf("net: LAN address or DNS changed, reloading isolation rules\n");
 	fw_reload_lock();	/* fw_rules.c: one firewall reload at a time */
 	/* as fw_rules_reload: no packet passes while the rule list is empty, and the
 	 * connections in the NAT fast path go back through the filter */
@@ -432,6 +435,7 @@ void net_extra_fw_rules(void (*set)(char *))
 	int internet[NET_EXTRA_MAX], num[NET_EXTRA_MAX], via_wg[NET_EXTRA_MAX];
 	int i, j, count;
 	const unsigned long rescue = lan_rescue_ip();
+	unsigned long dns;
 
 	if (!wifi_ready || fw_applied) return;
 	fw_applied = 1;
@@ -442,6 +446,7 @@ void net_extra_fw_rules(void (*set)(char *))
 	 * block before the isolation below */
 	fw_rules_load(set);
 	count = net_extra_ifnames(names, NET_EXTRA_MAX);
+	dns = net_extra_dns();
 
 	val[0] = 0;
 	CFG_get_strn(CFG_SYS_WG_ADDR, val, sizeof val);
@@ -477,6 +482,10 @@ void net_extra_fw_rules(void (*set)(char *))
 		const char *x = names[i];
 		snprintf(buf, sizeof buf, "pass out quick on %s from any to any keep state\n", x);
 		set(buf);
+		if (internet[i] && !via_wg[i] && dns) {
+			/* the DNS server is usually inside the LAN range blocked below */
+			rule(set, "pass in quick on %s proto tcp/udp from any to %s/%d port = 53\n", x, dns, 32);
+		}
 		if (!has(reach[i], "device")) {
 			rule(set, "block in quick on %s from any to %s/%d\n", x, ip[i], 32);
 			rule(set, "block in quick on %s from any to %s/%d\n", x, SYS_lan_ip, 32);

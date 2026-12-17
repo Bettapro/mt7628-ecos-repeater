@@ -22,7 +22,8 @@ typedef int cyg_bool_t;
 static cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp) { (void)intf; (void)setp; return 1; }
 static int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns) { (void)ifname; (void)ip; (void)mask; (void)dns; return 0; }
 static int DHCPS_net_add_port(const char *ifname, const char *port) { (void)ifname; (void)port; return 0; }
-static unsigned long DNS_group_get(int i) { (void)i; return 0; }
+static unsigned long test_dns;
+static unsigned long DNS_group_get(int i) { (void)i; return test_dns; }
 static void FW_setrule(char *r) { (void)r; }
 static unsigned long lan_rescue_ip(void) { return inet_addr("192.168.11.1"); }
 #define extern static /* the file's extern declarations refer to the stubs above */
@@ -57,6 +58,8 @@ int main(void)
 	net_extra_fw_rules(collect);
 	assert(nrules == 0); /* not before the Wi-Fi is up */
 	net_extra_fw_ready();
+	test_dns = inet_addr("10.0.1.53"); /* upstream DNS inside the LAN range */
+	assert(net_extra_dns() == test_dns);
 	net_extra_fw_rules(collect);
 	/* replies to connections others open into each network */
 	assert(find("pass out quick on ra1 from any to any keep state\n") >= 0);
@@ -69,6 +72,13 @@ int main(void)
 	assert(find("block in quick on ra1 from any to 10.0.3.0/24\n") >= 0);
 	assert(find("block in quick on ra1 from any to 10.8.0.0/24\n") >= 0);
 	assert(find("block in quick on ra1 all\n") < 0); /* Internet allowed */
+	/* DNS of the upstream network: reachable on port 53 despite the LAN block (the pass comes first) */
+	{
+		int pass_dns = find("pass in quick on ra1 proto tcp/udp from any to 10.0.1.53/32 port = 53\n"), block_lan = find("block in quick on ra1 from any to 10.0.1.0/24\n");
+		assert(pass_dns > find("pass out quick on ra1 from any to any keep state\n") && block_lan > pass_dns);
+	}
+	/* no Internet: no DNS pass */
+	assert(find("pass in quick on ra2 proto tcp/udp from any to 10.0.1.53/32 port = 53\n") < 0);
 	/* net3 reaches net2 and nothing else, no Internet */
 	assert(find("block in quick on ra2 from any to 10.0.2.0/24\n") < 0);
 	assert(find("pass in quick on ra2 from any to 10.0.2.0/24\n") >= 0);
@@ -108,6 +118,25 @@ int main(void)
 		assert(pass_lan >= 0 && to_wg > pass_lan && block_dev >= 0 && block_dev < to_wg && block_n3 < to_wg);
 	}
 	assert(find("pass in quick on ra2 to wg0 from any to any\n") < 0);
+	/* through WireGuard the DNS goes through the tunnel: no port 53 pass */
+	assert(find("pass in quick on ra1 proto tcp/udp from any to 10.0.1.53/32 port = 53\n") < 0);
+	/* DNS not known yet: no pass; known again: pass */
+	{
+		int k;
+		test_dns = 0;
+		strcpy(cfg[CFG_SYS_NET2_VIA], "");
+		nrules = 0;
+		net_extra_fw_flushed();
+		net_extra_fw_rules(collect);
+		assert(nrules > 0);
+		for (k = 0; k < nrules; k++) assert(!strstr(rules[k], "port = 53"));
+		test_dns = inet_addr("10.0.1.53");
+		nrules = 0;
+		net_extra_fw_flushed();
+		net_extra_fw_rules(collect);
+		assert(find("pass in quick on ra1 proto tcp/udp from any to 10.0.1.53/32 port = 53\n") >= 0);
+		strcpy(cfg[CFG_SYS_NET2_VIA], "wg");
+	}
 	/* LAN address not known yet (bridge-based LAN before its lease): no "/0" blocks */
 	{
 		unsigned long sip = SYS_lan_ip, smask = SYS_lan_mask;

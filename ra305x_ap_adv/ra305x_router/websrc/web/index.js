@@ -252,7 +252,15 @@ var REACH = [['device', 'This device']].concat([1, 2, 3, 4, 5, 6, 7].map(functio
   var list = $('net-list');
   for (var n = 1; n <= NET_MAX; n++) {
     var fs = document.createElement('fieldset'); fs.id = 'net' + n + '-box';
-    var lg = document.createElement('legend'); lg.textContent = 'Network ' + n; fs.appendChild(lg);
+    var lg = document.createElement('legend'), hd = document.createElement('button'), hn = document.createElement('span'), hs = document.createElement('span');
+    var whole = fs, body = document.createElement('div');
+    /* the title is a button that opens and closes the box; closed, it also shows a one-line summary */
+    lg.className = 'net-lg'; hd.type = 'button'; hd.id = 'net' + n + '-head'; hd.className = 'net-head';
+    hd.setAttribute('aria-expanded', 'true'); hd.setAttribute('aria-controls', 'net' + n + '-body');
+    hn.textContent = 'Network ' + n; hs.id = 'net' + n + '-sum'; hs.className = 'net-sum'; hs.hidden = true;
+    hd.appendChild(hn); hd.appendChild(hs); lg.appendChild(hd); whole.appendChild(lg);
+    body.id = 'net' + n + '-body'; body.className = 'net-body'; whole.appendChild(body); fs = body;
+    (function (n) { hd.addEventListener('click', function () { netShow(n, $('net' + n + '-body').hidden); }); })(n);
     function add(el) { fs.appendChild(el); return el; }
     (function (n) {
       /* on/off switch, applied at once (ACTION=netoff), separate from Save & restart */
@@ -308,9 +316,26 @@ var REACH = [['device', 'This device']].concat([1, 2, 3, 4, 5, 6, 7].map(functio
       var vh = document.createElement('small'); vh.textContent = 'Tagged on the Ethernet port; the main router handles this network (empty: none)'; add(vh);
       fs = keep;
     }
-    list.appendChild(fs);
+    list.appendChild(whole);
   }
 }());
+
+/* Network boxes: collapsible, one line of summary when closed. Closed by default with two or
+ * more active networks; a box made visible by "Active networks" opens; a box with a wrong
+ * field opens on save (bad() in the setup form). */
+function netShow(n, open) {
+  $('net' + n + '-body').hidden = !open;
+  $('net' + n + '-head').setAttribute('aria-expanded', open ? 'true' : 'false');
+  $('net' + n + '-sum').hidden = open;
+  if (!open) netSum(n);
+}
+function netSum(n) {
+  var nat = $('net' + n + '-type').value === 'nat', addr = $('net' + n + '-address').value.trim();
+  $('net' + n + '-sum').textContent = [$('net' + n + '-ssid').value || 'no name', $('net' + n + '-security').value === 'open' ? 'open' : 'WPA2',
+    nat ? 'NAT' + (addr ? ' ' + addr : '') : 'Bridge'].concat($('net' + n + '-on').checked ? [] : ['off']).join(' · ');
+}
+function netSums() { for (var n = 1; n <= NET_MAX; n++) if ($('net' + n + '-body').hidden) netSum(n); }
+var netCount = 0;	/* "Active networks" at the last update(); 0 before the first one */
 
 function fillForms() {
   channelMenu();
@@ -382,6 +407,8 @@ function fillForms() {
     }
   }
   $('net1-dhcp').checked = state.lan ? !!state.lan.dhcp : true;
+  for (n = 1; n <= NET_MAX; n++) netShow(n, n === 1 && +$('net-count').value < 2);
+  netCount = +$('net-count').value;
   var wg = state.wireguard || {};
   $('wg-enabled').checked = !!wg.enabled;
   $('wg-address').value = wg.address || '';
@@ -409,17 +436,21 @@ function update() {
   $('channel-hint').textContent = rep ? 'With a Wi-Fi uplink the channel follows the selected network.' : '2.4 GHz channel for all networks.';
   for (var n = 1; n <= NET_MAX; n++) {
     var nat = $('net' + n + '-type').value === 'nat';
+    if (netCount && n > netCount && n <= count) netShow(n, true);
     $('net' + n + '-box').hidden = n > count;
     $('net' + n + '-nat').hidden = !nat;
     $('net' + n + '-password').disabled = $('net' + n + '-security').value === 'open';
     $('net' + n + '-via-wg').disabled = !$('net' + n + '-internet').checked;
     if (n > 1) { $('net' + n + '-vlan-box').hidden = rep || nat; $('net' + n + '-vlan').disabled = rep || nat; }
   }
+  netCount = count;
+  netSums();
   var types = [];
   for (n = 1; n <= count; n++) types.push($('net' + n + '-type').value);
   $('mode-line').textContent = 'Mode: ' + modeText(rep, types);
 }
 setupForm.addEventListener('change', update);
+setupForm.addEventListener('input', netSums);
 /* Internet and Wi-Fi networks are saved together, with the button at the end of the networks:
  * a change in Internet opens that pane */
 function networksOpen() { var d = pane('h-networks'); if (d) d.open = true; }
@@ -686,7 +717,10 @@ setupForm.addEventListener('submit', async function (e) {
    * a wrong field opens its pane and gets the focus */
   var out = $('setup-msg'), rep = isRepeater(), count = +$('net-count').value, body = new URLSearchParams();
   function say(text, kind) { msg(out, text, kind); }
-  function bad(field, text) { say(text, 'bad'); reveal($(field)); }
+  function bad(field, text) {
+    var nb = /^net(\d)-/.exec(field);
+    say(text, 'bad'); if (nb) netShow(+nb[1], true); reveal($(field));
+  }
   var uplink = $('uplink').value, upOpen = $('uplink-security').value === 'open', upPw = $('uplink-password').value, bssid = $('uplink-bssid').value.trim();
   var cidr = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/, bridged = rep && $('ethernet').value === 'internet';
   if (rep && !ssidOK(uplink)) return bad('uplink', 'Internet: network name must be 1–32 bytes without control characters.');
@@ -1184,8 +1218,8 @@ async function netSwitch(n, c) {
     (state.networks || []).forEach(function (x, i) { x.off = off.indexOf(i + 1) >= 0 ? 1 : 0; });
     $('net' + n + '-box').className = c.checked ? '' : 'net-off';
     msg(out, 'Network ' + n + (c.checked ? ' switched on.' : ' switched off.') + ' Applied at once, kept after a restart.', 'good');
-    renderStatus();
-  } catch (err) { c.checked = !c.checked; msg(out, err.message || 'Could not change the network.', 'bad'); }
+    netSums(); renderStatus();
+  } catch (err) { c.checked = !c.checked; netSums(); msg(out, err.message || 'Could not change the network.', 'bad'); }
   c.disabled = false;
 }
 $('counters-reset').addEventListener('click', async function () {

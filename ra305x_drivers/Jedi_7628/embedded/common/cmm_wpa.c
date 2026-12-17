@@ -731,6 +731,13 @@ BOOLEAN PeerWpaMessageSanity(
 
 			if (MsgType < EAPOL_GROUP_MSG_1)
 			{
+				if (MsgType == EAPOL_PAIR_MSG_2)
+				{
+					/* the client derived its keys from another passphrase: router/init/wpa_fail.c
+					 * rate limits the reports and shows one in the recent events */
+					extern void wpa_fail_report(const unsigned char *mac, int bss);
+					wpa_fail_report(pEntry->Addr, pEntry->func_tb_idx);
+				}
             	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("MIC Different in pairwise msg %d of 4-way handshake!\n", MsgType));
 			}
 			else

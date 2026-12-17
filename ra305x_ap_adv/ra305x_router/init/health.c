@@ -32,6 +32,7 @@ extern void logbuf_set_clock(long local_base);
 extern void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
 	unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak, unsigned long *drops);
 
+extern int wpa_fail_take(unsigned char *mac, int *bss);	/* init/wpa_fail.c */
 extern unsigned long fr_lstate_full;	/* ipfilter/ip_state.c */
 
 static unsigned long uptime_s(void)
@@ -245,6 +246,17 @@ static void health_clients(void *dev)
 	nprev = n;
 }
 
+/* wrong Wi-Fi password reports queued by the driver (init/wpa_fail.c) */
+static void health_wrong_psk(void)
+{
+	unsigned char mac[6];
+	int bss;
+
+	while (wpa_fail_take(mac, &bss))
+		health_event("Wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d",
+			mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1);
+}
+
 static void health_resources(void)
 {
 	static int mem_low, buf_high;
@@ -385,6 +397,7 @@ void health_tick(void)
 	health_clock();
 	health_uplink(dev, up);
 	health_clients(dev);
+	health_wrong_psk();
 	health_resources();
 	{
 		/* 64-bit interface totals (lib/net_stat.c): fold before a 32-bit wrap */

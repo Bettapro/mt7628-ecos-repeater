@@ -39,6 +39,7 @@
 #include <cfg_net.h>
 #include <cfg_dns.h>
 #include <sys_status.h>
+#include <net_extra.h>
 
 //********************
 // DNS options
@@ -251,6 +252,7 @@ void DNS_config(void)
 {
 	int i, j;
 	in_addr_t dns;
+	in_addr_t old_first = dnsg[0];
 	
 	int static_enabled = 0;
 	int static_first = 0;
@@ -322,6 +324,11 @@ void DNS_config(void)
 			CFG_commit(0);
 		}
 	}*/
+
+	/* the isolation rules let the networks without access to the LAN reach this
+	 * server on port 53 */
+	if (dnsg[0] != old_first)
+		net_extra_lan_changed();
 }
 
 void DNS_server_show(void)

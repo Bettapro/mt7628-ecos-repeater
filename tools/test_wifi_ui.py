@@ -159,6 +159,18 @@ with tempfile.TemporaryDirectory(prefix='tomada-restart-tests-') as temp:
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DRESTART_REASON_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/restart_reason_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
 
+# Secrets masked in the CLI (cli/cmd_cfg_secret.h)
+with tempfile.TemporaryDirectory(prefix='tomada-cfgsecret-tests-') as temp:
+    binary = Path(temp) / 'cfg_secret_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/cfg_secret_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+
+# Wrong Wi-Fi password reports (init/wpa_fail.c)
+with tempfile.TemporaryDirectory(prefix='tomada-wpafail-tests-') as temp:
+    binary = Path(temp) / 'wpa_fail_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DWPA_FAIL_HOST_TEST', '-o', str(binary), str(repo / 'tools/wpa_fail_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+
 # Network schedule (init/sched.c)
 with tempfile.TemporaryDirectory(prefix='tomada-sched-tests-') as temp:
     binary = Path(temp) / 'sched_test'
@@ -800,7 +812,7 @@ spi_prog = c_function(spi_src, 'static int mx25lxxx_program(')
 assert spi_prog.count('if (raspi_wait_ready(') == 4 and spi_prog.count('return CYG_FLASH_ERR_PROGRAM;') == 3 and re.search(r'\n\traspi_wait_ready\(', spi_prog) is None, 'a page write that never finishes is an error, not ignored'
 pf_src = source_of('init/port_fwd.c')
 assert 'else if (lo == 1)' in pf_src and '"port <= %d"' in pf_src, 'a range starting at 1 is "port <= hi", not "port 0 >< hi+1"'
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.15"', source_of('include/version.h'))
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.16"', source_of('include/version.h'))
 print('PASS: 3.6.13 group command copied under the lock, load without memory, 2 s idle deadline and backlog 4, peer default accept; dead code removed, lan_start and net_rt declarations, SPI program errors, port range from 1, version 3.6.15')
 
 # 3.6.13: critical review fixes (incomplete install blocks restarts, failed saves keep the change count, factory reset saves, firewall reload under splimp, SPI wait by time and BP3 bit, login after a password change, 2 s group idle deadline, SNTP era 1 check, 32 timeouts)
