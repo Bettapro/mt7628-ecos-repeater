@@ -451,8 +451,18 @@ void CGI_wifi_state(http_req *req)
         r[0] = '\0'; CFG_get_str(CFG_WLN_HT_GI, r);
         WEB_printf(req, ",\"ht_gi\":%d", r[0] ? atoi(r) : 1);
         /* clients of the device's networks: minimum signal, speed limit, devices list */
-        r[0] = '\0'; CFG_get_str(CFG_SYS_RSSI_MIN, r);
-        WEB_printf(req, ",\"rssi_min\":%d", atoi(r));
+        {
+            /* minimum signal per network (0 = off); the older global value stands in for the
+             * networks until the list is first saved */
+            char g[CFG_STR_MAX_SZ + 1];
+            int k;
+            g[0] = '\0'; CFG_get_str(CFG_SYS_RSSI_MIN, g);
+            r[0] = '\0'; CFG_get_str(CFG_SYS_RSSI_NET, r);
+            WEB_printf(req, ",\"rssi_net\":[");
+            for (k = 1; k <= ACL_NETS; k++)
+                WEB_printf(req, "%s%d", k > 1 ? "," : "", rssi_net_get(r, g, k));
+            WEB_printf(req, "]");
+        }
         r[0] = '\0'; CFG_get_str(CFG_SYS_RATE_DOWN, r);
         WEB_printf(req, ",\"rate_down\":%d", atoi(r));
         r[0] = '\0'; CFG_get_str(CFG_SYS_RATE_UP, r);
@@ -8273,21 +8283,19 @@ void CGI_system_apply(http_req *req)
         mon_snd_cmd(MON_CMD_REBOOT);
     } else if (action && !strcmp(action,"clientlimits")) {
         /* clients of the device's networks, applied at once (init/lan_start.c):
-         * RSSI=<0 off, or -90..-60 dBm> minimum signal; DOWN/UP=<0 off, or 1..200 Mbps> per client */
+         * RSSI=<7 values a;b;...;g, one per network, each 0 off or -90..-60 dBm> minimum signal; DOWN/UP=<0 off, or 1..200 Mbps> per client */
         extern void wlan_apply_runtime(void);
         char *rs = WEB_query(req,"RSSI"), *dn = WEB_query(req,"DOWN"), *upl = WEB_query(req,"UP"), *end = NULL;
-        long r, d, u;
-        char rb[8], db[8], ub[8];
-        r = rs && *rs ? strtol(rs, &end, 10) : -1;
-        if (!rs || !*rs || *end || (r != 0 && (r < -90 || r > -60))) { WEB_printf(req,"ERROR: RSSI must be 0 (off) or -90 to -60"); return; }
+        long d, u;
+        char rb[ACL_NETS * 4 + 1], db[8], ub[8];
+        if (!rs || rssi_net_parse(rs, rb, sizeof(rb)) < 0) { WEB_printf(req,"ERROR: RSSI must be 7 values separated by ';', each 0 (off) or -90 to -60"); return; }
         d = dn && *dn ? strtol(dn, &end, 10) : -1;
         if (!dn || !*dn || *end || d < 0 || d > 200) { WEB_printf(req,"ERROR: DOWN must be 0 (no limit) to 200 Mbps"); return; }
         u = upl && *upl ? strtol(upl, &end, 10) : -1;
         if (!upl || !*upl || *end || u < 0 || u > 200) { WEB_printf(req,"ERROR: UP must be 0 (no limit) to 200 Mbps"); return; }
-        snprintf(rb, sizeof(rb), "%ld", r);
         snprintf(db, sizeof(db), "%ld", d);
         snprintf(ub, sizeof(ub), "%ld", u);
-        if (CFG_set_str(CFG_SYS_RSSI_MIN, r ? rb : "") < 0 || CFG_set_str(CFG_SYS_RATE_DOWN, d ? db : "") < 0 ||
+        if (CFG_set_str(CFG_SYS_RSSI_NET, rb) < 0 || CFG_set_str(CFG_SYS_RSSI_MIN, "") < 0 || CFG_set_str(CFG_SYS_RATE_DOWN, d ? db : "") < 0 ||
             CFG_set_str(CFG_SYS_RATE_UP, u ? ub : "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         wlan_apply_runtime();

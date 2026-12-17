@@ -11,6 +11,7 @@
 </head>
 <body>
 <main>
+<aside class="side">
 <header>
 <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect width='64' height='64' rx='14' fill='#1f5fbf'/><rect x='22' y='9' width='5' height='11' rx='2.5' fill='#fff'/><rect x='37' y='9' width='5' height='11' rx='2.5' fill='#fff'/><path d='M14 34a25 25 0 0 1 36 0M20.5 41a16 16 0 0 1 23 0M27 48a7 7 0 0 1 10 0' fill='none' stroke='#fff' stroke-width='4.5' stroke-linecap='round'/><circle cx='32' cy='54' r='3.2' fill='#fff'/></svg>
 <div class="hdr-text"><h1>MT7628KN Wi-Fi Extender<span id="hdr-pill" class="pill" hidden>–</span></h1>
@@ -18,20 +19,22 @@
 </header>
 
 <nav class="tabs" role="tablist" aria-label="Settings">
-<button type="button" role="tab" data-tab="status">Status</button>
-<button type="button" role="tab" data-tab="network">Network</button>
-<button type="button" role="tab" data-tab="vpn">VPN</button>
-<button type="button" role="tab" data-tab="group">Group</button>
-<button type="button" role="tab" data-tab="maintenance">Maintenance</button>
-<button type="button" role="tab" data-tab="system">System</button>
+<button type="button" role="tab" id="t-status" data-tab="status">Status</button>
+<button type="button" role="tab" id="t-network" data-tab="network">Network</button>
+<button type="button" role="tab" id="t-vpn" data-tab="vpn">VPN</button>
+<button type="button" role="tab" id="t-group" data-tab="group">Group</button>
+<button type="button" role="tab" id="t-maintenance" data-tab="maintenance">Maintenance</button>
+<button type="button" role="tab" id="t-system" data-tab="system">System</button>
 </nav>
+<footer class="side-foot">Instructions for agents: <a href="/llms.txt">/llms.txt</a></footer>
+</aside>
 <p id="mod-msg" class="msg" role="status"></p>
 
 <p id="session-banner" class="banner" hidden><span id="session-text">You are signed out of this page.</span><button type="button" id="session-reload" class="secondary">Sign in again</button></p>
 <p id="admin-banner" class="banner" hidden>No admin password is set: anyone connected to this device can change its settings. <a href="#admin">Set one now</a>.</p>
 
 <!-- ============================== Status ============================== -->
-<div class="tab" id="tab-status" role="tabpanel">
+<div class="tab" id="tab-status" role="tabpanel" aria-labelledby="t-status">
 <div class="refresh-bar"><label for="refresh-every">Auto-refresh</label>
 <select id="refresh-every"><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="30">every 30 s</option><option value="60">every 60 s</option><option value="0">off</option></select>
 <button type="button" id="refresh-now" class="secondary">Refresh now</button></div>
@@ -156,7 +159,7 @@
 </div>
 
 <!-- ============================== Network ============================== -->
-<div class="tab" id="tab-network" role="tabpanel">
+<div class="tab" id="tab-network" role="tabpanel" aria-labelledby="t-network">
 <!-- Uplink and Wi-Fi networks: one form, one save (setup_apply) at the end of the networks -->
 <form id="setup-form" novalidate>
 <details class="pane" aria-labelledby="h-internet" id="internet"><summary><h2 id="h-internet">Uplink</h2></summary>
@@ -258,14 +261,8 @@
 <p id="chan-summary" class="msg" role="status" aria-live="polite"></p>
 <p id="chan-detail" class="hint"></p>
 <h3 id="h-rssi">Minimum client signal</h3>
-<label for="cl-rssi">Refuse clients weaker than</label>
-<select id="cl-rssi">
-<option value="0">Off</option>
-<option value="-75">-75 dBm (strict)</option>
-<option value="-80">-80 dBm</option>
-<option value="-85">-85 dBm (only very weak clients)</option>
-</select>
-<small>Applied at once, without a restart. Below it new connections are refused; a connected client is disconnected 5 dB below it, so it can move to the main router.</small>
+<div id="cl-rssi-list"></div>
+<small>One menu per network. Applied at once, without a restart. Below its value on a network, new connections to that network are refused; a connected client is disconnected 5 dB below it, so it can move to the main router.</small>
 <div class="row actions"><button type="button" id="rssi-save">Save</button></div>
 <p id="rssi-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
@@ -454,7 +451,7 @@
 </div>
 
 <!-- ============================== VPN ============================== -->
-<div class="tab" id="tab-vpn" role="tabpanel">
+<div class="tab" id="tab-vpn" role="tabpanel" aria-labelledby="t-vpn">
 <form id="wg-form" novalidate>
 <details class="pane" aria-labelledby="h-wg" id="wireguard"><summary><h2 id="h-wg">WireGuard</h2></summary>
 <p class="lead">Connects this device to a WireGuard server as a peer: the page and Telnet become reachable at the tunnel address. Requires an admin password. Saving restarts the device.</p>
@@ -509,7 +506,7 @@
 </div>
 
 <!-- ============================== Group ============================== -->
-<div class="tab" id="tab-group" role="tabpanel">
+<div class="tab" id="tab-group" role="tabpanel" aria-labelledby="t-group">
 
 <details class="pane" aria-labelledby="h-group" id="group-role"><summary><h2 id="h-group">Role and passphrase</h2></summary>
 <p class="lead">Devices with this firmware on the same network can share chosen settings: you change them on the controller and the members copy them. Each member keeps all its other settings, and chooses which shared settings it accepts.</p>
@@ -580,7 +577,7 @@
 </div>
 
 <!-- ============================== Maintenance ============================== -->
-<div class="tab" id="tab-maint" role="tabpanel">
+<div class="tab" id="tab-maint" role="tabpanel" aria-labelledby="t-maintenance">
 <details class="pane" aria-labelledby="h-system" id="restart"><summary><h2 id="h-system">Restart and reset</h2></summary>
 <div class="row">
 <button type="button" id="reboot" class="secondary">Restart</button>
@@ -690,7 +687,7 @@
 </div>
 
 <!-- ============================== System ============================== -->
-<div class="tab" id="tab-system" role="tabpanel">
+<div class="tab" id="tab-system" role="tabpanel" aria-labelledby="t-system">
 <details class="pane" aria-labelledby="h-admin" id="admin"><summary><h2 id="h-admin">Access</h2></summary>
 <p class="banner" id="grp-m-admin" hidden></p>
 <form id="admin-form" novalidate>

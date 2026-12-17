@@ -1,5 +1,5 @@
 /* Host test for the event text size and the "Wrong Wi-Fi password" rate limit (init/health.c).
- * health_client_event and the Wrong Wi-Fi password limiter (WPSK_QUIET_S to health_wrong_psk) are cut from the source by tools/test_wifi_ui.py and
+ * the Wrong Wi-Fi password limiter (WPSK_QUIET_S to health_wrong_psk) are cut from the source by tools/test_wifi_ui.py and
  * pasted at IMPLEMENTATION; EV_TEXT_MAX and WPSK_QUIET_S are passed with -D from the source. */
 #include <assert.h>
 #include <stdarg.h>
@@ -36,14 +36,6 @@ int main(void)
 	unsigned int report = 99;
 	unsigned char m[6];
 	int i;
-
-	/* an event with the longest name and signal is not cut: it still ends with "dBm)" */
-	health_client_event("joined", mac, -100);
-	assert(strlen(last_event) < EV_TEXT_MAX - 1);
-	assert(!strcmp(last_event + strlen(last_event) - 4, "dBm)"));
-	assert(strstr(last_event, "0123456789abcdef0123456789abcdef aa:bb:cc:dd:ee:ff (-100 dBm)"));
-	health_client_event("left", mac, 0);
-	assert(!strcmp(last_event + strlen(last_event) - 17, "aa:bb:cc:dd:ee:ff"));
 
 	memset(tab, 0, sizeof tab);
 	/* first report of a MAC at once, none held back */

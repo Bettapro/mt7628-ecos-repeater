@@ -179,10 +179,22 @@ int btn_step(struct btn_state *s, int raw, unsigned int ms, unsigned int long_ms
 	return BTN_EV_NONE;
 }
 
+/* Factory reset of the reset button: refused, with the settings left as they are, when the
+ * last firmware install did not complete (the restart that follows would be refused too, and
+ * the settings would be lost for nothing). Returns 1 when the defaults were restored. */
+static int btn_factory_reset(int fw_incomplete, void (*reset_default)(void))
+{
+	if (fw_incomplete)
+		return 0;
+	reset_default();
+	return 1;
+}
+
 #ifndef BTN_FUNC_HOST_TEST
 extern int CFG_get_str(int id, char *val);
 extern void CFG_reset_default(void);
 extern int mon_snd_cmd(int cmd);
+extern int ramboot_fw_incomplete(void);
 extern int IS_SWRST_ON(void);
 extern void health_event(const char *fmt, ...);
 extern void sched_led_toggle(void);
@@ -354,11 +366,15 @@ static void btn_thread(cyg_addrword_t arg)
 		if (ev == BTN_EV_LONG_REACHED)
 			diag_printf("Factory default! Release the button to reset.\n");
 		else if (ev == BTN_EV_LONG) {
-			health_event("Reset button: factory defaults");
-			diag_printf("button: reset button held 5 s -> factory defaults\n");
-			CFG_reset_default();
-			restart_reason_set(RR_BUTTON, 1);
-			mon_snd_cmd(MON_CMD_REBOOT);
+			if (!btn_factory_reset(ramboot_fw_incomplete(), CFG_reset_default)) {
+				health_event("Reset button: factory defaults refused, firmware install incomplete");
+				diag_printf("button: factory defaults refused: the firmware install did not complete; settings kept, install the firmware again\n");
+			} else {
+				health_event("Reset button: factory defaults");
+				diag_printf("button: reset button held 5 s -> factory defaults\n");
+				restart_reason_set(RR_BUTTON, 1);
+				mon_snd_cmd(MON_CMD_REBOOT);
+			}
 		} else if (ev == BTN_EV_SHORT) {
 			v[0] = 0;
 			CFG_get_str(CFG_SYS_BTN_RST, v);

@@ -250,9 +250,9 @@ static cyg_bool diag_check_string( const char *str, int maxlen )
         if( c == '\n' || c == '\r' || c == '\b' || c == '\t' || c == '\033' )
             continue;
 
-        /* Check for printable chars. This assumes ASCII */
-        
-        if( c < ' ' || c > '~' )
+        /* Check for printable chars. Bytes >= 0x80 are allowed: SSIDs may be UTF-8. */
+
+        if( (unsigned char)c < ' ' || c == 0x7f )
             result = false;
 
     }

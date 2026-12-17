@@ -1,0 +1,41 @@
+/* Layout and tab accessibility checks on the page sources (node tools/ui_layout_test.js <web dir>) */
+const fs = require('fs'), path = require('path'), assert = require('assert');
+const dir = process.argv[2];
+const rd = n => fs.readFileSync(path.join(dir, n), 'utf8');
+const css = rd('index.css'), js = rd('index.js'), html = rd('index.html');
+/* sidebar: one screen-only media query from 1024 px, 176 px column, 14.5 px base font */
+const m = css.match(/@media screen and \(min-width:1024px\)\{([\s\S]*?)\n\}\n/);
+assert(m, 'desktop media query');
+assert(/padding:0 0 48px 176px/.test(m[1]) && /grid-template-columns:minmax\(24px,1fr\) minmax\(0,1080px\)/.test(m[1]), 'content leaves 176 px for the sidebar');
+assert(/main>\.side\{[^}]*position:fixed;left:0;top:0;bottom:0;width:176px;height:100vh/.test(m[1]), 'sidebar fixed, full window height, independent of the content');
+assert(/\.side nav\.tabs\{[^}]*flex-direction:column/.test(m[1]), 'vertical tabs');
+assert(/main>:not\(\.side\)\{grid-column:2\}/.test(m[1]), 'content beside the sidebar');
+assert(/\.side\{display:contents\}/.test(css.slice(0, css.indexOf('@media screen and (min-width:1024px)'))), 'phone: .side transparent');
+/* the header is inside the sidebar (aside.side contains header and nav, before the content) */
+const side = html.match(/<aside class="side">([\s\S]*?)<\/aside>/);
+assert(side && /<header>/.test(side[1]) && /<nav class="tabs"/.test(side[1]) && /hdr-pill/.test(side[1]), 'header in sidebar');
+assert(!/<header>/.test(html.slice(html.indexOf('</aside>'))), 'no header outside the sidebar');
+assert(/font-size:14\.5px/.test(m[1]), 'compact font');
+assert(!/min-width:1024px[\s\S]*min-width:1024px/.test(css), 'single desktop block');
+/* B71 minimal */
+assert(/\.scroll>table\{min-width:\d+px\}/.test(css), 'wide table scrolls');
+/* B70: ARIA wiring in the markup and keyboard handling in the code */
+['status', 'network', 'vpn', 'group', 'maintenance', 'system'].forEach(t => {
+  assert(html.indexOf('id="t-' + t + '" data-tab="' + t + '"') > 0, 'tab id ' + t);
+});
+assert((html.match(/role="tabpanel" aria-labelledby="t-/g) || []).length === 6, 'panels labelled');
+assert(/setAttribute\('aria-selected'/.test(js) && /setAttribute\('tabindex'/.test(js) && /setAttribute\('aria-controls'/.test(js), 'roving tabindex and aria-controls');
+['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].forEach(k => assert(js.indexOf("'" + k + "'") > 0, k));
+/* firmware line: in the header markup (phone), pushed to the bottom of the sidebar on desktop, above the footer */
+assert(/\.side header,\.side \.hdr-text\{display:contents\}/.test(m[1]), 'header children are sidebar items');
+assert(/\.side #subtitle\{[^}]*order:5[^}]*margin:auto 0 0/.test(m[1]), 'firmware line at the bottom of the sidebar');
+assert(/\.side \.logo\{[^}]*margin:\d+px auto 0/.test(m[1]) && /\.side header h1\{[^}]*text-align:center/.test(m[1]), 'logo and title centred');
+assert(/\.side \.pill\{[^}]*margin:\d+px auto 0/.test(m[1]), 'uplink badge centred');
+assert(/<p id="subtitle">/.test(side[1]), 'subtitle stays in the header markup');
+/* llms footer: last child of the sidebar on desktop (a copy hidden there stays after the content for the phone) */
+assert(/<footer class="side-foot">[^<]*<a href="\/llms\.txt">[^<]*<\/a><\/footer>\s*$/.test(side[1]), 'footer is the last element of the sidebar');
+assert(/\.side>footer\{display:block;order:9/.test(m[1]) && /main>footer\{display:none\}/.test(m[1]), 'sidebar footer shown, page footer hidden on desktop');
+assert(/\.side>footer\{display:none\}/.test(css.slice(0, css.indexOf('@media screen and (min-width:1024px)'))), 'phone: sidebar footer hidden');
+assert(/<footer>Instructions for agents/.test(html.slice(html.indexOf('</aside>'))), 'phone footer stays after the content');
+assert(!/footer\{position:fixed/.test(css), 'no loose fixed footer');
+console.log('ui_layout_test: PASS');

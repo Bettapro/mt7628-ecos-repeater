@@ -206,6 +206,8 @@ function showTab(name) {
   Array.prototype.forEach.call(document.querySelectorAll('nav.tabs button'), function (b) {
     var on = b.getAttribute('data-tab') === name, nav = b.parentNode;
     b.setAttribute('aria-selected', String(on));
+    b.setAttribute('tabindex', on ? '0' : '-1');
+    b.setAttribute('aria-controls', TABS[b.getAttribute('data-tab')]);
     /* one row that scrolls sideways on narrow screens: keep the selected tab in view */
     if (on && nav && nav.scrollWidth > nav.clientWidth) {
       if (b.offsetLeft < nav.scrollLeft) nav.scrollLeft = b.offsetLeft - 8;
@@ -218,6 +220,20 @@ function showTab(name) {
 }
 Array.prototype.forEach.call(document.querySelectorAll('nav.tabs button'), function (b) {
   b.addEventListener('click', function () { var t = b.getAttribute('data-tab'); try { history.replaceState(null, '', '#' + t); } catch (e) {} showTab(t); });
+});
+/* arrow keys, Home and End move between the tabs (roving tabindex); Left/Up = previous, Right/Down = next */
+Array.prototype.forEach.call(document.querySelectorAll('nav.tabs button'), function (b, i, all) {
+  b.addEventListener('keydown', function (e) {
+    var k = e.key, n = -1;
+    if (k === 'ArrowRight' || k === 'ArrowDown') n = (i + 1) % all.length;
+    else if (k === 'ArrowLeft' || k === 'ArrowUp') n = (i + all.length - 1) % all.length;
+    else if (k === 'Home') n = 0;
+    else if (k === 'End') n = all.length - 1;
+    if (n < 0) return;
+    e.preventDefault();
+    all[n].focus();
+    all[n].click();
+  });
 });
 /* #<tab> selects a tab; #<id of a pane> (for example #admin, #firewall) also opens the pane and
  * scrolls to it */

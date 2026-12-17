@@ -2196,15 +2196,26 @@ do{									\
 					get_netdev_from_bssid(__pAd, _wdev_idx),			\
 					__pRxBlk->pData, __pRxBlk->DataSize);
 
+/* Client events (joined, left, refused) also go to the router's client_watch thread
+   (ra305x_router/init/client_watch.c), which only queues them: no lock, allocation or printing. */
+#ifndef WIFI_UI_CLIENT_EVENTS
+#define WIFI_UI_CLIENT_EVENTS	1
+#endif
+
+#if WIFI_UI_CLIENT_EVENTS
+extern void lvwr_client_event(unsigned int flag, const unsigned char *addr, int bss);
+#define LVWR_CLIENT_EVENT(__Event_flag, __pAddr, __BssIdx)		lvwr_client_event((unsigned int)(__Event_flag), (const unsigned char *)(__pAddr), (int)(__BssIdx))
+#else
+#define LVWR_CLIENT_EVENT(__Event_flag, __pAddr, __BssIdx)
+#endif /* WIFI_UI_CLIENT_EVENTS */
+
 #ifdef SYSTEM_LOG_SUPPORT
 /*
 	RTMPSendWirelessEvent --> RtmpOsSendWirelessEvent --> RtmpDrvSendWirelessEvent
 */
-#define RTMPSendWirelessEvent(__pAd, __Event_flag, __pAddr, _wdev_idx, __Rssi)	\
-	RtmpOsSendWirelessEvent(__pAd, __Event_flag, __pAddr, _wdev_idx, __Rssi,		\
-							RtmpDrvSendWirelessEvent);
+#define RTMPSendWirelessEvent(__pAd, __Event_flag, __pAddr, _wdev_idx, __Rssi)		do {			LVWR_CLIENT_EVENT(__Event_flag, __pAddr, _wdev_idx);			RtmpOsSendWirelessEvent(__pAd, __Event_flag, __pAddr, _wdev_idx, __Rssi,									RtmpDrvSendWirelessEvent);		} while (0)
 #else
-#define RTMPSendWirelessEvent(__pAd, __Event_flag, __pAddr, __BssIdx, __Rssi)
+#define RTMPSendWirelessEvent(__pAd, __Event_flag, __pAddr, __BssIdx, __Rssi)		do {			LVWR_CLIENT_EVENT(__Event_flag, __pAddr, __BssIdx);		} while (0)
 #endif /* SYSTEM_LOG_SUPPORT */
 
 #define RTMP_OS_TASK_INIT(__pTask, __pTaskName, __pAd)		\

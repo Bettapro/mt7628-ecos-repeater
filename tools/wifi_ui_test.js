@@ -1,4 +1,6 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
+/* the devices limit comes from the firmware's one definition (DEV_MAX in wifi_acl.h), not from a number of this test */
+const DEVICES_MAX = +fs.readFileSync(require('path').join(__dirname, '../ra305x_ap_adv/ra305x_router/include/wifi_acl.h'), 'utf8').match(/#define DEV_MAX\s+(\d+)/)[1];
 const page = fs.readFileSync(process.argv[2], 'utf8');
 /* the page's code is in index.js next to index.html (loaded by <script src="/index.js"> at the end of body) */
 const code = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.js'), 'utf8');
@@ -337,7 +339,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(!page.includes('form="setup-form"') && !page.includes('wifi-form') && !page.includes('apply-internet'));
     /* minimum signal in the radio card, speed limits and who may connect in Client access, the device list in Devices */
     const inPane = id => model.panes[model.where[id].pane].h2;
-    assert.strictEqual(inPane('cl-rssi'), 'h-radio'); assert.strictEqual(inPane('cl-down'), 'h-clacc');
+    assert.strictEqual(inPane('cl-rssi-list'), 'h-radio'); assert.strictEqual(inPane('cl-down'), 'h-clacc');
     ['acl-nets', 'acl-save'].forEach(id => assert.strictEqual(inPane(id), 'h-clacc', id));
     ['dv-list', 'dv-mac', 'dv-name', 'dv-ip', 'dv-access', 'dv-nets', 'dv-add', 'dv-save', 'dv-msg'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
     ['allowed-list', 'blocked-list', 'acl-mac', 'acl-allow', 'res-list', 'res-save', 'h-dhcpres'].forEach(id => assert(!ids.includes(id), 'removed: ' + id));
@@ -391,22 +393,27 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   await f.els['climits-save'].listeners.click(); assert(f.posts().length === 0 && f.pane('h-clacc').open && f.els['cl-up'].focused);
 
   /* Client limits: one POST for the three values; each part sends the saved value of the others */
-  const lbase = Object.assign({}, base, {rssi_min: -70, rate_down: 10, rate_up: 5});
+  const lbase = Object.assign({}, base, {rssi_net: [-70, 0, -77, 0, 0, 0, 0], rate_down: 10, rate_up: 5});
+  const menu = (fx, n) => fx.els['cl-rssi-list'].children[n - 1].children[1];
   f = await fixture(lbase);
   assert.strictEqual(f.els['cl-down'].value, '10'); assert.strictEqual(f.els['cl-up'].value, '5');
+  assert(f.els['cl-rssi-list'].children.length === 7, 'one menu per network');
+  assert.deepStrictEqual([1, 2, 3, 4].map(n => menu(f, n).value), ['-70', '0', '-77', '0']);
+  assert.deepStrictEqual(menu(f, 2).children.map(o => o.value), ['0', '-60', '-65', '-70', '-75', '-80', '-85', '-90']);
+  assert(menu(f, 3).children.map(o => o.value).includes('-77'), 'a value saved from the older global key stays selectable');
   f.els['cl-down'].value = '20';	/* not saved yet: not sent by the radio card */
-  f.els['cl-rssi'].value = '-85'; await f.els['rssi-save'].listeners.click();
+  menu(f, 2).value = '-85'; await f.els['rssi-save'].listeners.click();
   p = f.posts()[0].options.body;
-  assert.deepStrictEqual([p.get('ACTION'), p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['clientlimits', '-85', '10', '5']);
-  assert(f.els['rssi-msg'].textContent.includes('-85') && f.els['climits-msg'].textContent === '');
+  assert.deepStrictEqual([p.get('ACTION'), p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['clientlimits', '-70;-85;-77;0;0;0;0', '10', '5']);
+  assert(f.els['rssi-msg'].textContent.includes('Saved') && f.els['climits-msg'].textContent === '');
   await f.els['climits-save'].listeners.click();
   p = f.posts()[1].options.body;
-  assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['-85', '20', '5'], 'the signal saved before is kept');
+  assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['-70;-85;-77;0;0;0;0', '20', '5'], 'the signals saved before are kept');
   assert(f.els['climits-msg'].textContent.includes('20 Mbps'));
   f = await fixture(lbase); f.els['cl-up'].value = '0'; await f.els['climits-save'].listeners.click();
-  p = f.posts()[0].options.body; assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['-70', '10', '0'], 'a signal not in the list is kept too');
+  p = f.posts()[0].options.body; assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['-70;0;-77;0;0;0;0', '10', '0']);
   f = await fixture(base); await f.els['rssi-save'].listeners.click();
-  p = f.posts()[0].options.body; assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['0', '0', '0']);
+  p = f.posts()[0].options.body; assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['0;0;0;0;0;0;0', '0', '0']);
 
   /* Mode: from the uplink and the types of the active networks, the same words in Status and
    * under the Uplink choices (live) */
@@ -884,7 +891,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       const c1 = {mac: 'aa:bb:cc:dd:ee:01', name: 'learned-tv', ip: '10.0.1.5', network: 1, ssid: 'home', rssi: -50, rate: 866, rx_rate: 600, connected: 100, tx: 1000, rx: 2000, idle: 0};
       const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'allow', nets: []}];
       const o = {lazy: true, json: {'/clients.html': () => ({clients: [c1]})}, promptReply: 'Kitchen TV', prompts: []};
-      f = await fixture(Object.assign({}, fbase, {networks: anets, devices: devs, devices_max: 48}), o);
+      f = await fixture(Object.assign({}, fbase, {networks: anets, devices: devs, devices_max: DEVICES_MAX}), o);
       await f.els['refresh-now'].listeners.click(); await settle();
       const rows = () => f.els['cl-list'].children, acts = () => rows()[0].children[rows()[0].children.length - 1].children[0];
       const click = async label => { acts().children.find(x => x.textContent === label).listeners.click(); await settle(); await settle(); };
@@ -1101,7 +1108,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const anets = [{id: 1, enabled: 1, ssid: 'Home'}, {id: 2, enabled: 1, ssid: 'Guests'}, {id: 3, enabled: 0, ssid: 'Off'}];
     const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '10.0.1.50', access: 'allow', nets: [1]}, {mac: 'aa:bb:cc:dd:ee:02', name: '', ip: '', access: 'block', nets: []},
       {mac: 'aa:bb:cc:dd:ee:03', name: 'NAS', ip: '192.168.11.9', access: 'default', nets: [3]}];
-    const acl = {networks: anets, devices: devs, devices_max: 48, allow_nets: [2, 3]};
+    const acl = {networks: anets, devices: devs, devices_max: DEVICES_MAX, allow_nets: [2, 3]};
     const rowsOf = f => f.els['dv-list'].children;
     const list = f => f.posts().pop().options.body.get('LIST');
     f = await fixture(Object.assign({}, base, acl));
@@ -1158,6 +1165,10 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     /* at most devices_max */
     f = await fixture(Object.assign({}, base, acl, {devices_max: 3}));
     tryAdd('aa:bb:cc:dd:ee:09', 'ok', ''); refused('At most 3 devices', 'dv-mac');
+    /* no devices_max from the server: the page sets no limit of its own (the server refuses with "at most N") */
+    f = await fixture(Object.assign({}, base, acl, {devices_max: 0}));
+    tryAdd('aa:bb:cc:dd:ee:09', 'ok', ''); assert(!f.els['dv-msg'].textContent.includes('At most'), 'no invented limit');
+    assert(!/\|\|\s*[1-9]/.test(allCode.slice(allCode.indexOf('function dvMax'), allCode.indexOf('function dvMax') + 200)), 'dvMax has no number of its own');
     f = await fixture(Object.assign({}, base, acl, {devices_max: 2}));
     await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().length, 0); assert(f.els['dv-msg'].textContent.includes('At most 2 devices'));
     /* Save: the same checks on the whole list, the bad row gets the focus */
@@ -1215,7 +1226,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'allow', nets: []}, {mac: 'aa:bb:cc:dd:ee:09', name: 'NAS', ip: '10.0.1.9', access: 'default', nets: []}];
     const cl = {clients: [c1, c2, c3]};
     const prompts = [], confirms = [], o = {json: {'/clients.html': () => cl}, prompts, confirms};
-    f = await fixture(Object.assign({}, fbase, {networks: anets, devices: devs, devices_max: 48}), o);
+    f = await fixture(Object.assign({}, fbase, {networks: anets, devices: devs, devices_max: DEVICES_MAX}), o);
     const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
     await refreshNow();
     const rows = () => f.els['cl-list'].children, acts = i => rows()[i].children[rows()[i].children.length - 1].children[0];
@@ -1251,28 +1262,28 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     o.confirm = false; n0 = f.posts().length; await click(2, 'Block'); assert.strictEqual(f.posts().length, n0, 'refused: nothing sent'); o.confirm = true;
     await click(0, 'Disconnect'); assert.strictEqual(last(), 'ACTION=client&OP=disconnect&MAC=aa:bb:cc:dd:ee:01');
     /* the unnamed client: Allow carries its learned name */
-    f = await fixture(Object.assign({}, fbase, {networks: anets, devices: [], devices_max: 48}), o);
+    f = await fixture(Object.assign({}, fbase, {networks: anets, devices: [], devices_max: DEVICES_MAX}), o);
     await refreshNow(); await click(0, 'Allow'); assert.strictEqual(last(), 'ACTION=client&OP=allow&MAC=aa:bb:cc:dd:ee:01&NAME=learned-tv');
     assert.strictEqual(f.els['dv-r0-name'].value, 'learned-tv'); assert.strictEqual(f.els['dv-r0-access'].value, 'allow');
     /* a device removed in the Devices card (not saved) is not brought back by a Status action; the saved list gets it; Default / Unblock */
-    f = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'default', nets: []}, devs[1]], devices_max: 48}), o);
+    f = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'default', nets: []}, devs[1]], devices_max: DEVICES_MAX}), o);
     await refreshNow();
     f.els['dv-r0-rm'].listeners.click(); assert.strictEqual(f.els['dv-list'].children.length, 1);
     o.promptReply = 'Telly'; await click(0, 'Name');
     assert.strictEqual(f.els['dv-list'].children.length, 1, 'not re-created in the list being edited');
     await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().pop().options.body.get('LIST'), 'aa:bb:cc:dd:ee:09|NAS|10.0.1.9|default|', 'the removal is what is saved');
-    f = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'block', nets: []}], devices_max: 48}), o);
+    f = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'block', nets: []}], devices_max: DEVICES_MAX}), o);
     await refreshNow(); assert.deepStrictEqual(btns(0), ['Disconnect', 'Allow', 'Unblock', 'Name', 'Fix IP']);
     await click(0, 'Unblock'); assert.strictEqual(last(), 'ACTION=client&OP=default&MAC=aa:bb:cc:dd:ee:01'); assert.strictEqual(f.els['dv-r0-access'].value, 'default');
     assert(f.els['dv-r0-net1'] === undefined, 'one network: no tick boxes');
-    f = await fixture(Object.assign({}, base, {networks: [{id: 1, enabled: 1, ssid: 'Home'}, {id: 2, enabled: 1, ssid: 'G'}], devices: [devs[1]], devices_max: 48}));
+    f = await fixture(Object.assign({}, base, {networks: [{id: 1, enabled: 1, ssid: 'Home'}, {id: 2, enabled: 1, ssid: 'G'}], devices: [devs[1]], devices_max: DEVICES_MAX}));
     assert.strictEqual(f.els['dv-r0-net2'].attrs['aria-label'], 'Network 2 for NAS'); assert.strictEqual(f.els['dv-n1'].attrs['aria-label'], 'Network 1 for the new device');
     assert(page.includes('id="dv-nets" class="checks" role="group" aria-labelledby="dv-nets-lab"'));
     /* CSS: the header switch rule wins over input.fwr-switch; the print rules keep the network headers */
     const css = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.css'), 'utf8');
     assert(css.includes('.net-hd input.net-tog{position:absolute;right:46px;'), 'switch selector as specific as input.fwr-switch');
     const pr = css.slice(css.indexOf('@media print'));
-    assert(pr.includes('footer,button:not(.net-head),') && !/[,{]button[,{]/.test(pr), 'print: the network headers stay');
+    assert(pr.includes('footer,.side-foot,button:not(.net-head),') && !/[,{]button[,{]/.test(pr), 'print: the network headers stay');
   }
   {
     /* traceroute times: the firmware counts 10 ms ticks, so 0 is shown as under 10 ms */

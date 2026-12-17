@@ -3331,9 +3331,8 @@ cdl_interface CYGINT_IO_ETH_MULTICAST {
 #
 cdl_component CYGDBG_IO_ETH_DRIVERS_DEBUG {
     # Flavor: bool
-    # No user value, uncomment the following line to provide one.
-    # user_value 1
-    # value_source default
+    user_value 0
+    # value_source user
     # Default value: 1
 };
 
@@ -4921,7 +4920,7 @@ cdl_component CYGSEM_KERNEL_SCHED_TIMESLICE {
 #
 cdl_option CYGNUM_KERNEL_SCHED_TIMESLICE_TICKS {
     # Flavor: data
-    user_value 1
+    user_value 5
     # value_source user
     # Default value: 5
     # Legal values: 1 to 65535

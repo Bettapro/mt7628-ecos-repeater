@@ -15,7 +15,7 @@ They take precedence over the general AZ guidelines.
 ### Language
 - **Code, comments, log messages, web page texts, `_misc/tools/`:** in English.
 - **Documentation:** English only (`CLAUDE.md`, `NOTE.md`, `_misc/notes/*.md`, `HOW_TO_INSTALL.md`). There are no Italian `*.it.md` versions: do not create them.
-- **Commits:** in Italian, per the AZ rules (short subject, noun or past participle). No references to Claude and no `Co-Authored-By` in any commit.
+- **Commits:** in English. Subject: short, a noun or past participle (e.g. `Version 3.6.22: closed backlog items`). When a commit closes backlog items, the body lists only those items, one line each with the ID (`- B12: ...`). No references to Claude and no `Co-Authored-By` in any commit.
 
 ### Code
 - On the lines you touch, follow the file's style: SDK C with tabs and braces as in the file; page JavaScript ES5, no frameworks.
@@ -23,7 +23,7 @@ They take precedence over the general AZ guidelines.
 - **Log messages:** if you change a `diag_printf` string, also update the page filters that recognise it (for example `logNoise` in `index.js`).
 - **Web pages:** every file in `websrc/web/` must stay under `LVWR_ZWEB_PAGE_MAX` (192 KB). Above it the server answers 500 and `_misc/tools/build.sh` stops the build.
 - **Configuration key indexes:** fixed, never reused. A new key must be added in three places:
-  - `include/cfg_id.h`, next free `CFG_SYS_` index (currently used up to 224);
+  - `include/cfg_id.h`, next free `CFG_SYS_` index (currently used up to 229);
   - `cfg/cfg_data.c`;
   - `config/ap_router/outline/profile.txt`, with an empty default if possible.
 - **Backward compatibility:** not needed with old keys or old hashes, unless told otherwise.
@@ -33,7 +33,7 @@ There is only one device, and a flash error can make it unusable.
 - **Never write the flash** (`ramboot install`, direct writes) without explicit authorization from the owner.
 - **Wi-Fi calibration (0x40000) and bootloader (0x00000):** must never be touched.
 - **New firmware of doubtful reliability:** first "Test in RAM" (from the page) or `_misc/tools/ramtest2.py` via U-Boot.
-- **Devices:** production repeater `10.147.254.252`; test unit `10.147.254.251`, same mode (repeater, MAT "one shared MAC"). Tests are done on the test unit.
+- **Devices:** production repeater `10.147.254.252`; test unit `10.147.254.100` (also `192.168.11.1`, where Telnet is disabled; serial on COM5), same mode (repeater, MAT "one shared MAC"). Tests are done on the test unit.
 - **Test in RAM via HTTP:**
   - `POST /firmware_apply.html?ACTION=check` validates the image, `ACTION=test` runs it in RAM; the file goes in the multipart field `firmware`.
   - `ACTION=install` writes the flash: never without authorization.
@@ -41,7 +41,7 @@ There is only one device, and a flash error can make it unusable.
 - **Device passwords:** Claude does not type them, even if the user writes them in chat. The user enters them in a script started in the terminal (for example a local proxy that asks for the password with `getpass` and forwards HTTP and Telnet with authentication); Claude works on the already open session.
 
 ### Release and git
-- **Commits** (branch `lv-wr01m`; `main` stays at `3e0ff01`; `origin` = archived upstream, no personal remote; local identity = owner): made by the user. Claude suggests when to commit, only after tests pass and `git status` has been seen: one change per commit, message in Italian, files to add. Never `git add -A` / `git add .` blindly, no push. The history exists only locally: be careful not to lose it. Tags (`v3.5.16` etc.) and publishing only on explicit request.
+- **Commits** (branch `lv-wr01m`; `main` stays at `3e0ff01`; `origin` = archived upstream, no personal remote; local identity = owner): made by the user. Claude suggests when to commit, only after tests pass and `git status` has been seen: one change per commit, message in English, files to add. Never `git add -A` / `git add .` blindly, no push. The history exists only locally: be careful not to lose it. Tags (`v3.5.16` etc.) and publishing only on explicit request.
 - **`_misc/release/`**: inside the repository but ignored (no LFS); holds images, `SHA256SUMS.txt`, screenshots. `.gitignore` also excludes `__pycache__/`, `*.grp`, `ramtest.log`, `.claude/settings.local.json`, `.claude/az-orchestrator/`.
 - **"Publishing a version"** means:
   1. copy the image to `_misc/release/`;

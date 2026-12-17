@@ -175,6 +175,13 @@ void swrst_chk(void)
 			if (pressed_time <= FACTORY_RESET_TIME) {
 				diag_printf("SW RESET -> reboot!\n");
 			} else {
+				extern int ramboot_fw_incomplete(void);
+				if (ramboot_fw_incomplete()) {
+					/* the restart would be refused: keep the settings */
+					diag_printf("SW RESET: factory defaults refused, the firmware install did not complete; settings kept\n");
+					pressed_time = 0;
+					return;
+				}
 				CFG_reset_default();
 			}
 			mon_snd_cmd(MON_CMD_REBOOT);

@@ -105,12 +105,18 @@ int main(void)
 
 	/* 2. console: the checks stay (garbage pointers do not print as text) */
 	r = vp("%s", utf8);
-	CHECK(strstr(console, "<Not a string: 0x") && console[console_len - 1] == '>', "console: UTF-8 string is refused");
+	CHECK(!strstr(console, "Not a string") && !strcmp(console, utf8), "console: UTF-8 string is printed");
 	r = vp("%s", ctl);
 	CHECK(strstr(console, "<Not a string: 0x") != NULL, "console: control bytes are refused");
+	r = vp("%s", "a\x7f");
+	CHECK(strstr(console, "<Not a string: 0x") != NULL, "console: DEL is refused");
+	r = vp("%s", "\xc3\xa8\x01");
+	CHECK(strstr(console, "<Not a string: 0x") != NULL, "console: UTF-8 followed by a control byte is refused");
 	r = vp("ok %s\n", "plain");
 	CHECK(r == 9 && !strcmp(console, "ok plain\n"), "console: plain string printed, return value");
 	r = vp("%s", "\xc3\xa8");
+	CHECK(r == 2 && !strcmp(console, "\xc3\xa8"), "console: a UTF-8 character, return value counts its bytes");
+	r = vp("%s", "a\x01");
 	CHECK(r == 1 && !strncmp(console, "<Not a string: 0x", 17) && console[console_len - 1] == '>', "console: the refusal text, then '>' counted in the return value");
 	r = vp("bad \x01 fmt");
 	CHECK(r == 0 && strstr(console, "<Bad format string: "), "console: bad format string refused");

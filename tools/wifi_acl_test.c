@@ -15,11 +15,20 @@
 #define CFG_SYS_DEV6	5
 #define CFG_SYS_DEV7	6
 #define CFG_SYS_DEV8	7
-#define CFG_SYS_WIFI_ALLOWNET	8
-static char cfg[9][257];
+#define CFG_SYS_DEV9	8
+#define CFG_SYS_DEV10	9
+#define CFG_SYS_DEV11	10
+#define CFG_SYS_DEV12	11
+#define CFG_SYS_WIFI_ALLOWNET	12
+static char cfg[13][257];
+#define STR_(x) #x
+#define XSTR(x) STR_(x)
 static int set_fail = -1;
 static int CFG_get_str(int id, char *v) { strcpy(v, cfg[id]); return 0; }
 static int CFG_set_str(int id, char *v) { if (id == set_fail) return -1; assert(strlen(v) <= 255); strcpy(cfg[id], v); return 0; }
+
+static unsigned int net_off_mask;	/* bit n-1: network n switched off */
+int wlan_net_off(int n) { return (net_off_mask >> (n - 1)) & 1; }
 
 #include "../ra305x_ap_adv/ra305x_router/init/wifi_acl.c"
 
@@ -123,7 +132,7 @@ int main(void)
 		k = dev_cfg_parse(keys[i], f, k, DEV_MAX);
 	assert(k == n && !memcmp(f, e, n * sizeof(e[0])));
 	/* the largest entry: 55 characters */
-	d = mk(M1, "1234567890123456", "255.255.255.255", DEV_ALLOW, 0x7f);	/* not a valid address, parse refuses it */
+	d = mk(M1, "1234567890123456", "223.255.255.255", DEV_ALLOW, 0x7f);	/* not a valid address, parse refuses it */
 	d = mk(M1, "1234567890123456", "223.255.255.255", DEV_ALLOW, 0x7f);
 	assert(!dev_cfg_format(&d, 1, keys, DEV_KEYS) && strlen(keys[0]) == 55 && strstr(keys[0], "|1234567"));
 	assert(dev_cfg_parse(keys[0], f, 0, DEV_MAX) == 1 && !memcmp(&f[0], &d, sizeof d));
@@ -158,7 +167,7 @@ int main(void)
 	d = mk(M1, "", "", DEV_BLOCK, 0);
 	assert(!dev_empty(&d));
 
-	/* packing: 48 devices with 10-byte names and an address fit in the 8 keys, each key within 255 characters, in order */
+	/* packing: DEV_MAX devices with 10-byte names and an address fit in the DEV_KEYS keys, each key within 255 characters, in order */
 	for (i = 0; i < DEV_MAX; i++) {
 		memset(&e[i], 0, sizeof e[i]);
 		e[i].mac[4] = 0xab;
@@ -171,20 +180,45 @@ int main(void)
 	}
 	assert(!dev_cfg_format(e, DEV_MAX, keys, DEV_KEYS));
 	for (i = 0; i < DEV_KEYS; i++)
+		assert(strlen(keys[i]) <= ACL_KEY_LEN);
+	for (n = 0, i = 0; i < DEV_KEYS; i++)
+		n = dev_cfg_parse(keys[i], f, n, DEV_MAX);
+	assert(n == DEV_MAX);
+	for (i = 0; i < DEV_MAX; i++)
+		assert(!memcmp(&f[i], &e[i], sizeof e[i]));
+	/* the largest entry: DEV_ENTRY_LEN is exactly its length (and longest MAC, name, address, nets) */
+	d = mk(M1, "1234567890123456", "223.255.255.255", DEV_ALLOW, 0x7f);
+	assert(!dev_cfg_format(&d, 1, keys, DEV_KEYS) && strlen(keys[0]) == DEV_ENTRY_LEN && DEV_ENTRY_LEN == 55);
+	assert(strlen(d.name) == ACL_NAME_MAX);
+	/* DEV_PER_KEY entries of the largest form fit in a key; DEV_MAX of them fit in DEV_KEYS keys (the guarantee) */
+	for (i = 0; i < DEV_MAX + 4; i++) {
+		e[i] = d;
+		e[i].mac[4] = (unsigned char)(i >> 8);
+		e[i].mac[5] = (unsigned char)i;
+		e[i].ip[2] = (unsigned char)(200 + i / 50);	/* 223.255.2xx.2xx: 15 characters, one address each */
+		e[i].ip[3] = (unsigned char)(200 + i % 50);
+	}
+	assert(!dev_cfg_format(e, DEV_PER_KEY, keys, DEV_KEYS) && strlen(keys[0]) == DEV_PER_KEY * (DEV_ENTRY_LEN + 1) - 1 && !keys[1][0]);
+	assert(dev_cfg_format(e, DEV_PER_KEY + 1, keys, 1));	/* one more does not fit in one key */
+	assert(!dev_cfg_format(e, DEV_MAX, keys, DEV_KEYS));
+	for (i = 0; i < DEV_KEYS; i++)
 		assert(strlen(keys[i]) <= ACL_KEY_LEN && keys[i][0]);
 	for (n = 0, i = 0; i < DEV_KEYS; i++)
 		n = dev_cfg_parse(keys[i], f, n, DEV_MAX);
 	assert(n == DEV_MAX);
 	for (i = 0; i < DEV_MAX; i++)
 		assert(!memcmp(&f[i], &e[i], sizeof e[i]));
-	/* 4 entries of the largest form fit in a key: 32 in all; 48 of them do not */
-	d = mk(M1, "1234567890123456", "223.255.255.255", DEV_ALLOW, 0x7f);
-	for (i = 0; i < DEV_MAX; i++) {
-		e[i] = d;
-		e[i].mac[5] = (unsigned char)i;
-	}
-	assert(!dev_cfg_format(e, 32, keys, DEV_KEYS) && strlen(keys[0]) == 4 * 55 + 3);
-	assert(dev_cfg_format(e, DEV_MAX, keys, DEV_KEYS));
+	/* saved and loaded through the settings keys */
+	assert(!dev_save(e, DEV_MAX) && dev_load(f) == DEV_MAX);
+	for (i = 0; i < DEV_MAX; i++)
+		assert(!memcmp(&f[i], &e[i], sizeof e[i]));
+	for (i = 0; i < DEV_KEYS; i++)
+		assert(cfg[i][0]);	/* every key is used: the keys are distinct and all reached */
+	/* beyond DEV_MAX is refused, and when the keys hold exactly DEV_MAX full entries they would not hold one more */
+	assert(dev_save(e, DEV_MAX + 1) == -1);
+	if (DEV_PER_KEY * DEV_KEYS == DEV_MAX)
+		assert(dev_cfg_format(e, DEV_MAX + 1, keys, DEV_KEYS));
+	dev_save(e, 0);
 	/* none: every key empty */
 	assert(!dev_cfg_format(e, 0, keys, DEV_KEYS) && !keys[0][0] && !keys[DEV_KEYS - 1][0]);
 
@@ -198,12 +232,7 @@ int main(void)
 	n = dev_load(f);
 	assert(n == DEV_MAX && !memcmp(f[DEV_MAX - 1].mac, e[DEV_MAX - 1].mac, 6) && f[0].access == DEV_BLOCK);
 	assert(dev_save(e, DEV_MAX + 1) == -1);
-	d = mk(M1, "1234567890123456", "223.255.255.255", DEV_ALLOW, 0x7f);
-	for (i = 0; i < DEV_MAX; i++) {
-		e[i] = d;
-		e[i].mac[5] = (unsigned char)i;
-	}
-	assert(dev_save(e, DEV_MAX) == -1 && dev_load(f) == DEV_MAX && f[0].access == DEV_BLOCK);	/* the saved list is untouched */
+	/* (DEV_MAX entries of the largest form fit in the keys, tested above: nothing within DEV_MAX is refused for room) */
 	{
 		/* a key that cannot be written: the keys already written are put back */
 		char before[DEV_KEYS][ACL_KEY_LEN + 1], after[DEV_KEYS][ACL_KEY_LEN + 1];
@@ -253,7 +282,7 @@ int main(void)
 			assert(!strncmp(err, bad[i].why, strlen(bad[i].why)));
 		}
 	}
-	/* 48 fit, the 49th is refused (and an empty one is not counted) */
+	/* DEV_MAX fit, one more is refused (and an empty one is not counted) */
 	{
 		char list[4096];
 		list[0] = 0;
@@ -263,7 +292,7 @@ int main(void)
 		strcat(list, "a0:00:00:00:00:77|||default|;");
 		assert(dev_api_parse(list, e, DEV_MAX, err, sizeof err) == DEV_MAX);
 		strcat(list, "a0:00:00:00:00:78|z|||");
-		assert(dev_api_parse(list, e, DEV_MAX, err, sizeof err) == -1 && strstr(err, "a0:00:00:00:00:78: the list is full (at most 48"));
+		assert(dev_api_parse(list, e, DEV_MAX, err, sizeof err) == -1 && strstr(err, "a0:00:00:00:00:78: the list is full (at most " XSTR(DEV_MAX)));
 	}
 
 	/* one change of a device, merged into its entry */
@@ -321,7 +350,7 @@ int main(void)
 		e[i].mac[5] = (unsigned char)(i + 10);
 		e[i].access = DEV_BLOCK;
 	}
-	assert(dev_op(e, DEV_MAX, DEV_MAX, "block", M1, NULL, NULL, err, sizeof err) == -1 && strstr(err, "full (48)"));
+	assert(dev_op(e, DEV_MAX, DEV_MAX, "block", M1, NULL, NULL, err, sizeof err) == -1 && strstr(err, "full (" XSTR(DEV_MAX) ")"));
 	assert(dev_op(e, DEV_MAX, DEV_MAX, "default", M1, NULL, NULL, err, sizeof err) == DEV_MAX);	/* nothing to add */
 	m[0] = 0; m[1] = 0; m[2] = 0; m[3] = 0; m[4] = 0; m[5] = 10;
 	assert(dev_op(e, DEV_MAX, DEV_MAX, "default", m, NULL, NULL, err, sizeof err) == DEV_MAX - 1);	/* a full list can still change */
@@ -383,6 +412,17 @@ int main(void)
 	assert(!acl_lockout(2, e, 1, 2, M1, msg, sizeof msg));	/* allowed */
 	assert(acl_lockout(2, e, 3, 2, M3, msg, sizeof msg) == -1);	/* allowed only on network 3 */
 	assert(!acl_lockout(0x04, e, 3, 3, M3, msg, sizeof msg));
+	/* B51: a network switched off does not need an allowed device (empty list, allow-only) */
+	net_off_mask = 0x02;	/* network 2 off */
+	assert(!acl_lockout(2, e, 0, 0, m, msg, sizeof msg));
+	assert(acl_lockout(0x06, e, 0, 0, m, msg, sizeof msg) == -1 && strstr(msg, "network 3"));	/* network 3 still on */
+	net_off_mask = 0x06;
+	assert(!acl_lockout(0x06, e, 0, 0, m, msg, sizeof msg));
+	net_off_mask = 0;
+	assert(acl_lockout(2, e, 0, 0, m, msg, sizeof msg) == -1);	/* back on: refused again */
+	/* B48: the group pull calls it without a requester (req_net 0, no MAC): per-network check only */
+	assert(acl_lockout(2, e, 0, 0, NULL, msg, sizeof msg) == -1);
+	assert(!acl_lockout(2, e, 1, 0, NULL, msg, sizeof msg));
 	/* the device in use blocked on the network it is on (not for a network only for the allowed devices) */
 	assert(acl_lockout(0, e, 2, 1, M2, msg, sizeof msg) == -1 && strstr(msg, "cannot be blocked on network 1"));
 	assert(!acl_lockout(0, e, 2, 0, M2, msg, sizeof msg));

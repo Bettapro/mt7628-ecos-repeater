@@ -116,6 +116,7 @@ static void controller(struct store *c)
 	st_put(c, "SYS_NET_OFF", "");
 	st_put(c, "SYS_DEV1", "aabbccddeeff|tv|10.0.0.9|B|");
 	st_put(c, "SYS_RSSI_MIN", "-80");
+	st_put(c, "SYS_RSSI_NET", "-75;0;-80;0;0;0;0");
 	st_put(c, "SYS_FWRULE1", "on;web;tcp;net3;;;wan;;80;reject;;");
 	st_put(c, "SYS_TZ_OFFSET", "EU:60");
 	st_put(c, "SYS_LED", "night 22:00 07:00");
@@ -247,12 +248,43 @@ static void test_build(void)
 	/* VLAN of networks 2-7 with the Wi-Fi networks (never network 1); LEDs and buttons with the time */
 	assert(strstr(blob, "\nSYS_NET3_VLAN=30\n") && strstr(blob, "\nSYS_NET7_VLAN=\n"));
 	assert(strstr(blob, "\nSYS_LED1=37;low;uplink\n") && strstr(blob, "\nSYS_BTN_RST=\n") && strstr(blob, "\nSYS_BTN2=\n"));
-	/* "clients" carries the devices list (8 keys, with the names, fixed addresses and access), the networks only for the allowed devices and the client limits */
+	/* "clients" carries the devices list (DEV_KEYS keys, with the names, fixed addresses and access), the networks only for the allowed devices and the client limits */
 	n = build(&c, "clients;maint", blob);
 	blob[n] = 0;
-	assert(!strcmp(blob, "#GROUP_SET=clients;maint\nSYS_DEV1=aabbccddeeff|tv|10.0.0.9|B|\nSYS_DEV2=\nSYS_DEV3=\nSYS_DEV4=\nSYS_DEV5=\nSYS_DEV6=\nSYS_DEV7=\nSYS_DEV8=\n"
-			     "SYS_WIFI_ALLOWNET=\nSYS_RSSI_MIN=-80\nSYS_RATE_DOWN=\nSYS_RATE_UP=\n"
-			     "SYS_LOG_SERVER=10.0.0.2\nSYS_UPLINK_WD=\nSYS_TELNET_OFF=\nSYS_REBOOT_AT=04:00\n"));
+	{
+		char want[2048];
+		int k, w;
+		w = sprintf(want, "#GROUP_SET=clients;maint\nSYS_DEV1=aabbccddeeff|tv|10.0.0.9|B|\n");
+		for (k = 2; k <= DEV_KEYS; k++)
+			w += sprintf(want + w, "SYS_DEV%d=\n", k);
+		strcat(want, "SYS_WIFI_ALLOWNET=\nSYS_RSSI_MIN=-80\nSYS_RSSI_NET=-75;0;-80;0;0;0;0\nSYS_RATE_DOWN=\nSYS_RATE_UP=\n"
+			     "SYS_LOG_SERVER=10.0.0.2\nSYS_UPLINK_WD=\nSYS_TELNET_OFF=\nSYS_REBOOT_AT=04:00\n");
+		assert(!strcmp(blob, want));
+	}
+	/* every device key full (DEV_MAX full entries): all keys travel, and the package keeps its room */
+	{
+		char full[ACL_KEY_LEN + 1], nm[16], line[16];
+		int k;
+		memset(full, 'x', ACL_KEY_LEN);
+		full[ACL_KEY_LEN] = 0;
+		for (k = 1; k <= DEV_KEYS; k++) {
+			sprintf(nm, "SYS_DEV%d", k);
+			st_put(&c, nm, full);
+		}
+		n = build(&c, "clients", blob);
+		assert(n > 0 && n < GROUP_BLOB_MAX);
+		blob[n] = 0;
+		for (k = 1; k <= DEV_KEYS; k++) {
+			sprintf(line, "\nSYS_DEV%d=x", k);
+			assert(strstr(blob, line));
+		}
+		assert(n < GROUP_BLOB_MAX / 3 + 200);	/* the devices are most of this package: under a third of the maximum */
+		st_put(&c, "SYS_DEV1", "aabbccddeeff|tv|10.0.0.9|B|");
+		for (k = 2; k <= DEV_KEYS; k++) {
+			sprintf(nm, "SYS_DEV%d", k);
+			st_put(&c, nm, "");
+		}
+	}
 	/* a line break inside a value cannot add a line */
 	st_put(&c, "SYS_LED", "x\nSYS_NAME=evil");
 	n = build(&c, "time", blob);

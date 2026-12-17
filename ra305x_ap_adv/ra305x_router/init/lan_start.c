@@ -662,7 +662,8 @@ int wlan_drv_set(const char *ifn, const char *cmd)
  * - devices list (init/wifi_acl.c): a network open only to the allowed devices gets the allowed
  *   devices that apply to it as "allow", the others the blocked devices that apply to it as
  *   "deny"; devices refused are also disconnected;
- * - minimum client signal (SYS_RSSI_MIN): new connections refused below it, connected
+ * - minimum client signal per network (SYS_RSSI_NET, list of 7; while it is empty the older
+ *   global SYS_RSSI_MIN applies to every network): new connections refused below it, connected
  *   clients disconnected 5 dB below it (hysteresis, so a client at the edge does not flap);
  * - speed limit per client (SYS_RATE_DOWN / SYS_RATE_UP, in the bridge).
  */
@@ -707,7 +708,7 @@ void wlan_apply_runtime(void)
 static void wlan_apply_runtime_locked(void)
 {
 	extern void bdg_ratelimit_set(unsigned int down_mbps, unsigned int up_mbps);
-	char v[CFG_STR_MAX_SZ + 1], ifn[8], cmd[48], nets_txt[16];
+	char v[CFG_STR_MAX_SZ + 1], ifn[8], cmd[48], nets_txt[16], rnet[CFG_STR_MAX_SZ + 1], rlog[ACL_NETS * 4 + 1];
 	struct dev_ent *dev;
 	unsigned char (*macs)[6];
 	int n, count, rssi, ndev = 0, i, nmac, policy = 0;
@@ -727,11 +728,13 @@ static void wlan_apply_runtime_locked(void)
 	nets = acl_allow_nets();
 	v[0] = 0;
 	CFG_get_str(CFG_SYS_RSSI_MIN, v);
-	rssi = atoi(v);
-	if (rssi < -95 || rssi > -50)
-		rssi = 0;
+	rnet[0] = 0;
+	CFG_get_str(CFG_SYS_RSSI_NET, rnet);
+	rlog[0] = 0;
 	for (n = 0; n < count; n++) {
 		snprintf(ifn, sizeof(ifn), "ra%d", n);
+		rssi = rssi_net_get(rnet, v, n + 1);
+		snprintf(rlog + strlen(rlog), sizeof(rlog) - strlen(rlog), "%s%d", n ? ";" : "", rssi);
 		/* policy off while the list is rebuilt: the driver checks the connected clients at
 		 * every change, so clearing the list of an "allow" network would drop them all */
 		wlan_drv_set(ifn, "AccessPolicy=0");
@@ -779,8 +782,8 @@ static void wlan_apply_runtime_locked(void)
 	up = (unsigned int)atoi(v);
 	bdg_ratelimit_set(down <= 1000 ? down : 0, up <= 1000 ? up : 0);
 	acl_nets_format(nets, nets_txt);
-	diag_printf("Wi-Fi clients: %d devices listed, networks only for the allowed devices: %s, minimum signal %d dBm (0 = off), speed limit %u/%u Mbps (0 = none)\n",
-		ndev, nets_txt[0] ? nets_txt : "none", rssi, down, up);
+	diag_printf("Wi-Fi clients: %d devices listed, networks only for the allowed devices: %s, minimum signal per network %s dBm (0 = off), speed limit %u/%u Mbps (0 = none)\n",
+		ndev, nets_txt[0] ? nets_txt : "none", rlog, down, up);
 	free(dev);
 	free(macs);
 }

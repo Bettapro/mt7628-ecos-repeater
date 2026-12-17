@@ -5512,7 +5512,7 @@ INT show_wtbl_proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 	//WTBL_ENTRY wtbl_entry;
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s(): arg=%s\n", __FUNCTION__, (arg == NULL ? "" : arg)));
-	if (strlen(arg)) {
+	if (arg && strlen(arg)) {
 		idx = simple_strtoul(arg, NULL, 10);
 		start = end = idx;
 	} else {
@@ -6257,6 +6257,9 @@ INT show_stainfo_proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 	CHAR sep[1] = {':'};
 	MAC_TABLE_ENTRY *pEntry;
 	STA_TR_ENTRY *tr_entry;
+
+	if (arg == NULL)
+		return FALSE;
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s(): Input string=%s\n",
 				__FUNCTION__, arg));

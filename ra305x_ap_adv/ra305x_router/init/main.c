@@ -215,6 +215,10 @@ int main(void)
 		sched_start(); /* networks 2..7 on only inside their SYS_NETn_SCHED window */
 	}
 	{
+		extern void client_watch_start(void);
+		client_watch_start(); /* joined / left / refused Wi-Fi clients as the driver reports them */
+	}
+	{
 		extern void group_start(void);
 		group_start(); /* group of nodes with shared settings; nothing without a role */
 	}

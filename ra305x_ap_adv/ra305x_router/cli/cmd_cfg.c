@@ -190,7 +190,13 @@ show_usage:
     }
 
     if (!strcmp(argv[0],"init"))    //reset to default
-        CFG_reset_default();
+    {
+        extern int ramboot_fw_incomplete(void);
+        if (ramboot_fw_incomplete())
+            printf("refused: the firmware install did not complete; install the firmware again\n");
+        else
+            CFG_reset_default();
+    }
     else if (!strcmp(argv[0],"save"))
     {
         /* Flash writes are only allowed inside the config window. */

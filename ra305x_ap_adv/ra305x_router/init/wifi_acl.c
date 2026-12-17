@@ -2,7 +2,7 @@
  * applied by wlan_apply_runtime in init/lan_start.c, at once, without a restart, and read by
  * the DHCP servers for the fixed addresses).
  *
- * One list of devices, one entry per MAC, spread over DEV_KEYS settings keys SYS_DEV1..8:
+ * One list of devices, one entry per MAC, spread over DEV_KEYS settings keys SYS_DEV1, SYS_DEV2, ...:
  *   "aabbccddeeff|name|a.b.c.d|X|nets;..."
  *   name     0-16 bytes, no control characters, ';' '|' or '='
  *   a.b.c.d  the fixed address of the device (empty: none), one device each
@@ -25,7 +25,8 @@
 #include <wifi_acl.h>
 #include <ipv4_strict.h>
 
-#define DEV_ITEM_MAX	64	/* the longest entry in the settings is 55 characters */
+#define DEV_ITEM_MAX	64	/* room for the longest entry in the settings (DEV_ENTRY_LEN, 55 characters) and a NUL */
+typedef char dev_item_room[(DEV_ITEM_MAX > DEV_ENTRY_LEN) ? 1 : -1];
 #define DEV_API_ITEM_MAX	80	/* the longest entry of the page is 72 */
 
 static int acl_hex(int c)
@@ -459,6 +460,8 @@ int dev_acl_build(const struct dev_ent *e, int n, int net, unsigned int allow_ne
 	return cnt;
 }
 
+extern int wlan_net_off(int n);	/* init/lan_start.c; a stub in the host test */
+
 int acl_lockout(unsigned int nets, const struct dev_ent *e, int n, int req_net, const unsigned char req_mac[6], char *msg, int len)
 {
 	char m[18];
@@ -468,8 +471,9 @@ int acl_lockout(unsigned int nets, const struct dev_ent *e, int n, int req_net, 
 
 	if (n > DEV_MAX)
 		n = DEV_MAX;
+	/* a network switched off has no clients to shut out: it does not need an allowed device */
 	for (net = 1; net <= ACL_NETS; net++)
-		if ((nets & (1u << (net - 1))) && !dev_acl_build(e, n, net, nets, macs, &policy)) {
+		if ((nets & (1u << (net - 1))) && !wlan_net_off(net) && !dev_acl_build(e, n, net, nets, macs, &policy)) {
 			snprintf(msg, len, "no device is allowed on network %d yet: allow at least one before opening it only to the allowed devices", net);
 			return -1;
 		}
@@ -550,9 +554,12 @@ int dev_fix_other(const struct dev_fix *f, int n, const unsigned char ip[4], con
 
 /* ---------------- settings ---------------- */
 
-static const int dev_ids[DEV_KEYS] = {
-	CFG_SYS_DEV1, CFG_SYS_DEV2, CFG_SYS_DEV3, CFG_SYS_DEV4, CFG_SYS_DEV5, CFG_SYS_DEV6, CFG_SYS_DEV7, CFG_SYS_DEV8,
+static const int dev_ids[] = {
+	CFG_SYS_DEV1, CFG_SYS_DEV2, CFG_SYS_DEV3, CFG_SYS_DEV4, CFG_SYS_DEV5, CFG_SYS_DEV6,
+	CFG_SYS_DEV7, CFG_SYS_DEV8, CFG_SYS_DEV9, CFG_SYS_DEV10, CFG_SYS_DEV11, CFG_SYS_DEV12,
 };
+/* no key missing (a short initializer would leave a silent zero) and none extra */
+typedef char dev_ids_full[(sizeof(dev_ids) / sizeof(dev_ids[0]) == DEV_KEYS) ? 1 : -1];
 
 int dev_load(struct dev_ent *e)
 {
@@ -567,7 +574,7 @@ int dev_load(struct dev_ent *e)
 	return n;
 }
 
-/* the current text of the keys SYS_DEV1..8, to put back after a failed change */
+/* the current text of the SYS_DEV keys, to put back after a failed change */
 void dev_keys_get(char out[][ACL_KEY_LEN + 1])
 {
 	int k;
@@ -622,4 +629,81 @@ unsigned int acl_allow_nets(void)
 	v[0] = 0;
 	CFG_get_str(CFG_SYS_WIFI_ALLOWNET, v);
 	return acl_nets_parse(v);
+}
+
+/* the whole text is a number -95..-50 (the driver accepts -100..-1, this is the range the page
+ * and the old global key use), else 0 */
+static int rssi_val(const char *s, int len)
+{
+	int i = 0, v = 0, neg = 0;
+
+	if (len > 0 && s[0] == '-') {
+		neg = 1;
+		i = 1;
+	}
+	if (i >= len || len - i > 3)
+		return 0;
+	for (; i < len; i++) {
+		if (s[i] < '0' || s[i] > '9')
+			return 0;
+		v = v * 10 + (s[i] - '0');
+	}
+	v = neg ? -v : v;
+	return v < -95 || v > -50 ? 0 : v;
+}
+
+int rssi_net_get(const char *list, const char *global, int net)
+{
+	int k = 1;
+	const char *p, *e;
+
+	if (net < 1 || net > ACL_NETS)
+		return 0;
+	if (!list || !list[0])
+		return global ? rssi_val(global, (int)strlen(global)) : 0;
+	for (p = list; k < net; k++) {
+		e = strchr(p, ';');
+		if (!e)
+			return 0;
+		p = e + 1;
+	}
+	e = strchr(p, ';');
+	return rssi_val(p, e ? (int)(e - p) : (int)strlen(p));
+}
+
+int rssi_net_parse(const char *in, char *out, int len)
+{
+	int k, o = 0;
+	const char *p = in, *e;
+
+	if (!in || len < ACL_NETS * 4 + 1)
+		return -1;
+	for (k = 0; k < ACL_NETS; k++) {
+		int v = 0, neg = 0, i = 0, n;
+
+		e = strchr(p, ';');
+		if (k < ACL_NETS - 1 ? e == NULL : e != NULL)
+			return -1;
+		n = e ? (int)(e - p) : (int)strlen(p);
+		if (n < 1 || n > 3)
+			return -1;
+		if (p[0] == '-') {
+			neg = 1;
+			i = 1;
+		}
+		if (i >= n)
+			return -1;
+		for (; i < n; i++) {
+			if (p[i] < '0' || p[i] > '9')
+				return -1;
+			v = v * 10 + (p[i] - '0');
+		}
+		if (neg)
+			v = -v;
+		if (v != 0 && (v < -90 || v > -60))
+			return -1;
+		o += snprintf(out + o, len - o, "%s%d", k ? ";" : "", v);
+		p = e ? e + 1 : p;
+	}
+	return 0;
 }

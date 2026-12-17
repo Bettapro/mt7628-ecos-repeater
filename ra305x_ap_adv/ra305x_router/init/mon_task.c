@@ -60,6 +60,7 @@ extern void sys_reboot(void);
 extern void CFG_save_before_reboot(void);
 extern int ramboot_flash_busy(void);
 extern int ramboot_fw_incomplete(void);
+extern void health_event(const char *fmt, ...);
 extern void sched_reboot_refused(void);
 extern int ifr_link_check(char * ifn);
 extern void RT_staticrt_allset(void);
@@ -170,6 +171,7 @@ static int mon_reboot_allowed(void)
 		diag_printf("Restart refused: the firmware install did not complete; install the firmware again\n");
 		/* a scheduled restart (init/sched.c) may be sent again at its next due time */
 		sched_reboot_refused();
+		health_event("Restart refused: firmware install incomplete");
 		return 0;
 	}
 	return 1;

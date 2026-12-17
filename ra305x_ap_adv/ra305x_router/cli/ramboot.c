@@ -253,6 +253,22 @@ static int rb_launch(unsigned char *image, unsigned int size)
 #include <flash_policy.h>
 extern void watchdog_tmr_func(void);
 
+/* 1 when every byte of [addr,addr+len) reads 0xFF; 0 when not, or when the read fails (then the erase counts as a change) */
+static int rb_block_blank(unsigned int addr, unsigned int len)
+{
+    unsigned char buf[256];
+    cyg_flashaddr_t err;
+    unsigned int i;
+    while (len) {
+        unsigned int n = len > sizeof(buf) ? sizeof(buf) : len;
+        watchdog_tmr_func();
+        if (cyg_flash_read(addr,buf,n,&err)) return 0;
+        for (i=0; i<n; i++) if (buf[i] != 0xff) return 0;
+        addr += n; len -= n;
+    }
+    return 1;
+}
+
 static int rb_flash_geometry(unsigned int size, int erase)
 {
     cyg_flash_info_t info;
@@ -275,7 +291,8 @@ static int rb_flash_geometry(unsigned int size, int erase)
                 covered = 1; last = pos+n;
                 if (erase) {
                     watchdog_tmr_func();
-                    rb_fw_incomplete = 1;
+                    /* a block that is already blank loses nothing: the flag is raised only when the erase changes something */
+                    if (!rb_block_blank(pos,n)) rb_fw_incomplete = 1;
                     if (cyg_flash_erase(pos,n,&err)) { rb_error="flash erase failed";return -1; }
                     watchdog_tmr_func();
                 }

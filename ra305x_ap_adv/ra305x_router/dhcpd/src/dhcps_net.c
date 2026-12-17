@@ -76,7 +76,7 @@ static struct lease *by_mac(struct net *n, const unsigned char *mac)
 }
 
 /* ---------------- reservations ----------------
- * The fixed addresses of the devices list (SYS_DEV1..8, init/wifi_acl.c), chosen on the page
+ * The fixed addresses of the devices list (SYS_DEV keys, init/wifi_acl.c), chosen on the page
  * (Network > Devices). Used here and by the main dhcpd (DHCPD_LoadStaticLeases). Addresses are
  * handled as 4 bytes in network order (dev_fix_*), copied from and to the unsigned long of
  * the interface. */

@@ -153,6 +153,13 @@ int main(void)
 	run(&s, "11001000", 50, 3000, ev);
 	assert(!ev[0]);
 	assert(BTN_FACTORY_MS == 5000 && BTN_LONG_MS == 3000 && BTN_POLL_MS == 50);
+	/* B22: factory reset refused, settings untouched, while the firmware install is incomplete */
+	{
+		int n = 0;
+		void count_reset(void) { n++; }
+		assert(btn_factory_reset(1, count_reset) == 0 && n == 0);
+		assert(btn_factory_reset(0, count_reset) == 1 && n == 1);
+	}
 	puts("btn_func_test: all checks passed");
 	return 0;
 }

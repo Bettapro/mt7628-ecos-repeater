@@ -185,7 +185,7 @@ void DHCPD_LoadStaticLeases(void)
         DHCPD_FindAndSetLease(mac, sa, flag);
     }
 
-    /* LV-WR01M: fixed addresses of the devices list (SYS_DEV1..8) inside this network,
+    /* LV-WR01M: fixed addresses of the devices list (SYS_DEV keys) inside this network,
      * as static leases; the others belong to the extra networks (dhcps_net.c) */
     {
         extern int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip);

@@ -67,6 +67,7 @@ int ioctl(int, unsigned long, ...);
 #include "blake2s.h"
 #include "sha2.h"
 #include <group.h>
+#include <wifi_acl.h>
 #include <restart_reason.h>
 
 #define GROUP_ANNOUNCE_S	10	/* announcement and package check period */
@@ -189,8 +190,13 @@ typedef int (*grp_key_cb)(void *ctx, const char *name, unsigned cat);
 
 /* the settings of a category without networks; NULL-terminated */
 static const char *const grp_clients[] = { "SYS_DEV1", "SYS_DEV2", "SYS_DEV3", "SYS_DEV4",
-	"SYS_DEV5", "SYS_DEV6", "SYS_DEV7", "SYS_DEV8", "SYS_WIFI_ALLOWNET",
-	"SYS_RSSI_MIN", "SYS_RATE_DOWN", "SYS_RATE_UP", NULL };
+	"SYS_DEV5", "SYS_DEV6", "SYS_DEV7", "SYS_DEV8", "SYS_DEV9", "SYS_DEV10", "SYS_DEV11", "SYS_DEV12",
+	"SYS_WIFI_ALLOWNET", "SYS_RSSI_MIN", "SYS_RSSI_NET", "SYS_RATE_DOWN", "SYS_RATE_UP", NULL };
+/* the SYS_DEV names are DEV_KEYS (wifi_acl.h) and the other 5 entries and the NULL follow them */
+typedef char grp_clients_keys[(sizeof(grp_clients) / sizeof(grp_clients[0]) == DEV_KEYS + 6) ? 1 : -1];
+/* the devices list in a package, every key full ("SYS_DEVnn=" + 255 + newline), stays within a third of
+ * GROUP_BLOB_MAX: the rest of the package (Wi-Fi, firewall, ...) keeps its room */
+typedef char grp_devices_margin[(DEV_KEYS * (10 + ACL_KEY_LEN + 1) <= GROUP_BLOB_MAX / 3) ? 1 : -1];
 /* LED and button pins: every node of a group is the same board */
 static const char *const grp_time[] = { "SYS_TZ_OFFSET", "SYS_LED", "SYS_LED1", "SYS_LED2", "SYS_LED3",
 	"SYS_LED4", "SYS_LED5", "SYS_BTN_RST", "SYS_BTN1", "SYS_BTN2", NULL };
@@ -2181,6 +2187,30 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		diag_printf("group: package of generation %lu refused\n", gen);
 		grp_run_cmd(cmd);
 		return;
+	}
+	if (r.changed & GROUP_C_CLIENTS) {
+		/* the controller's devices list must not leave a network that is open only to the allowed
+		 * devices with nobody allowed (the owner of this member would be shut out). A pull has no
+		 * requester, so only the per-network check applies; refused like a malformed package */
+		struct dev_ent *de = malloc(DEV_MAX * sizeof(*de));
+		char lerr[160];
+		int bad = 0;
+
+		if (de) {
+			bad = acl_lockout(acl_allow_nets(), de, dev_load(de), 0, NULL, lerr, sizeof lerr);
+			free(de);
+		}
+		if (bad) {
+			grp_undo_end(1);
+			CFG_commit(CFG_NO_EVENT);
+			group_cfg_unlock();
+			g_state = "package refused";
+			g_err = 1;
+			snprintf(g_last, sizeof g_last, "package of generation %lu refused (devices list would shut out every device)", gen);
+			diag_printf("group: package of generation %lu refused: %s\n", gen, lerr);
+			grp_run_cmd(cmd);
+			return;
+		}
 	}
 	grp_undo_end(0);
 	/* blob is not needed any more: buf holds the member's own accepted part now */

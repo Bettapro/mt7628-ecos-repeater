@@ -118,6 +118,9 @@ static unsigned char cfg_factory_blk[CFG_FLSH_BOOT_SZ];
 
 // how many variable has been touch !
 static int cfg_update_cnt = 0;
+/* changes of the internal state keys (see cfg_is_state_key): kept apart from the user's
+ * changes because only these are written when the device restarts */
+static int cfg_state_cnt = 0;
 static int in_application = 0;
 static struct cfg_flash_t cfg_flash;
 static unsigned int flsh_cfg_off;
@@ -224,6 +227,29 @@ int chk_fmw_hdr(char *file, int len)
 //==============================================================================
 extern int str2arglist(char *, char **, char, int);
 extern char *time2string(int);
+
+/* Internal state: values the firmware itself writes into the configuration and that must
+ * survive a restart (DHCPv6 DUIDs, dynamic DHCP leases, DDNS update times, cloned client MAC).
+ * Everything else is a user setting: it reaches the flash only by an explicit save. The
+ * indexes are fixed: the key is matched without its array index byte. */
+static int cfg_is_state_key(unsigned int cid)
+{
+    unsigned int k = cid & 0xffffff00U;
+
+    return k == (unsigned int)(CFG_DHCPV6_SDUID & 0xffffff00U) ||
+           k == (unsigned int)(CFG_WAN_DHCPV6_CDUID & 0xffffff00U) ||
+           k == (unsigned int)(CFG_LAN_DHCPD_DLEASE & 0xffffff00U) ||
+           k == (unsigned int)(CFG_DDNS_SET & 0xffffff00U) ||
+           k == (unsigned int)(CFG_WLN_CLN_MAC & 0xffffff00U);
+}
+
+static void cfg_count_update(unsigned int cid)
+{
+    if (cfg_is_state_key(cid))
+        cfg_state_cnt++;
+    else
+        cfg_update_cnt++;
+}
 
 // FUNCTION
 //
@@ -738,7 +764,7 @@ out:
 	{
 		if (event)
     		set_event(cid);
-        cfg_update_cnt++;
+        cfg_count_update(cid);
 	}
     else
         return rc;
@@ -988,7 +1014,7 @@ int cfg_del(int id, int adj)
     cfg_list.len -= obsz; 
     cfg_list.num-- ;
     rc = CFG_OK;
-	cfg_update_cnt++;
+	cfg_count_update(cid);
 
     if (adj)
     {
@@ -1507,7 +1533,7 @@ errout:
 	}
 	if (cfgbuf != NULL)
 		free(cfgbuf);
-	cfg_update_cnt=0;   // reset to zero 
+	cfg_update_cnt = cfg_state_cnt = 0;   // reset to zero 
 
 	return rc;
 }
@@ -1986,7 +2012,8 @@ extern int flsh_config_is_open(void);
  * WireGuard, the CLI, the reset button): the flash write window and cfg_flash are global, so
  * two saves at once could close each other's window or write two records at the same offset.
  * CFG_save writes only for the thread that holds this lock (CFG_save_user): the delayed
- * timeout(CFG_save) of CFG_commit never writes. */
+ * timeout(CFG_save) of CFG_commit never writes. At a restart only the internal state is
+ * written (CFG_save_before_reboot): a user change reaches the flash only by an explicit save. */
 static cyg_mutex_t cfg_save_mx;
 static volatile int cfg_save_mx_ok;
 static volatile cyg_handle_t cfg_save_owner;
@@ -2162,7 +2189,7 @@ err:
     /* reset the cfg update count only when the record was written: after a refused or failed
      * save the changes are still pending for the next save (the one before a restart) */
     if (!rc)
-        cfg_update_cnt=0;
+        cfg_update_cnt = cfg_state_cnt = 0;
 
     return rc;
 }
@@ -2196,13 +2223,78 @@ int CFG_save_user(void)
     return rc;
 }
 
-/* Before a restart (mon thread): waits for a save in progress, writes the pending changes
- * and keeps the lock, so no save can start while the SoC is reset. */
+/* Before a restart only the internal state is kept (see cfg_is_state_key). A user change that
+ * was not saved explicitly (CLI set without save, an undone group change...) is dropped: the
+ * list is read again from the flash and the current state keys are put back on it. The caller
+ * restarts right after, so nothing keeps using the list in between. Returns 1 if the flash
+ * has to be written, 0 if nothing (more) has to be saved, -1 if the state could not be
+ * kept (no memory): nothing is written then. */
+static int cfg_keep_state_only(void)
+{
+    cfgobj *p, *endp, *snap_p;
+    char *snap;
+    int len = 0, snap_len = 0;
+
+    if (!cfg_update_cnt)
+        return cfg_state_cnt != 0;      /* nothing to drop: the image holds only state changes */
+
+    snap = malloc(cfg_list.len + sizeof(cfgobj));
+    if (!snap)
+        return -1;
+    CFG_LOCK();
+    endp = (cfgobj *)((unsigned int)cfg_list.head + cfg_list.len);
+    for (p = cfg_list.head; p < endp && p->cid != CFG_ID_END; p = (cfgobj *)((unsigned int)(p + 1) + p->len)) {
+        if (cfg_is_state_key(p->cid)) {
+            len = sizeof(*p) + p->len;
+            memcpy(snap + snap_len, p, len);
+            snap_len += len;
+        }
+    }
+    CFG_UNLOCK();
+    ((cfgobj *)(snap + snap_len))->cid = CFG_ID_END;
+
+    diag_printf("CFG: %d unsaved change(s) dropped before restart\n", cfg_update_cnt);
+    if (CFG_load(0)) {
+        free(snap);
+        return -1;
+    }
+    /* state keys that exist only in the flash copy are gone from the live list: remove them */
+    for (;;) {
+        unsigned int dead = 0;
+
+        CFG_LOCK();
+        endp = (cfgobj *)((unsigned int)cfg_list.head + cfg_list.len);
+        for (p = cfg_list.head; p < endp && p->cid != CFG_ID_END; p = (cfgobj *)((unsigned int)(p + 1) + p->len)) {
+            if (cfg_is_state_key(p->cid) && !cfg_find(snap, snap_len + sizeof(cfgobj), p->cid)) {
+                dead = p->cid;
+                break;
+            }
+        }
+        CFG_UNLOCK();
+        if (!dead || cfg_del(dead, 0))
+            break;
+    }
+    /* put the current state values back: only those that differ from the flash count */
+    snap_p = (cfgobj *)snap;
+    while (snap_p->cid != CFG_ID_END) {
+        CFG_set_no_event(snap_p->cid, (void *)(snap_p + 1));
+        snap_p = (cfgobj *)((unsigned int)(snap_p + 1) + snap_p->len);
+    }
+    free(snap);
+    return cfg_state_cnt != 0;
+}
+
+/* Before a restart (mon thread): waits for a save in progress, writes the internal state
+ * changes (only those, see cfg_keep_state_only) and keeps the lock, so no save can start
+ * while the SoC is reset. Not after a firmware install that did not complete. */
 void CFG_save_before_reboot(void)
 {
     extern void flsh_config_window(int open);
+    extern int ramboot_fw_incomplete(void);
     cfg_save_lock();
-    if (cfg_update_cnt) {
+    if (ramboot_fw_incomplete())
+        return;
+    if (cfg_keep_state_only() > 0) {
         flsh_config_window(1);
         if (CFG_save(0))
             diag_printf("CFG: save before restart failed\n");

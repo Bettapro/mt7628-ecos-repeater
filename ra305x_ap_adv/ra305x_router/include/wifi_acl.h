@@ -5,11 +5,23 @@
 #ifndef WIFI_ACL_H
 #define WIFI_ACL_H
 
-#define DEV_MAX		48	/* devices in the list (the driver takes 63 per network) */
-#define DEV_KEYS	8	/* settings keys that hold the list (CFG_SYS_DEV1..8) */
+/* THE limit of the devices list: everything below is derived from it (keys, checks, page, group, tests).
+ * To change it, change only this number; the build then tells what is missing (see dev_keys_enough). */
+#define DEV_MAX		48	/* devices in the list, guaranteed even when every entry is full */
 #define ACL_KEY_LEN	255	/* characters one key holds */
 #define ACL_NAME_MAX	16	/* bytes of a device name */
 #define ACL_NETS	7	/* Wi-Fi networks 1-7 */
+
+/* the longest entry in the settings: "mac12|name|ip|access|nets" = 12 + 1 + ACL_NAME_MAX + 1 + 15 (255.255.255.255)
+ * + 1 + 1 (A or B) + 1 + ACL_NETS = 55 characters; the ';' between two entries makes it 56 */
+#define DEV_ENTRY_LEN	(12 + 1 + ACL_NAME_MAX + 1 + 15 + 1 + 1 + 1 + ACL_NETS)
+#define DEV_PER_KEY	((ACL_KEY_LEN + 1) / (DEV_ENTRY_LEN + 1))	/* full entries one key holds: 4 */
+#define DEV_KEYS_NEED	((DEV_MAX + DEV_PER_KEY - 1) / DEV_PER_KEY)	/* keys DEV_MAX full entries need: 12 */
+/* settings keys that hold the list (CFG_SYS_DEV1..12): written out because the CFG_SYS_ indexes are not generated.
+ * Raising DEV_MAX needs more keys in cfg_id.h, cfg/cfg_data.c, profile.txt, dev_ids[] (wifi_acl.c) and grp_clients[] (group.c) */
+#define DEV_KEYS	12
+/* build fails here when DEV_MAX full entries do not fit in DEV_KEYS keys */
+typedef char dev_keys_enough[(DEV_KEYS >= DEV_KEYS_NEED) ? 1 : -1];
 
 /* access of a device on the networks of the entry */
 enum { DEV_DEFAULT, DEV_ALLOW, DEV_BLOCK };
@@ -81,10 +93,18 @@ int dev_fix_other(const struct dev_fix *f, int n, const unsigned char ip[4], con
 
 /* settings */
 int dev_load(struct dev_ent *e);	/* room for DEV_MAX entries; returns the count */
-void dev_keys_get(char out[][ACL_KEY_LEN + 1]);	/* SYS_DEV1..8 as they are now (DEV_KEYS strings) */
+void dev_keys_get(char out[][ACL_KEY_LEN + 1]);	/* the SYS_DEV keys as they are now (DEV_KEYS strings) */
 void dev_keys_set(char in[][ACL_KEY_LEN + 1]);	/* puts them back */
 int dev_save(const struct dev_ent *e, int n);	/* 0, -1 (does not fit in the keys) or -2 (not saved) */
 int dev_fix_load(struct dev_fix *f, int max);	/* returns the count */
 unsigned int acl_allow_nets(void);	/* networks open only to the allowed devices (bits) */
+
+/* minimum signal per Wi-Fi network (SYS_RSSI_NET "v1;v2;...;v7", 0 or empty field = off).
+ * The dBm for network net (1-7) from the list; an empty list means "use the older global value"
+ * (global, SYS_RSSI_MIN) for every network. 0 (off) when the value is outside -95..-50. */
+int rssi_net_get(const char *list, const char *global, int net);
+/* checks the page's list (exactly ACL_NETS fields, each 0 or -90..-60) and writes it to out
+ * (room for ACL_NETS * 4 + 1) in the stored form. 0 or -1 */
+int rssi_net_parse(const char *in, char *out, int len);
 
 #endif

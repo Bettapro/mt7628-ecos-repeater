@@ -424,6 +424,11 @@
 #define CFG_SYS_DEV6	CFG_SYS_(222,CFG_TYPE_STR)
 #define CFG_SYS_DEV7	CFG_SYS_(223,CFG_TYPE_STR)
 #define CFG_SYS_DEV8	CFG_SYS_(224,CFG_TYPE_STR)
+#define CFG_SYS_DEV9	CFG_SYS_(225,CFG_TYPE_STR)
+#define CFG_SYS_DEV10	CFG_SYS_(226,CFG_TYPE_STR)
+#define CFG_SYS_DEV11	CFG_SYS_(227,CFG_TYPE_STR)
+#define CFG_SYS_DEV12	CFG_SYS_(228,CFG_TYPE_STR)
+#define CFG_SYS_RSSI_NET	CFG_SYS_(229,CFG_TYPE_STR)
 /* Static routes of the page: the SDK's RT_ENTRY1..16 (init/static_rt.c, include/static_rt.h) */
 /* WireGuard client (wg/wg_ecos.c) */
 #define CFG_SYS_WG_EN	CFG_SYS_(50,CFG_TYPE_STR)

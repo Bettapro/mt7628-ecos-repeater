@@ -227,7 +227,7 @@ function fillNetwork() {
   $('radio-mode').value = ['9', '7', '6'].indexOf(String(state.radio_mode)) >= 0 ? String(state.radio_mode) : '9';
   $('radio-prot').value = ['0', '1', '2'].indexOf(String(state.bg_protection)) >= 0 ? String(state.bg_protection) : '0';
   $('radio-gi').value = String(state.ht_gi) === '0' ? '0' : '1';
-  $('cl-rssi').value = ['-75', '-80', '-85'].indexOf(String(state.rssi_min)) >= 0 ? String(state.rssi_min) : '0';
+  rssiFill();
   $('cl-down').value = String(+state.rate_down || 0);
   $('cl-up').value = String(+state.rate_up || 0);
   aclRender();
@@ -691,7 +691,8 @@ pane('h-routes').addEventListener('toggle', function () { if (pane('h-routes').o
 var dvList = [], dvNew = {nets: []}, dvGone = {};	/* dvGone: devices removed in the list being edited, not saved yet */
 var DV_ACCESS = [['default', 'Default'], ['allow', 'Allow'], ['block', 'Block']];
 function dvActive() { var a = []; (state.networks || []).forEach(function (x, i) { if (x.enabled) a.push(i + 1); }); return a; }
-function dvMax() { return +state.devices_max || 48; }
+/* the server sends the limit (DEV_MAX in wifi_acl.h); without it the page sets none and the server refuses with "at most N" */
+function dvMax() { return +state.devices_max || 0; }
 /* first problem of a list: {i: row, f: field, text}, or null */
 function dvCheck(list) {
   var macs = {}, ips = {}, i, d, who;
@@ -707,7 +708,7 @@ function dvCheck(list) {
     if (d.ip) ips[d.ip] = 1;
     if (!d.name && !d.ip && d.access === 'default') return {i: i, f: 'name', text: who + 'give it a name, a fixed address or an access.'};
   }
-  return list.length > dvMax() ? {i: dvMax(), f: 'mac', text: 'At most ' + dvMax() + ' devices.'} : null;
+  return dvMax() && list.length > dvMax() ? {i: dvMax(), f: 'mac', text: 'At most ' + dvMax() + ' devices.'} : null;
 }
 function dvNorm(d) { return {mac: String(d.mac).trim().toLowerCase().replace(/-/g, ':'), name: String(d.name || '').trim(), ip: String(d.ip || '').trim(), access: d.access || 'default', nets: (d.nets || []).slice()}; }
 function dvToggleNet(d, n, on) {
@@ -825,26 +826,64 @@ $('acl-save').addEventListener('click', function () {
     msg(out, nets.length ? 'Saved. Applied at once: network ' + nets.join(', ') + ' refuses the devices not allowed.' : 'Saved. Every network is open to everyone except the blocked devices.', 'good');
   }).then(null, function (err) { msg(out, err.message || 'Could not save.', 'bad'); });
 });
+/* Minimum signal per network: one menu for each of the NET_MAX networks, built here under the
+ * single menu of the page (hidden); the signal saved is sent back by the other save button */
+var rssiMenus = [];
+var RSSI_STEPS = [-60, -65, -70, -75, -80, -85, -90];
+function rssiSaved() {
+  var s = state.rssi_net || [], r = [], n;
+  for (n = 0; n < NET_MAX; n++) r.push(+s[n] || 0);
+  return r;
+}
+function rssiFill() {
+  var host = $('cl-rssi-list'), n, row, sel, i, v, saved = rssiSaved();
+  if (!rssiMenus.length) {
+    for (n = 1; n <= NET_MAX; n++) {
+      row = document.createElement('div');
+      var lab = document.createElement('label');
+      lab.textContent = 'Network ' + n + ': refuse clients weaker than';
+      sel = document.createElement('select');
+      sel.id = 'cl-rssi-' + n;
+      lab.htmlFor = sel.id;
+      row.appendChild(lab); row.appendChild(sel);
+      host.appendChild(row);
+      rssiMenus.push({row: row, sel: sel});
+    }
+  }
+  for (n = 0; n < NET_MAX; n++) {
+    sel = rssiMenus[n].sel;
+    sel.textContent = '';
+    var opts = [0].concat(RSSI_STEPS);
+    if (opts.indexOf(saved[n]) < 0) opts.push(saved[n]);
+    for (i = 0; i < opts.length; i++) {
+      v = document.createElement('option');
+      v.value = String(opts[i]);
+      v.textContent = opts[i] ? opts[i] + ' dBm' : 'Off';
+      sel.appendChild(v);
+    }
+    sel.value = String(saved[n]);
+  }
+}
 /* Client limits: one request sets the minimum signal (Wi-Fi radio pane) and the speed limits
  * (Client access pane) together; each pane saves its own part and sends the saved value of the
  * other, so nothing else changes */
 function clientLimits(rssi, dn, up, out, done) {
   var body = new URLSearchParams();
-  body.set('ACTION', 'clientlimits'); body.set('RSSI', String(rssi)); body.set('DOWN', String(dn)); body.set('UP', String(up));
+  body.set('ACTION', 'clientlimits'); body.set('RSSI', rssi.join(';')); body.set('DOWN', String(dn)); body.set('UP', String(up));
   return postOK('/system_apply.html', body).then(function () {
-    state.rssi_min = +rssi; state.rate_down = +dn; state.rate_up = +up;
+    state.rssi_net = rssi.slice(); state.rate_down = +dn; state.rate_up = +up;
     msg(out, done, 'good');
   }).then(null, function (err) { msg(out, err.message || 'Could not save.', 'bad'); });
 }
 $('rssi-save').addEventListener('click', function () {
-  var v = $('cl-rssi').value;
-  return clientLimits(v, +state.rate_down || 0, +state.rate_up || 0, $('rssi-msg'), +v ? 'Saved and applied: clients weaker than ' + v + ' dBm are refused.' : 'Saved and applied: no minimum signal.');
+  var v = rssiMenus.map(function (r) { return +r.sel.value || 0; });
+  return clientLimits(v, +state.rate_down || 0, +state.rate_up || 0, $('rssi-msg'), v.some(function (x) { return x; }) ? 'Saved and applied: on each network, clients weaker than its minimum are refused.' : 'Saved and applied: no minimum signal.');
 });
 $('climits-save').addEventListener('click', function () {
   var out = $('climits-msg'), dn = $('cl-down').value.trim() || '0', up = $('cl-up').value.trim() || '0';
   if (!/^\d{1,3}$/.test(dn) || +dn > 200) { msg(out, 'Speed limits: whole numbers from 0 (none) to 200 Mbps.', 'bad'); return reveal($('cl-down')); }
   if (!/^\d{1,3}$/.test(up) || +up > 200) { msg(out, 'Speed limits: whole numbers from 0 (none) to 200 Mbps.', 'bad'); return reveal($('cl-up')); }
-  return clientLimits(+state.rssi_min || 0, +dn, +up, out, 'Saved and applied.' + (+dn || +up ? ' Limit per client: ↓ ' + (+dn ? +dn + ' Mbps' : 'none') + ', ↑ ' + (+up ? +up + ' Mbps' : 'none') + '.' : ' No speed limit.'));
+  return clientLimits(rssiSaved(), +dn, +up, out, 'Saved and applied.' + (+dn || +up ? ' Limit per client: ↓ ' + (+dn ? +dn + ' Mbps' : 'none') + ', ↑ ' + (+up ? +up + ' Mbps' : 'none') + '.' : ' No speed limit.'));
 });
 return {fill: fillNetwork, show: null};
 }};

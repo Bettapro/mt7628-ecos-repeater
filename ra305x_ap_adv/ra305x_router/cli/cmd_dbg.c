@@ -597,7 +597,9 @@ static int sys_rst_cmd(int argc, char* argv[])
         return 0;
     }
     restart_reason_set(RR_REQUESTED, 0);
-    sys_reboot();
+    /* through the monitor thread like every other restart: it keeps the internal state
+     * (DUID, leases...) and drops the unsaved user changes */
+    mon_snd_cmd(MON_CMD_REBOOT);
     return 0;
 }
 

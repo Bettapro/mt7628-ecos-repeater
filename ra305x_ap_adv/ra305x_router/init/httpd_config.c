@@ -677,6 +677,7 @@ extern int cfg_chk_header(int id, char * file);
 extern void cfg_init_header();
 extern int CFG_read_prof(char * file, int size);
 extern int cfg_load_static();
+extern int CFG_save_user(void);
 
 static unsigned int unalign_chk_sum2(http_upload_content* content, char *file, int len)
 {
@@ -887,6 +888,12 @@ int http_put_file(int id, http_upload_content* content, char * file, int len)
 			if (ok == 0)
 			{
 				CFG_commit(CFG_DELAY_EVENT);
+				/* explicit user action: write now, the restart would drop it otherwise */
+				if (CFG_save_user())
+				{
+					diag_printf("[CFG] save failed\n");
+					ok = -3;
+				}
 			}
 			break;
 
