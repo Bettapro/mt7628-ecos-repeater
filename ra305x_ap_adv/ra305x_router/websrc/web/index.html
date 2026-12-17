@@ -509,7 +509,7 @@
 
 <!-- ============================== Maintenance ============================== -->
 <div class="tab" id="tab-maint" role="tabpanel">
-<details class="pane" aria-labelledby="h-system"><summary><h2 id="h-system">Maintenance</h2></summary>
+<details class="pane" aria-labelledby="h-system" id="restart"><summary><h2 id="h-system">Restart and reset</h2></summary>
 <div class="row">
 <button type="button" id="reboot" class="secondary">Restart</button>
 <button type="button" id="counters-reset" class="secondary">Reset traffic counters</button>
@@ -517,7 +517,9 @@
 </div>
 <small>Factory defaults: open network “Extender-&lt;MAC&gt;”, no admin password, Telnet disabled. The reset button does the same when held for 5 seconds or more; a short press restarts (System &gt; Buttons can change that).</small>
 <p id="system-msg" class="msg" role="status" aria-live="polite"></p>
-<h3 id="h-reboot-at">Automatic restart</h3>
+</details>
+
+<details class="pane" aria-labelledby="h-reboot-at" id="autorestart"><summary><h2 id="h-reboot-at">Automatic restart</h2></summary>
 <div class="grid2">
 <div><label for="reboot-mode">Every day</label>
 <select id="reboot-mode">
@@ -542,7 +544,9 @@
 <small>Only with a Wi-Fi uplink; at most once an hour, never in the first hour after a restart.</small>
 <div class="row actions"><button type="button" id="uplink-wd-save">Save</button></div>
 <p id="uplink-wd-msg" class="msg" role="status" aria-live="polite"></p>
-<h3 id="h-backup">Settings file</h3>
+</details>
+
+<details class="pane" aria-labelledby="h-backup" id="settings"><summary><h2 id="h-backup">Settings (backup &amp; restore)</h2></summary>
 <p class="lead">Every setting as a text file, to restore later (for example after a factory reset). It contains the Wi-Fi, uplink and admin passwords: keep it private. The WireGuard device key is never included.</p>
 <div class="row"><button type="button" id="backup" class="secondary">Download settings</button></div>
 <label for="restore-file">Restore from a file</label>

@@ -200,7 +200,10 @@ GET /clients.html returns JSON {error, clients:[...]} with the associated Wi-Fi 
 
 GET /log.html returns the last console messages as text (a 32 KB ring, oldest first): WireGuard, WSS, mDNS, DHCP and network events. To follow the log, GET /log.html?FROM=<end from the previous answer> returns only what is new: the first line is "<start> <end>" (positions counted in characters written since the start), then the text from start; end is the next FROM. Normally start = FROM - 64 and those 64 characters repeat the end of the previous text: if they differ, or if start is not FROM - 64 (FROM overwritten, beyond the end because the device restarted, or not a number), the answer is the whole ring and replaces what you have. Fewer characters than end - start means the oldest were overwritten while sending. Without FROM the answer has no position line. POST /system_apply.html ACTION=log&SERVER=<a.b.c.d[:port]> also sends every console line as syslog over UDP (facility user, severity info, tagged with the mDNS name) to that server, default port 514; empty SERVER turns it off. Saved without restarting. State: log_server.
 
-### Settings file (backup and restore)
+### Settings (backup and restore)
+
+On the main page: Maintenance tab, panes Restart and reset, Automatic restart, Settings (backup & restore).
+
 
 GET /config_backup.html returns every setting as text, one NAME=value per line, starting with "#PROFILE". It contains the Wi-Fi, uplink and admin passwords: keep it private. The WireGuard device key and the entropy seed are never included and never replaced, so a restored device keeps its own key (its server peer stays valid).
 POST /config_restore.html as multipart/form-data with the file in the field "config" (up to 16000 bytes, a file from config_backup) applies every setting in it, saves and restarts. Needs an admin password; the restored file may set a different one (use the restored credentials afterwards). Ask the owner before restoring: it replaces the current settings.

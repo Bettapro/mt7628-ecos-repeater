@@ -247,7 +247,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(fbase, {hash: '#maintenance'}); assert(!f.els['tab-maint'].hidden && f.els['tab-system'].hidden);
   f = await fixture(fbase, {hash: '#uplink'}); assert(!f.els['tab-status'].hidden, 'an id that is not a pane selects nothing else');
   for (const [hash, tab, h] of [['#admin', 'tab-system', 'h-admin'], ['#networks', 'tab-network', 'h-networks'], ['#firewall', 'tab-network', 'h-fwr-rules'],
-    ['#startup', 'tab-system', 'h-startup'], ['#wireguard', 'tab-vpn', 'h-wg'], ['#radio', 'tab-network', 'h-radio'], ['#clients', 'tab-network', 'h-clacc'],
+    ['#startup', 'tab-system', 'h-startup'], ['#wireguard', 'tab-vpn', 'h-wg'], ['#radio', 'tab-network', 'h-radio'], ['#clients', 'tab-network', 'h-clacc'], ['#settings', 'tab-maint', 'h-backup'], ['#autorestart', 'tab-maint', 'h-reboot-at'], ['#restart', 'tab-maint', 'h-system'],
     ['#portfwd', 'tab-network', 'h-pfwd'], ['#routes', 'tab-network', 'h-routes'], ['#leds', 'tab-system', 'h-led'], ['#buttons', 'tab-system', 'h-btn']]) {
     f = await fixture(fbase, {hash});
     assert(!f.els[tab].hidden && f.els['tab-status'].hidden && f.pane(h).open, hash);
@@ -260,7 +260,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(order, [
       ['tab-status', 'h-status', 'h-uplink', 'h-device', 'h-clients', 'h-events'],
       ['tab-network', 'h-internet', 'h-networks', 'h-radio', 'h-address', 'h-dhcpres', 'h-fwr-rules', 'h-pfwd', 'h-routes', 'h-clacc'],
-      ['tab-vpn', 'h-wg'], ['tab-maint', 'h-system', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
+      ['tab-vpn', 'h-wg'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
     /* every card is a pane whose summary holds its h2, except Overview and the connection to the
      * main router: plain cards, always open */
     assert.deepStrictEqual([...page.matchAll(/<section class="card" aria-labelledby="([^"]+)"/g)].map(m => m[1]), ['h-status', 'h-uplink']);
