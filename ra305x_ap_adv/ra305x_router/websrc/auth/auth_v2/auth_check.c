@@ -89,9 +89,12 @@ void user_config(int lan_updated, int wan_updated)
  * are refused without checking the password for 30 s, then twice as long with each new
  * mistake up to 15 minutes; a successful login resets the count. */
 #define AUTH_FAIL_SLOTS	32
-static struct { unsigned int ip; int fails; time_t until; } auth_fail[AUTH_FAIL_SLOTS];
+/* tried: last second a refused address had its password checked (at most once a second) */
+static struct { unsigned int ip; int fails; time_t until; time_t tried; } auth_fail[AUTH_FAIL_SLOTS];
 /* set by auth_check: every slot holds an active refusal and this address has none */
 static int auth_table_full;
+/* set by auth_check: this address is in an active refusal */
+static int auth_refused;
 
 /* slot of ip; with create a new one, never taking the slot of an address that is still
  * refused (else rotating through more addresses than slots would undo every refusal):
@@ -153,11 +156,22 @@ int auth_check( http_req *req)
 		return auth_host_is_local(req->host) ? 0 : HTTP_FORBIDDEN;
 
 	{
-		/* too many failed attempts from this address: refused without checking */
+		/* too many failed attempts from this address: a request without credentials is
+		 * refused at once; one with credentials is still checked (page tabs left open
+		 * keep sending an old password and must not lock the owner out), at most once a
+		 * second per address and without blocking the HTTP thread; a wrong one extends
+		 * the refusal */
 		int s = auth_fail_slot(req->ip, 0), k;
 		time_t now = time(0);
-		if (s >= 0 && auth_fail[s].until > now)
+		auth_refused = s >= 0 && auth_fail[s].until > now;
+		if (auth_refused && (req->authorization == (char*) 0 ||
+				strncmp(req->authorization, "Basic ", 6) != 0))
 			return HTTP_FORBIDDEN;
+		if (auth_refused) {
+			if (auth_fail[s].tried == now)
+				return HTTP_FORBIDDEN;
+			auth_fail[s].tried = now;
+		}
 		/* every slot holds an active refusal (guessing from many addresses): an address
 		 * not in the table is still checked, so the right password always gets in, but a
 		 * wrong one gets 403 instead of a new login prompt */
@@ -219,6 +233,8 @@ int auth_check( http_req *req)
 			cyg_thread_delay(200);
 			return HTTP_FORBIDDEN;
 		}
+		if (auth_refused)
+			return HTTP_FORBIDDEN;	/* still refused: one check a second keeps guessing slow */
 		goto send_auth;
 	}
 	
@@ -272,8 +288,10 @@ int auth_check( http_req *req)
 	
 	{
 		int s = auth_fail_slot(req->ip, 0);
-		if (s >= 0)
+		if (s >= 0) {
 			auth_fail[s].fails = 0;
+			auth_fail[s].until = 0;	/* right password during a refusal: let in */
+		}
 	}
 	userinfo[i].admin_addr = req->ip;
 	userinfo[i].logout_time = time(0)+idletime;

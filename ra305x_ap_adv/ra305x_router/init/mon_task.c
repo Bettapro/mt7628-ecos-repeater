@@ -58,6 +58,7 @@ extern int config_ntp_save_time;
 extern void sys_reboot(void);
 extern void CFG_save_before_reboot(void);
 extern int ramboot_flash_busy(void);
+extern int ramboot_fw_incomplete(void);
 extern int ifr_link_check(char * ifn);
 extern void RT_staticrt_allset(void);
 extern void RT_staticrt_flush(void);
@@ -147,6 +148,28 @@ extern int l2tp_over_pppoe_mon(void);
 /* a restart that did not fit in the full mailbox (the mon thread busy with a WAN start or
  * DNS): taken by the mon thread with its next command, never lost */
 static volatile int mon_reboot_lost;
+
+/* A restart is allowed only when no firmware install is writing and the firmware area is
+ * complete. Waits for a running install (bounded by the flash operations; no time cap: a
+ * restart in the middle of the install would leave the same half-written firmware as a power
+ * cut) and keeps the thread watchdog fed meanwhile. Returns 0, and logs, when the last
+ * install did not complete: the area is erased or partial, so a restart would leave the
+ * device without a bootable image. */
+static int mon_reboot_allowed(void)
+{
+	if (ramboot_flash_busy()) {
+		diag_printf("Restart: waiting for the firmware install\n");
+		while (ramboot_flash_busy()) {
+			wd_alive(WD_MON);
+			cyg_thread_delay(10);
+		}
+	}
+	if (ramboot_fw_incomplete()) {
+		diag_printf("Restart refused: the firmware install did not complete; install the firmware again\n");
+		return 0;
+	}
+	return 1;
+}
 
 int mon_snd_cmd(int cmd)
 {
@@ -275,6 +298,11 @@ static void mon_main(void)
 			break;
 
 		case MON_CMD_REBOOT:
+			/* refused before anything is stopped: the device keeps working */
+			if (!mon_reboot_allowed()) {
+				cmd = 0;
+				break;
+			}
 			cmd |= MON_CMD_WAN_STOP;
 			break;
         }
@@ -484,8 +512,26 @@ static void mon_main(void)
 				/* the rules put back after the WAN stop are flushed again: FW_init loads
 				 * everything in the order of a fresh boot (client and packet filter rules,
 				 * then the isolation and traffic rules) */
-				FW_flush();
-				FW_init();
+				/* as fw_rules_reload: with the SDK firewall off no packet passes while the
+				 * rule list is empty, and the connections in the NAT fast path go back
+				 * through the filter */
+				{
+					int s, val = 1;
+					CFG_get(CFG_FW_EN, &val);
+					if (val == 0) {
+						s = splimp();
+						FW_flush();
+						FW_init();
+						flush_fcache();
+						splx(s);
+					} else {
+						FW_flush();
+						FW_init();
+						s = splimp();
+						flush_fcache();
+						splx(s);
+					}
+				}
 				fw_reload_unlock();
 			}
 #endif
@@ -564,16 +610,13 @@ static void mon_main(void)
 
 		if (cmd & MON_CMD_REBOOT)
         {
-			/* never in the middle of a flash write: a firmware install (at most 3 minutes)
-			 * and a configuration save finish first */
-			{
-				int waited = 0;
-				if (ramboot_flash_busy())
-					diag_printf("Restart: waiting for the firmware install\n");
-				while (ramboot_flash_busy() && waited < 1800) {
-					cyg_thread_delay(10);
-					waited++;
-				}
+			/* never in the middle of a flash write: a firmware install finishes first (and an
+			 * install that started after the first check is waited for here) */
+			if (!mon_reboot_allowed()) {
+				/* the modules were already stopped for the restart: start them again */
+				if (mon_snd_cmd((cmd & ~0xff) | MON_CMD_INIT) < 0)
+					diag_printf("Restart refused; modules not restarted (mailbox full)\n");
+				continue;
 			}
 			CFG_save_before_reboot();
 			cyg_thread_delay(200);

@@ -241,6 +241,10 @@ static int rb_launch(unsigned char *image, unsigned int size)
 #include <cyg/io/flash.h>
 #include <flash_policy.h>
 extern void watchdog_tmr_func(void);
+/* Set before the first erase of the firmware area and cleared only when a later install is
+ * written and verified completely. In RAM only: a power cycle starts U-Boot anyway. While it is
+ * set the monitor thread refuses every restart (the area is erased or partial). */
+static volatile int rb_fw_incomplete;
 
 static int rb_flash_geometry(unsigned int size, int erase)
 {
@@ -264,6 +268,7 @@ static int rb_flash_geometry(unsigned int size, int erase)
                 covered = 1; last = pos+n;
                 if (erase) {
                     watchdog_tmr_func();
+                    rb_fw_incomplete = 1;
                     if (cyg_flash_erase(pos,n,&err)) { rb_error="flash erase failed";return -1; }
                     watchdog_tmr_func();
                 }
@@ -314,6 +319,7 @@ static int rb_flash_install(const unsigned char *image, unsigned int size)
     if (cyg_flash_program(TF_FW_FIRST,image,64,&err) || rb_flash_verify(TF_FW_FIRST,image,size)) {
         rb_error="flash header/final readback failed";return -1;
     }
+    rb_fw_incomplete = 0;
     return 0;
 }
 
@@ -488,6 +494,7 @@ const char *ramboot_web_state(void) { return rb_state; }
 const char *ramboot_web_error(void) { return rb_error; }
 int ramboot_web_busy(void) { return rb_busy; }
 int ramboot_flash_busy(void) { return rb_flashing; }
+int ramboot_fw_incomplete(void) { return rb_fw_incomplete; }
 
 int cmd_ramboot(int argc, char **argv)
 {

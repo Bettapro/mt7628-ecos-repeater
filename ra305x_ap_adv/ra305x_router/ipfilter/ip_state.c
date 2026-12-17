@@ -104,10 +104,6 @@
 
 #define	TCP_CLOSE	(TH_FIN|TH_RST)
 
-static ipstate_t **ips_table = NULL;
-static int	ips_num = 0;
-static int	ips_wild = 0;
-static ips_stat_t ips_stats;
 #if	(SOLARIS || defined(__sgi)) && defined(_KERNEL)
 extern	KRWLOCK_T	ipf_state, ipf_mutex;
 extern	kmutex_t	ipf_rw;
@@ -157,7 +153,6 @@ int	fr_state_doflush = 0,
 	fr_state_lock = 0;
 ipstate_t *ips_list = NULL;
 
-static 	int icmpreplytype4[ICMP_MAXTYPE + 1];
 #ifdef	USE_INET6
 static 	int icmpreplytype6[ICMP6_MAXTYPE + 1];
 #endif

@@ -246,6 +246,10 @@ static int lan_effective_mode(int ipmode)
 	return !strcmp(v, "1") ? 1 : 0;
 }
 
+extern void DHCPC_renew(const char *intf);
+extern void DHCPC_free( char *intf);
+extern void DHCPC_start_dhcp_mgt_thread(void);
+
 /*
  * O 1o pedido de DHCP sai no boot antes da bridge/switch estarem prontos e
  * o cliente desiste (DHCPSTATE_FREE).  Renova a cada 10 s ate pegar IP.
@@ -335,10 +339,6 @@ void LAN_dhcp_watch(void)
 	}
 #endif
 }
-
-extern void DHCPC_renew(const char *intf);
-extern void DHCPC_free( char *intf);
-extern void DHCPC_start_dhcp_mgt_thread(void);
 
 void RT_ifp_flush(char *ifname);
 void RT_ifa_flush(unsigned int ipaddr);
@@ -532,7 +532,7 @@ int lan_del_ip(void)
 	return 0;
 }
 
-extern  opmode;
+extern int opmode;
 int LAN_start(int cmd)
 {
 	if (strcmp(LAN_NAME, "") == 0)
@@ -615,7 +615,7 @@ int Wireless_down()
 	//Multiple BSS    
 	CFG_get_strn(CFG_WLN_BssidNum, str, sizeof str);
 	value = strtol(str, &pEnd, 10);
-	if(value > 16) return;
+	if(value > 16) return -1;
 	for (i = 1; i < 4; i++)//make sure all mbss can be down
 	{
 		sprintf(ifName, "ra%d", i);
@@ -754,7 +754,6 @@ void wlan_apply_runtime(void)
 	free(acl);
 }
 
-extern int opmode;
 extern void sched_net_reset(void);
 
 int Wireless_start()

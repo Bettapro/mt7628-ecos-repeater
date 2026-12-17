@@ -638,9 +638,7 @@ int	httpd_read(http_req *req, char *buf, int len)
 //------------------------------------------------------------------------------
 /* Output is collected in the connection's stdio buffer (HTTPD_OUT_BUF, set after fdopen) and
  * sent when it is full and at fclose: one send per 1460 bytes instead of one per WEB_printf
- * (the Wi-Fi state alone makes ~250 calls). httpd_flush_each: legacy requests that send a
- * page and then do slow work in this thread (CMD_PAGE) keep sending at every call. */
-static int httpd_flush_each;
+ * (the Wi-Fi state alone makes ~250 calls). */
 
 int httpd_write(http_req *req, char *buf, int len)
 {
@@ -656,8 +654,6 @@ int httpd_write(http_req *req, char *buf, int len)
 		shutdown(req->conn_fd, SHUT_WR);	/* the final fflush/fclose fails at once */
 		return len;
 	}
-	if (httpd_flush_each)
-		fflush(req->conn_fp);
 	return len;
 }
 
@@ -898,7 +894,6 @@ static void handle_request(struct httpmsg *msg)
 	req->conn_fd = msg->fd;
 	req->listenif = msg->lif;
 	req->is_ssl = msg->ls->is_ssl;
-	httpd_flush_each = 0;
 	httpd_req_authed = 0;
 	{
 		struct timeval snd_to;

@@ -226,7 +226,10 @@ function renderStatus() {
   $('wg-psk-hint').textContent = wg.preshared_key_set ? 'A preshared key is set; leave empty to keep it.' : 'Leave empty for none.';
   $('admin-banner').hidden = !!state.admin_password_set;
   $('current-field').hidden = !state.admin_password_set;
-  if (state.busy) msg($('st-apply'), 'Applying settings…');
+  /* the last firmware install did not finish: the flash holds no complete firmware, so the
+   * device refuses every restart (a power cycle would leave it without a firmware) */
+  if (state.firmware && state.firmware.incomplete) msg($('st-apply'), 'The firmware install did not complete. The device will not restart until the firmware is installed again (Firmware update). Do not power it off before that.', 'bad');
+  else if (state.busy) msg($('st-apply'), 'Applying settings…');
   else if (state.error) msg($('st-apply'), 'The last change failed (error ' + state.error + ').', 'bad');
   else msg($('st-apply'), '');
 }

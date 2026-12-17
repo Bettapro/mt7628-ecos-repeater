@@ -2159,8 +2159,10 @@ err:
         cfg_flash.offset=writing_started ? 0 : old_offset;
         cfg_flash.len=writing_started ? flsh_cfg_sz : old_len;
     }
-    // reset the cfg update count
-    cfg_update_cnt=0; 
+    /* reset the cfg update count only when the record was written: after a refused or failed
+     * save the changes are still pending for the next save (the one before a restart) */
+    if (!rc)
+        cfg_update_cnt=0;
 
     return rc;
 }
@@ -2646,6 +2648,7 @@ int CFG_restore_text(char *buf, int n)
 void CFG_reset_default()
 {
 	char seed[80];
+	int tries;
 
 	diag_printf("Reset the default configuration to flash!\n");
 	/* Device keys (WireGuard) are erased with everything else: a reset
@@ -2662,8 +2665,17 @@ void CFG_reset_default()
 	CFG_set_str(CFG_WLN_HT_RxStream, "2");
 #endif /* RT6352 || MT7620 */
 	CFG_commit(CFG_DELAY_EVENT);
-	/* Persist now: the delayed save has no flash window and the caller reboots at once. */
-	if (CFG_save_user()) diag_printf("Reset default: flash save failed!\n");
+	/* Persist now: the delayed save has no flash window and the caller reboots at once.
+	 * The save before that restart writes only while changes are pending, so mark them
+	 * pending (the defaults may equal the values in RAM), and try again after a refusal:
+	 * the third attempt goes ahead even if the backup copy cannot be written. */
+	if (!cfg_update_cnt)
+		cfg_update_cnt = 1;
+	for (tries = 0; tries < 3; tries++) {
+		if (!CFG_save_user())
+			break;
+		diag_printf("Reset default: flash save failed!\n");
+	}
 }
 #endif //CFG_PROF_C
 

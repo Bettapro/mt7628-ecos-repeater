@@ -931,7 +931,9 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const gs = {role: 'controller', key: true, port: 4388, state: 'controller', set: 'wifi:1;clients', managed: '', gen: 4, hash: 'aabbccdd', gap: 0, last: '',
       accept: 'wifi:1,2,3,4,5,6,7;clients;fw;time;dhcp',
       peers: [{mac: '00:11:22:33:44:55', ip: '192.168.1.20', name: 'kitchen', fw: '3.6.7', role: 'member', uplink: 'wifi', gen: 4, hash: 'aabbccdd', age: 3, sync: true,
-        state: 'in sync (partial)', accept: 'wifi:1;time', uptime: 93780, rssi: -61, rate: 144, clients: 3, channel: 6, cpu: 12, mem_kb: 2100, pending: ''}]};
+        state: 'in sync (partial)', accept: 'wifi:1;time', uptime: 93780, rssi: -61, rate: 144, clients: 3, channel: 6, cpu: 12, mem_kb: 2100, pending: ''},
+      {mac: '00:11:22:33:44:66', ip: '192.168.1.21', name: 'pc', fw: 'pc', role: 'member', uplink: 'cable', gen: 4, hash: 'aabbccdd', age: 3, sync: true,
+        state: 'in sync', accept: 'wifi:1', uptime: 5, cpu: 7, pending: ''}]};
     const o = {json: {'/group_state.html': gs}, hash: '#group'};
     /* read when the Group tab is shown, not before */
     f = await fixture(Object.assign({}, base, {admin_password_set: 1}), Object.assign({}, o, {hash: ''}));
@@ -949,6 +951,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(row.children.slice(0, 7).map(c => c.textContent),
       ['kitchen', '192.168.1.20', 'Wi-Fi -61 dBm · 144 Mbps · ch 6', '3', '12% · 2.1 MB free', '3.6.7', 'Wi-Fi network 1, time, LEDs and buttons']);
     assert.strictEqual(row.children.length, 9, 'no Role and Channel columns');
+    assert.strictEqual(f.els['grp-peers'].children[1].children[4].textContent, '7%', 'a peer without a memory value: no "undefined KB"');
     assert.deepStrictEqual(row.children[0].children.map(c => c.textContent), ['member'], 'role under the device');
     assert.deepStrictEqual(row.children[5].children.map(c => c.textContent), ['up 1 d 2 h'], 'uptime under the firmware');
     assert.strictEqual(row.children[0].title, '00:11:22:33:44:55');

@@ -489,7 +489,6 @@ typedef struct _NDIS_802_11_STATISTICS
 //#include <sys_status.h>
 //#define	CGI_LAN_MAC()		{ char * buf = ESTR(SYS_lan_mac); WEB_printf(req, buf ); }
 #define	CGI_DHCP_CLIENTS() 	CGI_show_dhcpd_leases_num(req)
-#define	CGI_DO_CMD()		WEB_printf(req, "%d", CGI_do_cmd(req))
 #define	CGI_RESULT()		WEB_printf(req, "%d", req->result)
 #define	CGI_DO_UPGRADE()	WEB_printf(req, "%d", CGI_upgrade(req))
 
@@ -683,7 +682,6 @@ extern void CGI_group_apply(http_req *req);
 #define CGI_ROUTES_APPLY() CGI_routes_apply(req)
 #define CGI_GROUP_STATE() CGI_group_state(req)
 #define CGI_GROUP_APPLY() CGI_group_apply(req)
-extern int CGI_do_cmd(http_req *req);
 
 extern void CGI_get_cfg(http_req *req, int tag);
 extern void CGI_get_wan_state(http_req *req, int term);

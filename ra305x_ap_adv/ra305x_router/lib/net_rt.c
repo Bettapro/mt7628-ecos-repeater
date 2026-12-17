@@ -20,8 +20,11 @@
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <net/route.h>
+#include <stdlib.h>
 #include <network.h>
+#include <arpa/inet.h>
 #include <cfg_net.h>
+#include <cfg_def.h>
 #include <cfg_id.h>
 #include <sys_status.h>
 //==============================================================================
@@ -51,6 +54,8 @@ static int inet_IoctlSet(char *interfaceName, int code, int val);
 //                              EXTERNAL FUNCTIONS
 //==============================================================================
 extern int str2arglist(char *, char **, char, int);
+extern int Check_IP(char *str);
+extern int Check_MASK(char *str);
 
 
 //------------------------------------------------------------------------------

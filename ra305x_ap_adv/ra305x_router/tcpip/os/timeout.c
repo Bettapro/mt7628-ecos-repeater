@@ -42,7 +42,7 @@
 void alarm_timeout_init(void);
 
 #ifndef NTIMEOUTS
-#define NTIMEOUTS 16
+#define NTIMEOUTS 32
 #endif
 static timeout_entry _timeouts[NTIMEOUTS];
 static timeout_entry *timeouts = (timeout_entry *)NULL;

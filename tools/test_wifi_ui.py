@@ -211,7 +211,7 @@ acl_card = page[page.index('id="h-clacc"'):page.index('id="tab-vpn"')]
 assert all(f'id="{i}"' in acl_card for i in ('acl-nets', 'acl-save', 'allowed-list', 'blocked-list', 'acl-mac', 'acl-name', 'acl-allow', 'acl-block', 'acl-add-msg'))
 assert 'private Wi-Fi address' in acl_card and 'not someone determined' in acl_card
 lan = (router / 'init/lan_start.c').read_text(errors='replace')
-apply_acl = lan[lan.index('void wlan_apply_runtime(void)'):lan.index('extern int opmode;')]
+apply_acl = lan[lan.index('void wlan_apply_runtime(void)'):lan.index('extern void sched_net_reset(void);')]
 assert apply_acl.index('"AccessPolicy=0"') < apply_acl.index('"ACLClearAll=1"') < apply_acl.index('"ACLAddEntry=%s"'), 'policy off while the list is rebuilt'
 assert 'acl_allow_nets()' in apply_acl and 'CFG_SYS_WIFI_BLOCK' not in apply_acl
 assert '!strcmp(action,"wifiaccess")' in cgi_src and 'acl_lockout(' in cgi_src and 'wifi_ui_requester(req, me)' in cgi_src
@@ -416,7 +416,7 @@ wg = source_of('wg/wg_ecos.c')
 assert 'seed_renew_pending = 1;' in wg and 'uptime() >= SEED_RENEW_AFTER' in wg and wg.count('CFG_save_user()') == 1, 'the seed is not written at every boot'
 assert 'mon_reboot_lost = 1;' in source_of('init/mon_task.c'), 'a restart is never lost on a full mailbox'
 assert 'sched_due(last_min, now, at)' in sched_src and 'at == now) {' not in sched_src, 'a skipped minute does not skip the restart'
-assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 300)' in group_src_new and 'memset(ctl->a.cmd_mac, 0, 6);' in group_src_new and 'grp_undo_end(1);' in group_src_new
+assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 200)' in group_src_new and 'memset(ctl->a.cmd_mac, 0, 6);' in group_src_new and 'grp_undo_end(1);' in group_src_new
 assert 'a.uptime < g_peers[i].a.uptime' in group_src_new, 'a replayed announcement does not move a device'
 assert 'is_block_ifp(ip_fwd_ifp(dst))' in source_of('ipfilter/ip_state.c'), 'no light state entry for traffic to the Internet side'
 fnat = source_of('ipfilter/ip_fastnat.c')
@@ -437,7 +437,7 @@ assert "return auth_host_is_local(req->host) ? 0 : HTTP_FORBIDDEN;" in c_functio
 mon_src = source_of('init/mon_task.c')
 reboot = mon_src[mon_src.index('if (cmd & MON_CMD_REBOOT)\n'):]
 reboot = reboot[:reboot.index('sys_reboot();')]
-assert 'CFG_commit(CFG_COM_SAVE)' not in reboot and reboot.index('ramboot_flash_busy()') < reboot.index('CFG_save_before_reboot();') < reboot.index('0xb0000034'), 'a restart waits for the firmware install and the config save'
+assert 'CFG_commit(CFG_COM_SAVE)' not in reboot and reboot.index('mon_reboot_allowed()') < reboot.index('CFG_save_before_reboot();') < reboot.index('0xb0000034'), 'a restart waits for the firmware install and the config save'
 cfg_src = source_of('cfg/cfg_prof.c')
 before = c_function(cfg_src, 'void CFG_save_before_reboot(void)')
 assert before.index('cfg_save_lock();') < before.index('CFG_save(0)') and 'cfg_save_unlock' not in before, 'the save lock stays taken until the reset'
@@ -595,7 +595,7 @@ assert 'static int flsh_verify(cyg_flashaddr_t a, const char *p, unsigned int le
 
 # time after the 2036 NTP rollover, seed saved under the group lock, random pool locked
 wg_src = source_of('wg/wg_ecos.c')
-assert 'secs == 0 || (secs < 3900000000UL && secs >= 61505152UL)) return -1;' in wg_src and 'if (secs < 3900000000UL) return -1;' not in wg_src
+assert 'ref == 0 || ref > secs) return -1;' in wg_src and 'secs >= 61505152UL' in wg_src and 'if (secs < 3900000000UL) return -1;' not in wg_src
 renew = c_function(wg_src, 'static void seed_renew(void)\n{')
 assert renew.index('group_cfg_lock();') < renew.index('CFG_set_str(CFG_SYS_RND_SEED, val);') < renew.index('CFG_save_user()') < renew.index('group_cfg_unlock();')
 assert 'CFG_get_strn(CFG_SYS_GROUP_ROLE, role, sizeof role);' in wg_src, 'a group node renews its seed too'
@@ -615,7 +615,7 @@ assert 'are taken only when ticked here' in source_of('websrc/web/index.html')
 print('PASS: 3.6.11 settings backup and restore up to 32000 bytes, CLI profile bound, admin and maintenance opt-in text')
 # Review fixes of 3.6.11
 sntp = c_function(source_of('wg/wg_ecos.c'), 'static int sntp_ask(')
-assert '(pkt[0] >> 6) == 3 || pkt[1] == 0' in sntp and 'secs == 0 ||' in sntp, 'SNTP: no LI 3, stratum 0 or zero timestamp'
+assert '(pkt[0] >> 6) == 3 || pkt[1] == 0' in sntp and 'ref == 0 ||' in sntp, 'SNTP: no LI 3, stratum 0 or zero timestamp'
 assert sntp.index('pkt[1] == 0') < sntp.index('clock_base_unix = nu;')
 flsh = c_function(source_of('drivers/flshdrv.c'), 'int flsh_erase(')
 full_branch = flsh[flsh.index('if ((addr <= baddr) && ((addr + len) >= baddr_end))'):flsh.index('} else if (((addr+len) > baddr)')]
@@ -634,7 +634,6 @@ assert re.search(r'lan_dhcp_active = 0;\s*lan_dhcp_queued = 0;\s*untimeout\(', s
 assert 'cgiFunc ignores the legacy CMD' in source_of('websrc/cgi/cgi_v2/cgi_api.c') and 'runs CGI_do_cmd for any POST' not in source_of('websrc/cgi/cgi_v2/cgi_api.c')
 print('PASS: 3.6.11 review fixes: SNTP zero/KoD/alarm refused, flsh_erase full-block error, escaped form names keep the lock, FW_init after flush, limiter table-full delay, DHCP queued flag, stale comment')
 # 3.6.12
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.12"', source_of('include/version.h'))
 dhcpc_src = source_of('dhcpc/src/dhcpc.c')
 man = dhcpc_src[dhcpc_src.index('CFG_WAN_DHCP_MAN, &val'):]
 man = man[:man.index('else')]
@@ -667,7 +666,6 @@ assert 'fr_lstate_full != lstate_seen' in res and 'lstate_quiet = 10;' in res an
 assert 'lstate_full' in source_of('websrc/web/llms.txt')
 print('PASS: 3.6.12 DHCP manual timeout in ticks, WPS pin group GPIO, group commands locked, button reconnect vs Wi-Fi worker, entropy lock, fast NAT prototypes and NULL check, 32 login slots, state table pressure')
 
-# 3.6.12: compact table of the devices in the group
 # 3.6.12: compact "Devices in the group" table (source assertions)
 grp_head = re.search(r'<table id="grp-table"[^>]*><thead><tr>(.*?)</tr></thead>', parts['index.html']).group(1)
 assert re.findall(r'<th>([^<]*)</th>', grp_head) == ['Device', 'Address', 'Uplink', 'Clients', 'Load', 'Firmware', 'Accepts', 'State', 'Actions'], 'group table header: Role, Channel and Up columns merged'
@@ -679,3 +677,102 @@ assert "className = 'grp-acts'" in parts['group.js'], 'actions in one row contai
 assert re.search(r'\.grp-acts\{display:flex;flex-wrap:wrap', parts['index.css']), 'actions side by side'
 assert '#grp-table td.c-btn button' not in parts['index.css'], 'buttons no longer stacked full width'
 print('PASS: 3.6.12 compact group devices table')
+
+# 3.6.13: light backlog items (group command slot, memory text, idle deadline, peer default; empty state table, dead code, lan_start/net_rt warnings, SPI program errors, port range from 1)
+# 3.6.13: group light fixes (source assertions)
+serve_b = c_function(grp_src, 'static void grp_serve(int ls, char *buf)')
+find_b = c_function(grp_src, 'static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)')
+assert 'cyg_current_time() + 200)' in serve_b and 'cyg_current_time() + 300)' not in serve_b, 'idle connection: 2 s read deadline'
+assert 'listen(s, 4) < 0' in c_function(grp_src, 'static int grp_tcp_listen(void)'), 'listen backlog 4'
+assert 'cmd = g_cmds[i].cmd;' in find_b and 'return cmd;' in find_b and 'slot' not in find_b, 'the command is copied under the lock'
+assert 'slot' not in serve_b and 'cmd = grp_cmd_find(mac, from.sin_addr.s_addr);' in serve_b, 'no slot used after the unlock'
+assert re.search(r'cyg_scheduler_lock\(\);\n\t+for \(i = 0; i < GROUP_PEERS; i\+\+\)\n\t+if \(g_cmds\[i\]\.cmd == cmd && !memcmp\(g_cmds\[i\]\.mac, mac, 6\)\)', serve_b), 'the delivered command is cleared by MAC under the lock'
+assert "(p.mem_kb == null ? '' : ' · ' + memText(p.mem_kb) + ' free')" in parts['group.js'], 'no "undefined KB" for a peer without memory'
+
+assert peer is None or 'accept=(0x2F, 0x7F)' in peer.read_text(), 'the PC peer announces the firmware default accept (all but admin and maintenance)'
+# 3.6.13: light system fixes (source assertions)
+ipst_src = source_of('ipfilter/ip_state.c')
+assert 'if (fr_lstate_num == 0)' in c_function(ipst_src, 'void fr_lstate_expire(void)') and c_function(ipst_src, 'void fr_lstate_expire(void)').index('fr_lstate_num == 0') < c_function(ipst_src, 'void fr_lstate_expire(void)').index('SPL_NET(s)'), 'the idle expiry does not walk the buckets'
+assert not re.search(r'^static [^\n]*\b(ips_table|ips_num|ips_wild|ips_stats|icmpreplytype4)\b', ipst_src, re.M), 'no unused upstream state table variables'
+cgi_dead = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+assert 'int CGI_do_cmd(' not in cgi_dead and 'int CGI_do_cmd(' not in source_of('include/cgi_api.h') and 'CGI_DO_CMD' not in source_of('include/cgi_api.h'), 'the legacy CGI_do_cmd is removed'
+assert 'httpd_flush_each' not in source_of('httpd/src/httpd.c'), 'no flush-each-write flag'
+lan_w = source_of('init/lan_start.c')
+assert re.search(r'^extern int opmode;$', lan_w, re.M) and 'extern  opmode;' not in lan_w and lan_w.count('extern int opmode;') == 1, 'opmode is declared once, as int'
+assert lan_w.index('extern void DHCPC_renew(const char *intf);') < lan_w.index('DHCPC_renew(LAN_NAME);'), 'DHCPC_renew is declared before its first use'
+assert 'if(value > 16) return -1;' in c_function(lan_w, 'int Wireless_down()'), 'Wireless_down returns a value on every path'
+netrt_src = source_of('lib/net_rt.c')
+assert all(h in netrt_src for h in ('#include <stdlib.h>', '#include <arpa/inet.h>', '#include <cfg_def.h>', 'extern int Check_IP(char *str);', 'extern int Check_MASK(char *str);')), 'net_rt.c declares what it calls'
+spi_src = (repo / 'packages/devs/flash/spi/ra305x/v3_0/src/mx25lxxx.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+spi_prog = c_function(spi_src, 'static int mx25lxxx_program(')
+assert spi_prog.count('if (raspi_wait_ready(') == 4 and spi_prog.count('return CYG_FLASH_ERR_PROGRAM;') == 3 and re.search(r'\n\traspi_wait_ready\(', spi_prog) is None, 'a page write that never finishes is an error, not ignored'
+pf_src = source_of('init/port_fwd.c')
+assert 'else if (lo == 1)' in pf_src and '"port <= %d"' in pf_src, 'a range starting at 1 is "port <= hi", not "port 0 >< hi+1"'
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.13"', source_of('include/version.h'))
+print('PASS: 3.6.13 group command copied under the lock, load without memory, 2 s idle deadline and backlog 4, peer default accept; dead code removed, lan_start and net_rt declarations, SPI program errors, port range from 1, version')
+
+# 3.6.13: critical review fixes (incomplete install blocks restarts, failed saves keep the change count, factory reset saves, firewall reload under splimp, SPI wait by time and BP3 bit, login after a password change, 2 s group idle deadline, SNTP era 1 check, 32 timeouts)
+# 3.6.13 flash and restart fixes (review findings 1, 2, 6, 9)
+# firmware install that did not complete: sticky flag, restart refused, wait without a cap
+rb_src = source_of('cli/ramboot.c')
+geometry = c_function(rb_src, 'static int rb_flash_geometry(unsigned int size, int erase)')
+install = c_function(rb_src, 'static int rb_flash_install(const unsigned char *image, unsigned int size)')
+assert 'static volatile int rb_fw_incomplete;' in rb_src and rb_src.count('rb_fw_incomplete = 0;') == 1 and rb_src.count('rb_fw_incomplete = 1;') == 1, 'one place sets the flag, one clears it'
+assert geometry.index('rb_fw_incomplete = 1;') < geometry.index('cyg_flash_erase(pos,n,&err)'), 'the flag is set before the first erase'
+assert install.index('rb_flash_verify(TF_FW_FIRST,image,size)') < install.index('rb_fw_incomplete = 0;') < install.rindex('return 0;'), 'cleared only after the header and the whole image are verified'
+assert 'int ramboot_fw_incomplete(void) { return rb_fw_incomplete; }' in rb_src
+mon_src = source_of('init/mon_task.c')
+allowed = c_function(mon_src, 'static int mon_reboot_allowed(void)')
+assert 'while (ramboot_flash_busy())' in allowed and 'wd_alive(WD_MON);' in allowed and allowed.index('wd_alive(WD_MON);') < allowed.index('cyg_thread_delay(10);'), 'the thread watchdog is fed while waiting for the install'
+assert '1800' not in mon_src and 'waited' not in allowed, 'no time cap: a restart in the middle of the install is the same as a power cut'
+assert allowed.index('ramboot_flash_busy()') < allowed.index('ramboot_fw_incomplete()') < allowed.index('Restart refused: the firmware install did not complete; install the firmware again\\n'), 'the flag is read after the install ended'
+case_reboot = mon_src[mon_src.index('case MON_CMD_REBOOT:'):]
+case_reboot = case_reboot[:case_reboot.index('break;', case_reboot.index('cmd |= MON_CMD_WAN_STOP;'))]
+assert case_reboot.index('mon_reboot_allowed()') < case_reboot.index('cmd = 0;') < case_reboot.index('cmd |= MON_CMD_WAN_STOP;'), 'a refused restart stops nothing: the device keeps working'
+final_reboot = mon_src[mon_src.index('if (cmd & MON_CMD_REBOOT)\n'):]
+final_reboot = final_reboot[:final_reboot.index('sys_reboot();')]
+assert final_reboot.index('mon_reboot_allowed()') < final_reboot.index('continue;') < final_reboot.index('CFG_save_before_reboot();') < final_reboot.index('0xb0000034'), 'checked again before the reset'
+api_src = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+assert 'WEB_printf(req, ",\\"incomplete\\":%d}}", ramboot_fw_incomplete());' in api_src and 'extern int ramboot_fw_incomplete(void);' in api_src, 'wifi_state firmware.incomplete'
+assert 'state.firmware && state.firmware.incomplete' in parts['index.js'] and 'The firmware install did not complete' in parts['index.js'] and "'bad')" in parts['index.js'][parts['index.js'].index('state.firmware.incomplete'):][:420], 'red message on the status page'
+llms_src = source_of('websrc/web/llms.txt')
+assert 'incomplete (1 when an installation started erasing' in llms_src and 'firmware.incomplete stays 1' in llms_src
+# a refused or failed save keeps the pending changes; factory reset always writes
+cfg_src = source_of('cfg/cfg_prof.c')
+save_fn = c_function(cfg_src, 'int CFG_save(int id)')
+assert re.search(r'\n    if \(!rc\)\n        cfg_update_cnt=0;\n', save_fn) and save_fn.count('cfg_update_cnt') == 1, 'the counter is cleared only by a save that wrote'
+assert save_fn.index('if (rc) {') < save_fn.index('cfg_update_cnt=0;') and save_fn.index('free(snap);') < save_fn.index('cfg_update_cnt=0;')
+reset_fn = c_function(cfg_src, 'void CFG_reset_default()')
+assert reset_fn.index('CFG_commit(CFG_DELAY_EVENT);') < reset_fn.index('cfg_update_cnt = 1;') < reset_fn.index('CFG_save_user()') and 'for (tries = 0; tries < 3; tries++)' in reset_fn and 'if (!CFG_save_user())\n\t\t\tbreak;' in reset_fn, 'factory reset marks the changes pending and retries (the third try erases without a backup)'
+# the firewall reload of the WAN up path holds the network like the other two
+up = mon_src[mon_src.index('FW_init loads\n'):]
+up = up[:up.index('fw_reload_unlock();')]
+assert re.search(r'CFG_get\(CFG_FW_EN, &val\);\n\t+if \(val == 0\) \{\n\t+s = splimp\(\);\n\t+FW_flush\(\);\n\t+FW_init\(\);\n\t+flush_fcache\(\);\n\t+splx\(s\);', up), 'FW_EN=0: flush, init and fast-path flush under splimp'
+assert re.search(r'\} else \{\n\t+FW_flush\(\);\n\t+FW_init\(\);\n\t+s = splimp\(\);\n\t+flush_fcache\(\);\n\t+splx\(s\);', up)
+# SPI wait: time based, bit 5 is an error only on the Atmel chip
+spi_src = (repo / 'packages/devs/flash/spi/ra305x/v3_0/src/mx25lxxx.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+wait = c_function(spi_src, 'static int raspi_wait_ready(int sleep_ms)')
+assert '500000' not in wait and 'cyg_current_time()' in wait and '#include <cyg/kernel/kapi.h>' in spi_src, 'the wait ends on the clock'
+assert 'unsigned int ms = (unsigned int)sleep_ms * 2 + 20;' in wait and 'max_polls = ms * 100' in wait and 'udelay(10);' in wait, 'twice the requested time plus 20 ms; the poll count bounds it if the clock does not run'
+assert 'cyg_uint8 busy = SR_WIP;' in wait and wait.index('spi_chip_info->id == MFR_ATMEL') < wait.index('busy |= SR_EPE;') and 'SR_WIP | SR_EPE' not in wait, 'SR_EPE counts only on the Atmel AT25DF'
+assert '#define MFR_ATMEL\t\t0x1f' in spi_src
+assert 'raspi_wait_ready(950)' in spi_src and wait.index('raspi_read_sr(&sr)') < wait.index('return 0;') < wait.index('flash: not ready after')
+# 3.6.13 review fixes: login limiter during a refusal, group read deadline, SNTP era 1, timeout table
+auth_fx = source_of('websrc/auth/auth_v2/auth_check.c')
+assert 'auth_refused = s >= 0 && auth_fail[s].until > now;' in auth_fx, 'a refused address is still checked'
+_nocred = auth_fx.index('if (auth_refused && (req->authorization')
+assert _nocred < auth_fx.index('goto send_auth') and 'cyg_thread_delay' not in auth_fx[_nocred:auth_fx.index('goto send_auth')], 'refused without credentials: 403 at once'
+assert 'if (auth_refused)\n\t\t\treturn HTTP_FORBIDDEN;' in auth_fx, 'refused with a wrong password: 403 at once (one check a second)'
+assert auth_fx.index('auth_failed(req->ip);') < auth_fx.index('if (auth_refused)\n\t\t\treturn HTTP_FORBIDDEN;'), 'a wrong password during a refusal still counts'
+assert 'auth_fail[s].until = 0;' in auth_fx, 'right password clears the refusal'
+group_fx = source_of('init/group.c')
+assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 200)' in group_fx and 'cyg_current_time() + 100)' not in c_function(group_fx, 'static void grp_serve(int ls, char *buf)'), 'idle connection: 2 s read deadline'
+wg_fx = source_of('wg/wg_ecos.c')
+assert 'if (secs < 3900000000UL) {' in wg_fx and 'ref == 0 || ref > secs' in wg_fx and 'secs >= 61505152UL' in wg_fx, 'SNTP era 1 needs an era 1 reference timestamp'
+assert re.search(r'#define NTIMEOUTS 32\b', source_of('tcpip/os/timeout.c')), 'timeout table: 32 slots'
+print('PASS: 3.6.13 critical review fixes: restarts refused after an incomplete install and never cut an install, failed saves keep pending changes, factory reset always saves, firewall reload under splimp, SPI wait by time and no BP3 false error, login after a password change, 2 s idle group deadline, SNTP era 1 reference check, 32 timeout slots')
+# 3.6.13: second review of patch 0032 (modules started again after a late refused restart, refused logins checked once a second without blocking)
+assert final_reboot.index('mon_reboot_allowed()') < final_reboot.index('(cmd & ~0xff) | MON_CMD_INIT') < final_reboot.index('continue;'), 'a late refused restart starts the stopped modules again'
+auth_r2 = source_of('websrc/auth/auth_v2/auth_check.c')
+assert 'time_t tried;' in auth_r2 and 'if (auth_fail[s].tried == now)' in auth_r2 and 'auth_fail[s].tried = now;' in auth_r2, 'a refused address gets one password check a second'
+print('PASS: 3.6.13 second review: modules restarted after a late refused restart, refused logins checked once a second without blocking the HTTP thread')

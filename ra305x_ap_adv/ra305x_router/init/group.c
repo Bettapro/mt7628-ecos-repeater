@@ -1493,14 +1493,14 @@ static const char *grp_cmd_name(int cmd)
 	return cmd == GROUP_CMD_IDENTIFY ? "identify" : cmd == GROUP_CMD_SYNC ? "sync" : cmd == GROUP_CMD_RESTART ? "restart" : "none";
 }
 
-/* controller: the slot of the command waiting for mac (-1 if none). The request names the
+/* controller: the command waiting for mac (GROUP_CMD_NONE if none), copied under the lock. The request names the
  * MAC without proof, so the command goes only to the address that member announces from
  * (its announcements are sealed): another host of the LAN cannot fetch and so drop it.
  * Expired commands are cleared on the way. */
 static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)
 {
 	long now = grp_now();
-	int i, k, slot = -1;
+	int i, k, cmd = GROUP_CMD_NONE;
 
 	cyg_scheduler_lock();	/* g_cmds is also written by httpd (group_command) */
 	for (i = 0; i < GROUP_PEERS; i++)
@@ -1511,10 +1511,10 @@ static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)
 			}
 			for (k = 0; k < GROUP_PEERS; k++)
 				if (g_peers[k].seen && g_peers[k].ip == ip && !memcmp(g_peers[k].a.mac, mac, 6))
-					slot = i;
+					cmd = g_cmds[i].cmd;
 		}
 	cyg_scheduler_unlock();
-	return slot;
+	return cmd;
 }
 
 /* controller: answer one transfer request */
@@ -1523,7 +1523,7 @@ static void grp_serve(int ls, char *buf)
 	struct sockaddr_in from;
 	unsigned char req[GROUP_REQ_LEN], nonce_m[16], nonce[12], mac[6];
 	socklen_t fl = sizeof from;
-	int s, n, cmd, slot = -1;
+	int s, n, i, cmd;
 
 	s = accept(ls, (struct sockaddr *)&from, &fl);
 	if (s < 0)
@@ -1533,7 +1533,7 @@ static void grp_serve(int ls, char *buf)
 		return;
 	}
 	grp_timeouts(s, 1);
-	if (grp_read_all(s, req, sizeof req, cyg_current_time() + 300) || group_request_check(g_gid, req, sizeof req, nonce_m, mac)) {
+	if (grp_read_all(s, req, sizeof req, cyg_current_time() + 200) || group_request_check(g_gid, req, sizeof req, nonce_m, mac)) {
 		close(s);
 		return;
 	}
@@ -1542,17 +1542,15 @@ static void grp_serve(int ls, char *buf)
 	if (n >= 0)
 		memmove(buf + GROUP_REPLY_HDR + 5, buf, n);
 	if (n >= 0 && x_getrandom(nonce, sizeof nonce) >= 0) {
-		slot = grp_cmd_find(mac, from.sin_addr.s_addr);
-		cyg_scheduler_lock();
-		cmd = slot >= 0 ? g_cmds[slot].cmd : GROUP_CMD_NONE;
-		cyg_scheduler_unlock();
+		cmd = grp_cmd_find(mac, from.sin_addr.s_addr);
 		/* sealed in place: the package already sits where the payload goes */
 		n = group_reply_seal(g_key, g_gid, nonce, nonce_m, g_gen, cmd, buf + GROUP_REPLY_HDR + 5, n, (unsigned char *)buf);
 		/* 5 s for the whole reply; the command stays until a reply carrying it went out */
 		if (!grp_write_by(s, (unsigned char *)buf, n, cyg_current_time() + 500) && cmd) {
 			cyg_scheduler_lock();
-			if (g_cmds[slot].cmd == cmd && !memcmp(g_cmds[slot].mac, mac, 6))
-				g_cmds[slot].cmd = GROUP_CMD_NONE;
+			for (i = 0; i < GROUP_PEERS; i++)
+				if (g_cmds[i].cmd == cmd && !memcmp(g_cmds[i].mac, mac, 6))
+					g_cmds[i].cmd = GROUP_CMD_NONE;
 			cyg_scheduler_unlock();
 			snprintf(g_last, sizeof g_last, "%s sent to %02x:%02x:%02x:%02x:%02x:%02x", grp_cmd_name(cmd),
 				 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
@@ -1775,7 +1773,7 @@ static int grp_tcp_listen(void)
 	me.sin_len = sizeof me;
 	me.sin_family = AF_INET;
 	me.sin_port = htons(GROUP_PORT);
-	if (bind(s, (struct sockaddr *)&me, sizeof me) < 0 || listen(s, 2) < 0) {
+	if (bind(s, (struct sockaddr *)&me, sizeof me) < 0 || listen(s, 4) < 0) {
 		close(s);
 		return -1;
 	}

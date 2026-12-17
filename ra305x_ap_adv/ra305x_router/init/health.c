@@ -359,7 +359,7 @@ void health_tick(void)
 	mon_snd_cmd(MON_CMD_ALIVE);		/* the mon thread answers with wd_alive(WD_MON) */
 	/* one probe at a time: while the previous one has not run, the thread is late
 	 * (no new slot, no wd_alive: a stuck thread must reach the watchdog limit instead
-	 * of filling the 16-slot table, which used to count as alive). Table full for
+	 * of filling the timeout table (32 slots), which used to count as alive). Table full for
 	 * other users: no check this time, but no restart either */
 	if (!alarm_probe_pending) {
 		static int full;	/* rounds in a row with the table full */

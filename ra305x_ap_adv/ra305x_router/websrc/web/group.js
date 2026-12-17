@@ -150,7 +150,7 @@ function peerRow(p, controller) {
   cell(tr, p.ip);
   cell(tr, up);
   cell(tr, p.clients == null ? '–' : String(p.clients));
-  cell(tr, p.cpu == null ? '–' : p.cpu + '% · ' + memText(p.mem_kb) + ' free');
+  cell(tr, p.cpu == null ? '–' : p.cpu + '%' + (p.mem_kb == null ? '' : ' · ' + memText(p.mem_kb) + ' free'));
   cell(tr, p.fw, p.uptime == null ? '' : 'up ' + uptime(p.uptime));
   cell(tr, member ? acceptText(p.accept) : '–');
   badge.className = 'fwr-badge' + (BADGE[state] != null ? (BADGE[state] ? ' ' + BADGE[state] : '') : ' warn');

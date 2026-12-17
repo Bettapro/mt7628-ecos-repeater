@@ -60,6 +60,7 @@
 
 #include <cyg/hal/plf_io.h>
 #include <cyg/hal/hal_if.h>
+#include <cyg/kernel/kapi.h>
 
 #include <pkgconf/devs_flash_spi_mx25lxxx.h>
 
@@ -87,7 +88,8 @@
 #define SR_BP0			4	/* Block protect 0 */
 #define SR_BP1			8	/* Block protect 1 */
 #define SR_BP2			0x10	/* Block protect 2 */
-#define SR_EPE			0x20	/* Erase/Program error */
+#define SR_EPE			0x20	/* Erase/Program error: only on the Atmel AT25DF (see raspi_wait_ready) */
+#define MFR_ATMEL		0x1f
 #define SR_SRWD			0x80	/* SR write protect */
 
 #ifdef MXDBG
@@ -661,28 +663,42 @@ static inline int raspi_unprotect(void)
 	}
 }
 
+/* Waits until the write in progress ends. sleep_ms is the time the operation may take (the
+ * chip maximum, 5 ms for a page write, about 1 s for a 64 KB erase); the wait gives up after
+ * twice that plus 20 ms, so a slow chip is not cut short and a hung one holds the caller for
+ * a second or two, not minutes. Returns 0 when the chip is ready, -1 on timeout or error. */
 static int raspi_wait_ready(int sleep_ms)
 {
-	int count;
-	int sr;
+	cyg_uint8 sr = 0;
+	cyg_uint8 busy = SR_WIP;
+	unsigned int ms = (unsigned int)sleep_ms * 2 + 20;
+	unsigned int polls, max_polls = ms * 100;
+	cyg_tick_count_t start = cyg_current_time();
+	cyg_tick_count_t ticks = (ms + 9) / 10 + 1;	/* 10 ms ticks, plus one: the first is partial */
 
-	//udelay(1000 * sleep_ms);
+	/* Status bit 5 is an erase/program error flag only on the Atmel AT25DF. On the other chips
+	 * of the table (Macronix, Winbond, GigaDevice, Spansion) it is a block-protect or
+	 * configuration bit (BP3, TB): if it were set, every wait would fail. The Macronix
+	 * E_FAIL/P_FAIL flags are in the security register, not in this one. */
+	if (spi_chip_info && spi_chip_info->id == MFR_ATMEL)
+		busy |= SR_EPE;
 
-	/* one chip guarantees max 5 msec wait here after page writes,
-	 * but potentially three seconds (!) after page erase.
-	 */
-	for (count = 0;  count < ((sleep_ms+1) *1000*500); count++) {
-		if ((raspi_read_sr((cyg_uint8 *)&sr)) < 0)
+	/* Each poll takes at least 10 us (udelay), so max_polls alone bounds the wait to at least
+	 * ms; the clock ends it at about ms. The poll count is the limit if the clock does not
+	 * run yet (before the scheduler starts). */
+	for (polls = 0; polls < max_polls; polls++) {
+		if ((raspi_read_sr(&sr)) < 0)
 			break;
-		else if (!(sr & (SR_WIP | SR_EPE))) {
+		else if (!(sr & busy)) {
 			return 0;
 		}
-
-		udelay(1);
+		if (cyg_current_time() - start >= ticks)
+			break;
+		udelay(10);
 		/* REVISIT sometimes sleeping would be best */
 	}
 
-	ra_dbg("%s: read_sr fail: %x\n", __func__, sr);
+	diag_printf("flash: not ready after %u polls, status %x\n", polls, sr);
 	return -1;
 }
 
@@ -925,7 +941,8 @@ static int mx25lxxx_program(struct cyg_flash_dev *dev, cyg_flashaddr_t base, con
 			page_size = len;
 		page_offset = 0;
 		
-		raspi_wait_ready(3);
+		if (raspi_wait_ready(3))
+			return CYG_FLASH_ERR_PROGRAM;
 		raspi_write_enable();
 		raspi_unprotect();
 #ifdef CONFIG_MT7628_ASIC
@@ -960,7 +977,8 @@ static int mx25lxxx_program(struct cyg_flash_dev *dev, cyg_flashaddr_t base, con
 			}
 			if (wrlen > 0) {
 				raspi_write_disable();
-				raspi_wait_ready(2);
+				if (raspi_wait_ready(2))
+					return CYG_FLASH_ERR_PROGRAM;
 				raspi_write_enable();
 			}
 		} while (wrlen > 0);
@@ -987,7 +1005,8 @@ static int mx25lxxx_program(struct cyg_flash_dev *dev, cyg_flashaddr_t base, con
 		//data += page_size;
 		data = (const void *)((char *)data+page_size);
 	}
-	raspi_wait_ready(100);
+	if (raspi_wait_ready(100))
+		return CYG_FLASH_ERR_PROGRAM;
 	//printf("\n");
 	retval = CYG_FLASH_ERR_OK;
 	return retval;

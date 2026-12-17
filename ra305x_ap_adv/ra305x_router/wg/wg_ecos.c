@@ -178,8 +178,14 @@ static int sntp_ask(const char *server, const char **why)
 	secs = (unsigned long)pkt[40] << 24 | pkt[41] << 16 | pkt[42] << 8 | pkt[43];
 	/* before 2023: not a real answer. NTP era 1 starts on 2036-02-07 with small values;
 	 * secs - 2208988800 is still right modulo 2^32, up to 2038-01-19 where the 32-bit
-	 * time of this firmware ends (61505152 = 2^31 - (2^32 - 2208988800)) */
-	if (secs == 0 || (secs < 3900000000UL && secs >= 61505152UL)) return -1;
+	 * time of this firmware ends (61505152 = 2^31 - (2^32 - 2208988800)). An era 1 value
+	 * is believed only when the server's reference timestamp (last sync, bytes 16-19)
+	 * is era 1 too and not after the transmit time: a broken server answering a small
+	 * value with no reference would otherwise set 2036 */
+	if (secs < 3900000000UL) {
+		unsigned long ref = (unsigned long)pkt[16] << 24 | pkt[17] << 16 | pkt[18] << 8 | pkt[19];
+		if (secs >= 61505152UL || ref == 0 || ref > secs) return -1;
+	}
 	{
 		/* both values together: other threads compute the time from the pair */
 		long nu = (long)(secs - 2208988800UL), nb = uptime(), old = 0;

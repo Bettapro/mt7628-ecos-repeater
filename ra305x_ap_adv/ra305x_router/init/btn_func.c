@@ -207,7 +207,8 @@ unsigned long btn_gpio1_mode(void)
 
 /* LV-WR01M: GPIO45 is the WPS button, and GPIO45-46 are the UART1 pin group
  * (GPIO1_MODE bits 24-25, 1 = GPIO). UART1 is not used by this firmware, so the group is made
- * GPIO before the button thread loads its settings; otherwise the pin never changes level. */
+ * GPIO before the button thread loads its settings. The vendor reset init (CONFIG_SWRST, with
+ * CONFIG_RST) does the same at boot; this keeps the WPS button working without that option. */
 static void btn_board_init(void)
 {
 #if BOARD_LV_WR01M
