@@ -212,7 +212,8 @@ endif
 
 XROUTER_LIBS += $(INSTALL_DIR)/lib/libtarget.a
 
-NOW=$(shell date -d "now +8 hour" +"%s")
+# build time as a real UNIX time (it used to add 8 hours, while the page shows it as UTC)
+NOW=$(shell date +"%s")
 BT_H=./include/build_time.h
 $(BT_H): target.ld 
 	. scripts/mkversion.sh > .tmpversion

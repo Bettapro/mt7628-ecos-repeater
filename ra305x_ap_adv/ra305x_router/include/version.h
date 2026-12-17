@@ -31,7 +31,8 @@
 #define	SYS_SW_VER (((CONFIG_MODEL&0xff)<<24)|((_VER_MAJOR&0xff)<<16)|((_VER_MINOR&0xff)<<8)|(_VER_PATCH&0xff))
 #define	SYS_SW_VER_STR	xstr(CONFIG_MODEL) "." xstr(_VER_MAJOR) "." xstr(_VER_MINOR) "." xstr(_VER_PATCH)
 
-#define	SYS_INTERNEL_VER_STR	"V3.1.0.0"
+/* 3.x: LV-WR01M support and the changes in patches/ (3.1.0.0 was the original repository) */
+#define	SYS_INTERNEL_VER_STR	"3.5.11"
 
 #ifndef	CONFIG_CUST_VER_STR
 #define	SYS_CUST_VER_STR	SYS_INTERNEL_VER_STR
