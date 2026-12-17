@@ -55,3 +55,14 @@ key-build*
 .emacs.desktop*
 TAGS*~
 git-src
+
+# project files (local only)
+__pycache__/
+*.grp
+ramtest.log
+.claude/settings.local.json
+.claude/az-orchestrator/
+
+# local folders inside the repository (images, logs, published releases)
+_misc/build/
+_misc/release/

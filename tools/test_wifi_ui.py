@@ -308,8 +308,8 @@ assert 'show_icmp(packet, cc, &from, to);' in ping_src and 'show_icmp(packet, pa
 assert 'char outpack[256] __attribute__((aligned(8)));' in ping_src and 'pinger_outpack_aligned' in ping_src
 print('PASS: ping and traceroute probes (aligned packet buffer, reply handled without reading memory at the IP address)')
 
-# this repository (patches, tools, .gitignore): next to the source tree, or /router in the build container
-repo_dirs = [d for d in (repo.parent, Path('/router')) if (d / 'patches').is_dir()]
+# this repository (patches, tools, .gitignore): the source tree itself, next to it, or /router in the build container
+repo_dirs = [repo] + [d for d in (repo.parent, Path('/router')) if (d / 'patches').is_dir() and d != repo]
 
 # Startup script executor (cli/cmd_boot.c) with a fake command tree
 with tempfile.TemporaryDirectory(prefix='tomada-boot-tests-') as temp:
@@ -370,11 +370,11 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
                     str(repo / 'tools/group_test.c'), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
     subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
     print('PASS: group of nodes (shared settings and networks, what a member accepts, uplink following the shared network, member writes only the manifest, networks without gaps, LVG3: salted PBKDF2 key and id with fixed vectors, sealed announcements with the salt in the associated data, LVG2 recognised and refused, table of groups heard, truncation of packages and JSON, UTF-8 round trip, transfer, replay, when to fetch, commands, LAN check)')
-    # the PC tool (tools/group_peer.py of this repository, outside the upstream tree) and the
+    # the PC tool (_misc/tools/group_peer.py in this repository) and the
     # firmware make the same bytes from the same values and open each other's messages
-    peer = next((d / 'tools/group_peer.py' for d in repo_dirs if (d / 'tools/group_peer.py').is_file()), None)
+    peer = next((d / '_misc/tools/group_peer.py' for d in repo_dirs if (d / '_misc/tools/group_peer.py').is_file()), None)
     if peer is None:
-        print('SKIP: group interop with tools/group_peer.py (the repository is not next to the source tree)')
+        print('SKIP: group interop with _misc/tools/group_peer.py (the repository is not next to the source tree)')
     else:
         import importlib.util
         spec = importlib.util.spec_from_file_location('group_peer', peer)
@@ -399,7 +399,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
         assert gp.open_reply(key, gid, nm, bytes.fromhex(out['reply'])) == (42, 3, blob)
         ann = gp.announce(key, gid, salt, 2, 7, b'\xab' * 16, mac, 'node-b', **fields)
         subprocess.run([str(binary), 'open', ann.hex(), gp.reply(key, gid, nm, 42, blob, 3).hex()], check=True, stdout=subprocess.PIPE)
-        print('PASS: group interop with tools/group_peer.py (same PBKDF2 key and id, same announcement, request and reply bytes; each side opens the other; the PC tool selftest)')
+        print('PASS: group interop with _misc/tools/group_peer.py (same PBKDF2 key and id, same announcement, request and reply bytes; each side opens the other; the PC tool selftest)')
 
 # 3.6.14: CFG_restore_text starts from the defaults (a key missing from the file is not kept)
 cfgp_text = (router / 'cfg/cfg_prof.c').read_bytes().decode('latin1')
@@ -553,7 +553,8 @@ assert commit.index('group_cfg_lock();') < commit.index('CFG_commit') and 'group
 assert 'group_reboot_minutes()' in sched_src, 'members restart some minutes after the shared time'
 for d in repo_dirs:
     gi = (d / '.gitignore').read_text().splitlines()
-    assert '*.grp' in gi and '/log/' in gi, 'group packages (passwords) stay out of git'
+    assert '*.grp' in gi, 'group packages (passwords) stay out of git'
+    assert '_misc/build/' in gi and '_misc/release/' in gi, 'local build and release folders stay out of git'
     break
 else:
     print('SKIP: .gitignore check (the repository is not next to the source tree)')

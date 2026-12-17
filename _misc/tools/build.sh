@@ -1,0 +1,100 @@
+#!/bin/bash
+# Builds the firmware from the commits of the repository (branch lv-wr01m) in an Ubuntu 24.04 container.
+#
+# Usage: _misc/tools/build.sh [ref]       (ref = branch, tag or commit of this repository; default $SRC_REF or lv-wr01m)
+#   Env: SRC_REF (same as the argument), CONTAINER (default ecosbuild), OUT_DIR (default <repo>/_misc/build, ignored by git)
+#
+# Run on the host, the script exports the committed tree of the ref (git archive: uncommitted changes of the working tree do
+# not enter the build), copies it into the container, runs itself there and copies the output to $OUT_DIR.
+# Run inside the container (/.dockerenv), it does the build of the tree found in $SRC_TAR.
+set -e -o pipefail
+# upstream commit this repository is based on (the container starts from the committed tree only)
+UPSTREAM_COMMIT=3e0ff01e62e8d7c523c480586062c09d0e64c4fc
+SRC_TAR=/router/src.tar
+RUN_OUT=/router/build-out-run
+
+if [ ! -f /.dockerenv ]; then
+    # ---- host side ----
+    export MSYS_NO_PATHCONV=1
+    ROOT=$(cd "$(dirname "$0")/../.." && { pwd -W 2>/dev/null || pwd; })
+    REF=${1:-${SRC_REF:-lv-wr01m}}
+    CONTAINER=${CONTAINER:-ecosbuild}
+    OUT_DIR=${OUT_DIR:-$ROOT/_misc/build}
+    HASH=$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")
+    if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+        echo "WARNING: the working tree has uncommitted changes: they are NOT in this build (only the commit $REF is built)"
+    fi
+    echo "building $REF = $HASH"
+    TMP=$(mktemp -d)
+    trap 'rm -rf "$TMP"' EXIT
+    TMPW=$(cygpath -m "$TMP" 2>/dev/null || echo "$TMP")   # Windows path for docker.exe
+    # autocrlf=false: archive would convert LF to CRLF on Windows, the container needs the committed bytes
+    git -C "$ROOT" -c core.autocrlf=false archive --format=tar "$HASH" > "$TMP/src.tar"
+    docker exec "$CONTAINER" rm -rf /work "$RUN_OUT"
+    docker exec "$CONTAINER" mkdir -p /router/tools
+    docker cp "$TMPW/src.tar" "$CONTAINER:$SRC_TAR"
+    docker cp "$ROOT/_misc/tools/build.sh" "$CONTAINER:/router/tools/build.sh"
+    docker exec -w /tmp "$CONTAINER" bash /router/tools/build.sh
+    mkdir -p "$OUT_DIR"
+    docker cp "$CONTAINER:$RUN_OUT/." "$OUT_DIR/"
+    echo "output copied to $OUT_DIR"
+    exit 0
+fi
+
+# ---- container side ----
+# libstdc++5 (i386) for the MIPS compiler: verified hash of the downloaded package
+LIBSTDCXX5_DEB=libstdc++5_3.3.6-30ubuntu2_i386.deb
+LIBSTDCXX5_SHA256=cfb0e2db802c863026ec32dcac2edcbe76a509853c9a91cae500ad1f7af1dda0
+dpkg --add-architecture i386
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl ca-certificates python3 libc6:i386 libgcc-s1:i386 zlib1g:i386 make dos2unix gcc gzip tcl nodejs >/dev/null
+# already downloaded and intact: no network (a network error used to stop the build)
+if ! echo "$LIBSTDCXX5_SHA256  $LIBSTDCXX5_DEB" | sha256sum -c - >/dev/null 2>&1; then
+    curl -sSLO --retry 3 "https://archive.ubuntu.com/ubuntu/pool/universe/g/gcc-3.3/$LIBSTDCXX5_DEB"
+    echo "$LIBSTDCXX5_SHA256  $LIBSTDCXX5_DEB" | sha256sum -c -
+fi
+dpkg -i "$LIBSTDCXX5_DEB" >/dev/null
+# clean tree: only the committed content of the ref (git archive stores the commit id in the tar header)
+[ -f "$SRC_TAR" ] || { echo "missing $SRC_TAR: run _misc/tools/build.sh from the host"; exit 1; }
+HASH=$(git get-tar-commit-id < "$SRC_TAR")
+SHORT=$(echo "$HASH" | cut -c1-7)
+rm -rf /work
+mkdir /work
+tar -xf "$SRC_TAR" -C /work
+cd /work
+# the tar gives all files the same date: the prebuilt host tool tracked in upstream would not be rebuilt (stale, no GZIP support)
+rm -f ra305x_ap_adv/ra305x_router/webpages/webcomp_sin
+echo "building commit $HASH (this repository is based on upstream ${UPSTREAM_COMMIT%"${UPSTREAM_COMMIT#???????}"})"
+# blocking tests: a failed test stops the build
+python3 tools/test_wifi_ui.py > test.log 2>&1 || { tail -40 test.log; echo "TESTS FAILED"; exit 1; }
+tail -3 test.log
+echo "PASS count: $(grep -c PASS test.log)"
+sh ra305x_ap_adv/ra305x_router/scripts/mkautoconf.sh
+# the web server refuses (500) pages larger than the limit: better to stop the build
+MAXPG=$(sed -n 's/^#define[[:space:]]*LVWR_ZWEB_PAGE_MAX[[:space:]]*\([0-9]*\).*/\1/p' ra305x_ap_adv/ra305x_router/init/config_options.c)
+for f in ra305x_ap_adv/ra305x_router/websrc/web/*; do
+    if [ -f "$f" ] && [ "$(wc -c < "$f")" -gt "${MAXPG:-0}" ]; then echo "PAGE TOO LARGE: $f ($(wc -c < "$f") > $MAXPG)"; exit 1; fi
+done
+echo "web pages within the $MAXPG byte limit"
+make kernel > kernel.log 2>&1 || { tail -40 kernel.log; exit 1; }
+make module > module.log 2>&1 || { tail -80 module.log; exit 1; }
+ls -la *.img *.bin || true
+# uImage check: magic, header CRC, data CRC, data size = file size - 64
+python3 - eCos_root.img <<'PYEOF'
+import struct, sys, zlib
+d = open(sys.argv[1], 'rb').read()
+magic, hcrc, _, size, _, _, dcrc = struct.unpack('>7I', d[:28])
+h = bytearray(d[:64]); h[4:8] = b'\0\0\0\0'
+ok = (magic == 0x27051956, zlib.crc32(bytes(h)) & 0xffffffff == hcrc,
+      zlib.crc32(d[64:]) & 0xffffffff == dcrc, size == len(d) - 64)
+print("uImage check: magic=%s header_crc=%s data_crc=%s size=%s (%d bytes)" % (ok + (len(d),)))
+sys.exit(0 if all(ok) else 1)
+PYEOF
+# output named with the commit hash: image, logs and the xrouter ELF
+rm -rf "$RUN_OUT"
+mkdir -p "$RUN_OUT"
+for f in *.img *.log; do cp -v "$f" "$RUN_OUT/${f%.*}_$SHORT.${f##*.}"; done
+for f in *.bin; do if [ -f "$f" ]; then cp -v "$f" "$RUN_OUT/${f%.*}_$SHORT.${f##*.}"; fi; done
+# symbol map (ELF with symbols), needed to decode crashes
+cp -v ra305x_ap_adv/ra305x_router/xrouter "$RUN_OUT/xrouter_$SHORT.elf"
+echo "built commit $HASH"
