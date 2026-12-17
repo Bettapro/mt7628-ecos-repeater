@@ -1909,11 +1909,13 @@ BOOLEAN RTMP_FillTxBlkInfo(RTMP_ADAPTER *pAd, TX_BLK *pTxBlk)
 					PNDIS_PACKET apCliPkt = NULL;
 
 #ifdef MAC_REPEATER_SUPPORT
+					/* LV-WR01M: follows the mode both ways (it was only ever set to TRUE), so the
+					 * MAT DHCP handling knows when MAC repeater is off */
+					pAd->MatCfg.bMACRepeaterEn = pAd->ApCfg.bMACRepeaterEn;
 					if ((pMacEntry->bReptCli) && (pAd->ApCfg.bMACRepeaterEn))
 					{
 						UCHAR tmpIdx;
 
-						pAd->MatCfg.bMACRepeaterEn = pAd->ApCfg.bMACRepeaterEn;
 						if(pAd->ApCfg.MACRepeaterOuiMode != 1)
 						{
 							tmpIdx = (64 + (MAX_EXT_MAC_ADDR_SIZE * pMacEntry->func_tb_idx) + pMacEntry->MatchReptCliIdx);

@@ -109,7 +109,7 @@ VOID RTMPInsertRepeaterEntry(
 		tr_entry = &pAd->MacTab.tr_entry[pMacEntry->wcid];
 		if (tr_entry && tr_entry->PortSecured == WPA_802_1X_PORT_NOT_SECURED)
 		{
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, (" wireless client is not ready !!!\n"));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, (" wireless client is not ready !!!\n"));
 			return ;
 		} 	
 	}
@@ -137,9 +137,9 @@ VOID RTMPInsertRepeaterEntry(
 		if ((pReptCliEntry->CliEnable) && 
 			(MAC_ADDR_EQUAL(pReptCliEntry->OriginalAddress, pAddr) || MAC_ADDR_EQUAL(pReptCliEntry->CurrentAddress, pAddr)))
 		{
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("\n  receive mac :%02x:%02x:%02x:%02x:%02x:%02x !!!\n", 
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("\n  receive mac :%02x:%02x:%02x:%02x:%02x:%02x !!!\n", 
 						pAddr[0], pAddr[1], pAddr[2], pAddr[3], pAddr[4], pAddr[5]));
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, (" duplicate Insert !!!\n"));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, (" duplicate Insert !!!\n"));
 			NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
 			return ;
 		}

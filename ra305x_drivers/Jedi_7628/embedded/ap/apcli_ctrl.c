@@ -872,7 +872,7 @@ static VOID ApCliCtrlProbeRspAction(
 		if (CliIdx != 0xFF)
 		{
 			ifIndex = (64 + 16*ifIndex + CliIdx);
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("(%s) Repeater Cli Trigger Auth Req ifIndex = %d, CliIdx = %d !!!\n",
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("(%s) Repeater Cli Trigger Auth Req ifIndex = %d, CliIdx = %d !!!\n",
 							__FUNCTION__, ifIndex, CliIdx));
 		}
 #endif /* MAC_REPEATER_SUPPORT */
@@ -939,7 +939,7 @@ static VOID ApCliCtrlAuthRspAction(
 #ifdef MAC_REPEATER_SUPPORT
 	if (CliIdx != 0xFF)
 	{
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("(%s) Repeater Cli Receive ifIndex = %d, CliIdx = %d !!!\n",
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("(%s) Repeater Cli Receive ifIndex = %d, CliIdx = %d !!!\n",
 						__FUNCTION__, ifIndex, CliIdx));
 
 		pCurrState = &pApCliEntry->RepeaterCli[CliIdx].CtrlCurrState;
@@ -1256,7 +1256,7 @@ static VOID ApCliCtrlAssocRspAction(
 		CliIdx = ((ifIndex - 64) % MAX_EXT_MAC_ADDR_SIZE);
 		ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
 
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("(%s) Repeater Cli Receive Assoc Rsp ifIndex = %d, CliIdx = %d.\n",
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("(%s) Repeater Cli Receive Assoc Rsp ifIndex = %d, CliIdx = %d.\n",
 					__FUNCTION__, ifIndex, CliIdx));
 		pCurrState = &pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CtrlCurrState;
 	}

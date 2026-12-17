@@ -466,7 +466,7 @@ VOID MtAsicInsertRepeaterEntry(
 
 	COPY_MAC_ADDR(tempMAC, pAddr);
 
-	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("\n%s %02x:%02x:%02x:%02x:%02x:%02x-%02x\n",
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("\n%s %02x:%02x:%02x:%02x:%02x:%02x-%02x\n",
 			__FUNCTION__, PRINT_MAC(tempMAC), CliIdx));
 
 	NdisZeroMemory(&rmac_mcbcs0, sizeof(RMAC_MAR0_STRUC));
@@ -577,11 +577,11 @@ void insert_repeater_root_entry(
 		dw0->field.rc_a1 = 1;
 		HW_IO_WRITE32(pAd, tb_entry.wtbl_addr[0], dw0->word);
 
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s(%d):Write WTBL 1 Addr:0x%x, Value:0x%x\n",
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(%d):Write WTBL 1 Addr:0x%x, Value:0x%x\n",
 					__FUNCTION__, ReptCliIdx, tb_entry.wtbl_addr[0], dw0->word));
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s(%d):Write WTBL 1 Addr:0x%x, Value:0x%x\n",
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(%d):Write WTBL 1 Addr:0x%x, Value:0x%x\n",
 					__FUNCTION__, ReptCliIdx,  tb_entry.wtbl_addr[0] + 4, dw1->word));
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s(%d):Write WTBL 1 Addr:0x%x, Value:0x%x\n",
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(%d):Write WTBL 1 Addr:0x%x, Value:0x%x\n",
 					__FUNCTION__, ReptCliIdx, tb_entry.wtbl_addr[0] + 8, dw2->word));
 
 		NdisZeroMemory(&rmac_mcbcs0, sizeof(RMAC_MAR0_STRUC));
@@ -610,6 +610,81 @@ void insert_repeater_root_entry(
 }
 #endif /* MAC_REPEATER_SUPPORT */
 #endif /* APCLI_SUPPORT */
+
+
+/*
+ * Diagnostics (v28.4): after a client reconnects to the repeater, the main uplink (apcli0)
+ * can no longer complete a group key rekey with the main router, even with an unencrypted
+ * reply, until it reconnects (de-auth reason 16). The software state of its entry stays
+ * correct, so the hardware tables are printed (Trace level from v28.5) to compare a good state
+ * with a broken one:
+ * - WTBL segment 1 of the wcid (peer address, own-address index, flags), raw;
+ * - a checksum of WTBL segments 2-4 (counters and keys: key material is never printed);
+ * - the own-address registers OMA0..OMA4;
+ * - the address table entries 0-3 (repeater client addresses) and 16-19 (root AP for them).
+ */
+VOID MtAsicApCliHwDump(RTMP_ADAPTER *pAd, UCHAR wcid, const char *why)
+{
+	extern void cyg_scheduler_lock(void);
+	extern void cyg_scheduler_unlock(void);
+	struct rtmp_mac_ctrl *wtbl_ctrl = &pAd->mac_ctrl;
+	static const UCHAR muar_idx[8] = { 0, 1, 2, 3, 16, 17, 18, 19 };
+	UINT32 w1[8], sum[4], oma[10], mar0[8], mar1[8], v, addr;
+	UINT32 i, k, n;
+
+	if (wcid >= MAX_LEN_OF_MAC_TABLE)
+		return;
+	/* v28.5: only at the Trace driver level (the tables did not differ between a good and a
+	 * broken state); no register reads at all otherwise */
+	if (RTDebugLevel < DBG_LVL_TRACE)
+		return;
+
+	n = wtbl_ctrl->wtbl_entry_size[0] / 4;
+	if (n > 8)
+		n = 8;
+	addr = wtbl_ctrl->wtbl_base_addr[0] + wcid * wtbl_ctrl->wtbl_entry_size[0];
+	for (i = 0; i < n; i++)
+		HW_IO_READ32(pAd, addr + i * 4, &w1[i]);
+	for (k = 1; k < 4; k++) {
+		sum[k] = 0;
+		addr = wtbl_ctrl->wtbl_base_addr[k] + wcid * wtbl_ctrl->wtbl_entry_size[k];
+		for (i = 0; i < wtbl_ctrl->wtbl_entry_size[k] / 4 && i < 32; i++) {
+			HW_IO_READ32(pAd, addr + i * 4, &v);
+			sum[k] = ((sum[k] << 5) | (sum[k] >> 27)) ^ v;
+		}
+	}
+	for (i = 0; i < 10; i++)
+		MAC_IO_READ32(pAd, RMAC_OMA0R0 + i * 4, &oma[i]);
+
+	/* address table: read sequence under the scheduler lock, so that no driver thread
+	 * writes it in between (a write uses the same two registers) */
+	cyg_scheduler_lock();
+	for (i = 0; i < 8; i++) {
+		RMAC_MAR1_STRUC m1;
+		NdisZeroMemory(&m1, sizeof(m1));
+		m1.field.access_start = 1;
+		m1.field.readwrite = 0;
+		m1.field.multicast_addr_index = muar_idx[i];
+		MAC_IO_WRITE32(pAd, RMAC_MAR1, m1.word);
+		for (k = 0; k < 100; k++) {
+			MAC_IO_READ32(pAd, RMAC_MAR1, &m1.word);
+			if (!m1.field.access_start)
+				break;
+		}
+		MAC_IO_READ32(pAd, RMAC_MAR0, &mar0[i]);
+		mar1[i] = m1.word;
+	}
+	cyg_scheduler_unlock();
+
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("hwdump (%s): wcid %d wtbl1 %08x %08x %08x %08x %08x %08x %08x %08x, sums wtbl2 %08x wtbl3 %08x wtbl4 %08x\n",
+		why, wcid, w1[0], n > 1 ? w1[1] : 0, n > 2 ? w1[2] : 0, n > 3 ? w1[3] : 0, n > 4 ? w1[4] : 0,
+		n > 5 ? w1[5] : 0, n > 6 ? w1[6] : 0, n > 7 ? w1[7] : 0, sum[1], sum[2], sum[3]));
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("hwdump (%s): own addr %08x/%08x %08x/%08x %08x/%08x %08x/%08x %08x/%08x\n",
+		why, oma[0], oma[1], oma[2], oma[3], oma[4], oma[5], oma[6], oma[7], oma[8], oma[9]));
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("hwdump (%s): muar 0:%08x/%08x 1:%08x/%08x 2:%08x/%08x 3:%08x/%08x 16:%08x/%08x 17:%08x/%08x 18:%08x/%08x 19:%08x/%08x\n",
+		why, mar0[0], mar1[0], mar0[1], mar1[1], mar0[2], mar1[2], mar0[3], mar1[3],
+		mar0[4], mar1[4], mar0[5], mar1[5], mar0[6], mar1[6], mar0[7], mar1[7]));
+}
 
 
 INT MtAsicSetRxFilter(RTMP_ADAPTER *pAd)
@@ -1273,7 +1348,7 @@ VOID MtAsicAddSharedKeyEntry(
 	IN PCIPHER_KEY		pCipherKey)
 {
 	// TODO: shiang-7603
-	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s(%d): Not support for HIF_MT yet!\n",
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(%d): Not support for HIF_MT yet!\n",
 						__FUNCTION__, __LINE__));
 }
 

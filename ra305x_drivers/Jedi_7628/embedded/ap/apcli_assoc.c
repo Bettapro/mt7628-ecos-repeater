@@ -857,6 +857,8 @@ static VOID ApCliPeerDisassocAction(
 	{
 		if (MAC_ADDR_EQUAL(pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Bssid, Addr2))
 		{
+			/* reason of the uplink drop, at the default level (one line per drop) */
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("uplink: disassociated by the main router (reason %d, apcli index %d)\n", Reason, (int)Elem->Priv));
 			*pCurrState = APCLI_ASSOC_IDLE;
 
 #ifdef MAC_REPEATER_SUPPORT

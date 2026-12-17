@@ -896,16 +896,16 @@ static void rtmp_read_ap_client_from_file(
 			}
 
 			/*RTMPMakeRSNIE(pAd, pApCliEntry->AuthMode, pApCliEntry->WepStatus, (i + MIN_NET_DEVICE_FOR_APCLI));			*/
-#ifdef DBG
+#if 0 /* never print the PMK, not even at TRACE: the log can be downloaded from the page */
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("I/F(apcli%d) PMK Material => \n", i));
 
 			for (j = 0; j < 32; j++)
 			{
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%02x:", pApCliEntry->PMK[j]));
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%02x:", pApCliEntry->PMK[j]));
 				if ((j%16) == 15)
-					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\n"));
+					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("\n"));
 			}
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF,("\n"));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE,("\n"));
 #endif
 		}
 	}
@@ -1022,7 +1022,7 @@ static void rtmp_read_ap_client_from_file(
 
 			pApCliEntry->wdev.UapsdInfo.bAPSDCapable = \
 									(UCHAR) simple_strtol(macptr, 0, 10);
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("ApCliAPSDCapable[%d]=%d\n", i,
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("ApCliAPSDCapable[%d]=%d\n", i,
 					pApCliEntry->wdev.UapsdInfo.bAPSDCapable));
 	    }
 	}
@@ -1309,7 +1309,7 @@ static void rtmp_read_ap_wmm_parms_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *tmp
 			{
 				pAd->ApCfg.MBSSID[i].wdev.UapsdInfo.bAPSDCapable = \
 										(UCHAR) simple_strtol(macptr, 0, 10);
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("APSDCapable[%d]=%d\n", i,
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("APSDCapable[%d]=%d\n", i,
 						pAd->ApCfg.MBSSID[i].wdev.UapsdInfo.bAPSDCapable));
 			}
 	    }
@@ -1324,7 +1324,7 @@ static void rtmp_read_ap_wmm_parms_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *tmp
 			{
 				pAd->ApCfg.MBSSID[i].wdev.UapsdInfo.bAPSDCapable =
 							pAd->ApCfg.MBSSID[0].wdev.UapsdInfo.bAPSDCapable;
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("APSDCapable[%d]=%d\n", i,
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("APSDCapable[%d]=%d\n", i,
 						pAd->ApCfg.MBSSID[i].wdev.UapsdInfo.bAPSDCapable));
 			}
 		}
@@ -1342,7 +1342,7 @@ static void rtmp_read_ap_wmm_parms_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *tmp
 			{
 				pAd->ApCfg.ApCliTab[i].wdev.UapsdInfo.bAPSDCapable = \
 								pAd->ApCfg.MBSSID[0].wdev.UapsdInfo.bAPSDCapable;
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("default ApCliAPSDCapable[%d]=%d\n",
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("default ApCliAPSDCapable[%d]=%d\n",
 						i, pAd->ApCfg.ApCliTab[i].wdev.UapsdInfo.bAPSDCapable));
 			}
 		}
@@ -3182,7 +3182,7 @@ NDIS_STATUS	RTMPSetProfileParameters(
 							}
 						}
 
-#ifdef DBG
+#if 0 /* never print the PMK, not even at TRACE: the log can be downloaded from the page */
 						for (i = 0; i < pAd->ApCfg.BssidNum; i++)
 						{
 							int j;

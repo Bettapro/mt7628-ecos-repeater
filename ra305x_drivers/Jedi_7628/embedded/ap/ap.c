@@ -1049,6 +1049,13 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 		MAC_TABLE_ENTRY *pEntry = &pMacTable->Content[i];
 		STA_TR_ENTRY *tr_entry = &pMacTable->tr_entry[i];
 		BOOLEAN bDisconnectSta = FALSE;
+		/* LV-WR01M: reason of the de-authentication below. The driver sent 3 ("the
+		 * sending station is leaving") in every case, which says the AP is going
+		 * away. A client dropped for a weak signal (KickStaRssiLow) now gets 34
+		 * ("poor channel conditions", as hostapd for clients that stop
+		 * acknowledging): the network is fine, the link is not. Idle and
+		 * unreachable clients keep 3. */
+		USHORT kickReason = REASON_DEAUTH_STA_LEAVING;
 #ifdef APCLI_SUPPORT
 		if(IS_ENTRY_APCLI(pEntry) && (tr_entry->PortSecured == WPA_802_1X_PORT_SECURED))
 		{
@@ -1302,6 +1309,7 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 			  ( (avgRssi=RTMPAvgRssi(pAd, &pEntry->RssiSample)) < pMbss->RssiLowForStaKickOut))
 		{
 			bDisconnectSta = TRUE;
+			kickReason = REASON_POOR_CHANNEL_CONDITION;
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_WARN, ("Disassoc STA %02x:%02x:%02x:%02x:%02x:%02x , RSSI Kickout Thres[%d]-[%d]\n",
 					PRINT_MAC(pEntry->Addr), pMbss->RssiLowForStaKickOut,
 					avgRssi));
@@ -1338,7 +1346,7 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 					/*NdisReleaseSpinLock(&pAd->MacTabLock); */
 					continue;
 				}
-				Reason = REASON_DEAUTH_STA_LEAVING;
+				Reason = kickReason;
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_WARN, ("Send DEAUTH - Reason = %d frame  TO %x %x %x %x %x %x \n",
 										Reason, PRINT_MAC(pEntry->Addr)));
 				MgtMacHeaderInit(pAd, &DeAuthHdr, SUBTYPE_DEAUTH, 0, pEntry->Addr,
@@ -2069,7 +2077,11 @@ VOID ApUpdateAccessControlList(RTMP_ADAPTER *pAd, UCHAR Apidx)
 					return;
 				}
 
-				Reason = REASON_DECLINED;
+				/* LV-WR01M: blocked device (access list). 37 ("declined") belongs to the
+				 * QoS mechanisms; 2 ("previous authentication no longer valid") says
+				 * what happened: its access was revoked. It is then refused when it
+				 * tries to come back. */
+				Reason = REASON_NO_LONGER_VALID;
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("ASSOC - Send DISASSOC  Reason = %d frame  TO %x %x %x %x %x %x \n",
 							Reason, PRINT_MAC(pEntry->Addr)));
 				MgtMacHeaderInit(pAd, &DisassocHdr, SUBTYPE_DISASSOC, 0,

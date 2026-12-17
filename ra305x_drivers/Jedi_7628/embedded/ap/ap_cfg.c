@@ -10764,7 +10764,11 @@ INT	Set_DisConnectSta_Proc(
 	pEntry = MacTableLookup(pAd, macAddr);
 	if (pEntry)
 	{
-		MlmeDeAuthAction(pAd, pEntry, REASON_DISASSOC_STA_LEAVING, FALSE);
+		/* LV-WR01M: disconnection asked by the administrator (Disconnect on the
+		 * page). 8 ("the sending station is leaving") describes a client leaving;
+		 * 2 ("previous authentication no longer valid") is what hostapd sends for
+		 * the same operation. The client may connect again. */
+		MlmeDeAuthAction(pAd, pEntry, REASON_NO_LONGER_VALID, FALSE);
 /*		MacTableDeleteEntry(pAd, pEntry->wcid, Addr); */
 	}
 

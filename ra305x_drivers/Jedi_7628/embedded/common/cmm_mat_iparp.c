@@ -683,7 +683,11 @@ static PUCHAR MATProto_IP_Tx(
 				/* Modified by Lea:
 				 *	While searching down with some modern mobiles' DHCP packets, it seems that this magic won't work any more.
 				 */
-				if (0 && NdisEqualMemory(dhcpHdr, DHCP_MAGIC, 4))
+				/* LV-WR01M: back on without MAC repeater. With one MAC address for every client
+				 * (MAT) a unicast reply goes to the client's own MAC, which the main router has
+				 * never seen, and is lost; a broadcast reply reaches the client through the bridge.
+				 * With MAC repeater each client has its own station, so unicast is kept there. */
+				if (!pMatCfg->bMACRepeaterEn && NdisEqualMemory(dhcpHdr, DHCP_MAGIC, 4))
 				{	
 					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("dhcp magic macthed!\n"));	
 					bootpFlag = OS_HTONS(0x8000);

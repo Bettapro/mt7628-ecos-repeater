@@ -794,6 +794,16 @@ BOOLEAN ApCliLinkUp(RTMP_ADAPTER *pAd, UCHAR ifIndex)
 #endif /* MAC_REPEATER_SUPPORT */
 			}
 #endif /* MT_MAC */
+			{
+				/* diagnostics (v28.4): hardware state of the main link after each link up */
+				extern VOID MtAsicApCliHwDump(RTMP_ADAPTER *pAd, UCHAR wcid, const char *why);
+				if (pApCliEntry->Valid && VALID_WCID(pApCliEntry->MacTabWCID))
+					MtAsicApCliHwDump(pAd, pApCliEntry->MacTabWCID,
+#ifdef MAC_REPEATER_SUPPORT
+						CliIdx != 0xFF ? "repeater entry added" :
+#endif /* MAC_REPEATER_SUPPORT */
+						"main link up");
+			}
 
 			result = TRUE;
 			pAd->ApCfg.ApCliInfRunned++;
@@ -971,6 +981,12 @@ VOID ApCliLinkDown(RTMP_ADAPTER *pAd, UCHAR ifIndex)
 	if (CliIdx != 0xFF)
 	{
 		pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliValid = FALSE;
+		{
+			/* diagnostics (v28.4): hardware state of the main link after a repeater entry goes */
+			extern VOID MtAsicApCliHwDump(RTMP_ADAPTER *pAd, UCHAR wcid, const char *why);
+			if (pApCliEntry->Valid && VALID_WCID(pApCliEntry->MacTabWCID))
+				MtAsicApCliHwDump(pAd, pApCliEntry->MacTabWCID, "repeater entry removed");
+		}
 	}
 	else
 #endif /* MAC_REPEATER_SUPPORT */
@@ -1149,6 +1165,9 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 		PMAC_TABLE_ENTRY pMacEntry;
 		STA_TR_ENTRY *tr_entry;
 		BOOLEAN bForceBrocken = FALSE;
+		UCHAR why = 0;	/* 1: keys not completed, 2: no beacons (printed at the default level) */
+		CHAR rssi = 0;
+		ULONG beacon_age = 0;
 
 #ifdef APCLI_CONNECTION_TRIAL
 		if (index == 1)
@@ -1197,7 +1216,10 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 			if ((pMacEntry->AuthMode >= Ndis802_11AuthModeWPA)
 				&& (tr_entry->PortSecured != WPA_802_1X_PORT_SECURED)
 				&& (RTMP_TIME_AFTER(pAd->Mlme.Now32 , (pApCliEntry->ApCliLinkUpTime + (30 * OS_HZ)))))
+			{
 				bForceBrocken = TRUE;
+				why = 1;
+			}
 
 #ifdef CONFIG_MULTI_CHANNEL
  			//increase to 12
@@ -1205,7 +1227,12 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 #else
 			if (RTMP_TIME_AFTER(pAd->Mlme.Now32 , (pApCliEntry->ApCliRcvBeaconTime + (4 * OS_HZ))))
 #endif /* CONFIG_MULTI_CHANNEL */
+			{
 				bForceBrocken = TRUE;
+				why = 2;
+			}
+			rssi = pMacEntry->RssiSample.AvgRssi[0];
+			beacon_age = (pAd->Mlme.Now32 - pApCliEntry->ApCliRcvBeaconTime) * 1000 / OS_HZ;
 
 			if (CLIENT_STATUS_TEST_FLAG(pMacEntry, fCLIENT_STATUS_WMM_CAPABLE))
 				ApclibQosNull = TRUE;
@@ -1222,7 +1249,10 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 
 		if (bForceBrocken == TRUE)
 		{
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("ApCliIfMonitor: IF(apcli%d) - no Beancon is received from root-AP.\n", index));
+			/* reason of the uplink drop, at the default level (one line per drop) */
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("uplink: apcli%d dropped by the repeater: %s (last beacon %lu ms ago, rssi %d dBm)\n",
+				index, why == 2 ? "no beacon from the main router for 4 s" : why == 1 ? "WPA keys not completed 30 s after connecting" : "link check",
+				beacon_age, (int)rssi));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("ApCliIfMonitor: Reconnect the Root-Ap again.\n"));
 
 #ifdef CONFIG_MULTI_CHANNEL
@@ -1697,7 +1727,7 @@ INT ApCliAllowToSendPacket(
 						if ((tr_entry) && (tr_entry->PortSecured == WPA_802_1X_PORT_SECURED))
 						{
 							RTMPInsertRepeaterEntry(pAd, idx, (pSrcBufVA + MAC_ADDR_LEN));
-							MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, (" Receive trigger packet !!!\n"));
+							MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, (" Receive trigger packet !!!\n"));
 							return FALSE;
 						}
 

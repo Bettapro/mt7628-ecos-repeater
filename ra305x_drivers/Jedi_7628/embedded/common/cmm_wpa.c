@@ -224,6 +224,10 @@ VOID WpaEAPOLKeyAction(
 	PEAPOL_PACKET       pEapol_packet;
 	KEY_INFO			peerKeyInfo;
 	UINT				eapol_len;
+	/* diagnostics of the group key handshake with the main router (drops with reason 16):
+	 * printed at the default level, only for group key frames (one per rekey) */
+	BOOLEAN				grp_diag;
+	INT					grp_cli = -1;
 #ifdef MAC_REPEATER_SUPPORT
 	USHORT ifIndex = (USHORT)(Elem->Priv);
 	UCHAR CliIdx = 0xFF;
@@ -248,7 +252,13 @@ VOID WpaEAPOLKeyAction(
 		CliIdx = ((ifIndex - 64) % MAX_EXT_MAC_ADDR_SIZE);
 		ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
 	}
+	if (CliIdx != 0xFF)
+		grp_cli = CliIdx;
 #endif /* MAC_REPEATER_SUPPORT */
+	grp_diag = (peerKeyInfo.KeyType == GROUPKEY) && (peerKeyInfo.KeyAck == 1);
+	if (grp_diag)
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("wpa: group key msg 1 received (repeater client %d, -1 = main link; secure %d mic %d request %d error %d, %u bytes)\n",
+			grp_cli, peerKeyInfo.Secure, peerKeyInfo.KeyMic, peerKeyInfo.Request, peerKeyInfo.Error, eapol_len));
 
 	do
 	{
@@ -260,10 +270,18 @@ VOID WpaEAPOLKeyAction(
 			pEntry = MacTableLookup(pAd, pHeader->Addr2);
 
 		if (!pEntry || (!IS_ENTRY_CLIENT(pEntry) && !IS_ENTRY_APCLI(pEntry)))
+		{
+			if (grp_diag)
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 dropped: no entry for the sender (client %d)\n", grp_cli));
 			break;
+		}
 
 		if (pEntry->AuthMode < Ndis802_11AuthModeWPA)
+		{
+			if (grp_diag)
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 dropped: auth mode %d (client %d)\n", pEntry->AuthMode, grp_cli));
 			break;
+		}
 
 		tr_entry = &pAd->MacTab.tr_entry[pEntry->wcid];
 
@@ -302,6 +320,12 @@ VOID WpaEAPOLKeyAction(
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("Key descripter version not match(AES) pEntry->WepStatus=%d, peerKeyInfo.KeyDescVer=%d\n", pEntry->WepStatus, peerKeyInfo.KeyDescVer));
 			break;
 		}
+
+		if (grp_diag && !((pEntry->Sst == SST_ASSOC) && (pEntry->WpaState >= AS_INITPSK)))
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 dropped: state Sst %d WpaState %d (client %d)\n",
+				pEntry->Sst, pEntry->WpaState, grp_cli));
+		else if (grp_diag && !((peerKeyInfo.Secure == 1) && (peerKeyInfo.KeyMic == 1) && (peerKeyInfo.Request == 0) && (peerKeyInfo.Error == 0)))
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 dropped: unexpected key info bits (client %d)\n", grp_cli));
 
 		/* Check if this STA is in class 3 state and the WPA state is started 						*/
 		if ((pEntry->Sst == SST_ASSOC) && (pEntry->WpaState >= AS_INITPSK))
@@ -1796,6 +1820,14 @@ VOID PeerPairMsg4Action(
 									pEntry->WepStatus, GetEncryptType(pEntry->WepStatus),
 									group_cipher,
 									GetEncryptType(group_cipher)));
+#ifdef APCLI_SUPPORT
+			{
+				/* diagnostics (v28.4): hardware state of the main uplink after the keys of a client of this AP */
+				extern VOID MtAsicApCliHwDump(RTMP_ADAPTER *pAd, UCHAR wcid, const char *why);
+				if (pAd->ApCfg.ApCliTab[0].Valid && VALID_WCID(pAd->ApCfg.ApCliTab[0].MacTabWCID))
+					MtAsicApCliHwDump(pAd, pAd->ApCfg.ApCliTab[0].MacTabWCID, "AP keys set for a client");
+			}
+#endif /* APCLI_SUPPORT */
 		}
 		else
 		{
@@ -1947,7 +1979,10 @@ VOID	PeerGroupMsg1Action(
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("===> PeerGroupMsg1Action \n"));
 
 	if ((!pEntry) || (!IS_ENTRY_CLIENT(pEntry) && !IS_ENTRY_APCLI(pEntry)))
+	{
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 not handled: entry type\n"));
         return;
+	}
 
 #ifdef MAC_REPEATER_SUPPORT
 	if (ifIndex >= 64)
@@ -1964,7 +1999,10 @@ VOID	PeerGroupMsg1Action(
 
 			IfIndex = pEntry->func_tb_idx;
 			if (IfIndex >= MAX_APCLI_NUM)
+			{
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 not handled: interface index %u\n", IfIndex));
 				return;
+			}
 
 #ifdef MAC_REPEATER_SUPPORT
 			if (CliIdx != 0xFF)
@@ -1981,7 +2019,10 @@ VOID	PeerGroupMsg1Action(
 #endif /* CONFIG_AP_SUPPORT */
 
 	if (pCurrentAddr == NULL)
+	{
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 not handled: no interface address\n"));
 		return;
+	}
 
 	/* Process Group Message 1 frame. skip 802.11 header(24) & LLC_SNAP header(8)*/
 	pGroup = (PEAPOL_PACKET) &Elem->Msg[LENGTH_802_11 + LENGTH_802_1_H];
@@ -1989,7 +2030,10 @@ VOID	PeerGroupMsg1Action(
 
 	/* Sanity Check peer group message 1 - Replay Counter, MIC, RSNIE*/
 	if (PeerWpaMessageSanity(pAd, pGroup, MsgLen, EAPOL_GROUP_MSG_1, pEntry) == FALSE)
+	{
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 rejected by the sanity check (replay counter, MIC or key data)\n"));
 		return;
+	}
 
 	/* delete retry timer*/
 #ifdef CONFIG_AP_SUPPORT
@@ -2074,6 +2118,16 @@ VOID	PeerGroupMsg1Action(
 	/* init header and Fill Packet and send Msg 2 to authenticator	*/
 	MAKE_802_3_HEADER(Header802_3, pEntry->Addr, pCurrentAddr, EAPOL);
 
+	/* diagnostics (v28.4): hardware state of the main link at each of its rekeys */
+#ifdef MAC_REPEATER_SUPPORT
+	if (IS_ENTRY_APCLI(pEntry) && (CliIdx == 0xFF))
+#else
+	if (IS_ENTRY_APCLI(pEntry))
+#endif /* MAC_REPEATER_SUPPORT */
+	{
+		extern VOID MtAsicApCliHwDump(RTMP_ADAPTER *pAd, UCHAR wcid, const char *why);
+		MtAsicApCliHwDump(pAd, (UCHAR)pEntry->wcid, "main link rekey");
+	}
 
 	RTMPToWirelessSta(pAd, pEntry,
 					  Header802_3, sizeof(Header802_3),
@@ -2083,7 +2137,9 @@ VOID	PeerGroupMsg1Action(
 	os_free_mem(NULL, mpool);
 
 
-	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("<=== PeerGroupMsg1Action: send group message 2\n"));
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("wpa: group key msg 2 sent to the main router (from %02x:%02x:%02x:%02x:%02x:%02x, wcid %d, %s, port %d, pairwise cipher %d key %d bytes)\n",
+		PRINT_MAC(pCurrentAddr), pEntry->wcid, "encrypted",
+		tr_entry->PortSecured, pEntry->PairwiseKey.CipherAlg, pEntry->PairwiseKey.KeyLen));
 }
 
 

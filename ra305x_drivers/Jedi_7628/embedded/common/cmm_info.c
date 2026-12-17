@@ -6969,7 +6969,8 @@ INT	Show_ModuleTxpower_Proc(
 void  getRate(HTTRANSMIT_SETTING HTSetting, ULONG* fLastTxRxRate)
 
 {
-	 INT MCSMappingRateTable[] =
+	 /* static const: not rebuilt on the stack at every call (about 800 bytes) */
+	 static const INT MCSMappingRateTable[] =
         {2,  4,   11,  22, /* CCK*/
         12, 18,   24,  36, 48, 72, 96, 108, /* OFDM*/
         13, 26,   39,  52,  78, 104, 117, 130, 26,  52,  78, 104, 156, 208, 234, 260, /* 20MHz, 800ns GI, MCS: 0 ~ 15*/

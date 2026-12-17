@@ -502,7 +502,14 @@ static PECOS_PKT_BUFFER rt_convert_sglist_to_mbuf(struct eth_drv_sc *sc,
         {
                 struct mbuf *pMBuf2 = pMBuf->m_next;
 
-                if ((pMBuf2->m_flags & M_EXT) && ((pMBuf2->m_data - pMBuf2->m_ext.ext_buf) > sg_list[0].len))
+                /* LV-WR01M: the headers are copied in front of the data, inside the data
+                 * cluster. Only if nobody else holds that cluster: TCP sends a copy that
+                 * shares the clusters of the socket send buffer (m_copy), so the bytes in
+                 * front are earlier, still unacknowledged data of the same connection.
+                 * Writing there corrupted them (pages and files with pieces of
+                 * Ethernet/IP/TCP headers, sent again with a valid checksum on a
+                 * retransmission). Shared clusters take the copy below. */
+                if ((pMBuf2->m_flags & M_EXT) && M_WRITABLE(pMBuf2) && ((pMBuf2->m_data - pMBuf2->m_ext.ext_buf) > sg_list[0].len))
                 {
                         Status = RTMP_AllocateNdisPacket_AppandMbuf(pAd, (PNDIS_PACKET *)&pPacket, pMBuf2);
                         if (Status != NDIS_STATUS_SUCCESS)
@@ -520,7 +527,10 @@ static PECOS_PKT_BUFFER rt_convert_sglist_to_mbuf(struct eth_drv_sc *sc,
         }
         else if (sg_len == 1)
         {
-                if ((pMBuf->m_flags & M_EXT) /*&& ((pMBuf->m_data - pMBuf->m_ext.ext_buf) <= pMBuf->m_ext.ext_size)*/)
+                /* LV-WR01M: the driver may change the frame in place (MAT rewrites the
+                 * source address, LLC/SNAP in front of the payload): a shared cluster is
+                 * copied first, as above */
+                if ((pMBuf->m_flags & M_EXT) && M_WRITABLE(pMBuf) /*&& ((pMBuf->m_data - pMBuf->m_ext.ext_buf) <= pMBuf->m_ext.ext_size)*/)
                 {
                         Status = RTMP_AllocateNdisPacket_AppandMbuf(pAd, (PNDIS_PACKET *)&pPacket, pMBuf);
                         if (Status != NDIS_STATUS_SUCCESS)
