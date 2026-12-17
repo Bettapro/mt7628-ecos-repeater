@@ -660,6 +660,10 @@ void gpio_mode_init(struct ralink_gpio_mode *board_gpio_mode)
 	GPIO_DBGPRINT("GPIO_MODE_REGs: 0x%x\n",HAL_REG32(REG_GPIOMODE));
 }
 
+/* LEDs off (page: System > LEDs) and the LED functions: init/led_func.c, which owns the LED
+ * pins GPIO39..44 (EPHY P4..P0 LED, WLED_N; GPIO2_MODE, SYSCTL 0x64) and drives them with
+ * direct register writes, also from an alarm (the helpers above share global_rg). */
+
 
 
 

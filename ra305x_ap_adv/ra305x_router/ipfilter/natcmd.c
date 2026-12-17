@@ -641,7 +641,13 @@ void NAT_cmd2rule(void)
 		}
 #endif
 	}
-	
+
+	{
+		/* port forwarding of the page (init/port_fwd.c): its rdr rules follow the
+		 * WAN address (added when connected, removed when not) */
+		extern void pf_nat_sync(void);
+		pf_nat_sync();
+	}
 }
 
 //------------------------------------------------------------------------------
@@ -846,6 +852,11 @@ nat_flushall:
 // diag_printf("natflush\n");
 		/* flush all rule */
 		flushtable(O_RDWR, OPT_CLEAR|OPT_FLUSH);
+		{
+			/* the port forwarding rdr rules went with the rest */
+			extern void pf_nat_forget(void);
+			pf_nat_forget();
+		}
 #ifdef CONFIG_SUPERDMZ
 		if(superdmz_mac)
 		{
