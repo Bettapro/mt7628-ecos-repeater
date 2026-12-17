@@ -55,7 +55,7 @@ assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of th
 # Access first in System; Internet and Wi-Fi networks one form with a single submit
 assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', 'maintenance', 'system']
 assert page.count('<details class="pane"') == page.count('<summary><h2 id="h-')
-assert re.findall(r'<section class="card" aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink'] and page.count('<section') == 2, 'Overview and connection: plain cards, first in Status'
+assert '<section' not in page and re.findall(r'<details class="pane" open aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink'], 'Overview and connection: panes open in the markup, first in Status'
 tab_system = page[page.index('id="tab-system"'):]
 assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup', 'h-group']
 form = page[page.index('<form id="setup-form"'):]
@@ -321,5 +321,6 @@ assert (router / 'websrc/web/group_state.html').read_text() == '<% CGI_GROUP_STA
 apply_cgi = c_function(diag, 'void CGI_group_apply(http_req *req)')
 assert apply_cgi.index('CFG_SYS_ADMPASS') < apply_cgi.index('group_key_derive'), 'a role needs an admin password'
 assert '\\"group_managed\\"' in diag and 'CGI_group_state' in source_of('include/cgi_api.h')
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.4"', source_of('include/version.h'))
-print('PASS: 3.6.4 group of nodes in the firmware (keys 210-214, start, never-shared settings, endpoints, admin password), version')
+print('PASS: 3.6.4 group of nodes in the firmware (keys 210-214, start, never-shared settings, endpoints, admin password)')
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.5"', source_of('include/version.h'))
+print('PASS: 3.6.5 version')

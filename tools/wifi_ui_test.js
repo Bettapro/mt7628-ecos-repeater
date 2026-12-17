@@ -267,12 +267,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       ['tab-status', 'h-status', 'h-uplink', 'h-device', 'h-clients', 'h-events'],
       ['tab-network', 'h-internet', 'h-networks', 'h-radio', 'h-address', 'h-dhcpres', 'h-fwr-rules', 'h-pfwd', 'h-routes', 'h-clacc'],
       ['tab-vpn', 'h-wg'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup', 'h-group']]);
-    /* every card is a pane whose summary holds its h2, except Overview and the connection to the
-     * main router: plain cards, always open */
-    assert.deepStrictEqual([...page.matchAll(/<section class="card" aria-labelledby="([^"]+)"/g)].map(m => m[1]), ['h-status', 'h-uplink']);
-    assert.strictEqual((page.match(/<section/g) || []).length, 2);
-    assert(['h-status', 'h-uplink'].every(h => model.where[h].pane < 0), 'plain cards are not in a pane');
-    assert.strictEqual(model.panes.length, order.reduce((n, t) => n + t.length - 1, 0) - 2, 'one pane per other card');
+    /* every card is a pane whose summary holds its h2; only Overview and the connection to the
+     * main router start open, and they close like the others */
+    assert(!page.includes('<section'), 'no plain cards');
+    assert.deepStrictEqual(model.panes.filter(p => p.open).map(p => p.h2), ['h-status', 'h-uplink']);
+    assert.strictEqual(model.panes.length, order.reduce((n, t) => n + t.length - 1, 0), 'one pane per card');
     model.panes.forEach(p => assert(p.h2 && page.includes('<summary><h2 id="' + p.h2 + '"'), p.h2));
     /* Internet and Wi-Fi networks: one form, one submit, at the end of the networks */
     const fa = page.indexOf('<form id="setup-form"'), form = page.slice(fa, page.indexOf('</form>', fa));
@@ -284,8 +283,8 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(inPane('cl-rssi'), 'h-radio'); assert.strictEqual(inPane('cl-down'), 'h-clacc'); assert.strictEqual(inPane('blocked-list'), 'h-clacc');
     ['allowed-list', 'acl-nets', 'acl-save', 'acl-mac', 'acl-name', 'acl-allow', 'acl-block'].forEach(id => assert.strictEqual(inPane(id), 'h-clacc', id));
     assert.strictEqual(inPane('fwr-edit'), 'h-fwr-rules');
-    /* every pane closed in the markup (only the two plain Status cards are always open) */
-    assert.deepStrictEqual(model.panes.filter(p => p.open).map(p => p.h2), []);
+    /* every pane closed in the markup except the first two of Status (checked above) */
+    assert.strictEqual(model.panes.filter(p => p.open).length, 2);
   }
 
   /* CPU card: averages over 1, 5 and 15 minutes, each with its interval (tenths of a percent) */

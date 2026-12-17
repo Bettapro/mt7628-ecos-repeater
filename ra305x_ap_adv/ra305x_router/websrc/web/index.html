@@ -34,8 +34,7 @@
 <select id="refresh-every"><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="30">every 30 s</option><option value="60">every 60 s</option><option value="0">off</option></select>
 <button type="button" id="refresh-now" class="secondary">Refresh now</button></div>
 
-<section class="card" aria-labelledby="h-status">
-<h2 id="h-status">Overview</h2>
+<details class="pane" open aria-labelledby="h-status"><summary><h2 id="h-status">Overview</h2></summary>
 <div class="cols2">
 <div><h3>Services</h3>
 <dl>
@@ -55,10 +54,9 @@
 </dl></div>
 </div>
 <p id="st-apply" class="msg"></p>
-</section>
+</details>
 
-<section class="card" aria-labelledby="h-uplink" id="uplink-card">
-<h2 id="h-uplink">Connection to the main router</h2>
+<details class="pane" open aria-labelledby="h-uplink" id="uplink-card"><summary><h2 id="h-uplink">Connection to the main router</h2></summary>
 <div class="cols2 conn-cols">
 <div>
 <div class="hero" id="up-hero">
@@ -86,7 +84,7 @@
 <small id="up-hist-txt">–</small>
 </div>
 </details>
-</section>
+</details>
 
 <details class="pane" aria-labelledby="h-device"><summary><h2 id="h-device">Device</h2></summary>
 <div class="tiles">

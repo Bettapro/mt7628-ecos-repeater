@@ -44,8 +44,8 @@ var setupForm = $('setup-form'), adminForm = $('admin-form');
 var TABS = {status: 'tab-status', network: 'tab-network', vpn: 'tab-vpn', maintenance: 'tab-maint', system: 'tab-system'};
 var currentTab = 'status';
 /* Cards: collapsible panes (<details class="pane"><summary><h2 id="h-…">), each opened and
- * closed on its own. All closed by default (only the Overview and main-router cards of Status
- * are plain, always open). What the user opens or closes is kept in this browser per
+ * closed on its own. All closed by default, except the Overview and main-router panes of
+ * Status, open in the markup. What the user opens or closes is kept in this browser per
  * h2 id; panes opened by the page (a link, a field with an error) are not remembered. */
 var PANE_KEY = 'panes', paneSaved = {};
 try { paneSaved = JSON.parse(localStorage.getItem(PANE_KEY) || '{}') || {}; } catch (e) { paneSaved = {}; }
