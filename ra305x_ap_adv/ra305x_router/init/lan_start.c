@@ -27,6 +27,7 @@
 //
 //
 #include <net_extra.h>
+#include <wifi_acl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -605,8 +606,9 @@ int wlan_drv_set(const char *ifn, const char *cmd)
 /*
  * Settings for the clients of the device's Wi-Fi networks, applied with driver commands
  * after every Wi-Fi start and when they are saved on the page (no restart):
- * - blocked devices (SYS_WIFI_BLOCK): access list "deny" on every network, which also
- *   disconnects them;
+ * - access lists (init/wifi_acl.c): a network open only to the allowed devices gets the
+ *   allowed list as "allow", the others the blocked list as "deny"; devices refused are also
+ *   disconnected;
  * - minimum client signal (SYS_RSSI_MIN): new connections refused below it, connected
  *   clients disconnected 5 dB below it (hysteresis, so a client at the edge does not flap);
  * - speed limit per client (SYS_RATE_DOWN / SYS_RATE_UP, in the bridge).
@@ -626,25 +628,35 @@ int wlan_net_off(int n)
 void wlan_apply_runtime(void)
 {
 	extern void bdg_ratelimit_set(unsigned int down_mbps, unsigned int up_mbps);
-	char v[CFG_STR_MAX_SZ + 1], list[CFG_STR_MAX_SZ + 1], ifn[8], cmd[48];
-	int n, count, rssi;
-	unsigned int down, up;
+	char v[CFG_STR_MAX_SZ + 1], ifn[8], cmd[48], nets_txt[16];
+	struct acl_ent *acl;
+	int n, count, rssi, nacl[2] = { 0, 0 }, i;
+	unsigned int down, up, nets;
 
 	v[0] = 0;
 	CFG_get_str(CFG_WLN_BssidNum, v);
 	count = atoi(v);
 	if (count < 1 || count > 7)
 		count = 1;
-	list[0] = 0;
-	CFG_get_str(CFG_SYS_WIFI_BLOCK, list);
+	/* blocked devices at acl[0..], allowed ones at acl[ACL_MAX..] */
+	acl = malloc(2 * ACL_MAX * sizeof(*acl));
+	if (acl) {
+		nacl[ACL_BLOCKED] = acl_load(ACL_BLOCKED, acl);
+		nacl[ACL_ALLOWED] = acl_load(ACL_ALLOWED, acl + ACL_MAX);
+	} else
+		diag_printf("Wi-Fi clients: no memory for the access lists, applied empty\n");
+	nets = acl_allow_nets();
 	v[0] = 0;
 	CFG_get_str(CFG_SYS_RSSI_MIN, v);
 	rssi = atoi(v);
 	if (rssi < -95 || rssi > -50)
 		rssi = 0;
 	for (n = 0; n < count; n++) {
-		char *p = list;
+		int allow = (nets >> n) & 1, list = allow ? ACL_ALLOWED : ACL_BLOCKED;
 		snprintf(ifn, sizeof(ifn), "ra%d", n);
+		/* policy off while the list is rebuilt: the driver checks the connected clients at
+		 * every change, so clearing the list of an "allow" network would drop them all */
+		wlan_drv_set(ifn, "AccessPolicy=0");
 		wlan_drv_set(ifn, "ACLClearAll=1");
 		if (n == 0) {
 			/* network 1 switched off: ra0 must stay up for the Wi-Fi uplink (apcli0),
@@ -662,20 +674,15 @@ void wlan_apply_runtime(void)
 			CFG_get_str(CFG_WLN_HideSSID, h);	/* "0;0;..." first = network 1 */
 			wlan_drv_set(ifn, h[0] == '1' ? "HideSSID=1" : "HideSSID=0");
 		}
-		while (*p) {
+		for (i = 0; acl && i < nacl[list]; i++) {
 			char mac[18];
-			int l = strcspn(p, ";");
-			if (l == 17) {
-				memcpy(mac, p, 17);
-				mac[17] = 0;
-				snprintf(cmd, sizeof(cmd), "ACLAddEntry=%s", mac);
-				wlan_drv_set(ifn, cmd);
-			}
-			p += l;
-			if (*p == ';')
-				p++;
+			acl_mac_format(acl[list * ACL_MAX + i].mac, mac);
+			snprintf(cmd, sizeof(cmd), "ACLAddEntry=%s", mac);
+			wlan_drv_set(ifn, cmd);
 		}
-		wlan_drv_set(ifn, list[0] ? "AccessPolicy=2" : "AccessPolicy=0");
+		/* "allow" with the allowed devices (even none: then nobody joins), "deny" with the
+		 * blocked ones, off when none is blocked */
+		wlan_drv_set(ifn, allow ? "AccessPolicy=1" : nacl[list] ? "AccessPolicy=2" : "AccessPolicy=0");
 		snprintf(cmd, sizeof(cmd), "AssocReqRssiThres=%d", rssi);
 		wlan_drv_set(ifn, cmd);
 		snprintf(cmd, sizeof(cmd), "KickStaRssiLow=%d", rssi ? rssi - 5 : 0);
@@ -688,8 +695,10 @@ void wlan_apply_runtime(void)
 	CFG_get_str(CFG_SYS_RATE_UP, v);
 	up = (unsigned int)atoi(v);
 	bdg_ratelimit_set(down <= 1000 ? down : 0, up <= 1000 ? up : 0);
-	diag_printf("Wi-Fi clients: %s blocked, minimum signal %d dBm (0 = off), speed limit %u/%u Mbps (0 = none)\n",
-		list[0] ? "some" : "none", rssi, down, up);
+	acl_nets_format(nets, nets_txt);
+	diag_printf("Wi-Fi clients: %d blocked, %d allowed, networks only for the allowed devices: %s, minimum signal %d dBm (0 = off), speed limit %u/%u Mbps (0 = none)\n",
+		nacl[ACL_BLOCKED], nacl[ACL_ALLOWED], nets_txt[0] ? nets_txt : "none", rssi, down, up);
+	free(acl);
 }
 
 extern int opmode;

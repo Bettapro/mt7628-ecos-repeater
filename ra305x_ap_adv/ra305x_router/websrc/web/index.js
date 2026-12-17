@@ -301,7 +301,7 @@ function fillForms() {
   $('cl-rssi').value = ['-75', '-80', '-85'].indexOf(String(state.rssi_min)) >= 0 ? String(state.rssi_min) : '0';
   $('cl-down').value = String(+state.rate_down || 0);
   $('cl-up').value = String(+state.rate_up || 0);
-  blockedRender();
+  aclRender();
   resList = (state.dhcp_res || []).map(function (r) { return {mac: r.mac, ip: r.ip}; });
   resRender();
   var pw = +state.tx_power || 100;
@@ -1589,23 +1589,23 @@ function clCell(tr, main, sub) {
   if (sub) { var s = document.createElement('span'); s.className = 'sub'; s.textContent = sub; td.appendChild(s); }
   tr.appendChild(td); return td;
 }
-/* Disconnect a client (it may reconnect) or block it (saved, on every network) */
-async function clAction(op, mac, label) {
+/* Disconnect a client (it may reconnect), block it (saved: refused on the networks open to
+ * everyone) or allow it (saved: may join the networks open only to the allowed devices) */
+async function clAction(op, mac, label, name) {
   var out = $('cl-msg'), body = new URLSearchParams();
-  if (op === 'block' && !window.confirm('Block ' + label + ' (' + mac + ')? It will be disconnected and refused on every network of this device.')) return;
-  body.set('ACTION', 'client'); body.set('OP', op); body.set('MAC', mac);
+  if (op === 'block' && !window.confirm('Block ' + label + ' (' + mac + ')? It will be disconnected and refused on the networks open to everyone, and removed from the allowed devices.')) return;
   try {
-    var text = await post('/system_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    if (op === 'block') {
-      var list = (state.blocked || '').split(';').filter(function (m) { return m && m.toLowerCase() !== mac.toLowerCase(); });
-      list.push(mac.toLowerCase()); state.blocked = list.join(';'); blockedRender();
-    }
-    msg(out, op === 'block' ? label + ' blocked. Unblock it under Network → Client access.' : label + ' disconnected; it may connect again.', 'good');
+    if (op === 'disconnect') {
+      body.set('ACTION', 'client'); body.set('OP', op); body.set('MAC', mac);
+      var text = await post('/system_apply.html', body);
+      if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
+    } else await aclOp(op, mac, name);
+    msg(out, op === 'block' ? label + ' blocked. Unblock it under Network → Client access.'
+      : op === 'allow' ? label + ' allowed: it may join the networks open only to the allowed devices (Network → Client access).'
+      : label + ' disconnected; it may connect again.', 'good');
     setTimeout(clLoad, 1500);
   } catch (err) { msg(out, err.message || 'Could not apply.', 'bad'); }
 }
-/* Blocked devices (state.blocked: "mac;mac") with an Unblock button each */
 /* DHCP reservations: edited here, sent as one list with Save (ACTION=dhcpres) */
 var resList = [];
 function resRender() {
@@ -1932,26 +1932,93 @@ $('btn-save').addEventListener('click', async function () {
   } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
 });
 
-function blockedRender() {
-  var ul = $('blocked-list'), list = (state.blocked || '').split(';').filter(Boolean);
+/* Access lists (init/wifi_acl.c): state.blocked and state.allowed = [{mac, name}],
+ * state.allow_nets = networks open only to the allowed devices. A device is in one list at
+ * most, as the firmware keeps them. */
+var ACL_NAME_BYTES = 16;
+function aclHas(k, mac) { mac = mac.toLowerCase(); return (state[k] || []).some(function (d) { return d.mac === mac; }); }
+/* a name the firmware takes: no control characters, ';' or '=', at most 16 bytes */
+function aclCleanName(name) {
+  var out = '', enc = new TextEncoder();
+  Array.from(String(name).replace(/[;=\u0000-\u001f\u007f]/g, '').trim()).some(function (ch) {
+    if (enc.encode(out + ch).length > ACL_NAME_BYTES) return true;
+    out += ch; return false;
+  });
+  return out;
+}
+/* OP=block|allow|remove; name null keeps the saved name */
+async function aclOp(op, mac, name) {
+  var body = new URLSearchParams(), keep = '';
+  body.set('ACTION', 'client'); body.set('OP', op); body.set('MAC', mac);
+  if (name != null) body.set('NAME', name);
+  var text = await post('/system_apply.html', body);
+  if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
+  mac = mac.toLowerCase();
+  ['blocked', 'allowed'].forEach(function (k) {
+    state[k] = (state[k] || []).filter(function (d) { if (d.mac !== mac) return true; keep = keep || d.name; return false; });
+  });
+  if (op !== 'remove') state[op === 'block' ? 'blocked' : 'allowed'].push({mac: mac, name: name != null ? name : keep});
+  aclRender();
+}
+function aclList(k) {
+  var ul = $(k + '-list'), list = state[k] || [];
   ul.textContent = '';
   if (!list.length) { var li0 = document.createElement('li'); li0.textContent = 'None.'; ul.appendChild(li0); return; }
-  list.forEach(function (mac) {
+  list.forEach(function (d) {
     var li = document.createElement('li'), span = document.createElement('span'), b = document.createElement('button');
-    span.textContent = mac; b.type = 'button'; b.className = 'mini secondary'; b.textContent = 'Unblock';
+    span.textContent = d.name ? d.name + ' · ' + d.mac : d.mac; b.type = 'button'; b.className = 'mini secondary'; b.textContent = 'Remove';
     b.addEventListener('click', async function () {
-      var out = $('blocked-msg'), body = new URLSearchParams();
-      body.set('ACTION', 'client'); body.set('OP', 'unblock'); body.set('MAC', mac);
-      try {
-        var text = await post('/system_apply.html', body);
-        if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-        state.blocked = (state.blocked || '').split(';').filter(function (m) { return m && m.toLowerCase() !== mac.toLowerCase(); }).join(';');
-        blockedRender(); msg(out, mac + ' can connect again.', 'good');
-      } catch (err) { msg(out, err.message || 'Could not unblock.', 'bad'); }
+      var out = $(k + '-msg');
+      try { await aclOp('remove', d.mac, null); msg(out, (d.name || d.mac) + (k === 'blocked' ? ' can connect again.' : ' is no longer allowed.'), 'good'); }
+      catch (err) { msg(out, err.message || 'Could not remove.', 'bad'); }
     });
     li.appendChild(span); li.appendChild(b); ul.appendChild(li);
   });
 }
+function aclRender() {
+  var box = $('acl-nets'), on = state.allow_nets || [];
+  box.textContent = '';
+  (state.networks || []).forEach(function (x, i) {
+    if (!x.enabled) return;
+    var n = i + 1, div = document.createElement('div'), lab = document.createElement('label'), sel = document.createElement('select');
+    lab.htmlFor = 'acl-net' + n; lab.textContent = 'Network ' + n + (x.ssid ? ' (' + x.ssid + ')' : '');
+    sel.id = 'acl-net' + n;
+    [['all', 'Everyone except the blocked devices'], ['allowed', 'Only the allowed devices']].forEach(function (o) {
+      var opt = document.createElement('option'); opt.value = o[0]; opt.textContent = o[1]; sel.appendChild(opt);
+    });
+    sel.value = on.indexOf(n) >= 0 ? 'allowed' : 'all';
+    div.appendChild(lab); div.appendChild(sel); box.appendChild(div);
+  });
+  aclList('allowed'); aclList('blocked');
+}
+$('acl-save').addEventListener('click', async function () {
+  var out = $('acl-msg'), nets = [], body = new URLSearchParams();
+  /* a network not shown (not active) keeps its saved choice */
+  for (var n = 1; n <= NET_MAX; n++) {
+    var sel = $('acl-net' + n);
+    if (sel ? sel.value === 'allowed' : (state.allow_nets || []).indexOf(n) >= 0) nets.push(n);
+  }
+  if (nets.length && !(state.allowed || []).length) { msg(out, 'Allow at least one device first: below, or Allow in the client list.', 'bad'); return; }
+  body.set('ACTION', 'wifiaccess'); body.set('ALLOW_NETS', nets.join(','));
+  try {
+    var text = await post('/system_apply.html', body);
+    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
+    state.allow_nets = nets;
+    msg(out, nets.length ? 'Saved. Applied at once: network ' + nets.join(', ') + ' refuses the devices not allowed.' : 'Saved. Every network is open to everyone except the blocked devices.', 'good');
+  } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
+});
+['allow', 'block'].forEach(function (op) {
+  $('acl-' + op).addEventListener('click', async function () {
+    var out = $('acl-add-msg'), mac = $('acl-mac').value.trim().toLowerCase().replace(/-/g, ':'), name = $('acl-name').value.trim();
+    if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac)) { msg(out, 'Enter the MAC as aa:bb:cc:dd:ee:ff.', 'bad'); return; }
+    if (/[;=\u0000-\u001f\u007f]/.test(name) || new TextEncoder().encode(name).length > ACL_NAME_BYTES) { msg(out, 'The name may have up to 16 bytes (fewer with accented letters), without ; or =.', 'bad'); return; }
+    try {
+      await aclOp(op, mac, name || null);
+      $('acl-mac').value = ''; $('acl-name').value = '';
+      msg(out, (name || mac) + (op === 'allow' ? ' allowed.' : ' blocked.'), 'good');
+    } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
+  });
+});
 /* Client limits: one request sets the minimum signal (Wi-Fi radio pane) and the speed limits
  * (Client access pane) together; each pane saves its own part and sends the saved value of the
  * other, so nothing else changes */
@@ -2024,10 +2091,11 @@ async function clLoad() {
       }
       var tdConn = clCell(tr, clDuration(c.connected)); tdConn.className = 'c-conn'; tdConn.setAttribute('data-label', 'Connected');
       var actions = clCell(tr, ''); actions.className = 'right nowrap c-btn';
-      [['Disconnect', 'disconnect'], ['Block', 'block']].forEach(function (a) {
+      [['Disconnect', 'disconnect'], ['Allow', 'allow'], ['Block', 'block']].forEach(function (a) {
+        if (a[1] === 'allow' && aclHas('allowed', c.mac)) return;
         var b = document.createElement('button'); b.type = 'button'; b.className = a[1] === 'block' ? 'mini danger' : 'mini secondary';
         b.textContent = a[0];
-        b.addEventListener('click', function () { clAction(a[1], c.mac, c.name || c.ip || c.mac); });
+        b.addEventListener('click', function () { clAction(a[1], c.mac, c.name || c.ip || c.mac, c.name ? aclCleanName(c.name) : null); });
         actions.appendChild(b);
       });
       body.appendChild(tr);

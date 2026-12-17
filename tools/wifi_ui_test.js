@@ -75,6 +75,7 @@ async function fixture(state, opts = {}) {
   });
   const reg = c => { if (c.id) els[c.id] = c; if (!c.closest) c.closest = els['net-list'].closest; (c.children || []).forEach(reg); return c; };
   els['net-list'].appendChild = reg;
+  els['acl-nets'].appendChild = c => { els['acl-nets'].children.push(c); return reg(c); };
   els['scan-table'].tBodies = [element('tbody')];
   const calls = [];
   let current = Object.assign({}, state), stateFails = opts.stateFails || 0;
@@ -275,6 +276,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     /* minimum signal in the radio card, speed limits and blocked devices in Client access */
     const inPane = id => model.panes[model.where[id].pane].h2;
     assert.strictEqual(inPane('cl-rssi'), 'h-radio'); assert.strictEqual(inPane('cl-down'), 'h-clacc'); assert.strictEqual(inPane('blocked-list'), 'h-clacc');
+    ['allowed-list', 'acl-nets', 'acl-save', 'acl-mac', 'acl-name', 'acl-allow', 'acl-block'].forEach(id => assert.strictEqual(inPane(id), 'h-clacc', id));
     assert.strictEqual(inPane('fwr-edit'), 'h-fwr-rules');
     /* every pane closed in the markup (only the two plain Status cards are always open) */
     assert.deepStrictEqual(model.panes.filter(p => p.open).map(p => p.h2), []);
@@ -644,6 +646,58 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert.deepStrictEqual(f.els['led1-pin'].children.map(o => o.value), ['', '39']);
   f.els['led1-pin'].value = '39'; f.els['led1-func'].value = 'on'; await f.els['led-save'].listeners.click();
   assert.strictEqual(f.posts()[0].options.body.get('LED1'), '39;high;on'); assert(f.els['led-msg'].className.includes('bad'));
+
+  /* Wi-Fi access lists (Client access): policy per active network, lists with Remove, manual add */
+  {
+    const anets = [{id: 1, enabled: 1, ssid: 'Home'}, {id: 2, enabled: 1, ssid: 'Guests'}, {id: 3, enabled: 0, ssid: 'Off'}];
+    const acl = {networks: anets, blocked: [{mac: 'aa:bb:cc:dd:ee:01', name: ''}], allowed: [{mac: 'aa:bb:cc:dd:ee:02', name: 'TV'}], allow_nets: [2, 3]};
+    const items = ul => ul.children.map(li => li.children.length ? li.children[0].textContent : li.textContent);
+    f = await fixture(Object.assign({}, base, acl));
+    assert.deepStrictEqual(f.els['acl-nets'].children.map(d => d.children[0].textContent), ['Network 1 (Home)', 'Network 2 (Guests)'], 'only the active networks');
+    assert.deepStrictEqual([f.els['acl-net1'].value, f.els['acl-net2'].value], ['all', 'allowed']);
+    assert.deepStrictEqual(items(f.els['allowed-list']), ['TV · aa:bb:cc:dd:ee:02']); assert.deepStrictEqual(items(f.els['blocked-list']), ['aa:bb:cc:dd:ee:01']);
+    /* save: the shown choices, plus the saved choice of a network not active (3) */
+    f.els['acl-net1'].value = 'allowed'; await f.els['acl-save'].listeners.click();
+    let b = f.posts()[0].options.body;
+    assert.deepStrictEqual([b.get('ACTION'), b.get('ALLOW_NETS')], ['wifiaccess', '1,2,3']); assert(f.els['acl-msg'].className.includes('good'));
+    f.els['acl-net1'].value = 'all'; f.els['acl-net2'].value = 'all'; await f.els['acl-save'].listeners.click();
+    assert.strictEqual(f.posts()[1].options.body.get('ALLOW_NETS'), '3');
+    /* manual add: MAC checked, name optional (absent keeps the saved one), up to 16 bytes, no ; or = */
+    let n0 = f.posts().length;
+    f.els['acl-mac'].value = 'aa:bb:cc:dd:ee'; await f.els['acl-allow'].listeners.click();
+    assert.strictEqual(f.posts().length, n0); assert(f.els['acl-add-msg'].textContent.includes('aa:bb:cc:dd:ee:ff'));
+    f.els['acl-mac'].value = 'AA-BB-CC-DD-EE-01'; f.els['acl-name'].value = 'a;b'; await f.els['acl-allow'].listeners.click();
+    assert.strictEqual(f.posts().length, n0);
+    f.els['acl-name'].value = 'é'.repeat(9); await f.els['acl-allow'].listeners.click(); assert.strictEqual(f.posts().length, n0, '18 bytes');
+    f.els['acl-name'].value = 'Phone'; await f.els['acl-allow'].listeners.click();
+    b = f.posts()[n0].options.body;
+    assert.deepStrictEqual([b.get('ACTION'), b.get('OP'), b.get('MAC'), b.get('NAME')], ['client', 'allow', 'aa:bb:cc:dd:ee:01', 'Phone']);
+    assert.deepStrictEqual(items(f.els['allowed-list']), ['TV · aa:bb:cc:dd:ee:02', 'Phone · aa:bb:cc:dd:ee:01']);
+    assert.deepStrictEqual(items(f.els['blocked-list']), ['None.'], 'allowing unblocks');
+    assert.strictEqual(f.els['acl-mac'].value, '');
+    f.els['acl-mac'].value = 'aa:bb:cc:dd:ee:02'; await f.els['acl-block'].listeners.click();
+    b = f.posts()[n0 + 1].options.body; assert.strictEqual(b.get('OP'), 'block'); assert.strictEqual(b.get('NAME'), null, 'no name typed: the saved one is kept');
+    assert.deepStrictEqual(items(f.els['blocked-list']), ['TV · aa:bb:cc:dd:ee:02']); assert.deepStrictEqual(items(f.els['allowed-list']), ['Phone · aa:bb:cc:dd:ee:01']);
+    /* Remove */
+    await f.els['blocked-list'].children[0].children[1].listeners.click();
+    b = f.posts()[n0 + 2].options.body; assert.deepStrictEqual([b.get('OP'), b.get('MAC')], ['remove', 'aa:bb:cc:dd:ee:02']);
+    assert.deepStrictEqual(items(f.els['blocked-list']), ['None.']);
+    /* a network limited to the allowed devices needs one allowed device */
+    f = await fixture(Object.assign({}, base, acl, {allowed: [], allow_nets: []}));
+    f.els['acl-net2'].value = 'allowed'; await f.els['acl-save'].listeners.click();
+    assert.strictEqual(f.posts().length, 0); assert(f.els['acl-msg'].textContent.includes('Allow at least one device'));
+    /* firmware refusal shown, lists unchanged */
+    f = await fixture(Object.assign({}, base, acl), {reply: 'ERROR: this device (aa:bb:cc:dd:ee:02) is connected to network 2 and is not allowed'});
+    await f.els['allowed-list'].children[0].children[1].listeners.click();
+    assert(f.els['allowed-msg'].className.includes('bad') && f.els['allowed-msg'].textContent.includes('connected to network 2'));
+    assert.deepStrictEqual(items(f.els['allowed-list']), ['TV · aa:bb:cc:dd:ee:02']);
+    /* name cleaned for the firmware */
+    const clean = /function aclCleanName\(name\) \{[\s\S]*?\n\}\n/.exec(code.replace(/\r\n/g, '\n'))[0];
+    const aclClean = vm.runInNewContext(clean + 'aclCleanName', {TextEncoder, Array, String, ACL_NAME_BYTES: 16});
+    assert.strictEqual(aclClean(' Jo;hn=s iPhone 15 Pro '), 'Johns iPhone 15 ');
+    assert.strictEqual(new TextEncoder().encode(aclClean('è'.repeat(12))).length, 16);
+  }
+  console.log('PASS: Wi-Fi access lists (policy per network, allowed and blocked devices, manual add, refusals)');
 
   console.log('PASS: channel occupancy, port forwarding, static routes and LED cards (night setting, LED functions)');
   console.log('PASS: status rendering, mode, scan parsing and selection, tabs and collapsible panes (defaults, remembered state, links, attention, validation), client limits, Internet (cable/Wi-Fi) and networks (NAT/bridge) setup, admin, WireGuard and startup script validation, POST fields, system actions');

@@ -426,10 +426,29 @@
 <small>0 = no limit. Each client has its own limit, so one big download no longer slows everyone down. Keep it well above video calls (1–4 Mbps).</small>
 <div class="row actions"><button type="button" id="climits-save">Save</button></div>
 <p id="climits-msg" class="msg" role="status" aria-live="polite"></p>
+<h3>Who may connect</h3>
+<div id="acl-nets"></div>
+<div class="row actions"><button type="button" id="acl-save">Save</button></div>
+<small><strong>Everyone except the blocked devices</strong> is the usual choice. <strong>Only the allowed devices</strong> refuses any other device, even with the right password, and disconnects it: allow the devices first. Phones use a private Wi-Fi address for each network: allow the address the phone shows for this network, or turn its private address off. A filter by address keeps out casual guests, not someone determined: the password protects the network.</small>
+<p id="acl-msg" class="msg" role="status" aria-live="polite"></p>
+<h3>Allowed devices</h3>
+<ul id="allowed-list" class="plain"><li>None.</li></ul>
+<small>Used only by the networks open only to the allowed devices.</small>
+<p id="allowed-msg" class="msg" role="status" aria-live="polite"></p>
 <h3>Blocked devices</h3>
 <ul id="blocked-list" class="plain"><li>None.</li></ul>
-<small>Block a device from the client list in the Status tab. A phone with a random Wi-Fi address may get a new one and connect again.</small>
+<small>Refused on the networks open to everyone. A phone with a private Wi-Fi address may get a new one and connect again.</small>
 <p id="blocked-msg" class="msg" role="status" aria-live="polite"></p>
+<h3>Add a device</h3>
+<div class="grid2">
+<div><label for="acl-mac">Device MAC</label>
+<input id="acl-mac" maxlength="17" autocomplete="off" spellcheck="false" placeholder="aa:bb:cc:dd:ee:ff"></div>
+<div><label for="acl-name">Name (optional)</label>
+<input id="acl-name" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Living room TV"></div>
+</div>
+<div class="row actions"><button type="button" id="acl-allow" class="secondary">Allow</button><button type="button" id="acl-block" class="secondary">Block</button></div>
+<small>Also from the client list in the Status tab (Allow, Block). A device is in one list at most: allowing it unblocks it, blocking it removes it from the allowed devices. Up to 32 in each list.</small>
+<p id="acl-add-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 </div>
 

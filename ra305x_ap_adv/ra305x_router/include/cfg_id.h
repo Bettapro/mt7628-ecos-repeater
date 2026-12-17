@@ -304,7 +304,7 @@
 #define CFG_SYS_SERIAL_QUIET	CFG_SYS_(134,CFG_TYPE_STR)
 /* Wi-Fi driver message level "0".."4" (page: System > Logging); empty = as before (LOG_MODE) */
 #define CFG_SYS_DRV_LOG	CFG_SYS_(135,CFG_TYPE_STR)
-/* Wi-Fi clients refused and disconnected: "aa:bb:cc:dd:ee:ff;..." (empty = none) */
+/* blocked Wi-Fi devices, first key of the list (with BLOCK2..5 below): "mac[=name];..." (empty = none) */
 #define CFG_SYS_WIFI_BLOCK	CFG_SYS_(136,CFG_TYPE_STR)
 /* minimum client signal in dBm, e.g. "-80" (empty or "0" = off) */
 #define CFG_SYS_RSSI_MIN	CFG_SYS_(137,CFG_TYPE_STR)
@@ -388,6 +388,19 @@
 #define CFG_SYS_BTN_RST	CFG_SYS_(197,CFG_TYPE_STR)
 #define CFG_SYS_BTN1	CFG_SYS_(198,CFG_TYPE_STR)
 #define CFG_SYS_BTN2	CFG_SYS_(199,CFG_TYPE_STR)
+/* Wi-Fi access lists (init/wifi_acl.c, include/wifi_acl.h): blocked devices SYS_WIFI_BLOCK and
+ * BLOCK2..5, allowed devices ALLOW1..5, each "mac[=name];..."; ALLOWNET = networks open only to
+ * the allowed devices ("2,3") */
+#define CFG_SYS_WIFI_BLOCK2	CFG_SYS_(200,CFG_TYPE_STR)
+#define CFG_SYS_WIFI_BLOCK3	CFG_SYS_(201,CFG_TYPE_STR)
+#define CFG_SYS_WIFI_BLOCK4	CFG_SYS_(202,CFG_TYPE_STR)
+#define CFG_SYS_WIFI_BLOCK5	CFG_SYS_(203,CFG_TYPE_STR)
+#define CFG_SYS_WIFI_ALLOW1	CFG_SYS_(204,CFG_TYPE_STR)
+#define CFG_SYS_WIFI_ALLOW2	CFG_SYS_(205,CFG_TYPE_STR)
+#define CFG_SYS_WIFI_ALLOW3	CFG_SYS_(206,CFG_TYPE_STR)
+#define CFG_SYS_WIFI_ALLOW4	CFG_SYS_(207,CFG_TYPE_STR)
+#define CFG_SYS_WIFI_ALLOW5	CFG_SYS_(208,CFG_TYPE_STR)
+#define CFG_SYS_WIFI_ALLOWNET	CFG_SYS_(209,CFG_TYPE_STR)
 /* Static routes of the page: the SDK's RT_ENTRY1..16 (init/static_rt.c, include/static_rt.h) */
 /* WireGuard client (wg/wg_ecos.c) */
 #define CFG_SYS_WG_EN	CFG_SYS_(50,CFG_TYPE_STR)

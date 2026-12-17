@@ -192,6 +192,29 @@ cgi_src = (router / 'websrc/cgi/cgi_v2/cgi_api.c').read_text(errors='replace')
 assert '!strcmp(action,"button")' in cgi_src and '\\"btn_pins\\"' in cgi_src and 'btn_reload();' in cgi_src
 print('PASS: buttons (parsing, pins, timing, 5 s factory reset, keys, card, console test, docs)')
 
+# Wi-Fi access lists (init/wifi_acl.c): parsing, keys, lockout checks; keys, card, CGI, apply, docs
+with tempfile.TemporaryDirectory(prefix='tomada-acl-tests-') as temp:
+    binary = Path(temp) / 'wifi_acl_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DWIFI_ACL_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/wifi_acl_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+acl_keys = ['WIFI_BLOCK2', 'WIFI_BLOCK3', 'WIFI_BLOCK4', 'WIFI_BLOCK5', 'WIFI_ALLOW1', 'WIFI_ALLOW2', 'WIFI_ALLOW3', 'WIFI_ALLOW4', 'WIFI_ALLOW5', 'WIFI_ALLOWNET']
+for idx, key in enumerate(acl_keys, 200):
+    assert re.search(rf'#define CFG_SYS_{key}\s+CFG_SYS_\({idx},CFG_TYPE_STR\)', cfg_id), f'CFG_SYS_{key}'
+    assert f'CFG_STR_ENTRY_( SYS_{key} )' in (router / 'cfg/cfg_data.c').read_text()
+    assert re.search(rf'^SYS_{key}=$', (router / 'config/ap_router/outline/profile.txt').read_text(), re.M)
+assert 'wifi_acl.o' in (router / 'init/Makefile').read_text()
+acl_card = page[page.index('id="h-clacc"'):page.index('id="tab-vpn"')]
+assert all(f'id="{i}"' in acl_card for i in ('acl-nets', 'acl-save', 'allowed-list', 'blocked-list', 'acl-mac', 'acl-name', 'acl-allow', 'acl-block', 'acl-add-msg'))
+assert 'private Wi-Fi address' in acl_card and 'not someone determined' in acl_card
+lan = (router / 'init/lan_start.c').read_text(errors='replace')
+apply_acl = lan[lan.index('void wlan_apply_runtime(void)'):lan.index('extern int opmode;')]
+assert apply_acl.index('"AccessPolicy=0"') < apply_acl.index('"ACLClearAll=1"') < apply_acl.index('"ACLAddEntry=%s"'), 'policy off while the list is rebuilt'
+assert 'acl_allow_nets()' in apply_acl and 'CFG_SYS_WIFI_BLOCK' not in apply_acl
+assert '!strcmp(action,"wifiaccess")' in cgi_src and 'acl_lockout(' in cgi_src and 'wifi_ui_requester(req, me)' in cgi_src
+assert '"ERROR: OP must be disconnect, block, allow or remove"' in cgi_src and 'unblock' not in cgi_src[cgi_src.index('!strcmp(action,"client")'):cgi_src.index('!strcmp(action,"wifiaccess")')]
+assert '### Wi-Fi access lists' in llms_txt and 'ALLOW_NETS' in llms_txt and 'OP=<disconnect|block|allow|remove>' in llms_txt and '"mac;mac"' not in llms_txt
+print('PASS: Wi-Fi access lists (parsing, keys, lockout checks, card, CGI, apply order, docs)')
+
 # Startup script executor (cli/cmd_boot.c) with a fake command tree
 with tempfile.TemporaryDirectory(prefix='tomada-boot-tests-') as temp:
     binary = Path(temp) / 'cli_boot_test'

@@ -54,6 +54,22 @@ unsigned long led_gpio1_mode(void) { return test_gpio1; }
 #include "btn_func.c"
 unsigned long btn_gpio1_mode(void) { return test_gpio1; }
 void btn_reload(void) {}
+/* access lists: keys of init/wifi_acl.c not named by the code under test get numbers of their own */
+#define WIFI_ACL_HOST_TEST
+#ifndef CFG_SYS_WIFI_BLOCK
+#define CFG_SYS_WIFI_BLOCK 240
+#endif
+#define CFG_SYS_WIFI_BLOCK2 241
+#define CFG_SYS_WIFI_BLOCK3 242
+#define CFG_SYS_WIFI_BLOCK4 243
+#define CFG_SYS_WIFI_BLOCK5 244
+#define CFG_SYS_WIFI_ALLOW1 245
+#define CFG_SYS_WIFI_ALLOW2 246
+#define CFG_SYS_WIFI_ALLOW3 247
+#define CFG_SYS_WIFI_ALLOW4 248
+#define CFG_SYS_WIFI_ALLOW5 249
+#define CFG_SYS_WIFI_ALLOWNET 250
+#include "wifi_acl.c"
 int sched_is_off(int n) { return 0; }
 int sched_led_off_now(void) { return 0; } /* LEDs on */
 int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip) { return -1; } /* no DHCP reservations */
@@ -286,5 +302,10 @@ int main(void) {
  assert(strstr(output,"\"btn_rst\":\"leds\",\"buttons\":[{\"pin\":37,\"level\":\"low\",\"short\":\"uplink\",\"long\":\"reboot\"},{\"pin\":null,\"level\":\"low\",\"short\":\"none\",\"long\":\"none\"}],\"btn_pins\":[37]"));
  setup("ap");strcpy(cfg[CFG_SYS_BTN_RST],"junk");test_gpio1=0;CGI_wifi_state(&post);assert(strstr(output,"\"btn_rst\":\"reboot\""));assert(strstr(output,"\"btn_pins\":[]"));test_gpio1=1UL<<18;
  puts("PASS: buttons in the state (reset button action, two entries, usable pins)");
+ /* access lists in the state: both lists as objects (junk skipped, names escaped), networks only for the allowed devices */
+ setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"blocked\":[],\"allowed\":[],\"allow_nets\":[]"));
+ setup("ap");strcpy(cfg[CFG_SYS_WIFI_BLOCK],"aa:bb:cc:dd:ee:01;junk;AA:BB:CC:DD:EE:02=TV \"<x>\"");strcpy(cfg[CFG_SYS_WIFI_ALLOW2],"aa:bb:cc:dd:ee:03=Phone");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"2,3");
+ CGI_wifi_state(&post);assert(strstr(output,"\"blocked\":[{\"mac\":\"aa:bb:cc:dd:ee:01\",\"name\":\"\"},{\"mac\":\"aa:bb:cc:dd:ee:02\",\"name\":\"TV \\\"\\u003cx\\u003e\\\"\"}],\"allowed\":[{\"mac\":\"aa:bb:cc:dd:ee:03\",\"name\":\"Phone\"}],\"allow_nets\":[2,3]"));
+ puts("PASS: Wi-Fi access lists in the state (blocked, allowed, networks only for the allowed devices)");
  return 0;
 }
