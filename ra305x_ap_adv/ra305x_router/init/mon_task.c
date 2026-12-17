@@ -139,12 +139,19 @@ extern int l2tp_over_pppoe_mon(void);
 //
 //  
 //------------------------------------------------------------------------------
+/* a restart that did not fit in the full mailbox (the mon thread busy with a WAN start or
+ * DNS): taken by the mon thread with its next command, never lost */
+static volatile int mon_reboot_lost;
+
 int mon_snd_cmd(int cmd)
 {
         if (mon_tsk_mbox_h && cyg_mbox_tryput(mon_tsk_mbox_h, (void *)cmd))
                 return 0;
-        else
-                return -1;
+        if (mon_tsk_mbox_h && cmd == MON_CMD_REBOOT) {
+                mon_reboot_lost = 1;
+                return 0;
+        }
+        return -1;
 }
 
 //------------------------------------------------------------------------------
@@ -182,6 +189,11 @@ static void mon_main(void)
     {
 	wancmd = 0;
         cmd = (int) cyg_mbox_get(mon_tsk_mbox_h);
+		if (mon_reboot_lost) {
+			/* a restart was refused by the full mailbox: it goes first */
+			mon_reboot_lost = 0;
+			cmd = MON_CMD_REBOOT;
+		}
 		if (cmd == MON_CMD_ALIVE) {
 			/* liveness check sent by the sched thread: answer the watchdog */
 			wd_alive(WD_MON);

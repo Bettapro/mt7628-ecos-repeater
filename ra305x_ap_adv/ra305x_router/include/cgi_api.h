@@ -779,8 +779,6 @@ extern void CGI_get_wlan_rx_stream_list(http_req *req);
 #endif //CGI_API_H
 
 //Add by seen
-extern void CGI_get_scan_result(http_req *req);
-#define CGI_GET_SCAN_RESULT()	CGI_get_scan_result(req)
 
 extern void CGI_get_conn_stat(http_req *req);
 #define CGI_GET_CONN_STAT() CGI_get_conn_stat(req)

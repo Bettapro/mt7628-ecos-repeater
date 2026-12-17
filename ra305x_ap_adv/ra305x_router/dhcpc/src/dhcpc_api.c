@@ -207,14 +207,18 @@ int DHCPC_remaining_time(char *intf)
 
     ifp = find_ifp(intf);
     if (!ifp ||
-        ifp->lease.time_stamp == 0 ||
-        (cyg_current_time() - ifp->lease.time_stamp) > ifp->lease.expiry)
+        ifp->lease.time_stamp == 0)
     {
         return 0;
     }
 
+    /* infinite lease: checked first, it never expires (after 497 days of uptime the
+     * difference below exceeded 0xffffffff ticks and the lease looked expired) */
     if (ifp->lease.expiry == 0xffffffffUL)
         return ifp->lease.expiry;
+
+    if ((cyg_current_time() - ifp->lease.time_stamp) > ifp->lease.expiry)
+        return 0;
 
     return (ifp->lease.time_stamp + ifp->lease.expiry - cyg_current_time()) /100;
 }

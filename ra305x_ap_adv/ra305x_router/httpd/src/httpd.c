@@ -37,6 +37,8 @@
 #include <cfg_def.h>
 #include <eventlog.h>
 #include <health.h>
+extern void group_cfg_lock(void);
+extern void group_cfg_unlock(void);
 
 #if 0
 #define LEA_DBG(_fmt, _args...) \
@@ -1120,7 +1122,14 @@ static void handle_request(struct httpmsg *msg)
 		}
 	}
 
-	do_file(req);
+	/* a POST changes settings: never at the same time as the group thread applies or saves
+	 * them (init/group.c) */
+	if (req->method == METHOD_POST) {
+		group_cfg_lock();
+		do_file(req);
+		group_cfg_unlock();
+	} else
+		do_file(req);
 	goto err;
 
 drain:
@@ -1595,8 +1604,16 @@ static webpage_entry *file_lookup(char *filename, int quiet)
 	}
 
 	if (!quiet && strcmp(filename, "favicon.ico") !=
-	    0) //favicon.ico icons, that get displayed in the address bar of every browser.
-		diag_printf("[http]: file \"%s\" not found\n", filename);
+	    0) { //favicon.ico icons, that get displayed in the address bar of every browser.
+		/* the name comes from a client that may not be signed in (up to about 8 KB):
+		 * cut short and at most one line every 10 s, so it cannot flush the log ring */
+		static time_t last_nf;
+		time_t now_s = time(0);
+		if (!last_nf || now_s - last_nf >= 10 || now_s < last_nf) {
+			last_nf = now_s ? now_s : 1;
+			diag_printf("[http]: file \"%.64s\" not found\n", filename);
+		}
+	}
 
 	return 0;
 }

@@ -146,7 +146,7 @@ static void log_stamp(void)
  * everything.
  */
 static volatile int serial_quiet_min;			/* 0 = always active */
-static volatile cyg_tick_count_t serial_last;	/* start, or last character received */
+static volatile cyg_uint32 serial_last;	/* start, or last character received; 32 bits: never read torn */
 static int serial_on = 1;		/* decided at the start of each line */
 
 void logbuf_serial_quiet(int minutes)
@@ -161,7 +161,7 @@ int logbuf_serial_quiet_get(void)
 
 void logbuf_serial_wake(void)
 {
-	serial_last = cyg_current_time();
+	serial_last = (cyg_uint32)cyg_current_time();
 }
 
 /* 1 while the serial console is silent: from the time, not from the last line printed
@@ -170,7 +170,7 @@ void logbuf_serial_wake(void)
 int logbuf_serial_sleeping(void)
 {
 	int min = serial_quiet_min;
-	return min && cyg_current_time() - serial_last >= (cyg_tick_count_t)min * 6000;
+	return min && (cyg_uint32)cyg_current_time() - serial_last >= (cyg_uint32)min * 6000;
 }
 
 static void log_putc(char c, void **param)
@@ -179,7 +179,7 @@ static void log_putc(char c, void **param)
 	if (log_bol) {
 		/* once per line: the console never stops in the middle of a line */
 		int min = serial_quiet_min;
-		int on = !min || cyg_current_time() - serial_last < (cyg_tick_count_t)min * 6000;
+		int on = !min || (cyg_uint32)cyg_current_time() - serial_last < (cyg_uint32)min * 6000;
 		if (serial_on && !on) {
 			static const char note[] = "[console quiet: press Enter here to show the messages again]\n";
 			const char *p;

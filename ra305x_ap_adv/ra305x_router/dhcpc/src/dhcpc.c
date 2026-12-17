@@ -127,6 +127,10 @@ static void new_lease(dhcpc_if *difp)
     }
 
     tag = ntohl(tag);
+    /* the expiry is kept in 10 ms ticks in 32 bits: a lease longer than about 497 days
+     * would wrap to a short one; 0xffffffff (infinite) is handled above */
+    if (tag > 0xffffffffUL / 100 - 1)
+        tag = 0xffffffffUL / 100 - 1;
     // Get lease time;
     DHCPC_DBG("get new lease time: %d secs", tag);
     lease->leased_time = tag;

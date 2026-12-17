@@ -611,18 +611,28 @@ void CGI_wifi_state(http_req *req)
     WEB_printf(req, "}}");
 }
 
+/* append s to out (size bytes), cut at the end of out */
+static void wifi_ui_cat(char *out, int size, const char *s)
+{
+    int n = (int)strlen(out);
+    while (*s && n < size - 1) out[n++] = *s++;
+    out[n] = 0;
+}
+
 /* Per-SSID lists such as "WPA2PSK;OPEN;OPEN;OPEN": replace item 0, keep the
- * others, pad to 4 items with pad. */
-static void wifi_ui_list_first(char *out, const char *cur, const char *first, const char *pad)
+ * others, pad to 4 items with pad. Cut at size bytes: the stored list can be
+ * up to 255 characters (CLI, restored settings). */
+static void wifi_ui_list_first(char *out, int size, const char *cur, const char *first, const char *pad)
 {
     const char *p = strchr(cur, ';');
     int items = 1, i;
-    strcpy(out, first);
+    out[0] = 0;
+    wifi_ui_cat(out, size, first);
     if (p) {
-        strcat(out, p);
+        wifi_ui_cat(out, size, p);
         for (; *p; p++) if (*p == ';') items++;
     }
-    for (i = items; i < 4; i++) { strcat(out, ";"); strcat(out, pad); }
+    for (i = items; i < 4; i++) { wifi_ui_cat(out, size, ";"); wifi_ui_cat(out, size, pad); }
 }
 
 /* "aa:bb:cc:dd:ee:ff" */
@@ -736,11 +746,11 @@ void CGI_wifi_apply(http_req *req)
         if (strcmp(security,"open") && !wifi_ui_key(upkey)) goto invalid;
     }
     curl[0] = 0; CFG_get_str(CFG_WLN_AuthMode, curl);
-    wifi_ui_list_first(authl, curl, open_ap ? "OPEN" : "WPA2PSK", "OPEN");
+    wifi_ui_list_first(authl, sizeof authl, curl, open_ap ? "OPEN" : "WPA2PSK", "OPEN");
     curl[0] = 0; CFG_get_str(CFG_WLN_EncrypType, curl);
-    wifi_ui_list_first(encl, curl, open_ap ? "NONE" : "AES", "NONE");
+    wifi_ui_list_first(encl, sizeof encl, curl, open_ap ? "NONE" : "AES", "NONE");
     curl[0] = 0; CFG_get_str(CFG_WLN_HideSSID, curl);
-    wifi_ui_list_first(hidel, curl, "0", "0");
+    wifi_ui_list_first(hidel, sizeof hidel, curl, "0", "0");
     changes = calloc(40,sizeof(*changes));
     if (!changes) { WEB_printf(req,"ERROR: insufficient memory"); return; }
 #define WIFI_CHANGE(k,v) do { changes[count].id=(k); changes[count++].value=(v); } while(0)
@@ -7290,81 +7300,6 @@ void CGI_get_ping_result(http_req *req)
 #define RTPRIV_IOCTL_FLAG_NODUMPMSG 0x0002	/* Notify driver cannot dump msg to stdio/stdout when run this private ioctl cmd */
 #define RTPRIV_IOCTL_FLAG_NOSPACE 0x0004	/* Notify driver didn't need copy msg to caller due to the caller didn't reserve space for this cmd */
 
-void CGI_get_scan_result(http_req *req)
-{
-//自动选择信道
-#ifdef CONFIG_WIRELESS
-	extern int CmdIwpriv(int argc, char *argv[]);
-	{	char *string[]={
-		"ra0",
-		"set",
-		"SiteSurvey="
-		};
-		CmdIwpriv(3,string);
-		cyg_thread_delay(3);
-	}
-#endif /* CONFIG_WIRELESS */
-	//diag_printf("[SCAN]After set siteSurvey\n");
-	int cmd;
-	struct iwreq param;
-	cyg_netdevtab_entry_t *t;
-	struct eth_drv_sc *sc;
-	int found = 0;
-
-	cmd = RTPRIV_IOCTL_GSITESURVEY;
-	param.u.data.flags |= (RTPRIV_IOCTL_FLAG_NOSPACE | RTPRIV_IOCTL_FLAG_NODUMPMSG);
-
-	for (t = &__NETDEVTAB__[0]; t != &__NETDEVTAB_END__; t++)
-	{
-		sc = (struct eth_drv_sc *)t->device_instance;
-		if (strcmp(sc->dev_name, "ra0") == 0) {
-			found =1;
-			break;
-		}
-	}
-	if ( found == 1 )
-	{
-		char *TempString=NULL;
-		int original_length = 0;
-
-		//diag_printf("[SCAN]Before malloc...\n");
-		TempString = malloc(10240);//14*1024
-		//diag_printf("[SCAN]After malloc...\n");
-		if(TempString==NULL)
-		{
-			diag_printf("Not enough memory for CmdIwpriv!\n");
-			return;
-		}
-		TempString[0] = '\0';
-
-		param.u.data.pointer = &TempString[0];			
-		param.u.data.length = strlen(TempString);
-		//diag_printf("cmd:%s [%d][%d]",TempString,param.u.data.length,original_length);
-		rt28xx_ap_ioctl(sc, cmd, (caddr_t)&param);
-		//diag_printf("[SCAN]After ap ioctl...\n");
-		if (param.u.data.length != original_length)
-		{
-			TempString[param.u.data.length] = '\0';
-			if(cmd == RTPRIV_IOCTL_GSITESURVEY)
-			{
-				diag_printf("[SCAN]Sucess,info len=%d\n",strlen(TempString));
-				//int i=0;
-				//diag_printf("=>length:%d\n",param.u.data.length);
-				//for(i=0; i<param.u.data.length; i++)
-				//	diag_printf("%c",TempString[i]);//终端显示调试信息
-			}
-			//diag_printf("%s", TempString);
-		}
-		//拆解字符串
-		//char *result0 = NULL;
-		//result0 = malloc(1025);
-		//strncpy(result0,TempString,1024);
-		//result0[1024] = '\0';
-		//WEB_long_printf(req, "%s", "1111111111111111111111111111111111111111");
-		WEB_long_printf(req, "%s", TempString);
-		free(TempString);
-	}
-}
 
 void CGI_get_conn_stat(http_req *req)
 {
@@ -7624,7 +7559,10 @@ static int net_vlan_ok(const char *s)
     return v >= 3 && v <= 4094;
 }
 
-/* item idx of a ';' list into out ("" when missing) */
+/* item idx of a ';' list into out ("" when missing); out has NET_ITEM_SZ bytes at least,
+ * longer items are cut (a stored list can hold one item of up to 255 characters) */
+#define NET_ITEM_SZ 64
+#define NET_LIST_SZ 256
 static void net_list_get(char *out, const char *list, int idx)
 {
     const char *p = list, *e;
@@ -7632,21 +7570,22 @@ static void net_list_get(char *out, const char *list, int idx)
     if (!p) { out[0] = 0; return; }
     e = strchr(p, ';');
     if (!e) e = p + strlen(p);
+    if (e - p > NET_ITEM_SZ - 1) e = p + NET_ITEM_SZ - 1;
     memcpy(out, p, e - p);
     out[e - p] = 0;
 }
 
-/* list with item idx replaced; padded to NET_MAX items with pad */
+/* list with item idx replaced; padded to NET_MAX items with pad; out has NET_LIST_SZ bytes */
 static void net_list_set(char *out, const char *list, int idx, const char *val, const char *pad)
 {
-    char item[64];
+    char item[NET_ITEM_SZ];
     int i;
     out[0] = 0;
     for (i = 0; i < NET_MAX; i++) {
-        if (i) strcat(out, ";");
-        if (i == idx) { strcat(out, val); continue; }
+        if (i) wifi_ui_cat(out, NET_LIST_SZ, ";");
+        if (i == idx) { wifi_ui_cat(out, NET_LIST_SZ, val); continue; }
         net_list_get(item, list, i);
-        strcat(out, item[0] ? item : pad);
+        wifi_ui_cat(out, NET_LIST_SZ, item[0] ? item : pad);
     }
 }
 
@@ -7663,7 +7602,7 @@ static int net_reach_ok(const char *s)
 
 static void net_state(http_req *req)
 {
-    char val[256], list[256], item[64];
+    char val[256], list[256], nofw[256], item[64];
     int n, count;
     val[0] = 0; CFG_get_str(CFG_WLN_BssidNum, val);
     count = atoi(val);
@@ -7712,15 +7651,16 @@ static void net_state(http_req *req)
         WEB_printf(req, ",\"layout\":\"%s\"", !br ? "nat" : !nat ? "bridge" : "mixed");
     }
     WEB_printf(req, ",\"networks\":[");
+    /* the per-network lists read once, not once per network */
+    list[0] = 0; CFG_get_str(CFG_WLN_AuthMode, list);
+    nofw[0] = 0; CFG_get_str(CFG_WLN_NoForwarding, nofw);
     for (n = 0; n < NET_MAX; n++) {
         val[0] = 0; CFG_get_str(net_ssid_ids[n], val);
         WEB_printf(req, "%s{\"id\":%d,\"enabled\":%d,\"ssid\":", n ? "," : "", n + 1, n < count);
         wifi_ui_json(req, val);
-        list[0] = 0; CFG_get_str(CFG_WLN_AuthMode, list);
         net_list_get(item, list, n);
         WEB_printf(req, ",\"security\":\"%s\"", strncmp(item, "WPA2PSK", 7) ? "open" : "wpa2");
-        list[0] = 0; CFG_get_str(CFG_WLN_NoForwarding, list);
-        net_list_get(item, list, n);
+        net_list_get(item, nofw, n);
         WEB_printf(req, ",\"isolate\":%d", atoi(item) == 1);
         if (!n) {
             /* network 1: the LAN in gateway/router setups, or a NAT network of
@@ -8121,7 +8061,9 @@ fail:
     WEB_printf(req,"ERROR: settings could not be applied");
 }
 
-/* Site survey as JSON; the page parses the driver's fixed-width table. */
+/* Site survey as JSON; the page parses the driver's fixed-width table. POST only: the scan
+ * holds the only request thread for 3 s, and a GET could come from an <img> on any site
+ * with the browser's cached credentials (a POST has the Origin/Referer check). */
 void CGI_wifi_scan(http_req *req)
 {
     extern int CmdIwpriv(int argc, char *argv[]);
@@ -8135,6 +8077,7 @@ void CGI_wifi_scan(http_req *req)
         struct eth_drv_sc *c = (struct eth_drv_sc *)t->device_instance;
         if (!strcmp(c->dev_name, "ra0")) { sc = c; break; }
     }
+    if (req->method != METHOD_POST) { WEB_printf(req, "{\"error\":\"POST required\",\"raw\":\"\"}"); return; }
     if (!sc || wifi_ui_busy) { WEB_printf(req, "{\"error\":\"busy\",\"raw\":\"\"}"); return; }
     text = malloc(10240);
     if (!text) { WEB_printf(req, "{\"error\":\"memory\",\"raw\":\"\"}"); return; }
@@ -9386,14 +9329,15 @@ void CGI_group_state(http_req *req)
 /* POST /group_apply.html ROLE=off|controller|member, KEY=<group passphrase> (empty: keep the
  * stored key), SET=<what a controller shares, as SYS_GROUP_SET>, ACCEPT=<what a member takes,
  * as SYS_GROUP_ACCEPT>; or SYNC=1 (a member fetches the package now); or, on a controller,
- * CMD=identify|sync|restart and MAC=<a member> (the member fetches it with the package).
+ * COMMAND=identify|sync|restart and MAC=<a member> (the member fetches it with the package);
+ * not CMD: cgiFunc runs CGI_do_cmd for any POST with CMD (it rewrites ApCliEnable).
  * A role needs an admin password: the group carries the Wi-Fi passwords. */
 void CGI_group_apply(http_req *req)
 {
     static const char hexd[] = "0123456789abcdef";
     char cur[80], old[32], v[96], hex[65];
     char *role = WEB_query(req,"ROLE"), *key = WEB_query(req,"KEY"), *set = WEB_query(req,"SET"), *sync = WEB_query(req,"SYNC");
-    char *accept = WEB_query(req,"ACCEPT"), *cmd = WEB_query(req,"CMD");
+    char *accept = WEB_query(req,"ACCEPT"), *cmd = WEB_query(req,"COMMAND");
     struct group_set g, acc;
     unsigned char k[32];
     int i, on;
@@ -9405,7 +9349,7 @@ void CGI_group_apply(http_req *req)
         unsigned int b[6];
         unsigned char m[6];
         int c = group_cmd_parse(cmd);
-        if (!c) { WEB_printf(req,"ERROR: CMD must be identify, sync or restart"); return; }
+        if (!c) { WEB_printf(req,"ERROR: COMMAND must be identify, sync or restart"); return; }
         if (!mac || strlen(mac) != 17 || sscanf(mac, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) { WEB_printf(req,"ERROR: MAC must be aa:bb:cc:dd:ee:ff"); return; }
         for (i = 0; i < 6; i++) m[i] = (unsigned char)b[i];
         if (group_command(m, c)) { WEB_printf(req,"ERROR: only a running controller sends commands"); return; }

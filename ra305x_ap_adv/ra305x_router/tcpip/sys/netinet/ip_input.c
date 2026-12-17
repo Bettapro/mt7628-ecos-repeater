@@ -357,6 +357,19 @@ ipfwd_route(struct in_addr dst)
 }
 
 /*
+ * Interface a packet to dst would be forwarded on, or NULL (no route), from the same
+ * cache as the forwarding itself (so the lookup made for a packet is used again when it
+ * is forwarded). For the IP filter (fr_lstate_add): called at splnet.
+ */
+struct ifnet *
+ip_fwd_ifp(struct in_addr dst)
+{
+	struct route *ro = ipfwd_route(dst);
+
+	return ro && ro->ro_rt ? ro->ro_rt->rt_ifp : NULL;
+}
+
+/*
  * Ip input routine.  Checksum and byte swap header.  If fragmented
  * try to reassemble.  Process options.  Pass to next level.
  */

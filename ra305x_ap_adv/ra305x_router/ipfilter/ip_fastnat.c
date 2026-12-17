@@ -284,6 +284,19 @@ void flush_fcache(void)
 //
 //  
 //------------------------------------------------------------------------------
+/* checksum of a 20-byte IP header (no options: checked below), 0 when it is correct: the
+ * header is in the first mbuf and 4-byte aligned (the 32-bit address compares need that),
+ * so ten 16-bit loads replace the generic mbuf walk of in_cksum on every packet */
+static __inline u_short fastnat_hsum(const struct ip *ip)
+{
+	const u_short *w = (const u_short *)ip;
+	u_int s = (u_int)w[0] + w[1] + w[2] + w[3] + w[4] + w[5] + w[6] + w[7] + w[8] + w[9];
+
+	s = (s >> 16) + (s & 0xffff);
+	s += s >> 16;
+	return (u_short)(~s & 0xffff);
+}
+
 int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 {
 	register struct mbuf *m = *mp;
@@ -305,7 +318,10 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 		
 	ip = mtod(m, struct ip *);
 
-	if ((m->m_len < 24) ||
+	/* 40: the IP header and the 20 bytes of TCP read or written below (th_flags,
+	 * th_sum, uh_sum) are in the first mbuf; 24 let a short first mbuf of a chain get the
+	 * checksum written past its data */
+	if ((m->m_len < 40) ||
         (ip->ip_v != 4) ||
         (ip->ip_hl != sizeof(struct ip)/4) ||
         (m->m_pkthdr.len < ntohs(ip->ip_len)) ||
@@ -345,7 +361,7 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 			continue;
 		
 		/* we do not deal with wrong IP checksum */
-		if(in_cksum(m, hlen) != 0)
+		if(fastnat_hsum(ip) != 0)
 			goto out;
 		if(((drt = nat->nat_ort) == NULL) || !(drt->rt_flags & RTF_UP))
 			goto out;
@@ -413,7 +429,7 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 			(tcp->th_dport != nat->nat_oport))
 			continue;
 		
-		if(in_cksum(m, hlen) != 0)
+		if(fastnat_hsum(ip) != 0)
 			goto out;
 		if(((drt = nat->nat_rt) == NULL) || !(drt->rt_flags & RTF_UP))
 			goto out;
@@ -477,7 +493,7 @@ fastout:
 	}
 	ip->ip_ttl -= IPTTLDEC;
 	ip->ip_sum = 0;
-	ip->ip_sum = in_cksum(m, hlen);
+	ip->ip_sum = fastnat_hsum(ip);
 	//diag_printf("+++++difp:%x, ip->ip_sum:%x\n", difp, ip->ip_sum);
 
 	(*difp->if_output)(difp, m, (struct sockaddr *)dst, drt);

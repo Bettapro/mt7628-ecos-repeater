@@ -1966,30 +1966,79 @@ int cfg_chk_header(int id, char * file)
 //------------------------------------------------------------------------------
 extern int flsh_config_is_open(void);
 
+/* One configuration save at a time, for every caller (httpd, its Wi-Fi worker, the group,
+ * WireGuard, the CLI, the reset button): the flash write window and cfg_flash are global, so
+ * two saves at once could close each other's window or write two records at the same offset.
+ * CFG_save writes only for the thread that holds this lock (CFG_save_user): the delayed
+ * timeout(CFG_save) of CFG_commit never writes. */
+static cyg_mutex_t cfg_save_mx;
+static volatile int cfg_save_mx_ok;
+static volatile cyg_handle_t cfg_save_owner;
+
+static void cfg_save_lock(void)
+{
+    cyg_scheduler_lock();
+    if (!cfg_save_mx_ok) {
+        cyg_mutex_init(&cfg_save_mx);
+        cfg_save_mx_ok = 1;
+    }
+    cyg_scheduler_unlock();
+    cyg_mutex_lock(&cfg_save_mx);
+    cfg_save_owner = cyg_thread_self();
+}
+
+static void cfg_save_unlock(void)
+{
+    cfg_save_owner = 0;
+    cyg_mutex_unlock(&cfg_save_mx);
+}
+
 int CFG_save(int id)
 {
     int rc =-1;
     int len;
     cfgobj * p = NULL;
-    unsigned int chksum;
+    unsigned int chksum = 0;
     int savep = -1;
     unsigned int old_offset=cfg_flash.offset, old_len=cfg_flash.len;
     unsigned char verify[256];
     int vpos, writing_started=0;
+    char *snap = NULL;
 
-    if (!flsh_config_is_open()) return -1;
+    if (!flsh_config_is_open() || cfg_save_owner != cyg_thread_self()) return -1;
 
+    /* Snapshot of the saved part of the list, taken as one step: a CFG_set of another thread
+     * can move the list at any time, so the checksum, the write and the verify all use this
+     * copy, and the scheduler stays unlocked during the flash operations. */
+    CFG_LOCK();
     p=cfg_find((char*)cfg_list.head, cfg_list.len, CFG_ID_CHKSUM );  // this is the first read-only variable
-
-    if (p)
+    len = p ? (int)((unsigned int)p - (unsigned int)cfg_list.head) : 0;
+    if (p && len <= (int)(flsh_cfg_sz-12))
     {
-        len=(unsigned int)p - (unsigned int)cfg_list.head;
+        CFG_UNLOCK();
+        snap = malloc(len + sizeof(*p) + 4);
+        CFG_LOCK();
+        p=cfg_find((char*)cfg_list.head, cfg_list.len, CFG_ID_CHKSUM );
+        if (snap && p && (int)((unsigned int)p - (unsigned int)cfg_list.head) == len)
+        {
+            memcpy(snap, cfg_list.head, len + sizeof(*p) + 4);
+            chksum=chk_sum((int *)snap, len);
+            *(unsigned int*)(p+1) = chksum ;
+            p=(cfgobj*)(snap + len);
+            *(unsigned int*)(p+1) = chksum ;
+        }
+        else if (snap)
+        {
+            /* the list changed while allocating: the next save writes it */
+            free(snap);
+            snap = NULL;
+        }
     }
-    else
+    CFG_UNLOCK();
 
+    if (!p)
     {
         diag_printf("CFG_save: Not found CHKSUM!!!\n");
-        len=cfg_list.len;
 		goto err ;
     }
 
@@ -1998,17 +2047,13 @@ int CFG_save(int id)
         diag_printf("CFG_LEN > %d\n", flsh_cfg_sz);
         goto err;
     }
-    diag_printf("CFG_save: write %d bytes to flash:", len);
-
-    chksum=chk_sum((int *)cfg_list.head, len);
-    *(unsigned int*)(p+1) = chksum ;
-    diag_printf("CFG_CHKSUM=%08x, len=%d\n", chksum , len);
-    if (p==0)
+    if (!snap)
     {
-        p=(cfgobj*)( (unsigned int) cfg_list.head + len );
-        p->len=4;
-        *(unsigned int*)(p+1)=chksum;
+        diag_printf("CFG_save: no memory for the snapshot (%d bytes)\n", len);
+        goto err;
     }
+    diag_printf("CFG_save: write %d bytes to flash:", len);
+    diag_printf("CFG_CHKSUM=%08x, len=%d\n", chksum , len);
     len += ( sizeof(*p) + 4) ;
 
 
@@ -2023,10 +2068,11 @@ int CFG_save(int id)
             (unsigned int)(cfg_flash.offset + cfg_flash.len) <= flsh_cfg_sz &&
             cfg_backup_write(flsh_cfg_off + cfg_flash.offset, cfg_flash.len))
             diag_printf("CFG: backup copy not written before the erase\n");
-        CFG_LOCK();
+        /* scheduler not locked: the erase takes up to about a second, and with the scheduler
+         * locked no DSR ran (Wi-Fi and Ethernet receive rings overflowed); the flash layer
+         * has its own lock and this save holds cfg_save_mx */
         writing_started=1;
         rc=flsh_erase(flsh_cfg_off, flsh_cfg_sz );
-        CFG_UNLOCK();
         if (rc)
         {
             goto err;
@@ -2042,11 +2088,8 @@ int CFG_save(int id)
     }
     cfg_flash.len = len ;
 
-    CFG_LOCK();
-
     writing_started=1;
-    rc=flsh_write(flsh_cfg_off + cfg_flash.offset, (unsigned int)cfg_list.head , len);
-    CFG_UNLOCK();
+    rc=flsh_write(flsh_cfg_off + cfg_flash.offset, (unsigned int)snap , len);
     if (rc)
     {
         diag_printf("CFG_save: flw err (%d)\n", rc);
@@ -2057,15 +2100,13 @@ int CFG_save(int id)
         int n=len-vpos;
         if(n>sizeof(verify))n=sizeof(verify);
         rc=flsh_read(flsh_cfg_off+cfg_flash.offset+vpos,(unsigned int)verify,n);
-        if(rc || memcmp(verify,(char *)cfg_list.head+vpos,n)) { rc=-1; goto err; }
+        if(rc || memcmp(verify,snap+vpos,n)) { rc=-1; goto err; }
     }
     if (savep >= 0 )
     {
         int zero = 0;
         // clear the orginal header's id , so it won't effect the searching
-        CFG_LOCK();
         rc=flsh_write(flsh_cfg_off + savep, (unsigned int)&zero , 4);
-        CFG_UNLOCK();
         if (!rc) {
             int retired;
             rc=flsh_read(flsh_cfg_off+savep,(unsigned int)&retired,4);
@@ -2082,6 +2123,8 @@ int CFG_save(int id)
     }
 
 err:
+    if (snap)
+        free(snap);
     if (rc) {
         cfg_flash.offset=writing_started ? 0 : old_offset;
         cfg_flash.len=writing_started ? flsh_cfg_sz : old_len;
@@ -2112,10 +2155,12 @@ int CFG_save_user(void)
 {
     extern void flsh_config_window(int open);
     int rc;
+    cfg_save_lock();
     untimeout(CFG_save,0);
     flsh_config_window(1);
     rc=CFG_save(0);
     flsh_config_window(0);
+    cfg_save_unlock();
     return rc;
 }
 

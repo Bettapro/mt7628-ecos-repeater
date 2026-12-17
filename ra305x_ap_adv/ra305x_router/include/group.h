@@ -144,6 +144,8 @@ int group_cmd_parse(const char *s);
 /* member: fetch the package? (gen and hash announced by the controller, gen and hash of
  * the package applied, a received setting changed here) */
 #define GROUP_RESYNC_S		60	/* settings changed here: replaced again at most this often */
+/* seconds to wait before fetching again on its own after fails failures in a row */
+int group_retry_wait(int fails);
 int group_should_pull(unsigned long ctl_gen, const unsigned char ctl_hash[16], unsigned long applied_gen,
 		      const unsigned char applied_hash[16], int local_changed, long now, long last_pull);
 

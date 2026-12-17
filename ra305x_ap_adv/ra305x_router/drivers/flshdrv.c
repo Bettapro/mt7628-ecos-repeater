@@ -100,6 +100,15 @@ int flsh_init(void)
 	return F_OK;
 }
 
+/* 1 when the len bytes at p are all 0xFF (erased flash): nothing to program back */
+static int flsh_blank(const char *p, unsigned int len)
+{
+	while (len--)
+		if ((unsigned char)*p++ != 0xFF)
+			return 0;
+	return 1;
+}
+
 int flsh_erase(unsigned int addr, unsigned int len)
 {
 	int rc = -1;
@@ -167,7 +176,10 @@ int flsh_erase(unsigned int addr, unsigned int len)
 			        rc = cyg_flash_erase(baddr, block_size, &err_addr);
 			       // diag_printf("rc = %d after cyg_flash_erase\n", rc);
 
-				if (addr > baddr)
+				/* the parts of the block kept from before are programmed back only when they
+				 * hold data: around the configuration window they are normally erased, so
+				 * nothing is lost if power fails during the erase and the erase is quicker */
+				if (addr > baddr && !flsh_blank(pBuffer, addr - baddr))
 				{	
 					writelen = addr -baddr;
 					status = cyg_flash_program((cyg_flashaddr_t)baddr, pBuffer, writelen, &err_addr);			
@@ -178,7 +190,8 @@ int flsh_erase(unsigned int addr, unsigned int len)
 					}
 				}
 
-				if ((addr + len) < baddr_end)
+				if ((addr + len) < baddr_end &&
+					!flsh_blank(pBuffer + block_size - (baddr_end - (addr + len)), baddr_end - (addr + len)))
 				{
 					writelen = baddr_end -(addr + len);
 					status = cyg_flash_program((cyg_flashaddr_t)(addr + len), (pBuffer + block_size - writelen), writelen, &err_addr);			

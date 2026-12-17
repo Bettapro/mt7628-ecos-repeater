@@ -92,7 +92,7 @@ async function fixture(state, opts = {}) {
       querySelectorAll(sel) { return sel === 'details.pane' ? paneEls : []; }},
     async fetch(url, options = {}) {
       calls.push({url, options});
-      if (url.startsWith('/wifi_scan.html')) return {async json() { return {error: '', raw: opts.survey || survey}; }};
+      if (url.startsWith('/wifi_scan.html')) { assert.strictEqual(options.method, 'POST', 'the scan is a POST'); return {async json() { return {error: '', raw: opts.survey || survey}; }}; }
       if (url.startsWith('/log.html')) return {async text() { return opts.log(url); }};
       /* other JSON pages of a test (port forwarding, routes): opts.json[path] */
       const jsonPage = options.method !== 'POST' && Object.keys(opts.json || {}).find(k => url.startsWith(k));
@@ -114,7 +114,7 @@ async function fixture(state, opts = {}) {
   /* the page reads the settings from /wifi_state.html after loading: let that finish */
   await new Promise(r => setImmediate(r));
   const pane = h => els[h].closest('details.pane');
-  return {ctx: context, els, radios, calls, pane, loc, copied, scripts, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST'),
+  return {ctx: context, els, radios, calls, pane, loc, copied, scripts, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST' && !c.url.startsWith('/wifi_scan.html')),
     /* the user clicks the title of a pane: click (before), then the browser toggles it */
     toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); }};
 }
@@ -959,7 +959,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(btns.map(b => b.className), ['mini secondary', 'mini secondary', 'mini danger'], 'Restart in red like Block');
     await btns[0].listeners.click();
     let cp = f.posts().pop();
-    assert(cp.url === '/group_apply.html' && cp.options.body.get('CMD') === 'identify' && cp.options.body.get('MAC') === '00:11:22:33:44:55');
+    assert(cp.url === '/group_apply.html' && cp.options.body.get('COMMAND') === 'identify' && cp.options.body.get('MAC') === '00:11:22:33:44:55');
     assert(/Identify sent to kitchen/.test(f.els['grp-peers-msg'].textContent));
     f.ctx.window.confirm = () => false;
     const nPosts = f.posts().length;
@@ -967,7 +967,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.posts().length, nPosts, 'Restart asks first');
     f.ctx.window.confirm = () => true;
     await btns[2].listeners.click();
-    assert.strictEqual(f.posts().pop().options.body.get('CMD'), 'restart');
+    assert.strictEqual(f.posts().pop().options.body.get('COMMAND'), 'restart');
     assert(!f.els['grp-table'].hidden && f.els['grp-none'].hidden);
     assert(!f.els['grp-share'].hidden && !f.els['grp-share-actions'].hidden && f.els['grp-sync'].hidden && !f.els['grp-cfg'].hidden);
     assert(/copy what is ticked here \(each only the part it accepts\)/.test(f.els['grp-share-info'].textContent));

@@ -197,7 +197,6 @@ int WEB_write_blk(http_req *req, char* startp, int offset, int len);
 int WEB_puts(char *s, http_req *req );
 int WEB_printf(http_req *req, const char *format, ...);
 //add by seen
-int WEB_long_printf(http_req *req, const char *format, ...);
 ///////////////////////////
 int WEB_getstatus( http_req *req );
 char *WEB_upload_file(http_req *req, char *filename, int *len);

@@ -242,6 +242,7 @@ static int grp_keys(const struct group_set *g, grp_key_cb cb, void *ctx)
 	return 0;
 }
 
+#ifdef GROUP_HOST_TEST
 struct grp_find { const char *name; unsigned cat; };
 
 static int grp_find_cb(void *ctx, const char *name, unsigned cat)
@@ -253,14 +254,84 @@ static int grp_find_cb(void *ctx, const char *name, unsigned cat)
 	return 1;
 }
 
-/* category of a name the set shares, 0 if it does not share it */
-static unsigned grp_key_cat(const struct group_set *g, const char *name)
+/* category of a name the set shares, 0 if it does not share it: by enumeration (kept for
+ * the host test, which checks grp_key_cat against it) */
+static unsigned grp_key_cat_enum(const struct group_set *g, const char *name)
 {
 	struct grp_find f;
 	f.name = name;
 	f.cat = 0;
 	grp_keys(g, grp_find_cb, &f);
 	return f.cat;
+}
+#endif
+
+/* s is a number lo..hi written as grp_keys writes it (no leading zero) followed by end */
+static int grp_num_is(const char *s, int lo, int hi, const char *end)
+{
+	int v = 0, d = 0;
+	if (*s == '0')
+		return 0;
+	while (*s >= '0' && *s <= '9' && d < 3) {
+		v = v * 10 + *s++ - '0';
+		d++;
+	}
+	return d && v >= lo && v <= hi && !strcmp(s, end) ? v : 0;
+}
+
+static int grp_in_list(const char *const *list, const char *name)
+{
+	for (; *list; list++)
+		if (!strcmp(*list, name))
+			return 1;
+	return 0;
+}
+
+/* category of a name the set shares, 0 if it does not share it: the name is classified
+ * directly, with the same names grp_keys enumerates (a few strcmp per line of a package
+ * instead of about 150 sprintf) */
+static unsigned grp_key_cat(const struct group_set *g, const char *name)
+{
+	static const char *const net_keys[] = { "IP", "REACH", "INTERNET", "VIA", "SCHED", "VLAN" };
+	const char *hash = strchr(name, '#');
+	unsigned cat = 0;
+	int n = 0, i;
+
+	if (hash) {
+		int pl = (int)(hash - name);
+		for (i = 0; i < GRP_LISTS; i++)
+			if ((int)strlen(grp_lists[i].name) == pl && !strncmp(name, grp_lists[i].name, pl))
+				break;
+		if (i < GRP_LISTS || (pl == 6 && !strncmp(name, "NET_ON", 6)) || (pl == 7 && !strncmp(name, "NET_OFF", 7)))
+			n = grp_num_is(hash + 1, 1, GROUP_NET_MAX, "");
+	} else if (!strncmp(name, "WLN_SSID", 8))
+		n = grp_num_is(name + 8, 1, GROUP_NET_MAX, "");
+	else if (!strncmp(name, "WLN_WPAPSK", 10))
+		n = grp_num_is(name + 10, 1, GROUP_NET_MAX, "");
+	else if (!strncmp(name, "SYS_NET", 7) && name[7] >= '2' && name[7] <= '0' + GROUP_NET_MAX && name[8] == '_') {
+		for (i = 0; i < (int)(sizeof net_keys / sizeof net_keys[0]); i++)
+			if (!strcmp(name + 9, net_keys[i]))
+				n = name[7] - '0';
+	}
+	if (n)
+		cat = GROUP_C_WIFI;
+	else if (grp_in_list(grp_clients, name))
+		cat = GROUP_C_CLIENTS;
+	else if (!strncmp(name, "SYS_FWRULE", 10) && grp_num_is(name + 10, 1, 24, ""))
+		cat = GROUP_C_FW;
+	else if (grp_in_list(grp_time, name))
+		cat = GROUP_C_TIME;
+	else if (grp_in_list(grp_admin, name))
+		cat = GROUP_C_ADMIN;
+	else if (grp_in_list(grp_dhcp, name))
+		cat = GROUP_C_DHCP;
+	else if (grp_in_list(grp_maint, name))
+		cat = GROUP_C_MAINT;
+	if (!(g->cats & cat))
+		return 0;
+	if (cat == GROUP_C_WIFI && !(g->nets & (1u << (n - 1))))
+		return 0;
+	return cat;
 }
 
 /* item idx (0-based) of a ';' list; pad when missing or empty */
@@ -934,6 +1005,17 @@ int group_should_pull(unsigned long ctl_gen, const unsigned char ctl_hash[16], u
 	return (memcmp(ctl_hash, applied_hash, 16) || local_changed) && now - last_pull >= GROUP_RESYNC_S;
 }
 
+/* seconds before a member fetches again on its own after fails failed transfers or refused
+ * packages in a row: 5, 10, 20 ... up to 300 (it used to retry every 5 s for ever) */
+int group_retry_wait(int fails)
+{
+	if (fails <= 0)
+		return 0;
+	if (fails > 7)
+		return 300;
+	return 5 << (fails - 1) > 300 ? 300 : 5 << (fails - 1);
+}
+
 int group_reboot_offset(const unsigned char mac[6])
 {
 	return (mac[3] ^ mac[4] ^ mac[5]) % 10 + 1;
@@ -991,20 +1073,35 @@ static cyg_handle_t g_handle;
 static cyg_thread g_obj;
 static cyg_mutex_t g_cfg_mx;
 static int g_cfg_mx_ok;
+static volatile cyg_handle_t g_cfg_owner;
+static int g_cfg_depth;
 
+/* Settings changes and saves of httpd (every POST) and of the group thread, one at a time,
+ * so neither saves or rewrites the other's half-made changes. Recursive: a POST holds it
+ * and its handler takes it again around the save (cfg_commit_save). */
 void group_cfg_lock(void)
 {
+	cyg_handle_t self = cyg_thread_self();
 	cyg_scheduler_lock();
 	if (!g_cfg_mx_ok) {
 		cyg_mutex_init(&g_cfg_mx);
 		g_cfg_mx_ok = 1;
 	}
 	cyg_scheduler_unlock();
+	if (g_cfg_owner == self) {
+		g_cfg_depth++;
+		return;
+	}
 	cyg_mutex_lock(&g_cfg_mx);
+	g_cfg_owner = self;
+	g_cfg_depth = 1;
 }
 
 void group_cfg_unlock(void)
 {
+	if (--g_cfg_depth > 0)
+		return;
+	g_cfg_owner = 0;
 	cyg_mutex_unlock(&g_cfg_mx);
 }
 
@@ -1023,12 +1120,61 @@ static int grp_get(const char *name, char *val, int size)
 	return 0;
 }
 
+/* a value written as it is: CFG_set_str turns the text "null" into an empty value, so a
+ * network called "null" or such a password would arrive empty on a member */
+static int grp_set_id(int id, const char *val)
+{
+	if (CFG_ID_TYPE(id) == CFG_TYPE_STR)
+		return CFG_set(id, (void *)val);
+	return CFG_set_str(id, (char *)val);
+}
+
+/* the old values of the settings a package changes, restored if the package turns out to be
+ * malformed halfway (CFG_commit does not undo CFG_set): newest first */
+struct grp_undo {
+	struct grp_undo *next;
+	int id;
+	char val[1];
+};
+static struct grp_undo *g_undo;
+static int g_undo_on, g_undo_lost;
+
 static int grp_set(const char *name, const char *val)
 {
 	int id = CFG_str2id((char *)name);
 	if (!id)
 		return -1;
-	return CFG_set_str(id, (char *)val) < 0 ? -1 : 0;
+	if (g_undo_on) {
+		char old[CFG_STR_MAX_SZ + 1];
+		struct grp_undo *u;
+		old[0] = 0;
+		CFG_get_str(id, old);
+		u = malloc(sizeof *u + strlen(old));
+		if (u) {
+			u->id = id;
+			strcpy(u->val, old);
+			u->next = g_undo;
+			g_undo = u;
+		} else
+			g_undo_lost = 1;
+	}
+	return grp_set_id(id, val) < 0 ? -1 : 0;
+}
+
+/* restore (undo) or forget the old values; called with the lock held */
+static void grp_undo_end(int undo)
+{
+	while (g_undo) {
+		struct grp_undo *u = g_undo;
+		g_undo = u->next;
+		if (undo)
+			grp_set_id(u->id, u->val);
+		free(u);
+	}
+	if (undo && g_undo_lost)
+		diag_printf("group: out of memory, a refused package may have left settings changed\n");
+	g_undo_on = 0;
+	g_undo_lost = 0;
 }
 
 /* save what CFG_set changed (no flash write when nothing did); called with the lock held */
@@ -1087,7 +1233,9 @@ static int grp_package(char *buf)
 }
 
 /* controller: a new generation when the package changed; member: the hash of its accepted part */
-static void grp_refresh(char *buf)
+/* the package in buf (its length; -1 when none is built) and its hash; a controller
+ * publishes a new generation when the package changed */
+static int grp_refresh(char *buf)
 {
 	unsigned char h[16], stored[16];
 	unsigned long gen;
@@ -1096,23 +1244,23 @@ static void grp_refresh(char *buf)
 
 	if (g_role == GROUP_ROLE_MEMBER && !g_have_set) {
 		memset(g_hash, 0, 16);	/* nothing received yet */
-		return;
+		return -1;
 	}
 	n = grp_package(buf);
 	if (n < 0) {
 		g_state = "settings too large";
-		return;
+		return -1;
 	}
 	group_hash(buf, n, h);
 	memcpy(g_hash, h, 16);
 	if (g_role != GROUP_ROLE_CONTROLLER)
-		return;
+		return n;
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_GEN, v, sizeof v);
 	group_gen_parse(v, &gen, stored, NULL);
 	if (!memcmp(stored, h, 16) && gen) {
 		g_gen = gen;
-		return;
+		return n;
 	}
 	g_gen = gen + 1;
 	group_gen_format(g_gen, h, NULL, v, sizeof v);
@@ -1123,6 +1271,7 @@ static void grp_refresh(char *buf)
 	group_cfg_unlock();
 	snprintf(g_last, sizeof g_last, "generation %lu published", g_gen);
 	diag_printf("group: generation %lu published\n", g_gen);
+	return n;
 }
 
 static int grp_local_changed(void)
@@ -1209,6 +1358,13 @@ static void grp_heard(const unsigned char *in, int n, unsigned long ip)
 		} else if (g_peers[i].seen < g_peers[old_i].seen)
 			old_i = i;
 	}
+	/* an announcement is sealed but carries no nonce of ours: one recorded earlier and sent
+	 * again from another address must not move a device that is still heard to that address
+	 * (a member would fetch from it). A real device's uptime only grows, except after a
+	 * restart, which keeps its address or makes it silent for longer than the age limit. */
+	if (i < GROUP_PEERS && now - g_peers[i].seen <= GROUP_PEER_AGE_S &&
+	    g_peers[i].ip != ip && a.uptime < g_peers[i].a.uptime)
+		return;
 	if (i == GROUP_PEERS)
 		i = free_i >= 0 ? free_i : old_i;
 	if (!g_peers[i].seen || memcmp(g_peers[i].a.mac, a.mac, 6))
@@ -1239,11 +1395,16 @@ static struct grp_peer *grp_controller(int *count)
 	return best;
 }
 
-static int grp_read_all(int s, unsigned char *b, int n)
+/* n bytes before the tick deadline: SO_RCVTIMEO bounds each recv only, and a peer sending
+ * one byte at a time could hold the group thread (no announcements) for minutes */
+static int grp_read_all(int s, unsigned char *b, int n, cyg_tick_count_t deadline)
 {
 	int got = 0;
 	while (got < n) {
-		int k = recv(s, b + got, n - got, 0);
+		int k;
+		if (cyg_current_time() > deadline)
+			return -1;
+		k = recv(s, b + got, n - got, 0);
 		if (k <= 0)
 			return -1;
 		got += k;
@@ -1313,13 +1474,15 @@ static void grp_serve(int ls, char *buf)
 		close(s);
 		return;
 	}
-	grp_timeouts(s, 3);
-	if (grp_read_all(s, req, sizeof req) || group_request_check(g_gid, req, sizeof req, nonce_m, mac)) {
+	grp_timeouts(s, 1);
+	if (grp_read_all(s, req, sizeof req, cyg_current_time() + 300) || group_request_check(g_gid, req, sizeof req, nonce_m, mac)) {
 		close(s);
 		return;
 	}
-	grp_refresh(buf);		/* the generation that goes with the package sent */
-	n = grp_package(buf + GROUP_REPLY_HDR + 5);
+	/* the generation that goes with the package sent, and the package itself (built once) */
+	n = grp_refresh(buf);
+	if (n >= 0)
+		memmove(buf + GROUP_REPLY_HDR + 5, buf, n);
 	if (n >= 0 && x_getrandom(nonce, sizeof nonce) >= 0) {
 		cmd = grp_cmd_take(mac);
 		/* sealed in place: the package already sits where the payload goes */
@@ -1402,6 +1565,7 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	unsigned long gen;
 	char *blob, v[96], g[100];
 	int s, len, blen, cmd, n;
+	cyg_tick_count_t until;
 
 	ia.s_addr = ctl->ip;
 	if (x_getrandom(nonce_m, sizeof nonce_m) < 0)
@@ -1415,9 +1579,10 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	}
 	grp_mac(mac);
 	group_request(g_gid, nonce_m, mac, req);
-	if (grp_write_all(s, req, sizeof req) || grp_read_all(s, (unsigned char *)buf, GROUP_REPLY_HDR)
+	until = cyg_current_time() + 1000;	/* 10 s for the whole reply */
+	if (grp_write_all(s, req, sizeof req) || grp_read_all(s, (unsigned char *)buf, GROUP_REPLY_HDR, until)
 	    || (len = group_reply_len(g_gid, (unsigned char *)buf)) < 0
-	    || grp_read_all(s, (unsigned char *)buf + GROUP_REPLY_HDR, len + 16)
+	    || grp_read_all(s, (unsigned char *)buf + GROUP_REPLY_HDR, len + 16, until)
 	    || group_reply_open(g_key, g_gid, nonce_m, (unsigned char *)buf, GROUP_REPLY_HDR + len + 16, &gen, &cmd, &blob, &blen)) {
 		close(s);
 		g_state = "transfer failed";
@@ -1429,8 +1594,12 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	close(s);
 	group_hash(blob, blen, ctl_hash);
 	group_cfg_lock();
+	g_undo_on = 1;
 	if (group_apply(blob, blen, &g_accept, grp_get, grp_set, &r)) {
-		CFG_commit(CFG_NO_EVENT);	/* nothing half-applied stays pending for the next save */
+		/* nothing half-applied stays: the old values back, then no change pending for
+		 * the next save (only the restored ones, equal to the flash) */
+		grp_undo_end(1);
+		CFG_commit(CFG_NO_EVENT);
 		group_cfg_unlock();
 		g_state = "package refused";
 		g_err = 1;
@@ -1439,6 +1608,7 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		grp_run_cmd(cmd);
 		return;
 	}
+	grp_undo_end(0);
 	/* blob is not needed any more: buf holds the member's own accepted part now */
 	group_set_format(&r.used, v, sizeof v);
 	CFG_set_str(CFG_SYS_GROUP_MANAGED, v);
@@ -1560,6 +1730,7 @@ static void group_thread(cyg_addrword_t arg)
 	char *buf = NULL;	/* package and transfer buffer, only while a role is set */
 	int us = -1, ts = -1;
 	long last_cfg = -1000, last_ann = -1000, last_pull = -1000;
+	int pull_fails = 0;	/* failed fetches in a row (group_retry_wait) */
 	(void)arg;
 
 	/* nonces come from the entropy pool the WireGuard boot fills (about 5 s after start) */
@@ -1585,6 +1756,7 @@ static void group_thread(cyg_addrword_t arg)
 				memset(g_cmds, 0, sizeof g_cmds);
 				last_ann = -1000;
 				last_pull = -1000;
+				pull_fails = 0;
 			}
 			if (g_role != GROUP_ROLE_OFF && g_have_key) {
 				if (!buf && !(buf = malloc(GROUP_REPLY_HDR + 5 + GROUP_BLOB_MAX + 16))) {
@@ -1659,10 +1831,15 @@ static void group_thread(cyg_addrword_t arg)
 			if (!memcmp(ctl->a.cmd_mac, mac, 6) && now - last_pull >= 5)
 				g_sync = 1;	/* a command waits for this member */
 			local = grp_local_changed();
-			if (g_sync || group_should_pull(ctl->a.gen, ctl->a.hash, g_have_set ? g_gen : 0, g_ctl_hash, local, now, last_pull)) {
+			if (g_sync || (now - last_pull >= group_retry_wait(pull_fails) &&
+				       group_should_pull(ctl->a.gen, ctl->a.hash, g_have_set ? g_gen : 0, g_ctl_hash, local, now, last_pull))) {
 				g_sync = 0;
 				last_pull = now;
 				grp_pull(ctl, buf);
+				/* the command was taken with this fetch: the announcement that named
+				 * it is no reason to fetch again before the next one */
+				memset(ctl->a.cmd_mac, 0, 6);
+				pull_fails = g_err ? pull_fails + 1 : 0;
 				grp_refresh(buf);
 				local = grp_local_changed();
 			}

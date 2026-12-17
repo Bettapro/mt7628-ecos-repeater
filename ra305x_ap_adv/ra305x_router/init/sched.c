@@ -56,6 +56,25 @@ int sched_hhmm(const char *s)
 	return h < 24 ? h * 60 + m : -1;
 }
 
+/* did minute-of-day at fall in (last, now]? A round of the schedule thread takes 30 s plus
+ * its work (SNTP, DNS), so it can skip a minute: an exact at == now could miss a whole day.
+ * Same minute as the last round: already decided then. last < 0 (first round) or a step of
+ * more than 10 minutes (clock set or synchronized): only at == now. */
+int sched_due(int last, int now, int at)
+{
+	int step;
+	if (at < 0 || now < 0)
+		return 0;
+	if (last < 0)
+		return at == now;
+	step = (now - last + 1440) % 1440;
+	if (step == 0)
+		return 0;
+	if (step > 10)
+		return at == now;
+	return (at - last + 1440) % 1440 >= 1 && (at - last + 1440) % 1440 <= step;
+}
+
 /* LEDs (SYS_LED): "" or "on" = on (mode 0), "off" = off (1), "HH:MM-HH:MM" = off
  * inside that daily window, local time, may cross midnight (2). 0 if valid. */
 int sched_led_parse(const char *s, int *mode, int *from, int *to)
@@ -236,7 +255,7 @@ static char sched_stack[8192];
 
 static void sched_thread(cyg_addrword_t arg)
 {
-	int tries = 0;
+	int tries = 0, last_min = -1, reboot_sent = 0;
 	(void)arg;
 	for (;;) {
 		char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
@@ -283,11 +302,14 @@ static void sched_thread(cyg_addrword_t arg)
 			int at = sched_hhmm(v);
 			if (at >= 0)
 				at = (at + group_reboot_minutes()) % 1440;
-			if (at >= 0 && at == now) {
+			if (!reboot_sent && sched_due(last_min, now, at)) {
 				diag_printf("sched: scheduled restart (%s local)\n", v);
+				/* once: mon_snd_cmd keeps a restart that does not fit in the mailbox */
+				reboot_sent = 1;
 				mon_snd_cmd(MON_CMD_REBOOT);
 			}
 		}
+		last_min = now;
 	}
 }
 

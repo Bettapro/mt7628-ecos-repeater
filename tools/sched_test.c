@@ -44,6 +44,13 @@ int main(void)
 		assert(!sched_led_dark(2, 1350, 420, 60, 0)); /* the window waits for the clock: LEDs stay on */
 		assert(sched_led_dark(2, 60, 120, 60, 1) && !sched_led_dark(2, 60, 120, 120, 1));
 	}
-	puts("PASS: network schedule (format, windows across midnight, local time) and LED setting");
+	/* scheduled restart: a minute skipped by a long round still counts, once */
+	assert(sched_due(-1, 240, 240) && !sched_due(-1, 241, 240));		/* first round: exact minute only */
+	assert(sched_due(239, 240, 240) && sched_due(238, 241, 240));		/* 04:00 skipped by a long round */
+	assert(!sched_due(240, 241, 240) && !sched_due(240, 240, 240));	/* already past: not again */
+	assert(sched_due(1438, 1, 0) && sched_due(1439, 0, 0));		/* across midnight */
+	assert(!sched_due(100, 200, 150) && sched_due(100, 200, 200));		/* clock step over 10 minutes: exact only */
+	assert(!sched_due(239, 240, -1) && !sched_due(239, -1, 240));
+	puts("PASS: network schedule (format, windows across midnight, local time), LED setting and restart minute");
 	return 0;
 }

@@ -125,24 +125,36 @@ static char * strsep( char **stringp, const char *delim)
 //
 //  
 //------------------------------------------------------------------------------
+static int unescape_hex(int ch)
+{
+	if (ch >= '0' && ch <= '9') return ch - '0';
+	if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+	if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+	return -1;
+}
+
+/* %xx and '+' decoded in place, in one pass. A '%' not followed by two hex digits is kept
+ * as it is: a '%' at the end used to copy from past the terminating NUL (a POST body is
+ * allocated with exactly one byte after it) and write on into the heap. */
 static void unescape(char *si)
 {
-	unsigned int c;
-	char *s=si;
-	
+	char *s = si, *d = si;
+	int hi, lo;
+
 	if (s == NULL)return ;
-	while ((s = strpbrk(s, "%+")) != NULL) {
-		/* Parse %xx */
-		if (*s == '%') {
-			sscanf(s + 1, "%02x", &c);
-			*s++ = (char) c;
-			strncpy(s, s + 2, strlen(s) + 1);
-		}
-		/* Space is special */
-		else if (*s == '+')
-			*s++ = ' ';
+	while (*s) {
+		if (*s == '%' && (hi = unescape_hex((unsigned char)s[1])) >= 0 &&
+		    (lo = unescape_hex((unsigned char)s[2])) >= 0) {
+			*d++ = (char)(hi * 16 + lo);
+			s += 3;
+		} else if (*s == '+') {
+			*d++ = ' ';
+			s++;
+		} else
+			*d++ = *s++;
 	}
-}	       
+	*d = '\0';
+}
 
 //------------------------------------------------------------------------------
 // FUNCTION
@@ -204,7 +216,7 @@ void query_init(http_req *req)
 #endif
 	
 	var = req->query_tbl;
-	while( var->name && (idx<NUM_QUERYVAR) ) 
+	while( (idx<NUM_QUERYVAR) && var->name ) 
 	{
 		if ((val = strchr(var->name, '=')) != 0)
 		{
@@ -242,10 +254,12 @@ char *query_getvar(http_req *req, char *name)
 	
 	if(!(req->query_tbl))
 		query_init(req);
+	if(!(req->query_tbl))
+		return NULL;	/* out of memory */
 		
 	var = req->query_tbl;
 	
-	while( var->name && (idx<NUM_QUERYVAR) ) {
+	while( (idx<NUM_QUERYVAR) && var->name ) {
 		//org, if( strncmp(var->name, name, strlen(name))== 0 )
         if( strcmp(var->name, name)== 0 )
 			return var->value;
@@ -277,10 +291,12 @@ void query_set(http_req *req, char *name, char *val)
 	
 	if(!(req->query_tbl))
 		query_init(req);
+	if(!(req->query_tbl))
+		return;		/* out of memory */
 		
 	var = req->query_tbl;
 	
-	while( var->name && (idx<NUM_QUERYVAR) ) {
+	while( (idx<NUM_QUERYVAR) && var->name ) {
 		var++;
 		idx++;
 	}
@@ -362,20 +378,6 @@ int WEB_printf( http_req *req, const char *format, ...)
 	return httpd_write(req, buf, strlen(buf));
 }
 
-//add by seen
-int WEB_long_printf( http_req *req, const char *format, ...)
-{
-	int rc;      // return code
-	va_list ap;  // for variable args
-	char buf[10240];//change this 10240
-
-	buf[0] = 0;
-	va_start(ap, format); // init specifying last non-var arg
-	rc = vsnprintf(buf, sizeof(buf), format, ap);
-	va_end(ap); // end var args
-
-	return httpd_write(req, buf, strlen(buf));
-}
 
 //------------------------------------------------------------------------------
 // FUNCTION
@@ -455,15 +457,25 @@ char *WEB_upload_file(http_req *req, char *filename, int *len)
 //------------------------------------------------------------------------------
 char *check_pattern(char *sp, int len, char *pattern)
 {
-	int i;
+	char *p, *end;
+	int plen;
 	if (sp <0x80000000 || pattern <0x80000000)
 		{
 		diag_printf(" sp =%p,len=%d,pattern=%p\n",sp,len,pattern);
 		return NULL;
 		}
-	for( i=0 ; i<len ; i++) {
-		if(memcmp( sp+i, pattern, strlen(pattern)) == 0)
-			return sp+i ;
+	/* pattern length once and memchr to its first byte (a 1 MB firmware upload is scanned
+	 * several times); a match must end inside the buffer */
+	plen = strlen(pattern);
+	if (plen == 0 || len < plen)
+		return NULL;
+	end = sp + len - plen;
+	for (p = sp; p <= end; p++) {
+		p = memchr(p, pattern[0], end - p + 1);
+		if (!p)
+			break;
+		if (memcmp(p, pattern, plen) == 0)
+			return p;
 	}
 	return NULL;
 	

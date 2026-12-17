@@ -207,6 +207,12 @@ static int sntp_sync(void)
 }
 
 static void boot_reap(void);
+static void seed_renew(void);
+
+/* the saved seed is renewed once the device has been up for an hour (SEED_RENEW_AFTER s),
+ * not at every boot: in a restart loop every boot used to write the settings to flash */
+#define SEED_RENEW_AFTER 3600
+static volatile int seed_renew_pending;
 
 /* UNIX time from SNTP (0 while unknown); with sync, asks SNTP when unknown.
  * Shared with the network schedule (init/sched.c). */
@@ -217,6 +223,10 @@ long wg_ecos_unix_time(int sync)
 	static long last_sync;
 	long u, bu, bb;
 	boot_reap();
+	if (sync && seed_renew_pending && uptime() >= SEED_RENEW_AFTER) {
+		seed_renew_pending = 0;
+		seed_renew();
+	}
 	if (sync && (!clock_base_unix || uptime() - last_sync >= 6 * 3600)) {
 		int was = clock_base_unix != 0;
 		last_sync = uptime();
@@ -573,6 +583,19 @@ static int parse_cidr(const char *s, struct ip_set *set)
 	return 0;
 }
 
+/* a new random seed saved with the settings (and with what else changed, such as a new key) */
+static void seed_renew(void)
+{
+	char val[48];
+	uint8_t seed[32];
+	x_getrandom(seed, 32);
+	wg_b64_encode32(val, seed);
+	memset(seed, 0, sizeof seed);
+	CFG_set_str(CFG_SYS_RND_SEED, val);
+	CFG_commit(CFG_NO_EVENT);
+	if (CFG_save_user()) diag_printf("wg: saving key/seed failed\n");
+}
+
 /* device key and settings; with the tunnel enabled, starts the rx and tx threads */
 static void boot(void)
 {
@@ -608,17 +631,12 @@ static void boot(void)
 	val[0] = 0;
 	CFG_get_str(CFG_SYS_WG_EN, val);
 	enabled = atoi(val) == 1;
-	/* renew the seed so the next boot does not start from the same state;
-	 * only when something is written anyway or the tunnel is in use */
-	if (enabled || enabled_seed_dirty) {
-		uint8_t seed[32];
-		x_getrandom(seed, 32);
-		wg_b64_encode32(val, seed);
-		memset(seed, 0, sizeof seed);
-		CFG_set_str(CFG_SYS_RND_SEED, val);
-		CFG_commit(CFG_NO_EVENT);
-		if (CFG_save_user()) diag_printf("wg: saving key/seed failed\n");
-	}
+	/* renew the seed so the next boot does not start from the same state: now when the
+	 * new key is written anyway, else after an hour of uptime with the tunnel in use */
+	if (enabled_seed_dirty)
+		seed_renew();
+	else if (enabled)
+		seed_renew_pending = 1;
 	if (!enabled) { memset(key, 0, sizeof key); set_status(WG_OFF, "Disabled"); return; }
 
 	CFG_get_str(CFG_SYS_ADMPASS, val);

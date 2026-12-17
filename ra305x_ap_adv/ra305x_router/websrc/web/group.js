@@ -166,7 +166,7 @@ function peerRow(p, controller) {
 async function command(p, cmd, b) {
   var who = p.name || p.mac, out = $('grp-peers-msg'), body = new URLSearchParams();
   if (cmd === 'restart' && !window.confirm('Restart ' + who + '? Its clients lose the connection for about a minute.')) return;
-  body.set('CMD', cmd);
+  body.set('COMMAND', cmd);
   body.set('MAC', p.mac);
   b.disabled = true;
   try {

@@ -487,7 +487,7 @@ $('scan').addEventListener('click', async function () {
   var b = this, tb = $('scan-table').tBodies[0];
   b.disabled = true; msg($('scan-msg'), 'Scanning… (about 5 seconds)');
   try {
-    var r = await fetch('/wifi_scan.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+    var r = await fetch('/wifi_scan.html', {method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(15000)});
     var data = await r.json();
     if (data.error) throw new Error(data.error === 'busy' ? 'The device is busy; try again shortly.' : 'Scan failed.');
     var list = parseSurvey(data.raw);
@@ -578,7 +578,7 @@ $('chan-scan').addEventListener('click', async function () {
   var b = this;
   b.disabled = true; msg($('chan-summary'), 'Scanning… (about 5 seconds)');
   try {
-    var r = await fetch('/wifi_scan.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(15000)});
+    var r = await fetch('/wifi_scan.html', {method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(15000)});
     var data = await r.json();
     if (data.error) throw new Error(data.error === 'busy' ? 'The device is busy; try again shortly.' : 'Scan failed.');
     chanShow(data.raw);

@@ -751,6 +751,58 @@ static int io_open(const char *ann_hex, const char *reply_hex)
 	return 0;
 }
 
+/* grp_key_cat classifies a name directly: the same answers as the enumeration of grp_keys */
+static const struct group_set *kc_set;
+static int kc_count;
+static int kc_check(void *ctx, const char *name, unsigned cat)
+{
+	(void)ctx;
+	assert(grp_key_cat(kc_set, name) == cat && grp_key_cat_enum(kc_set, name) == cat);
+	kc_count++;
+	return 0;
+}
+
+/* a name of the full set against a smaller set: both lookups agree */
+static int kc_cross(void *ctx, const char *name, unsigned cat)
+{
+	(void)ctx; (void)cat;
+	assert(grp_key_cat(kc_set, name) == grp_key_cat_enum(kc_set, name));
+	return 0;
+}
+
+static void test_key_cat(void)
+{
+	static const char *const odd[] = { "WLN_SSID0", "WLN_SSID8", "WLN_SSID01", "WLN_SSID", "WLN_SSID1x",
+		"WLN_WPAPSK9", "SYS_FWRULE0", "SYS_FWRULE25", "SYS_FWRULE01", "SYS_FWRULE", "SYS_NET1_IP",
+		"SYS_NET8_IP", "SYS_NET2_IPX", "SYS_NET2_", "SYS_NET22_IP", "WLN_AuthMode#0", "WLN_AuthMode#8",
+		"WLN_AuthMode#", "WLN_AuthMode#1x", "WLN_AuthMode", "NET_ON#1x", "NET_ONX#1", "NET_OF#1",
+		"#1", "FOO", "", "SYS_LED6", "SYS_USERS2", "WLN_HideSSID#7", "NET_OFF#7", "SYS_NET7_VLAN" };
+	static const struct group_set sets[] = { { GROUP_C_ALL, 0x7f }, { GROUP_C_WIFI, 0x05 },
+		{ GROUP_C_CLIENTS | GROUP_C_FW, 0 }, { GROUP_C_TIME | GROUP_C_ADMIN | GROUP_C_DHCP | GROUP_C_MAINT, 0 },
+		{ 0, 0 }, { GROUP_C_WIFI | GROUP_C_FW, 0x40 } };
+	static const struct group_set all = { GROUP_C_ALL, 0x7f };
+	unsigned i, j;
+
+	for (i = 0; i < sizeof sets / sizeof sets[0]; i++) {
+		kc_set = &sets[i];
+		grp_keys(kc_set, kc_check, NULL);		/* every name the set shares */
+		grp_keys(&all, kc_cross, NULL);			/* every name of the full set */
+		for (j = 0; j < sizeof odd / sizeof odd[0]; j++)
+			assert(grp_key_cat(&sets[i], odd[j]) == grp_key_cat_enum(&sets[i], odd[j]));
+	}
+	kc_count = 0;
+	kc_set = &all;
+	grp_keys(&all, kc_check, NULL);
+	assert(kc_count > 100);
+}
+
+static void test_retry_wait(void)
+{
+	assert(group_retry_wait(0) == 0 && group_retry_wait(-1) == 0);
+	assert(group_retry_wait(1) == 5 && group_retry_wait(2) == 10 && group_retry_wait(3) == 20);
+	assert(group_retry_wait(6) == 160 && group_retry_wait(7) == 300 && group_retry_wait(8) == 300 && group_retry_wait(1000) == 300);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "seal"))
@@ -770,6 +822,8 @@ int main(int argc, char **argv)
 	test_peer_state();
 	test_commands();
 	test_on_lan();
+	test_key_cat();
+	test_retry_wait();
 	printf("PASS group\n");
 	return 0;
 }

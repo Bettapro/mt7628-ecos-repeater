@@ -30,13 +30,15 @@ int base64_decode(char*, char*, size_t);
 void user_config(int lan_updated, int wan_updated)
 {
 	int i;
-	char username[50], passwd[50];
+	/* sized like userinfo_t: CFG_get copies up to 255 characters, and a 50-63 character
+	 * password used to overflow 50-byte buffers on the httpd stack */
+	char username[sizeof(userinfo[0].username)], passwd[sizeof(userinfo[0].passwd)];
 	for (i=0; i<http_user_num_max; i++)
 	{
 		username[0] = '\0';
 		passwd[0] = '\0';
-		CFG_get(CFG_SYS_USERS+i, username);
-		CFG_get(CFG_SYS_ADMPASS+i, passwd);
+		CFG_get_strn(CFG_SYS_USERS+i, username, sizeof(username));
+		CFG_get_strn(CFG_SYS_ADMPASS+i, passwd, sizeof(passwd));
 		
 		if (strcmp(username, userinfo[i].username) || strcmp(passwd, userinfo[i].passwd) ||
 			(lan_updated && userinfo[i].listenif ==0)||(wan_updated && userinfo[i].listenif == 1))
@@ -89,6 +91,7 @@ static void auth_failed(unsigned int ip)
 	if (wait > 900)
 		wait = 900;
 	auth_fail[i].until = time(0) + wait;
+	ip = htonl(ip);		/* req->ip is in host order */
 	diag_printf("[HTTPD]: %d wrong passwords from %s, refused for %d s\n", auth_fail[i].fails,
 		inet_ntoa(*(struct in_addr *)&ip), wait);
 }

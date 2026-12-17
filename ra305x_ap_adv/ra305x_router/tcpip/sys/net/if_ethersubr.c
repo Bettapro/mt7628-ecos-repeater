@@ -1067,6 +1067,20 @@ else if (ether_type == ETHERTYPE_ARP)
 			}
 			if (m != oldm) /* m changed! */
 			    eh = &save_eh ;
+			/* traffic rules of a bridged network for the device's own copy of a
+			 * broadcast or multicast (DHCP, SSDP, mDNS, directed broadcast): the bridge
+			 * gave it the first interface, so the rules on raN did not see it. Only the
+			 * local copy: what the bridge forwards stays unfiltered, as for unicast. */
+			if ((bif == BDG_BCAST || bif == BDG_MCAST) && ether_type_ip(eh) &&
+			    fw_bridged_if_listed(ifp)) {
+				oldm = m;
+				if (fw_bridged_check(ifp, &m)) {
+					ifp->if_ibytes += rx_len;
+					return;
+				}
+				if (m != oldm)
+					eh = &save_eh;
+			}
 		}
                 
 		if ((bif == BDG_LOCAL

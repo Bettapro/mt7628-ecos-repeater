@@ -230,11 +230,12 @@ char *WEB_upload_file(http_req *req, char *filename, int *len)
 	if( !file)
 		return NULL;
 
-	boundary = strstr(req->content_type, "boundary=");
-	if (boundary == NULL)
+	/* a POST with the field but no Content-Type used to crash the web server here */
+	boundary = req->content_type ? strstr(req->content_type, "boundary=") : NULL;
+	if (boundary == NULL || req->content == NULL)
 	{
 		diag_printf("%s:boundary = NULL\n",__FUNCTION__);
-		return ;
+		return NULL;
 	}
 	boundary += 9;
 
@@ -524,11 +525,12 @@ void process_multipart(http_req *req)
 	char *boundary;
 	char *varname;
 
-	boundary = strstr(req->content_type, "boundary=");
-	if (boundary == NULL)
+	/* a POST with the field but no Content-Type used to crash the web server here */
+	boundary = req->content_type ? strstr(req->content_type, "boundary=") : NULL;
+	if (boundary == NULL || req->content == NULL)
 	{
 		diag_printf("%s:boundary = NULL\n",__FUNCTION__);
-		return ;
+		return NULL;
 	}
 	boundary += 9;
 

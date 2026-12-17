@@ -306,6 +306,19 @@ with tempfile.TemporaryDirectory(prefix='tomada-http-api-') as temp:
     subprocess.run(['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 
+# 3.6.9: URL decoding and the boundary search of http_api.c, built with AddressSanitizer
+un_start = api.index('static int unescape_hex(int ch)')
+un_end = api.index('\n}\n', api.index('static void unescape(char *si)')) + 3
+cp_start = api.index('char *check_pattern(char *sp, int len, char *pattern)')
+cp_end = api.index('\n}\n', cp_start) + 3
+with tempfile.TemporaryDirectory(prefix='tomada-http-unescape-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/http_unescape_test.c').read_text().replace('/* IMPLEMENTATION */', api[un_start:un_end] + '\n' + api[cp_start:cp_end]))
+    sanitize = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', *sanitize, str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
 # Stability fixes of 3.5.17: assertions on the sources that no host test can build
 def c_function(text, signature):
     begin = text.index(signature)
@@ -373,5 +386,42 @@ else:
 print('PASS: 3.6.7 group: protocol LVG2, accept key 215, commands, save lock, restart offset, package files outside git')
 css = parts['index.css']
 assert '#grp-table td.c-btn button,#grp-table td.c-btn a.mini-link{display:block;width:100%' in css and 'a.mini-link{' in css, 'group actions: one column of small buttons, as in the clients table'
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.8"', source_of('include/version.h'))
-print('PASS: 3.6.8 group device actions styled as the Wi-Fi client buttons, version')
+print('PASS: 3.6.8 group device actions styled as the Wi-Fi client buttons')
+# 3.6.9: stability and efficiency fixes that no host test can build
+auth = source_of('websrc/auth/auth_v2/auth_check.c')
+uc = c_function(auth, 'void user_config(int lan_updated, int wan_updated)')
+assert 'char username[sizeof(userinfo[0].username)], passwd[sizeof(userinfo[0].passwd)];' in uc and 'CFG_get(' not in uc, 'admin credentials read into buffers of their size'
+assert 'ip = htonl(ip);' in c_function(auth, 'static void auth_failed(unsigned int ip)'), 'the login limiter logs the address in network order'
+cfgp = source_of('cfg/cfg_prof.c')
+save = c_function(cfgp, 'int CFG_save(int id)')
+assert 'cfg_save_owner != cyg_thread_self()' in save and 'memcpy(snap, cfg_list.head' in save and '(unsigned int)snap , len)' in save, 'one save at a time, from a snapshot'
+assert 'CFG_LOCK();\n        writing_started=1;\n        rc=flsh_erase' not in save, 'the scheduler stays unlocked during the erase'
+user = c_function(cfgp, 'int CFG_save_user(void)\n{')
+assert user.index('cfg_save_lock();') < user.index('flsh_config_window(1);') and user.index('flsh_config_window(0);') < user.index('cfg_save_unlock();')
+assert 'flsh_blank(pBuffer, addr - baddr)' in source_of('drivers/flshdrv.c'), 'blank parts of the sector are not programmed back'
+assert "body.set('COMMAND', cmd);" in parts['group.js'] and "body.set('CMD'" not in parts['group.js']
+assert 'WEB_query(req,"COMMAND")' in c_function(diag, 'void CGI_group_apply(http_req *req)') and 'WEB_query(req,"CMD")' not in c_function(diag, 'void CGI_group_apply(http_req *req)'), 'group commands never go through CGI_do_cmd'
+httpd_src = source_of('httpd/src/httpd.c')
+assert 'group_cfg_lock();\n\t\tdo_file(req);\n\t\tgroup_cfg_unlock();' in httpd_src, 'a POST and the group do not change settings at the same time'
+assert '"[http]: file \\"%.64s\\" not found\\n"' in httpd_src and 'last_nf' in httpd_src, 'not-found lines cut and rate limited'
+group_src_new = source_of('init/group.c')
+glock = c_function(group_src_new, 'void group_cfg_lock(void)')
+assert 'g_cfg_depth++' in glock, 'the group lock is recursive'
+assert 'boundary = req->content_type ? strstr(req->content_type, "boundary=") : NULL;' in source_of('init/httpd_config.c')
+scan = c_function(diag, 'void CGI_wifi_scan(http_req *req)')
+assert 'req->method != METHOD_POST' in scan and "fetch('/wifi_scan.html', {method: 'POST'" in parts['index.js'], 'the scan is POST only'
+assert 'CGI_get_scan_result' not in diag and 'WEB_long_printf' not in api, 'the unused 10 KB stack printf is gone'
+assert 'strcpy(out, first)' not in diag and 'wifi_ui_cat(out, NET_LIST_SZ, val)' in diag, 'list helpers bounded'
+wg = source_of('wg/wg_ecos.c')
+assert 'seed_renew_pending = 1;' in wg and 'uptime() >= SEED_RENEW_AFTER' in wg and wg.count('CFG_save_user()') == 1, 'the seed is not written at every boot'
+assert 'mon_reboot_lost = 1;' in source_of('init/mon_task.c'), 'a restart is never lost on a full mailbox'
+assert 'sched_due(last_min, now, at)' in sched_src and 'at == now) {' not in sched_src, 'a skipped minute does not skip the restart'
+assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 300)' in group_src_new and 'memset(ctl->a.cmd_mac, 0, 6);' in group_src_new and 'grp_undo_end(1);' in group_src_new
+assert 'a.uptime < g_peers[i].a.uptime' in group_src_new, 'a replayed announcement does not move a device'
+assert 'is_block_ifp(ip_fwd_ifp(dst))' in source_of('ipfilter/ip_state.c'), 'no light state entry for traffic to the Internet side'
+fnat = source_of('ipfilter/ip_fastnat.c')
+assert '(m->m_len < 40)' in fnat and 'in_cksum(m, hlen)' not in fnat, 'fast NAT: header in the first mbuf, inline header checksum'
+assert 'fw_bridged_check(ifp, &m)' in source_of('tcpip/sys/net/if_ethersubr.c').split('bif == BDG_BCAST || bif == BDG_MCAST) && ether_type_ip(eh)')[1][:400], 'broadcasts of a bridged network meet its rules'
+assert 'tag = 0xffffffffUL / 100 - 1;' in source_of('dhcpc/src/dhcpc.c')
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.9"', source_of('include/version.h'))
+print('PASS: 3.6.9 admin credential buffers, one config save at a time, POST and group lock, group COMMAND, scan by POST, bounded lists, seed after an hour, restart minute, group deadlines/undo/backoff/replay, light state, fast NAT, bridged broadcasts, DHCP lease, version')

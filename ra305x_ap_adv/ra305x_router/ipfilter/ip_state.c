@@ -2589,6 +2589,8 @@ frentry_t *fr_lstate_check(ip_t *ip, fr_info_t *fin, mb_t *m)
  * Called by fr_check for a packet that passed a keep state rule and has no
  * NAT session (nat_addstate found none).
  */
+extern struct ifnet *ip_fwd_ifp(struct in_addr dst);
+
 void fr_lstate_add(ip_t *ip, fr_info_t *fin, mb_t *m)
 {
 	lstate_t **lp, *ls;
@@ -2607,6 +2609,16 @@ void fr_lstate_add(ip_t *ip, fr_info_t *fin, mb_t *m)
 	if (fin->fin_out && (fin->fin_p == IPPROTO_TCP || fin->fin_p == IPPROTO_UDP) &&
 	    nat_inside_session(fin->fin_p, fin->fin_saddr, sp, fin->fin_daddr, dp))
 		return;
+	/* coming in towards the Internet side (an accept rule to the Internet of a NAT
+	 * network): the NAT session made on the way out carries the replies. An entry here
+	 * would only fill the table (every DNS query) and evict the entries that are needed,
+	 * such as connections from the LAN into a routed network. */
+	if (!fin->fin_out) {
+		struct in_addr dst;
+		dst.s_addr = fin->fin_daddr;
+		if (is_block_ifp(ip_fwd_ifp(dst)))
+			return;
+	}
 	SPL_NET(s);
 	if (lst_table == NULL && lst_alloc() != 0) {
 		SPL_X(s);
