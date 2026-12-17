@@ -225,15 +225,17 @@ externC void diag_write_num(
 /*----------------------------------------------------------------------*/
 /* perform some simple sanity checks on a string to ensure that it      */
 /* consists of printable characters and is of reasonable length.        */
+/* maxlen >= 0 checks only the first maxlen bytes (a %.Ns precision: the */
+/* string may be unterminated); maxlen < 0 checks the whole string.      */
 
-static cyg_bool diag_check_string( const char *str )
+static cyg_bool diag_check_string( const char *str, int maxlen )
 {
     cyg_bool result = true;
     const char *s;
 
     if( str == NULL ) return false;
     
-    for( s = str ; result && *s ; s++ )
+    for( s = str ; result && (maxlen < 0 || s-str < maxlen) && *s ; s++ )
     {
         char c = *s;
 
@@ -286,6 +288,8 @@ _cvt(unsigned long long val, char *buf, long radix, char *digits)
 
 #define is_digit(c) ((c >= '0') && (c <= '9'))
 
+static void _sputc(char c, void **param);
+
 static int
 _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_list ap)
 {
@@ -296,8 +300,10 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
     long long val = 0;
     int res = 0, length = 0;
     char *pTelnetBuf = &telnetBuf[0];
+    // The printable-string checks protect the console only; a buffer gets the bytes as they are
+    int console = (putc != _sputc);
 
-    if (!diag_check_string(fmt)) {
+    if (console && !diag_check_string(fmt, -1)) {
         diag_write_string("<Bad format string: ");
         diag_write_hex((cyg_uint32)fmt);
         diag_write_string(" :");
@@ -309,6 +315,8 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
         diag_write_string(">\n");
         return 0;
     }
+    if (fmt == NULL)
+        return 0;
     while ((c = *fmt++) != '\0') {
         if ((PRINTF_FLAG) 
           && (pTelnetBuf - &telnetBuf[0]) >= TELNET_BUF_LENGTH) {
@@ -328,19 +336,39 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
             } else {
                 zero_fill = false;
             }
-            while (is_digit(c)) {
-                left_prec = (left_prec * 10) + (c - '0');
+            if (c == '*') {
+                // width from the arguments; negative means left-aligned
                 c = *fmt++;
+                left_prec = va_arg(ap, int);
+                if (left_prec < 0) {
+                    left_prec = -left_prec;
+                    pad_on_right++;
+                }
+            } else {
+                while (is_digit(c)) {
+                    left_prec = (left_prec * 10) + (c - '0');
+                    c = *fmt++;
+                }
             }
+            right_prec = -1;  // no precision
             if (c == '.') {
                 c = *fmt++;
                 zero_fill++;
-                while (is_digit(c)) {
-                    right_prec = (right_prec * 10) + (c - '0');
+                right_prec = 0;
+                if (c == '*') {
+                    // precision from the arguments; negative means none
                     c = *fmt++;
+                    right_prec = va_arg(ap, int);
+                    if (right_prec < 0) {
+                        right_prec = -1;
+                        zero_fill--;
+                    }
+                } else {
+                    while (is_digit(c)) {
+                        right_prec = (right_prec * 10) + (c - '0');
+                        c = *fmt++;
+                    }
                 }
-            } else {
-                right_prec = left_prec;
             }
             sign = '\0';
             if (c == 'l') {
@@ -433,13 +461,16 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
                 cp = va_arg(ap, char *);
                 if (cp == NULL) 
                     cp = (char *)"<null>";
-                else if (!diag_check_string(cp)) {
+                else if (console && !diag_check_string(cp, right_prec)) {
                     diag_write_string("<Not a string: 0x");
                     diag_write_hex((cyg_uint32)cp);
                     cp = (char *)">";
                 }
+                // a precision limits the bytes read: the string may be unterminated
                 length = 0;
-                while (cp[length] != '\0') length++;
+                while ((right_prec < 0 || length < right_prec) && cp[length] != '\0') length++;
+                if (right_prec >= 0)
+                    zero_fill = false;  // %8.3s pads with spaces
                 break;
             case 'c':
             case 'C':
@@ -596,6 +627,8 @@ diag_sprintf(char *buf, const char *fmt, ...)
     info.len = 0;
     ret = _vprintf(_sputc, (void **)&info, fmt, ap);
     va_end(ap);
+    if (info.len == 0)
+        buf[0] = '\0';  // after the formatting: the arguments may point into buf
     return (info.len);
 }
 
@@ -612,6 +645,8 @@ diag_snprintf(char *buf, size_t len, const char *fmt, ...)
     info.max = len-1;
     ret = _vprintf(_sputc, (void **)&info, fmt, ap);
     va_end(ap);
+    if (info.len == 0 && len > 0)
+        buf[0] = '\0';
     return (info.len);
 }
 
@@ -625,6 +660,8 @@ diag_vsprintf(char *buf, const char *fmt, va_list ap)
     info.max = 1024;  // Unlimited
     info.len = 0;
     ret = _vprintf(_sputc, (void **)&info, fmt, ap);
+    if (info.len == 0)
+        buf[0] = '\0';
     return (info.len);
 }
 

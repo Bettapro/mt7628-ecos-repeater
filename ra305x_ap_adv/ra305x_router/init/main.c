@@ -34,6 +34,7 @@
 #include <eventlog.h>
 #include <led.h>
 #include <tfq.h>
+#include <restart_reason.h>
 #ifdef BRIDGE
 #include <net/bridge.h>
 #endif
@@ -89,11 +90,16 @@ static cyg_mbox     reaper_mbox_info;
 int opmode = 1; /*1:Gateway, 2:Apcli as WAN port, 3:Repeater Mode */
 int main(void)
 {
+	restart_reason_take(0);	/* first: the record is in RAM that nothing else has used yet */
 	{
 		extern void logbuf_capture(void);
 		logbuf_capture(); /* console log kept in RAM (GET /log.html) */
 	}
 	diag_printf("\n*******************Starting system init****************************\n");
+	{
+		int rr_detail, rr = restart_reason_last(&rr_detail);
+		diag_printf("restart reason: %s (%d)\n", restart_reason_text(rr), rr_detail);
+	}
 	//board_init();
 
 #ifdef CONFIG_CPULOAD

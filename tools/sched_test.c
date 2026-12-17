@@ -27,6 +27,26 @@ int main(void)
 	assert(sched_eu_dst(1792889999L) && !sched_eu_dst(1792890000L));
 	assert(sched_eu_dst(1782864000L) && !sched_eu_dst(1768435200L) && !sched_eu_dst(1767225599L));
 	assert(!sched_eu_dst(1711846799L) && sched_eu_dst(1711846800L));
+	/* the 32-bit time does not end in 2038: the unsigned UNIX time runs to 2106-02-07 06:28:15 (4294967295).
+	 * Expected values from Python datetime (UTC date, local minute at -180 / +60, summer time) */
+	assert(sched_minute(2085978495UL, -180) == 208 && sched_minute(2085978496UL, -180) == 208);	/* 2036-02-07 06:28:15/16 UTC */
+	assert(sched_minute(2085978496UL, 60) == 448 && sched_minute(2085978496UL, 120) == 508);
+	assert(sched_minute(2147483647UL, -180) == 14 && sched_minute(2147483648UL, -180) == 14);	/* 2038-01-19 03:14:07/08 UTC */
+	assert(sched_minute(2147483647UL, 60) == 254 && sched_minute(2147483648UL, 60) == 254);
+	assert(sched_minute(2147483648UL, 120) == 314);
+	assert(sched_minute(2216250000UL, -180) == 1320 && sched_minute(2216250000UL, 60) == 120);	/* 2040-03-25 01:00 UTC */
+	assert(sched_minute(2224756800UL, 60) == 780);						/* 2040-07-01 12:00 UTC */
+	assert(sched_minute(4291747199UL, -180) == 1259 && sched_minute(4291747199UL, 60) == 59);	/* 2105-12-31 23:59:59 UTC */
+	assert(sched_minute(4294967295UL, -180) == 208 && sched_minute(4294967295UL, 120) == 508);	/* 2106-02-07 06:28:15 UTC */
+	assert(!sched_eu_dst(2085978496UL) && !sched_eu_dst(2147483647UL) && !sched_eu_dst(2147483648UL));	/* winter */
+	assert(!sched_eu_dst(2153350799UL) && sched_eu_dst(2153350800UL));			/* 2038-03-28 01:00 UTC */
+	assert(!sched_eu_dst(2216249999UL) && sched_eu_dst(2216250000UL));			/* 2040-03-25 01:00 UTC */
+	assert(sched_eu_dst(2224756800UL));							/* 2040-07-01 */
+	assert(sched_eu_dst(2234998799UL) && !sched_eu_dst(2234998800UL));			/* 2040-10-28 01:00 UTC */
+	assert(!sched_eu_dst(4267731599UL) && sched_eu_dst(4267731600UL));			/* 2105-03-29 01:00 UTC */
+	assert(sched_eu_dst(4275849600UL));							/* 2105-07-01 */
+	assert(sched_eu_dst(4285875599UL) && !sched_eu_dst(4285875600UL));			/* 2105-10-25 01:00 UTC */
+	assert(!sched_eu_dst(4291747199UL) && !sched_eu_dst(4293000000UL) && !sched_eu_dst(4294967295UL));	/* 2105-12-31, 2106-01-15, 2106-02-07 */
 	/* scheduled restart: "HH:MM" */
 	assert(sched_hhmm("04:00") == 240 && sched_hhmm("23:59") == 1439 && sched_hhmm("00:00") == 0);
 	assert(sched_hhmm("24:00") < 0 && sched_hhmm("4:00") < 0 && sched_hhmm("04:60") < 0 && sched_hhmm("04:00x") < 0 && sched_hhmm("") < 0);
@@ -51,6 +71,14 @@ int main(void)
 	assert(sched_due(1438, 1, 0) && sched_due(1439, 0, 0));		/* across midnight */
 	assert(!sched_due(100, 200, 150) && sched_due(100, 200, 200));		/* clock step over 10 minutes: exact only */
 	assert(!sched_due(239, 240, -1) && !sched_due(239, -1, 240));
+	/* sent once; mon refuses it (install incomplete): due again at the next due time, not in the same minute */
+	assert(sched_reboot_due(239, 240, 240));
+	sched_reboot_mark_sent();
+	assert(!sched_reboot_due(239, 240, 240) && !sched_reboot_due(238, 241, 240));	/* sent: not sent again */
+	sched_reboot_refused();
+	assert(sched_reboot_due(239, 240, 240));	/* refused: the restart can be sent again */
+	assert(!sched_reboot_due(240, 240, 240) && !sched_reboot_due(240, 241, 240));	/* but not twice in the same minute */
+	assert(sched_reboot_due(1439, 0, 0) && !sched_reboot_due(239, 240, -1));	/* the next day's minute is due */
 	puts("PASS: network schedule (format, windows across midnight, local time), LED setting and restart minute");
 	return 0;
 }

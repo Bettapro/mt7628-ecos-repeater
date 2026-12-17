@@ -187,8 +187,20 @@ void crypto_entropy_add(const void *d, size_t n)
 		blake2s_init(&pool);
 		pool_ctr = 1;
 	}
-	blake2s_update(&pool, (const uint8_t *)&c, sizeof c);
-	blake2s_update(&pool, (const uint8_t *)d, n);
+	if (pool_ready) {
+		/* the pool is finished (the hash of the boot jitter is the key): later input, such as
+		 * the time of the first packets, is folded into the key the way the ratchet does:
+		 * BLAKE2s(key || Count || input) */
+		blake2s_ctx x;
+		blake2s_init(&x);
+		blake2s_update(&x, pool_key, 32);
+		blake2s_update(&x, (const uint8_t *)&c, sizeof c);
+		blake2s_update(&x, (const uint8_t *)d, n);
+		blake2s_final(&x, pool_key);
+	} else {
+		blake2s_update(&pool, (const uint8_t *)&c, sizeof c);
+		blake2s_update(&pool, (const uint8_t *)d, n);
+	}
 	cyg_scheduler_unlock();
 }
 

@@ -295,6 +295,7 @@ struct cfgid_str_t cfgid_str_table[]=
     CFG_STR_ENTRY_( SYS_GROUP_GEN ),
     CFG_STR_ENTRY_( SYS_GROUP_MANAGED ),
     CFG_STR_ENTRY_( SYS_GROUP_ACCEPT ),
+    CFG_STR_ENTRY_( SYS_GROUP_SALT ),
     CFG_STR_ENTRY_( SYS_WG_EN ),
     CFG_STR_ENTRY_( SYS_WG_KEY ),
     CFG_STR_ENTRY_( SYS_WG_ADDR ),

@@ -32,7 +32,10 @@
 #include <network.h>
 #include <http_proc.h>
 #include <http_conf.h>
+#include <string.h>
+#include <stdio.h>
 #include <http_mime.h>
+#include <http_date.h>
 #include <auth_check.h>
 #include <cfg_def.h>
 #include <eventlog.h>
@@ -99,7 +102,6 @@ int get_file_handle(char *filename);
 int read_file(webpage_entry *entry);
 int close_file(void *file);
 static char *get_method_str( int m );
-static char *get_mime_type( char *name );
 static void strdecode( char *to, char *from );
 static int hexit( char c );
 static int match( const char *pattern, const char *string );
@@ -119,7 +121,7 @@ static void send_err_code( http_req *req, int err_code );
 extern time_t tdate_parse( char *str );
 extern webpage_entry webpage_table[];
 extern time_t time_pages_created;
-extern time_t ntp_time(void);	/* UTC: SNTP offset + system clock (ntp/src/corrtime.c) */
+extern unsigned long wg_ecos_unix_time(int sync);	/* UNIX time, unsigned (until 2106); 0 while unknown */
 extern int zweb_location;
 
 extern int add_to_content( http_upload_content **content, char *str,
@@ -1403,7 +1405,7 @@ static void do_file(http_req *req)
 #endif
 		// Send file out
 		type = get_mime_type(req->file );
-		(void) snprintf( fixed_type, sizeof(fixed_type), type, CHARSET );
+		mime_fix(fixed_type, sizeof(fixed_type), type, CHARSET, req->file);
 		/* the log and the settings file are text written by others (headers of
 		 * unauthenticated requests, names of clients): never interpreted as HTML */
 		if (!strcmp(req->file, "log.html") || !strcmp(req->file, "config_backup.html"))
@@ -2049,11 +2051,10 @@ static int send_error_file( http_req *req, int err_code )
 void add_headers( http_req *req, int s, char *title, char *extra_header,
 		  char *mime_type, long b, time_t mod, int nocache )
 {
-	time_t now;
+	unsigned long now;
 	char timebuf[100];
 	char buf[1000];
 	int buflen;
-	const char *rfc1123_fmt = "%a, %d %b %Y %H:%M:%S GMT";
 
 	req->status = s;
 	req->bytes = b;
@@ -2063,11 +2064,14 @@ void add_headers( http_req *req, int s, char *title, char *extra_header,
 	add_to_response( req, buf, buflen );
 	buflen = snprintf( buf, sizeof(buf), "Server: %s\r\n", SERVER_NAME );
 	add_to_response( req, buf, buflen );
-	/* the SNTP clock: time() alone stays at 1970 until the offset is added */
-	now = ntp_time();
-	(void) strftime( timebuf, sizeof(timebuf), rfc1123_fmt, gmtime( &now ) );
-	buflen = snprintf( buf, sizeof(buf), "Date: %s\r\n", timebuf );
-	add_to_response( req, buf, buflen );
+	/* the real clock (SNTP, same as the schedules and WireGuard): time() and the legacy
+	 * ntp_time() do not get it. Without a known time no Date is sent (RFC 7231 allows it)
+	 * rather than a 1970 one. */
+	now = wg_ecos_unix_time(0);
+	if ( now != 0 && http_date_format( timebuf, sizeof(timebuf), now ) ) {
+		buflen = snprintf( buf, sizeof(buf), "Date: %s\r\n", timebuf );
+		add_to_response( req, buf, buflen );
+	}
 
 	if ( extra_header != (char *) 0 ) {
 		buflen = snprintf( buf, sizeof(buf), "%s\r\n", extra_header );
@@ -2096,8 +2100,7 @@ void add_headers( http_req *req, int s, char *title, char *extra_header,
 		add_to_response( req, buf, buflen );
 	}
 
-	if ( mod != (time_t) - 1 ) {
-		(void) strftime( timebuf, sizeof(timebuf), rfc1123_fmt, gmtime( &mod ) );
+	if ( mod != (time_t) - 1 && http_date_format( timebuf, sizeof(timebuf), (unsigned long) mod ) ) {
 		buflen = snprintf( buf, sizeof(buf), "Last-Modified: %s\r\n", timebuf );
 		add_to_response( req, buf, buflen );
 	}
@@ -2288,35 +2291,6 @@ static char *get_method_str( int m )
 		default:
 			return (char *) 0;
 	}
-}
-
-//------------------------------------------------------------------------------
-// FUNCTION
-//
-//
-// DESCRIPTION
-//
-//
-// PARAMETERS
-//
-//
-// RETURN
-//
-//
-//------------------------------------------------------------------------------
-static char *get_mime_type( char *name )
-{
-	int fl = strlen( name );
-	int i;
-
-	for ( i = 0; i < sizeof(mime_table) / sizeof(*mime_table); ++i ) {
-		int el = strlen( mime_table[i].ext );
-
-		if ( strcasecmp( &(name[fl - el]), mime_table[i].ext ) == 0 )
-			return mime_table[i].type;
-	}
-
-	return "text/plain; charset=%s";
 }
 
 //------------------------------------------------------------------------------

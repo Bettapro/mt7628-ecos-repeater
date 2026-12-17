@@ -42,6 +42,10 @@ SECTIONS
     .lit4 : AT ((LOADADDR (.lit8) + SIZEOF (.lit8) + 0x40 - 1) & ~ (0x40 - 1)) { . = .; *(.lit4) } > ram __ram_data_end = .; _edata = . ; PROVIDE (edata = .);
     __bss_start = .; _fbss = .; .sbss ALIGN (0x8) : { . = .; *(.dynsbss) *(.sbss) *(.sbss.*) *(.scommon) } > ram
     .bss ALIGN (0x8) : { *(.dynbss) *(.bss) *(.bss.*) *(COMMON) } > ram __bss_end = .;
+    /* 32 bytes for the restart reason record (init/restart_reason.c): after the BSS, so the start-up
+       code does not clear it (hal_zero_bss stops at __bss_end), and before the heap; aligned to a
+       cache line */
+    . = ALIGN (32); restart_reason_area = .; . = . + 32;
     __heap1 = ALIGN (0x8);
 	__heap1_end = 0x80000000 + RAM_SIZE*0x100000 - LOG_SIZE*LOG_POOLS - MBUF_SIZE*1024 - MCL_SIZE*1024 - MCL_4K_SIZE*1024;
     __pci_window = 0x81f00000; . = __pci_window + 0x100000;

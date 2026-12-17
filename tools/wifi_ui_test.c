@@ -48,6 +48,8 @@ const char *wg_ecos_wss_error(void) { return ""; }
 void mdns_status(const char **s, unsigned *q, unsigned *a, unsigned *n) { *s = "listening"; *q = *a = *n = 0; }
 #define SCHED_HOST_TEST
 #include "sched.c"
+#define RESTART_REASON_HOST_TEST
+#include "restart_reason.c"
 #define LED_FUNC_HOST_TEST
 #include "led_func.c"
 static unsigned long test_gpio1 = 1UL << 18; /* GPIO1_MODE: only REFCLK (GPIO37) in GPIO mode */
@@ -77,7 +79,7 @@ int sched_led_off_now(void) { return 0; } /* LEDs on */
 int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip) { return -1; } /* no DHCP reservations */
 int wlan_net_off(int n) { return 0; } /* no network switched off */
 int sched_tz(void) { return -180; }
-long wg_ecos_unix_time(int sync) { return 0; }
+unsigned long wg_ecos_unix_time(int sync) { return 0; }
 int net_extra_eth_net(void) { return 0; }
 static unsigned long SYS_wan_ip;
 int HTTPD_reconf;
@@ -101,6 +103,26 @@ int logbuf_serial_quiet_get(void) { return 0; }
 int logbuf_serial_sleeping(void) { return 0; }
 void logbuf_serial_quiet(int minutes) { (void)minutes; }
 unsigned long RTDebugLevel = 1;
+#ifdef CFG_RT_ENTRY
+/* static routes (init/static_rt.c, its host part): the routes page code is compiled when test_wifi_ui.py extracts it */
+/* the string size is a number of the harness' own numbering (a few characters): a saved route needs the real one */
+#undef CFG_STR_MAX_SZ
+#define CFG_STR_MAX_SZ 256
+#define STATIC_RT_HOST_TEST
+#include "static_rt.c"
+static int routes_removed, routes_applied;
+static void diag_printf(const char *fmt, ...) { (void)fmt; }
+void rt_routes_remove(void) { routes_removed++; }
+void rt_routes_apply(void) { routes_applied++; }
+/* CFG_del: the entry goes and the later ones of the group move down by one (cfg/cfg_prof.c, cfg_del with adjustment) */
+static int CFG_del(int id) {
+ int g = slot(CFG_RT_ENTRY + 1), last = slot(CFG_RT_ENTRY + RT_ROUTES_MAX), k = slot(id), j;
+ assert(k >= g && k <= last);
+ for (j = k; j < last; j++) strcpy(cfg[j], cfg[j + 1]);
+ cfg[last][0] = 0;
+ return 0;
+}
+#endif
 /* IMPLEMENTATION */
 static int wifi_ui_restart(void) { return 0; }
 static int uplink_up=1;
@@ -135,6 +157,10 @@ int main(void) {
  setup("repeater");values[6]="mixed";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliAuthMode],"WPAPSKWPA2PSK"));
  setup("ap");fail_at=7;CGI_wifi_apply(&post);assert(strstr(output,"ERROR:"));for(i=0;i<256;i++)assert(!strcmp(cfg[i],"original"));
  setup("ap");strcpy(cfg[CFG_WLN_SSID1],"</script>\"&");CGI_wifi_state(&post);assert(strstr(output,"\\u003c/script\\u003e"));assert(!strstr(output,"</script>"));assert(!strstr(output,"test-pass"));
+ /* last restart: the reason read at boot (none yet: power on), then each reason by its name */
+ setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"power_on\""));
+ restart_reason_set(RR_WATCHDOG,1);assert(restart_reason_take(0)==RR_WATCHDOG);setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"watchdog\""));
+ assert(restart_reason_take(0)==RR_UNANNOUNCED);setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"unannounced\""));
  /* Device network security */
  setup("ap");names[8]="DEVICE_SECURITY";values[8]="open";values[2]="";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_AuthMode],"OPEN;OPEN;OPEN;OPEN"));assert(!strcmp(cfg[CFG_WLN_EncrypType],"NONE;NONE;NONE;NONE"));assert(!strcmp(cfg[CFG_WLN_WPAPSK1],""));
  setup("ap");values[2]=NULL;CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_AuthMode],"OPEN;OPEN;OPEN;OPEN"));
@@ -317,5 +343,43 @@ int main(void) {
  setup("ap");strcpy(cfg[CFG_SYS_WIFI_BLOCK],"aa:bb:cc:dd:ee:01;junk;AA:BB:CC:DD:EE:02=TV \"<x>\"");strcpy(cfg[CFG_SYS_WIFI_ALLOW2],"aa:bb:cc:dd:ee:03=Phone");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"2,3");
  CGI_wifi_state(&post);assert(strstr(output,"\"blocked\":[{\"mac\":\"aa:bb:cc:dd:ee:01\",\"name\":\"\"},{\"mac\":\"aa:bb:cc:dd:ee:02\",\"name\":\"TV \\\"\\u003cx\\u003e\\\"\"}],\"allowed\":[{\"mac\":\"aa:bb:cc:dd:ee:03\",\"name\":\"Phone\"}],\"allow_nets\":[2,3]"));
  puts("PASS: Wi-Fi access lists in the state (blocked, allowed, networks only for the allowed devices)");
+#ifdef CFG_RT_ENTRY
+ /* static routes: the saved lines come back if a write fails; the entries made new are deleted from the last,
+  * because CFG_del moves the later ones down (ascending, every second new entry stayed behind) */
+ {
+  char *old[3] = { "1;10.9.0.0/16;192.168.1.2", "1;10.8.0.0/16;192.168.1.2", "1;10.7.0.0/16;192.168.1.2" };
+  char all[400] = "", err[96], keep[3][256];
+  int r;
+  for (i = 0; i < 6; i++) { char l[64]; snprintf(l, sizeof l, "1;10.%d.0.0/16;192.168.1.2\n", i + 1); strcat(all, l); }
+  all[strlen(all) - 1] = 0;
+#define ROUTE_SLOT(n) cfg[slot(CFG_RT_ENTRY + (n))]
+#define ROUTES_SETUP(had) do { setup("ap"); for (r = 0; r < RT_ROUTES_MAX; r++) ROUTE_SLOT(r + 1)[0] = 0; \
+   for (r = 0; r < (had); r++) { struct rt_route x; assert(!rt_route_parse(old[r], &x, err, sizeof err)); rt_route_entry(&x, ROUTE_SLOT(r + 1), 255); } \
+   for (r = 0; r < 32; r++) names[r] = values[r] = NULL; names[0] = "ROUTES"; routes_removed = routes_applied = 0; } while (0)
+  /* nothing saved, 3 new, the 3rd write fails: the first two are deleted, none left behind */
+  ROUTES_SETUP(0);values[0]="1;10.1.0.0/16;192.168.1.2\n1;10.2.0.0/16;192.168.1.2\n1;10.3.0.0/16;192.168.1.2";fail_at=3;
+  CGI_routes_apply(&post);assert(!strcmp(output,"ERROR: settings could not be applied"));
+  for (r = 1; r <= RT_ROUTES_MAX; r++) assert(!ROUTE_SLOT(r)[0]);
+  assert(routes_removed == 1 && routes_applied == 1);
+  /* 3 saved, 6 new, the 6th write fails: the saved ones are back, the 3 new ones deleted from the last */
+  ROUTES_SETUP(3);values[0]=all;fail_at=6;
+  for (r = 0; r < 3; r++) strcpy(keep[r], ROUTE_SLOT(r + 1));
+  CGI_routes_apply(&post);assert(!strcmp(output,"ERROR: settings could not be applied"));
+  for (r = 0; r < 3; r++) assert(!strcmp(ROUTE_SLOT(r + 1), keep[r]));
+  for (r = 4; r <= RT_ROUTES_MAX; r++) assert(!ROUTE_SLOT(r)[0]);
+  /* the same with a failure on the 5th write (two new entries made) */
+  ROUTES_SETUP(3);values[0]=all;fail_at=5;
+  CGI_routes_apply(&post);assert(!strcmp(output,"ERROR: settings could not be applied"));
+  for (r = 4; r <= RT_ROUTES_MAX; r++) assert(!ROUTE_SLOT(r)[0]);
+  /* no failure: 2 routes replace the 3 saved, the third entry goes */
+  ROUTES_SETUP(3);values[0]="1;10.1.0.0/16;192.168.1.2\n0;10.2.0.0/16;192.168.1.2";
+  CGI_routes_apply(&post);assert(!strcmp(output,"OK"));
+  assert(!strcmp(ROUTE_SLOT(1),"10.1.0.0;255.255.0.0;192.168.1.2;;;1") && !strcmp(ROUTE_SLOT(2),"10.2.0.0;255.255.0.0;192.168.1.2;;;0") && !ROUTE_SLOT(3)[0]);
+  /* an error in the list changes nothing */
+  ROUTES_SETUP(3);values[0]="1;10.1.0.0/16;192.168.1.2\nbad";
+  CGI_routes_apply(&post);assert(!strncmp(output,"ERROR: route 2:",15) && routes_removed == 0 && ROUTE_SLOT(3)[0]);
+ }
+ puts("PASS: static routes (the saved lines come back after a failed write, new entries deleted from the last, list replaced, bad list refused)");
+#endif
  return 0;
 }

@@ -1,12 +1,13 @@
 /* Group of devices: the Group tab of the main page (init/group.c). Loaded by index.js the first
  * time the tab is shown, which then calls groupTab(ui) with its helpers and gets {tab}; tab() is
  * called at each tab change and once the settings are read. /group_state.html is read when the
- * tab is shown and every 10 s while it stays shown; the form is filled the first time only, so
- * choices not saved yet survive a tab change. POST /group_apply.html: ROLE, KEY, SET (controller),
- * ACCEPT (member); FORGET=1 with ROLE=off; SYNC=1; CMD and MAC (controller: Identify, Sync, Restart for a member). */
-(function () {
+ * tab is shown and every 10 s while it stays shown (every 2 s while the group key is being made
+ * or the group searched for); the form is filled the first time only, so choices not saved yet
+ * survive a tab change. POST /group_apply.html: ROLE, KEY, SET (controller), ACCEPT (member);
+ * FORGET=1 with ROLE=off; SYNC=1; COMMAND and MAC (controller: Identify, Sync, Restart for a member).
+ * ES5 only: the page's helpers (post, getJSON, delay) return promises, used with then(). */
+(function (glob) {
 'use strict';
-var glob = typeof globalThis !== 'undefined' ? globalThis : window;
 glob.groupTab = function (ui) {
 var $ = ui.$, msg = ui.msg, post = ui.post, parse = ui.parse, nets = ui.nets, describe = ui.describe;
 var CATS = ui.cats, NAMES = ui.names;
@@ -14,7 +15,9 @@ var FULL = 'wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint';
 /* what a member accepts with no choice saved (empty ACCEPT): admin and maint are opted in */
 var DEFAULT_ACCEPT = 'wifi:1,2,3,4,5,6,7;clients;fw;time;dhcp';
 var CMD_LABEL = {identify: 'Identify', sync: 'Sync', restart: 'Restart'};
-var timer = null, data = null, shareNets = [], acceptNets = [];
+/* the group passphrase: 12-63 printable ASCII characters (the device checks the same) */
+var KEY_OK = /^[\x20-\x7e]{12,63}$/;
+var timer = null, fastTimer = null, data = null, shareNets = [], acceptNets = [];
 
 function netBoxes(box, prefix, list) {
   for (var n = 1; n <= 7; n++) {
@@ -101,7 +104,7 @@ function grpKeyGenerate(rand) {
 function keyWarning(v) {
   var w = [];
   if (!v) return '';
-  if (v.length < 12) w.push('short: 12 characters or more are recommended (Generate makes 20)');
+  if (v.length < 12) w.push('short: 12 characters or more are required (Generate makes 20)');
   if (v.split('').some(function (c) { return GRP_KEY_CHARS.indexOf(c) < 0; })) w.push('it has characters easy to mistype on the other devices (spaces, symbols, 0 O o, 1 l I)');
   return w.length ? 'Passphrase ' + w.join('; ') + '.' : '';
 }
@@ -119,14 +122,15 @@ $('grp-key-gen').addEventListener('click', function () {
   keyWarn();
   msg($('grp-msg'), 'Passphrase generated: copy or note it, type it on the other devices of the group, then Save.');
 });
-$('grp-key-copy').addEventListener('click', async function () {
-  var v = $('grp-key').value, out = $('grp-msg');
+$('grp-key-copy').addEventListener('click', function () {
+  var v = $('grp-key').value, out = $('grp-msg'), done;
   if (!v) return msg(out, 'Nothing to copy: type or generate a passphrase (a saved one cannot be shown again).', 'bad');
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(v);
+    if (navigator.clipboard && navigator.clipboard.writeText) done = navigator.clipboard.writeText(v);
     else if (!ui.copyText(v)) throw new Error('copy');	/* plain http: no clipboard API */
-    msg(out, 'Passphrase copied.', 'good');
-  } catch (e) { msg(out, 'Copy failed: press Show and copy it manually.', 'bad'); }
+  } catch (e) { return msg(out, 'Copy failed: press Show and copy it manually.', 'bad'); }
+  return Promise.resolve(done).then(function () { msg(out, 'Passphrase copied.', 'good'); },
+    function () { msg(out, 'Copy failed: press Show and copy it manually.', 'bad'); });
 });
 
 function cell(tr, text, sub) {
@@ -180,18 +184,37 @@ function peerRow(p, controller) {
   });
   return tr;
 }
-async function command(p, cmd, b) {
+function command(p, cmd, b) {
   var who = p.name || p.mac, out = $('grp-peers-msg'), body = new URLSearchParams();
-  if (cmd === 'restart' && !window.confirm('Restart ' + who + '? Its clients lose the connection for about a minute.')) return;
+  if (cmd === 'restart' && !window.confirm('Restart ' + who + '? Its clients lose the connection for about a minute.')) return null;
   body.set('COMMAND', cmd);
   body.set('MAC', p.mac);
   b.disabled = true;
-  try {
-    var text = await post('/group_apply.html', body);
+  return post('/group_apply.html', body).then(function (text) {
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
     msg(out, CMD_LABEL[cmd] + ' sent to ' + who + ': it takes it within a few seconds.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not send the command.', 'bad'); }
-  b.disabled = false;
+  }).then(null, function (err) {
+    msg(out, err.message || 'Could not send the command.', 'bad');
+  }).then(function () { b.disabled = false; });
+}
+
+/* what the device says of the key and the search for the group (state.join), and of devices
+ * of the old protocol or of another group on the LAN */
+function joinText(d) {
+  var t = '';
+  if (d.join === 'deriving') t = ' Making the group key from the passphrase (about a second)…';
+  else if (d.join === 'searching') t = ' Searching for the group this passphrase opens (up to a minute): the controller must be on and on the same network.' + (d.heard ? ' Groups heard so far: ' + d.heard + '.' : '');
+  else if (d.join === 'nomatch') t = ' No group heard matches this passphrase (groups heard: ' + (d.heard || 0) + '): check it against the one on the controller.';
+  else if (d.join === 'nogroup') t = ' No group heard: check that the controller is on and on the same network, then save again.';
+  else if (d.role !== 'off' && !d.key) t = ' No valid group key: enter the group passphrase and save (a key saved by an older firmware is no longer valid).';
+  if (d.old_protocol) t += ' A device with the old group protocol (LVG2) is on the LAN: update every device of the group together.';
+  if (d.role !== 'off' && d.other_group) t += ' Another group (other passphrase or salt) is heard on the LAN.';
+  return t;
+}
+/* 2 s while the key is made or the group searched for, else the 10 s of tab() */
+function fastPoll(on) {
+  if (on && !fastTimer) fastTimer = setInterval(function () { if (!document.hidden && ui.visible()) load(false); }, 2000);
+  if (!on && fastTimer) { clearInterval(fastTimer); fastTimer = null; }
 }
 
 function fill(d, form) {
@@ -219,7 +242,9 @@ function fill(d, form) {
     st += ' ' + nets(gap) + ': not switched on or off as on the controller, because the networks here are numbered without gaps.';
   }
   if (d.last) st += ' Last: ' + d.last + '.';
+  st += joinText(d);
   $('grp-state').textContent = st;
+  fastPoll(d.role !== 'off' && (d.join === 'deriving' || d.join === 'searching'));
   var tb = $('grp-peers'), peers = d.role === 'off' ? [] : d.peers || [];
   tb.textContent = '';
   $('grp-table').hidden = !peers.length;
@@ -227,24 +252,24 @@ function fill(d, form) {
   $('grp-none').textContent = d.role === 'off' ? 'Not in a group.' : 'No other device of the group heard yet.';
   peers.forEach(function (p) { tb.appendChild(peerRow(p, d.role === 'controller')); });
 }
-async function load(form) {
-  try { fill(await ui.getJSON('/group_state.html'), form); }
-  catch (e) { msg($('grp-msg'), 'Could not read the group state.', 'bad'); }
+function load(form) {
+  return ui.getJSON('/group_state.html').then(function (d) { if (d.error) throw new Error(d.error); fill(d, form); })
+    .then(null, function (e) { msg($('grp-msg'), 'Could not read the group state' + (e && e.message ? ': ' + e.message : '.'), 'bad'); });
 }
 function tab() {
   clearInterval(timer);
   timer = null;
-  if (!ui.visible()) return;
+  if (!ui.visible()) { fastPoll(false); return; }
   load(!data);
   timer = setInterval(function () { if (!document.hidden && ui.visible()) load(false); }, 10000);
 }
 
 /* both Save buttons send the whole choice: role, passphrase if typed, and SET on a controller
  * or ACCEPT on a member */
-async function save(b, out) {
+function save(b, out) {
   var body = new URLSearchParams(), role = $('grp-role').value, key = $('grp-key').value, set = '', accept = null, s = ui.state();
   if (role !== 'off' && !s.admin_password_set) return msg(out, 'Set an admin password first (System > Access): the group carries the Wi-Fi passwords.', 'bad');
-  if (role !== 'off' && key && !ui.asciiKey(key)) return msg(out, 'Passphrase: 8–63 printable ASCII characters.', 'bad');
+  if (role !== 'off' && key && !KEY_OK.test(key)) return msg(out, 'Passphrase: 12–63 printable ASCII characters.', 'bad');
   if (role !== 'off' && !key && !(data && data.key)) return msg(out, 'Enter the group passphrase in Role and passphrase (make one up, the same on every device of the group).', 'bad');
   body.set('ROLE', role);
   if (key && role !== 'off') body.set('KEY', key);
@@ -252,7 +277,7 @@ async function save(b, out) {
     set = boxText('grp-c-', shareNets);
     if ($('grp-c-wifi').checked && set.indexOf('wifi:') < 0) return msg(out, 'Choose at least one Wi-Fi network, or untick Wi-Fi networks.', 'bad');
     var more = data && data.role === 'controller' && (data.peers || []).length ? added(data.set, set) : '';
-    if (more && !window.confirm('The members will replace their ' + more + ' with this device’s (each member only if it accepts them). Continue?')) return;
+    if (more && !window.confirm('The members will replace their ' + more + ' with this device’s (each member only if it accepts them). Continue?')) return null;
     body.set('SET', set);
   }
   if (role === 'member') {
@@ -260,60 +285,58 @@ async function save(b, out) {
     if ($('grp-a-wifi').checked && accept.indexOf('wifi:') < 0) return msg(out, 'Choose at least one Wi-Fi network to accept, or untick Wi-Fi networks.', 'bad');
     if (accept === DEFAULT_ACCEPT) accept = '';
     var newly = data && data.role === 'member' && data.managed ? added(data.accept || DEFAULT_ACCEPT, accept || DEFAULT_ACCEPT) : '';
-    if (newly && !window.confirm('This device will replace its ' + newly + ' with the controller’s, if the controller shares them. Continue?')) return;
+    if (newly && !window.confirm('This device will replace its ' + newly + ' with the controller’s, if the controller shares them. Continue?')) return null;
     body.set('ACCEPT', accept);
   }
   b.disabled = true;
-  try {
-    var text = await post('/group_apply.html', body, 15000);
+  return post('/group_apply.html', body, 15000).then(function (text) {
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
     s.group_role = role;
     if (role !== 'member') s.group_managed = '';
     ui.banners();
+    /* a typed passphrase: the key is made, or the group searched for, after the answer */
     msg(out, role === 'off' ? 'Saved: not in a group. Settings received from a group stay as this device’s own.'
-      : role === 'controller' ? 'Saved. The members copy: ' + describe(set) + '.'
+      : role === 'controller' ? (key ? 'Saved. The group key is being made from the passphrase; the members copy: ' : 'Saved. The members copy: ') + describe(set) + '.'
       : accept === 'none' ? 'Saved. The group is paused on this device: nothing is applied until something is ticked again.'
+      : key ? 'Saved. This device searches for the group this passphrase opens (up to a minute), then fetches the controller’s settings.'
       : 'Saved. This device fetches the controller’s settings within a few seconds.', 'good');
-    await ui.delay(1500);
-    await load(true);
-  } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
-  b.disabled = false;
+    return ui.delay(1500).then(function () { return load(true); });
+  }).then(null, function (err) {
+    msg(out, err.message || 'Could not save.', 'bad');
+  }).then(function () { b.disabled = false; });
 }
 $('grp-save').addEventListener('click', function () { return save($('grp-save'), $('grp-msg')); });
 $('grp-share-save').addEventListener('click', function () { return save($('grp-share-save'), $('grp-share-msg')); });
-/* role off with a saved passphrase: removes the passphrase and the shared settings */
-$('grp-forget').addEventListener('click', async function () {
+/* role off with a saved passphrase: removes the key (and its salt) and the shared settings */
+$('grp-forget').addEventListener('click', function () {
   var b = $('grp-forget'), out = $('grp-msg'), body = new URLSearchParams();
-  if (!window.confirm('Forget the group passphrase and the shared settings stored on this device?')) return;
+  if (!window.confirm('Forget the group passphrase and the shared settings stored on this device?')) return null;
   body.set('ROLE', 'off');
   body.set('FORGET', '1');
   b.disabled = true;
-  try {
-    var text = await post('/group_apply.html', body, 15000);
+  return post('/group_apply.html', body, 15000).then(function (text) {
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
     msg(out, 'Saved: the passphrase and the shared settings are forgotten.', 'good');
-    await ui.delay(1500);
-    await load(true);
-  } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
-  b.disabled = false;
+    return ui.delay(1500).then(function () { return load(true); });
+  }).then(null, function (err) {
+    msg(out, err.message || 'Could not save.', 'bad');
+  }).then(function () { b.disabled = false; });
 });
 /* Enter in the passphrase saves, as the button does */
 $('grp-form').addEventListener('submit', function (e) { e.preventDefault(); return save($('grp-save'), $('grp-msg')); });
-$('grp-sync').addEventListener('click', async function () {
+$('grp-sync').addEventListener('click', function () {
   var b = $('grp-sync'), out = $('grp-sync-msg'), body = new URLSearchParams();
   body.set('SYNC', '1');
   b.disabled = true;
-  try {
-    var text = await post('/group_apply.html', body);
+  return post('/group_apply.html', body).then(function (text) {
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
     msg(out, 'Fetching the controller’s settings…');
-    await ui.delay(3000);
-    await load(false);
-    msg(out, '');
-  } catch (err) { msg(out, err.message || 'Could not start the sync.', 'bad'); }
-  b.disabled = false;
+    return ui.delay(3000).then(function () { return load(false); }).then(function () { msg(out, ''); });
+  }).then(null, function (err) {
+    msg(out, err.message || 'Could not start the sync.', 'bad');
+  }).then(function () { b.disabled = false; });
 });
 
 return {tab: tab};
 };
-}());
+}(this));

@@ -22,11 +22,12 @@
 #include <health.h>
 #include <wifi_clients.h>
 #include "sched.h"
+#include <restart_reason.h>
 
 extern int CFG_get_str(int id, char *val);
 extern int mon_snd_cmd(int cmd);
 extern void LAN_dhcp_watch(void);
-extern long wg_ecos_unix_time(int sync);
+extern unsigned long wg_ecos_unix_time(int sync);
 extern void logbuf_set_clock(long local_base);
 extern void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
 	unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak, unsigned long *drops);
@@ -43,7 +44,7 @@ static unsigned long uptime_s(void)
 #define EV_MAX	24
 static struct health_event {
 	unsigned long up;	/* uptime in seconds */
-	long when;		/* UTC time (0 if unknown) */
+	unsigned long when;	/* UTC time (0 if unknown) */
 	char text[72];
 } ev_tab[EV_MAX];
 static int ev_next, ev_count;
@@ -70,7 +71,7 @@ void health_event(const char *fmt, ...)
 }
 
 /* i-th event from the newest (0); returns 0 if it exists */
-int health_event_get(int i, unsigned long *up, long *when, char *text, int len)
+int health_event_get(int i, unsigned long *up, unsigned long *when, char *text, int len)
 {
 	struct health_event ev;
 
@@ -196,6 +197,7 @@ static void health_uplink(void *dev, unsigned long up)
 		char d[40];
 		snprintf(d, sizeof(d), "no main router for %d min", minutes);
 		health_event("Restarting: %s", d);
+		restart_reason_set(RR_UPLINK, 0);
 		mon_snd_cmd(MON_CMD_REBOOT);
 		down_since = up;	/* do not repeat while the restart is in progress */
 	}
@@ -321,14 +323,14 @@ static void health_resources(void)
 /* time for log lines: local time = uptime + base (0 until the time is known) */
 static void health_clock(void)
 {
-	long t = wg_ecos_unix_time(0);
+	unsigned long t = wg_ecos_unix_time(0);
 	static int synced;
 
 	if (!t) {
 		logbuf_set_clock(0);
 		return;
 	}
-	logbuf_set_clock(t + (long)sched_tz() * 60 - (long)uptime_s());
+	logbuf_set_clock((long)(t + (unsigned long)((long)sched_tz() * 60) - uptime_s()));
 	if (!synced) {
 		int i;
 		synced = 1;
@@ -336,7 +338,7 @@ static void health_clock(void)
 		cyg_scheduler_lock();
 		for (i = 0; i < EV_MAX; i++)
 			if (ev_tab[i].text[0] && !ev_tab[i].when)
-				ev_tab[i].when = t - (long)(uptime_s() - ev_tab[i].up);
+				ev_tab[i].when = t - (uptime_s() - ev_tab[i].up);
 		cyg_scheduler_unlock();
 		health_event("Clock synchronized");
 	}
@@ -378,7 +380,7 @@ void health_tick(void)
 	LAN_dhcp_watch();	/* LAN DHCP retries still scheduled */
 	if (first) {
 		first = 0;
-		health_event("Started");
+		health_event("Started (%s)", restart_reason_text(restart_reason_last(0)));
 	}
 	health_clock();
 	health_uplink(dev, up);

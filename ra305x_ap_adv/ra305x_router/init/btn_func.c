@@ -34,6 +34,7 @@
 #include <board_profile.h>
 #include <led_func.h>
 #include <btn_func.h>
+#include <restart_reason.h>
 
 const char *const btn_action_names[BTN_A_NUM] = { "none", "reboot", "leds", "uplink" };
 
@@ -253,6 +254,7 @@ static void btn_run(int act, const char *what)
 		}
 		health_event("%s: restart", what);
 		diag_printf("button: %s -> restart\n", what);
+		restart_reason_set(RR_BUTTON, 0);
 		mon_snd_cmd(MON_CMD_REBOOT);
 		break;
 	case BTN_A_LEDS:
@@ -355,6 +357,7 @@ static void btn_thread(cyg_addrword_t arg)
 			health_event("Reset button: factory defaults");
 			diag_printf("button: reset button held 5 s -> factory defaults\n");
 			CFG_reset_default();
+			restart_reason_set(RR_BUTTON, 1);
 			mon_snd_cmd(MON_CMD_REBOOT);
 		} else if (ev == BTN_EV_SHORT) {
 			v[0] = 0;

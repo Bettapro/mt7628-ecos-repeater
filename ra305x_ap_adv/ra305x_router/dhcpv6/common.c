@@ -3159,6 +3159,9 @@ duidstr(duid)
 		if (n < 0)
 			return NULL;
 		cp += n;
+		/* diag_snprintf returns at most size - 1: a full buffer means truncated */
+		if (n >= ep - (cp - n) - 1)
+			break;
 	}
 	if (i < duid->duid_len)
 		snprintf(cp, ep - cp, "%s", "...");

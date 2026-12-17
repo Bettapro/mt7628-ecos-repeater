@@ -33,6 +33,7 @@
 #include <cfg_net.h>
 #include <sys_status.h>
 #include <health.h>
+#include <restart_reason.h>
 
 
 
@@ -59,6 +60,7 @@ extern void sys_reboot(void);
 extern void CFG_save_before_reboot(void);
 extern int ramboot_flash_busy(void);
 extern int ramboot_fw_incomplete(void);
+extern void sched_reboot_refused(void);
 extern int ifr_link_check(char * ifn);
 extern void RT_staticrt_allset(void);
 extern void RT_staticrt_flush(void);
@@ -166,9 +168,20 @@ static int mon_reboot_allowed(void)
 	}
 	if (ramboot_fw_incomplete()) {
 		diag_printf("Restart refused: the firmware install did not complete; install the firmware again\n");
+		/* a scheduled restart (init/sched.c) may be sent again at its next due time */
+		sched_reboot_refused();
 		return 0;
 	}
 	return 1;
+}
+
+/* A restart refused after its modules were already stopped: no reason is kept for it and the
+ * modules start again (cmd carries the module bits of the restart) */
+static void mon_reboot_refused(int cmd)
+{
+	restart_reason_cancel();
+	if (mon_snd_cmd((cmd & ~0xff) | MON_CMD_INIT) < 0)
+		diag_printf("Restart refused; modules not restarted (mailbox full)\n");
 }
 
 int mon_snd_cmd(int cmd)
@@ -218,9 +231,13 @@ static void mon_main(void)
 	wancmd = 0;
         cmd = (int) cyg_mbox_get(mon_tsk_mbox_h);
 		if (mon_reboot_lost) {
-			/* a restart was refused by the full mailbox: it goes first */
+			/* a restart was refused by the full mailbox: it goes first. If the restart is
+			 * not allowed, the command just read is kept and runs as usual. */
 			mon_reboot_lost = 0;
-			cmd = MON_CMD_REBOOT;
+			if (mon_reboot_allowed())
+				cmd = MON_CMD_REBOOT;
+			else
+				restart_reason_cancel();
 		}
 		if (cmd == MON_CMD_ALIVE) {
 			/* liveness check sent by the sched thread: answer the watchdog */
@@ -300,6 +317,7 @@ static void mon_main(void)
 		case MON_CMD_REBOOT:
 			/* refused before anything is stopped: the device keeps working */
 			if (!mon_reboot_allowed()) {
+				restart_reason_cancel();
 				cmd = 0;
 				break;
 			}
@@ -614,12 +632,20 @@ static void mon_main(void)
 			 * install that started after the first check is waited for here) */
 			if (!mon_reboot_allowed()) {
 				/* the modules were already stopped for the restart: start them again */
-				if (mon_snd_cmd((cmd & ~0xff) | MON_CMD_INIT) < 0)
-					diag_printf("Restart refused; modules not restarted (mailbox full)\n");
+				mon_reboot_refused(cmd);
 				continue;
 			}
+			/* nobody announced a reason: a restart from the page, the CLI or a configuration change */
+			restart_reason_default(RR_REQUESTED);
 			CFG_save_before_reboot();
 			cyg_thread_delay(200);
+			/* the save and the delay above take seconds: an install may have started in the
+			 * meantime (the wait of this check ends with it, then an incomplete one refuses).
+			 * Checked before the reset registers are written. */
+			if (!mon_reboot_allowed()) {
+				mon_reboot_refused(cmd);
+				continue;
+			}
 #if 0 //def	CONFIG_WIRELESS
 			WLAN_start(0);
 #ifdef SECOND_WIFI

@@ -17,6 +17,7 @@
 #include <cfg_net.h>
 #include "wg_proto.h"
 #include "wg_ecos.h"
+#include "wg_time.h"
 #include "c25519.h"
 #include "util.h" /* dns_resolve, tcp_open, unhex32 */
 #include "sys.h"
@@ -50,7 +51,8 @@ static struct sockaddr_in peer_addr;
 static unsigned keepalive;
 static long sess_time = -1, init_time = -1, last_tx;
 static uint64_t last_tai_ns;
-static long clock_base_unix, clock_base_up; /* unix = base_unix + (uptime - base_up) */
+static unsigned long clock_base_unix;
+static long clock_base_up; /* unix = base_unix + (uptime - base_up), modulo 2^32 */
 static int if_ready; /* wg0 attached and addressed */
 
 static cyg_handle_t rx_handle, tx_handle;
@@ -154,7 +156,7 @@ static int sntp_ask(const char *server, const char **why)
 	struct sockaddr_in a;
 	struct timeval tv = { 3, 0 };
 	int fd, n;
-	unsigned long secs;
+	unsigned long nu;
 
 	*why = "name not resolved (DNS)";
 	if (dns_resolve(server, ip)) return -1;
@@ -172,31 +174,21 @@ static int sntp_ask(const char *server, const char **why)
 	sendto(fd, pkt, sizeof pkt, 0, (struct sockaddr *)&a, sizeof a);
 	n = recv(fd, pkt, sizeof pkt, 0);
 	close(fd);
-	if (n < 48 || (pkt[0] & 7) != 4) return -1;
-	/* unsynchronised server (LI 3) or Kiss-o'-Death (stratum 0): no usable time */
-	if ((pkt[0] >> 6) == 3 || pkt[1] == 0) return -1;
-	secs = (unsigned long)pkt[40] << 24 | pkt[41] << 16 | pkt[42] << 8 | pkt[43];
-	/* before 2023: not a real answer. NTP era 1 starts on 2036-02-07 with small values;
-	 * secs - 2208988800 is still right modulo 2^32, up to 2038-01-19 where the 32-bit
-	 * time of this firmware ends (61505152 = 2^31 - (2^32 - 2208988800)). An era 1 value
-	 * is believed only when the server's reference timestamp (last sync, bytes 16-19)
-	 * is era 1 too and not after the transmit time: a broken server answering a small
-	 * value with no reference would otherwise set 2036 */
-	if (secs < 3900000000UL) {
-		unsigned long ref = (unsigned long)pkt[16] << 24 | pkt[17] << 16 | pkt[18] << 8 | pkt[19];
-		if (secs >= 61505152UL || ref == 0 || ref > secs) return -1;
-	}
+	if (wg_sntp_parse(pkt, n, &nu))
+		return -1;
 	{
 		/* both values together: other threads compute the time from the pair */
-		long nu = (long)(secs - 2208988800UL), nb = uptime(), old = 0;
+		long nb = uptime(), d;
+		unsigned long old = 0;
 		if (clock_base_unix)
-			old = clock_base_unix + nb - clock_base_up;
+			old = clock_base_unix + (unsigned long)(nb - clock_base_up);
 		cyg_scheduler_lock();
 		clock_base_unix = nu;
 		clock_base_up = nb;
 		cyg_scheduler_unlock();
-		if (old && (nu - old > 2 || old - nu > 2))
-			diag_printf("time: clock corrected by %ld s\n", nu - old);
+		d = wg_time_diff(nu, old);
+		if (old && (d > 2 || d < -2))
+			diag_printf("time: clock corrected by %ld s\n", d);
 	}
 	return 0;
 }
@@ -226,14 +218,15 @@ static void seed_renew(void);
 #define SEED_RENEW_AFTER 3600
 static volatile int seed_renew_pending;
 
-/* UNIX time from SNTP (0 while unknown); with sync, asks SNTP when unknown.
+/* UNIX time from SNTP, unsigned 32 bit, valid until 2106 (0 while unknown); with sync, asks SNTP when unknown.
  * Shared with the network schedule (init/sched.c). */
-long wg_ecos_unix_time(int sync)
+unsigned long wg_ecos_unix_time(int sync)
 {
 	/* the tick clock drifts (a few seconds a day): synchronized again every 6 hours,
 	 * keeping the current time when SNTP does not answer */
 	static long last_sync;
-	long u, bu, bb;
+	unsigned long bu;
+	long u, bb;
 	boot_reap();
 	if (sync && seed_renew_pending && uptime() >= SEED_RENEW_AFTER) {
 		seed_renew_pending = 0;
@@ -249,13 +242,13 @@ long wg_ecos_unix_time(int sync)
 	bb = clock_base_up;
 	cyg_scheduler_unlock();
 	u = uptime();
-	return bu ? bu + u - bb : 0;
+	return bu ? bu + (unsigned long)(u - bb) : 0;
 }
 
 /* Strictly increasing TAI64N, as the responder rejects replays. */
 static void timestamp(uint8_t out[12])
 {
-	uint64_t ns = ((uint64_t)(clock_base_unix + uptime() - clock_base_up)) * 1000000000ULL
+	uint64_t ns = ((uint64_t)(unsigned long)(clock_base_unix + (unsigned long)(uptime() - clock_base_up))) * 1000000000ULL
 	              + (uint64_t)(cyg_current_time() % 100) * 10000000ULL;
 	if (ns <= last_tai_ns) ns = last_tai_ns + 1;
 	last_tai_ns = ns;

@@ -9,13 +9,14 @@
  * points on cable, repeaters of the main router, or a mix).
  *
  *   announcement  UDP broadcast to the LAN, port GROUP_PORT, every GROUP_ANNOUNCE_S seconds:
- *                 "LVG2" | group id (8) | nonce (12) | sealed(type 1, role, uplink,
+ *                 "LVG3" | group id (8) | salt (16) | nonce (12) | sealed(type 1, role, uplink,
  *                 generation, hash of the package, MAC, uptime, name, firmware, accepted
  *                 categories and networks, flags, uplink signal and rate, Wi-Fi clients,
- *                 channel, CPU, free memory, MAC of a member with a command waiting)
+ *                 channel, CPU, free memory, MAC of a member with a command waiting);
+ *                 the associated data are the magic, the id and the salt
  *   transfer      the member connects to the controller's TCP port GROUP_PORT and sends
- *                 "LVG2" | group id | 2 | nonce_m (16) | MAC (6); the controller answers
- *                 "LVG2" | group id | nonce | length | sealed(generation | command | package),
+ *                 "LVG3" | group id | 2 | nonce_m (16) | MAC (6); the controller answers
+ *                 "LVG3" | group id | nonce | length | sealed(generation | command | package),
  *                 with nonce_m as associated data: an old answer, and the command in it,
  *                 cannot be replayed
  *   package       "#GROUP_SET=<set>" (the manifest) then NAME=value for every shared
@@ -23,7 +24,12 @@
  *                 NET_ON#n and NET_OFF#n say whether network n exists and is switched on.
  *
  * Sealing is ChaCha20-Poly1305 (crypto/aead.c) with a key derived from the group
- * passphrase (BLAKE2s, crypto/blake2s.c); the key is stored, not the passphrase.
+ * passphrase and the group's salt (PBKDF2-HMAC-SHA256, GROUP_KDF_ITER iterations, see
+ * group.h); the key and the salt are stored, not the passphrase. The controller makes the
+ * salt (16 random bytes) when the passphrase is set or changed and announces it; a member
+ * listens for GROUP_JOIN_S seconds after a passphrase is entered and derives a key for
+ * each group it hears, until one id matches. The derivation runs in the group thread, not
+ * in the web server's, and the passphrase waits in RAM only until the search is over.
  * A member writes only the settings of the manifest it accepts that differ, so the rest of
  * its configuration stays its own; settings the controller stops sharing keep their last
  * values and become local again. The controller's generation goes up when its package
@@ -32,10 +38,11 @@
  * when the controller's package or the member's accepted part changed (a shared setting
  * changed on the member). Commands (Identify, Sync now, Restart) wait on the controller: its
  * announcement names the member, which fetches the package and finds the command inside.
- * The protocol changed in 3.6.7 ("LVG1" to "LVG2"): every node needs 3.6.7 or later.
+ * The protocol changed in 3.6.15 ("LVG2" to "LVG3", salted and slow key derivation): every
+ * node needs 3.6.15 or later, and an LVG2 announcement is only reported, never answered.
  *
  * Built for the host with -DGROUP_HOST_TEST (tools/group_test.c): only the functions
- * without sockets, threads and settings storage. */
+ * without sockets, threads and settings storage (and crypto/sha2.c in the link). */
 #ifndef GROUP_HOST_TEST
 #include <cyg/kernel/kapi.h>
 #include <network.h>
@@ -58,14 +65,19 @@ int ioctl(int, unsigned long, ...);
 #include <stdlib.h>
 #include "aead.h"
 #include "blake2s.h"
+#include "sha2.h"
 #include <group.h>
+#include <restart_reason.h>
 
 #define GROUP_ANNOUNCE_S	10	/* announcement and package check period */
 #define GROUP_PEER_AGE_S	35	/* a node not heard for this long is gone */
 #define GROUP_PEERS		8
+#define GROUP_JOIN_RES_S	300	/* "no group matches" and "no group heard" stay on the page this long */
+#define GROUP_SERVE_GAP_S	2	/* controller: at least this long between two transfers to one address */
 #define GROUP_STACK		10240	/* group_apply, the settings save and the socket calls */
 
-static const unsigned char grp_magic[4] = { 'L', 'V', 'G', '2' };
+static const unsigned char grp_magic[4] = { 'L', 'V', 'G', '3' };
+static const unsigned char grp_magic_v2[4] = { 'L', 'V', 'G', '2' };
 
 static const char *const grp_cat_names[] = { "wifi", "clients", "fw", "time", "admin", "dhcp", "maint" };
 #define GRP_CATS	7
@@ -418,7 +430,11 @@ static void grp_value(group_get_fn get, const char *name, char *val, int size)
 		return;
 	}
 	n = hash[1] - '0';
-	snprintf(base, sizeof base, "%.*s", (int)(hash - name), name);
+	/* the name before '#', copied by hand: no format with a precision */
+	if ((int)(hash - name) >= (int)sizeof base)
+		return;
+	memcpy(base, name, hash - name);
+	base[hash - name] = 0;
 	list[0] = 0;
 	if (!strcmp(base, "NET_ON")) {
 		if (get("WLN_BssidNum", list, sizeof list) < 0) list[0] = 0;
@@ -451,7 +467,9 @@ static int grp_build_cb(void *ctx, const char *name, unsigned cat)
 		if (val[k] == '\n' || val[k] == '\r')
 			val[k] = ' ';
 	k = snprintf(b->out + b->len, b->size - b->len, "%s=%s\n", name, val);
-	if (k < 0 || k >= b->size - b->len) {
+	/* the C library returns the length the text needs, this firmware's snprintf the number of
+	 * characters written (at most size - 1): k >= room - 1 is a full buffer in both */
+	if (k < 0 || k >= b->size - b->len - 1) {
 		b->full = 1;
 		return 1;
 	}
@@ -467,7 +485,7 @@ int group_build(const struct group_set *g, group_get_fn get, char *out, int size
 
 	group_set_format(g, set, sizeof set);
 	k = snprintf(out, size, "#GROUP_SET=%s\n", set);
-	if (k < 0 || k >= size)
+	if (k < 0 || k >= size - 1)	/* as in grp_build_cb */
 		return -1;
 	b.get = get;
 	b.out = out;
@@ -680,35 +698,85 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 
 /* ---------------- keys and messages ---------------- */
 
-void group_key_derive(const char *pass, unsigned char key[32])
+void group_key_derive_n(const char *pass, const unsigned char salt[GROUP_SALT_LEN], unsigned iterations,
+			unsigned char key[32])
 {
-	static const char label[] = "lvwr-group-v1";
-	blake2s_ctx x;
-	int i;
+	static const char label[] = "lvwr-group-v3";
+	unsigned char s[sizeof label - 1 + GROUP_SALT_LEN];
 
-	blake2s_init(&x);
-	blake2s_update(&x, (const unsigned char *)label, sizeof label);
-	blake2s_update(&x, (const unsigned char *)pass, strlen(pass));
-	blake2s_final(&x, key);
-	/* stretched a little: a guessed passphrase costs a few thousand hashes */
-	for (i = 0; i < 4096; i++) {
-		blake2s_init(&x);
-		blake2s_update(&x, key, 32);
-		blake2s_update(&x, (const unsigned char *)pass, strlen(pass));
-		blake2s_final(&x, key);
-	}
+	memcpy(s, label, sizeof label - 1);
+	memcpy(s + sizeof label - 1, salt, GROUP_SALT_LEN);
+	if (pbkdf2_hmac_sha256((const uint8_t *)pass, strlen(pass), s, sizeof s, iterations, key, 32))
+		memset(key, 0, 32);
 }
 
+void group_key_derive(const char *pass, const unsigned char salt[GROUP_SALT_LEN], unsigned char key[32])
+{
+	group_key_derive_n(pass, salt, GROUP_KDF_ITER, key);
+}
+
+/* HMAC of the key, not a hash of it: checking a guessed passphrase against an id costs the
+ * whole derivation */
 void group_gid(const unsigned char key[32], unsigned char gid[8])
 {
+	static const char label[] = "lvwr-group-v3 gid";
 	unsigned char h[32];
-	blake2s_ctx x;
 
-	blake2s_init(&x);
-	blake2s_update(&x, (const unsigned char *)"gid", 3);
-	blake2s_update(&x, key, 32);
-	blake2s_final(&x, h);
+	hmac_sha256(h, key, 32, (const uint8_t *)label, sizeof label - 1, (const uint8_t *)label, 0);
 	memcpy(gid, h, 8);
+	wipe(h, sizeof h);
+}
+
+int group_pass_ok(const char *pass)
+{
+	size_t i, n;
+
+	if (!pass)
+		return 0;
+	n = strlen(pass);
+	if (n < GROUP_PASS_MIN || n > GROUP_PASS_MAX)
+		return 0;
+	for (i = 0; i < n; i++)
+		if ((unsigned char)pass[i] < 32 || (unsigned char)pass[i] > 126)
+			return 0;
+	return 1;
+}
+
+int group_join_offer(struct group_join *t, int *n, const unsigned char salt[GROUP_SALT_LEN], const unsigned char gid[8])
+{
+	int i;
+
+	for (i = 0; i < *n; i++)
+		if (!memcmp(t[i].salt, salt, GROUP_SALT_LEN) && !memcmp(t[i].gid, gid, 8)) {
+			if (t[i].heard < 255)
+				t[i].heard++;
+			return GROUP_JOIN_KNOWN;
+		}
+	if (*n >= GROUP_JOIN_MAX) {
+		/* full: the oldest pair already tried goes (the table keeps the order of arrival) */
+		for (i = 0; i < *n && !t[i].done; i++)
+			;
+		if (i == *n)
+			return GROUP_JOIN_FULL;
+		memmove(&t[i], &t[i + 1], (size_t)(*n - i - 1) * sizeof t[0]);
+		(*n)--;
+	}
+	memcpy(t[*n].salt, salt, GROUP_SALT_LEN);
+	memcpy(t[*n].gid, gid, 8);
+	t[*n].done = 0;
+	t[*n].heard = 1;
+	(*n)++;
+	return GROUP_JOIN_NEW;
+}
+
+int group_join_next(const struct group_join *t, int n)
+{
+	int i, best = -1;
+
+	for (i = 0; i < n; i++)
+		if (!t[i].done && (best < 0 || t[i].heard > t[best].heard))
+			best = i;
+	return best;
 }
 
 void group_hash(const char *blob, int len, unsigned char hash[16])
@@ -813,14 +881,15 @@ static unsigned get16(const unsigned char *p)
 	return (unsigned)p[0] << 8 | p[1];
 }
 
-int group_announce_seal(const unsigned char key[32], const unsigned char gid[8], const unsigned char nonce[12],
-			const struct group_announce *a, unsigned char *out)
+int group_announce_seal(const unsigned char key[32], const unsigned char gid[8], const unsigned char salt[GROUP_SALT_LEN],
+			const unsigned char nonce[12], const struct group_announce *a, unsigned char *out)
 {
-	unsigned char *pl = out + 24;
+	unsigned char *pl = out + GROUP_ANN_HDR;
 
 	memcpy(out, grp_magic, 4);
 	memcpy(out + 4, gid, 8);
-	memcpy(out + 12, nonce, 12);
+	memcpy(out + 12, salt, GROUP_SALT_LEN);
+	memcpy(out + 28, nonce, 12);
 	memset(pl, 0, GROUP_ANN_PLAIN);
 	pl[0] = 1;
 	pl[1] = a->role;
@@ -841,18 +910,32 @@ int group_announce_seal(const unsigned char key[32], const unsigned char gid[8],
 	pl[85] = a->cpu;
 	put16(pl + 86, a->mem_kb);
 	memcpy(pl + 88, a->cmd_mac, 6);
-	aead_seal(pl, key, nonce, out, 12, pl, GROUP_ANN_PLAIN);
+	aead_seal(pl, key, nonce, out, 28, pl, GROUP_ANN_PLAIN);
 	return GROUP_ANN_LEN;
 }
 
-int group_announce_open(const unsigned char key[32], const unsigned char gid[8], const unsigned char *in, int n,
-			struct group_announce *a)
+int group_announce_head(const unsigned char *in, int n, unsigned char gid[8], unsigned char salt[GROUP_SALT_LEN])
+{
+	if (n != GROUP_ANN_LEN || memcmp(in, grp_magic, 4))
+		return -1;
+	memcpy(gid, in + 4, 8);
+	memcpy(salt, in + 12, GROUP_SALT_LEN);
+	return 0;
+}
+
+int group_is_v2_announce(const unsigned char *in, int n)
+{
+	return n == GROUP_ANN_V2_LEN && !memcmp(in, grp_magic_v2, 4);
+}
+
+int group_announce_open(const unsigned char key[32], const unsigned char gid[8], const unsigned char salt[GROUP_SALT_LEN],
+			const unsigned char *in, int n, struct group_announce *a)
 {
 	unsigned char pl[GROUP_ANN_PLAIN];
 
-	if (n != GROUP_ANN_LEN || memcmp(in, grp_magic, 4) || memcmp(in + 4, gid, 8))
+	if (n != GROUP_ANN_LEN || memcmp(in, grp_magic, 4) || memcmp(in + 4, gid, 8) || memcmp(in + 12, salt, GROUP_SALT_LEN))
 		return -1;
-	if (aead_open(pl, key, in + 12, in, 12, in + 24, GROUP_ANN_PLAIN + 16))
+	if (aead_open(pl, key, in + 28, in, 28, in + GROUP_ANN_HDR, GROUP_ANN_PLAIN + 16))
 		return -1;
 	if (pl[0] != 1)
 		return -1;
@@ -1028,6 +1111,110 @@ int group_on_lan(unsigned long ip, unsigned long lan_ip, unsigned long mask)
 	return lan_ip && ((ip ^ lan_ip) & mask) == 0;
 }
 
+int group_announce_replayed(long now, long seen, long age, unsigned long old_ip, unsigned long ip,
+			    unsigned long old_uptime, unsigned long uptime)
+{
+	return seen && now - seen <= age && old_ip != ip && uptime <= old_uptime;
+}
+
+int group_serve_ok(long now, long peer_seen, long age, long last, long gap)
+{
+	return peer_seen && now - peer_seen <= age && (!last || now - last >= gap);
+}
+
+int group_join_res_stale(long now, long at, long limit)
+{
+	return at && now - at >= limit;
+}
+
+/* ---------------- the state as JSON ---------------- */
+
+/* A buffer being filled with JSON. The C library's snprintf returns the length the text
+ * needs, this firmware's the number of characters written (at most size - 1): k >= room - 1
+ * means the text did not fit, or just fit, in both. Then bad is set, nothing more is
+ * written, and the caller answers with an error instead of a JSON cut off in the middle. */
+struct grp_jbuf {
+	char *buf;
+	int size, n, bad;
+};
+
+static void grp_jinit(struct grp_jbuf *j, char *buf, int size)
+{
+	j->buf = buf;
+	j->size = size;
+	j->n = 0;
+	j->bad = size < 2;
+	if (!j->bad)
+		buf[0] = 0;
+}
+
+static void grp_jstep(struct grp_jbuf *j, int k)
+{
+	if (k < 0 || k >= j->size - j->n - 1)
+		j->bad = 1;
+	else
+		j->n += k;
+}
+#define GRP_JADD(j, ...) do { if (!(j)->bad) grp_jstep((j), snprintf((j)->buf + (j)->n, (j)->size - (j)->n, __VA_ARGS__)); } while (0)
+
+/* s as a JSON string; characters outside printable ASCII as \u00xx (the bytes of a name) */
+static void grp_jstr(struct grp_jbuf *j, const char *s)
+{
+	static const char d[] = "0123456789abcdef";
+	char *o = j->buf;
+	int n = j->n;
+
+	if (j->bad || j->size - n < 3) {
+		j->bad = 1;
+		return;
+	}
+	o[n++] = '"';
+	for (; *s; s++) {
+		unsigned char c = (unsigned char)*s;
+		int need = c == '"' || c == '\\' ? 2 : c < 0x20 || c >= 0x7f ? 6 : 1;
+		if (n + need + 2 > j->size) {	/* room for the closing quote and the NUL */
+			j->bad = 1;
+			return;
+		}
+		if (need == 2) {
+			o[n++] = '\\';
+			o[n++] = (char)c;
+		} else if (need == 6) {
+			o[n++] = '\\'; o[n++] = 'u'; o[n++] = '0'; o[n++] = '0';
+			o[n++] = d[c >> 4]; o[n++] = d[c & 15];
+		} else
+			o[n++] = (char)c;
+	}
+	o[n++] = '"';
+	o[n] = 0;
+	j->n = n;
+}
+
+/* one device of the group: first is 1 for the first of the list (no comma before it) */
+static void grp_peer_json(struct grp_jbuf *j, int first, const struct group_announce *a, const char *ip, long age,
+			  const unsigned char ctl_hash[16], const struct group_set *ctl_set, const char *pending)
+{
+	struct group_set acc;
+	char v[96], h[33];
+
+	grp_hex(h, a->hash, 4);
+	GRP_JADD(j, "%s{\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"ip\":\"%s\",\"name\":", first ? "" : ",",
+		 a->mac[0], a->mac[1], a->mac[2], a->mac[3], a->mac[4], a->mac[5], ip);
+	grp_jstr(j, a->name);
+	GRP_JADD(j, ",\"fw\":");
+	grp_jstr(j, a->fw);
+	GRP_JADD(j, ",\"role\":\"%s\",\"uplink\":\"%s\",\"gen\":%lu,\"hash\":\"%s\",\"age\":%ld,\"sync\":%s,\"state\":\"%s\"",
+		 a->role == GROUP_ROLE_CONTROLLER ? "controller" : "member", a->uplink == 2 ? "wifi" : "cable",
+		 a->gen, h, age, !memcmp(a->hash, ctl_hash, 16) ? "true" : "false",
+		 group_peer_state(a, ctl_hash, ctl_set));
+	acc.cats = a->accept_cats;
+	acc.nets = a->accept_nets;
+	group_set_format(&acc, v, sizeof v);
+	GRP_JADD(j, ",\"accept\":\"%s\",\"uptime\":%lu,\"rssi\":%d,\"rate\":%u,\"clients\":%u,\"channel\":%u,\"cpu\":%u,\"mem_kb\":%u,\"pending\":\"%s\"}",
+		 a->role == GROUP_ROLE_MEMBER ? v : "", a->uptime, a->rssi, a->rate, a->clients, a->channel,
+		 a->cpu, a->mem_kb, pending);
+}
+
 #ifndef GROUP_HOST_TEST
 /* ---------------- on the device ---------------- */
 
@@ -1049,11 +1236,12 @@ struct grp_peer {
 	struct group_announce a;
 	unsigned long ip;
 	long seen;
+	long served;		/* controller: when this address last fetched a package (0: never) */
 };
 
 static int g_role, g_have_key;
 static int g_have_set;			/* member: a package was applied (SYS_GROUP_MANAGED set) */
-static unsigned char g_key[32], g_gid[8];
+static unsigned char g_key[32], g_gid[8], g_salt[GROUP_SALT_LEN];
 static struct group_set g_set;		/* controller: what it shares; member: what it applied */
 static struct group_set g_accept;	/* member: what it accepts (SYS_GROUP_ACCEPT) */
 static struct group_set g_got;		/* member: the manifest of the last package (not kept) */
@@ -1078,6 +1266,28 @@ static cyg_mutex_t g_cfg_mx;
 static int g_cfg_mx_ok;
 static volatile cyg_handle_t g_cfg_owner;
 static int g_cfg_depth;
+
+/* The passphrase: group_set_pass (web server) leaves it in g_pend; the group thread takes it
+ * into g_pass, derives with it (controller) or searches with it (member), and wipes it in
+ * every exit: key made or confirmed, no group found after GROUP_JOIN_S seconds, an error,
+ * another role. It is never stored. */
+#define GRP_J_NONE	0
+#define GRP_J_DERIVING	1	/* controller: deriving the key */
+#define GRP_J_SEARCHING	2	/* member: looking for the group the passphrase opens */
+#define GRP_J_NOMATCH	3	/* member: groups heard, none opened by the passphrase */
+#define GRP_J_NOGROUP	4	/* member: no group heard */
+#define GRP_J_ERROR	5
+static char g_pend[GROUP_PASS_MAX + 1];
+static volatile int g_pend_on;
+static char g_pass[GROUP_PASS_MAX + 1];
+static int g_pass_on;
+static long g_pass_until;			/* member: the end of the search */
+static struct group_join g_join[GROUP_JOIN_MAX];
+static int g_join_n;				/* groups heard during the search */
+static volatile int g_join_res;			/* GRP_J_* */
+static long g_join_res_at;			/* when NOMATCH or NOGROUP was set */
+static long g_v2_at, g_v2_logged;		/* last LVG2 announcement heard, last log line about it */
+static long g_other_at;				/* last announcement of another group (LVG3) heard */
 
 /* Settings changes and saves of httpd (every POST) and of the group thread, one at a time,
  * so neither saves or rewrites the other's half-made changes. Recursive: a POST holds it
@@ -1189,7 +1399,16 @@ static int g_save_failed;
 static int grp_save(void)
 {
 	int rc;
+	char k[65], sl[33];
 
+	/* a key of the old protocol (KEY without SALT) is useless: it goes with a save that
+	 * happens anyway, never with a flash write of its own */
+	k[0] = sl[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_KEY, k, sizeof k);
+	CFG_get_strn(CFG_SYS_GROUP_SALT, sl, sizeof sl);
+	if (k[0] && !sl[0])
+		CFG_set_str(CFG_SYS_GROUP_KEY, "");
+	wipe(k, sizeof k);
 	if (!CFG_commit(CFG_NO_EVENT) && !g_save_failed)
 		return 0;
 	rc = CFG_save_user();
@@ -1208,16 +1427,25 @@ static void grp_mac(unsigned char mac[6])
 
 static void grp_load_cfg(void)
 {
-	char v[96];
+	char v[96], k[65], s[33];
 
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_ROLE, v, sizeof v);
 	g_role = !strcmp(v, "controller") ? GROUP_ROLE_CONTROLLER : !strcmp(v, "member") ? GROUP_ROLE_MEMBER : GROUP_ROLE_OFF;
-	v[0] = 0;
-	CFG_get_strn(CFG_SYS_GROUP_KEY, v, sizeof v);
-	g_have_key = strlen(v) == 64 && !grp_unhex(g_key, 32, v);
-	if (g_have_key)
+	/* a key is valid with its salt: a key without one (LVG2, or a save cut short) is not */
+	k[0] = s[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_KEY, k, sizeof k);
+	CFG_get_strn(CFG_SYS_GROUP_SALT, s, sizeof s);
+	g_have_key = strlen(k) == 64 && !grp_unhex(g_key, 32, k) && strlen(s) == 32 && !grp_unhex(g_salt, GROUP_SALT_LEN, s);
+	wipe(k, sizeof k);
+	if (g_have_key) {
 		group_gid(g_key, g_gid);
+	} else {
+		/* no valid key (also a key without its salt): none stays in RAM */
+		wipe(g_key, sizeof g_key);
+		wipe(g_gid, sizeof g_gid);
+		wipe(g_salt, sizeof g_salt);
+	}
 	v[0] = 0;
 	if (g_role == GROUP_ROLE_CONTROLLER) {
 		CFG_get_strn(CFG_SYS_GROUP_SET, v, sizeof v);
@@ -1258,25 +1486,32 @@ static int grp_refresh(char *buf)
 		memset(g_hash, 0, 16);	/* nothing received yet */
 		return -1;
 	}
+	/* the settings are read under the settings lock: a POST of the web server changes several
+	 * of them one after the other, and the package must not be made from half of that (the
+	 * lock is recursive, the generation is written under it below) */
+	group_cfg_lock();
 	n = grp_package(buf);
 	if (n < 0) {
+		group_cfg_unlock();
 		g_state = "settings too large";
 		return -1;
 	}
 	group_hash(buf, n, h);
 	memcpy(g_hash, h, 16);
-	if (g_role != GROUP_ROLE_CONTROLLER)
+	if (g_role != GROUP_ROLE_CONTROLLER) {
+		group_cfg_unlock();
 		return n;
+	}
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_GEN, v, sizeof v);
 	group_gen_parse(v, &gen, stored, NULL);
 	if (!memcmp(stored, h, 16) && gen) {
 		g_gen = gen;
+		group_cfg_unlock();
 		return n;
 	}
 	g_gen = gen + 1;
 	group_gen_format(g_gen, h, NULL, v, sizeof v);
-	group_cfg_lock();
 	CFG_set_str(CFG_SYS_GROUP_GEN, v);
 	if (grp_save())
 		diag_printf("group: saving the generation failed\n");
@@ -1289,6 +1524,208 @@ static int grp_refresh(char *buf)
 static int grp_local_changed(void)
 {
 	return g_role == GROUP_ROLE_MEMBER && g_have_set && memcmp(g_hash, g_ref, 16);
+}
+
+/* ---- the passphrase: from the web server to a key (all but group_set_pass in the group thread) ---- */
+
+void group_set_pass(const char *pass)
+{
+	size_t n = strlen(pass);
+
+	if (n > GROUP_PASS_MAX)
+		n = GROUP_PASS_MAX;
+	cyg_scheduler_lock();
+	wipe(g_pend, sizeof g_pend);
+	memcpy(g_pend, pass, n);
+	g_pend_on = 1;
+	g_wake = 1;		/* the role it belongs to is read before it is taken */
+	cyg_scheduler_unlock();
+	group_wake();
+	if (!g_started) {	/* no thread to take it */
+		cyg_scheduler_lock();
+		wipe(g_pend, sizeof g_pend);
+		g_pend_on = 0;
+		cyg_scheduler_unlock();
+	}
+}
+
+/* the thread's copy goes, whatever the reason */
+static void grp_pass_end(void)
+{
+	wipe(g_pass, sizeof g_pass);
+	g_pass_on = 0;
+}
+
+static int grp_pass_take(void)
+{
+	int got = 0;
+
+	cyg_scheduler_lock();
+	if (g_pend_on && !g_wake) {	/* a wake: the saved role is not read yet */
+		memcpy(g_pass, g_pend, sizeof g_pass);
+		wipe(g_pend, sizeof g_pend);
+		g_pend_on = 0;
+		got = 1;
+	}
+	cyg_scheduler_unlock();
+	return got;
+}
+
+/* one derivation, with its time in the log (GROUP_KDF_ITER is set from these times) */
+static void grp_derive_timed(const unsigned char salt[GROUP_SALT_LEN], unsigned char key[32])
+{
+	cyg_tick_count_t t0 = cyg_current_time();
+
+	group_key_derive(g_pass, salt, key);
+	diag_printf("group: key derived in %u ms (%u iterations)\n", (unsigned)((cyg_current_time() - t0) * 10), (unsigned)GROUP_KDF_ITER);
+}
+
+/* key and salt saved (reset_gen: a member that changes group fetches that group's package at
+ * once), then read back like at boot; the devices heard belong to the old key */
+static void grp_key_store(const unsigned char key[32], const unsigned char salt[GROUP_SALT_LEN], int reset_gen)
+{
+	char kh[65], sh[33];
+
+	grp_hex(kh, key, 32);
+	grp_hex(sh, salt, GROUP_SALT_LEN);
+	group_cfg_lock();
+	CFG_set_str(CFG_SYS_GROUP_KEY, kh);
+	CFG_set_str(CFG_SYS_GROUP_SALT, sh);
+	if (reset_gen)
+		CFG_set_str(CFG_SYS_GROUP_GEN, "");
+	if (grp_save())
+		diag_printf("group: saving the key failed\n");
+	group_cfg_unlock();
+	wipe(kh, sizeof kh);
+	grp_load_cfg();
+	memset(g_peers, 0, sizeof g_peers);
+	g_other_at = 0;
+}
+
+/* controller: the key of the passphrase. The same passphrase again (key made from it with the
+ * saved salt equals the saved key) changes nothing, so the members are not lost; another one
+ * gets a new salt, a new key and so a new group id. 1 if the key changed. */
+static int grp_controller_key(void)
+{
+	unsigned char salt[GROUP_SALT_LEN], key[32];
+	int changed = 0;
+
+	g_join_res = GRP_J_DERIVING;
+	g_state = "deriving the group key";
+	if (g_have_key) {
+		grp_derive_timed(g_salt, key);
+		if (!memcmp(key, g_key, 32)) {
+			wipe(key, sizeof key);
+			g_join_res = GRP_J_NONE;
+			snprintf(g_last, sizeof g_last, "passphrase unchanged: the key and salt are kept");
+			diag_printf("group: passphrase unchanged, the key and salt are kept\n");
+			return 0;
+		}
+	}
+	if (x_getrandom(salt, sizeof salt) < 0) {
+		wipe(key, sizeof key);
+		g_join_res = GRP_J_ERROR;
+		snprintf(g_last, sizeof g_last, "no random numbers yet: the passphrase was not used, save again");
+		diag_printf("group: no random numbers yet, the passphrase was not used\n");
+		return 0;
+	}
+	grp_derive_timed(salt, key);
+	grp_key_store(key, salt, 0);
+	changed = 1;
+	wipe(key, sizeof key);
+	g_join_res = GRP_J_NONE;
+	snprintf(g_last, sizeof g_last, "new salt and key made from the passphrase");
+	diag_printf("group: new salt and key saved\n");
+	return changed;
+}
+
+/* member: the search is over or the passphrase opened a group; 1 if the key changed */
+static int grp_search_step(long now)
+{
+	unsigned char key[32], gid[8];
+	int i, changed = 0;
+
+	if (now >= g_pass_until) {
+		int n = g_join_n;
+		g_join_res = n ? GRP_J_NOMATCH : GRP_J_NOGROUP;
+		g_join_res_at = now ? now : 1;
+		if (n)
+			snprintf(g_last, sizeof g_last, "no group matches this passphrase (heard %d group%s)", n, n > 1 ? "s" : "");
+		else
+			snprintf(g_last, sizeof g_last, "no group heard");
+		diag_printf("group: %s\n", g_last);
+		grp_pass_end();
+		return 0;
+	}
+	/* the pairs heard most often first: the real controller announces every 10 s, an
+	 * invented one is usually heard once */
+	i = group_join_next(g_join, g_join_n);
+	if (i < 0)
+		return 0;
+	g_join[i].done = 1;
+	grp_derive_timed(g_join[i].salt, key);
+	group_gid(key, gid);
+	if (!memcmp(gid, g_join[i].gid, 8)) {
+		if (g_have_key && !memcmp(g_join[i].salt, g_salt, GROUP_SALT_LEN) && !memcmp(gid, g_gid, 8)) {
+			snprintf(g_last, sizeof g_last, "passphrase confirmed: it opens the group of this device");
+			diag_printf("group: passphrase confirmed, it opens the group already joined\n");
+		} else {
+			grp_key_store(key, g_join[i].salt, 1);
+			changed = 1;
+			snprintf(g_last, sizeof g_last, "joined the group of this passphrase");
+			diag_printf("group: joined the group %02x%02x%02x%02x\n", gid[0], gid[1], gid[2], gid[3]);
+		}
+		g_join_res = GRP_J_NONE;
+		grp_pass_end();
+	}
+	wipe(key, sizeof key);
+	return changed;
+}
+
+/* each turn of the group thread: a new passphrase starts the key (controller) or the search
+ * (member); a search goes on, one group at a time. 1 if the key changed. */
+static int grp_pass_tick(long now)
+{
+	if (grp_pass_take()) {
+		int changed;
+
+		g_join_n = 0;
+		memset(g_join, 0, sizeof g_join);
+		g_join_res = GRP_J_NONE;
+		g_pass_on = 1;
+		if (g_role == GROUP_ROLE_CONTROLLER) {
+			changed = grp_controller_key();
+			grp_pass_end();
+			return changed;
+		}
+		if (g_role != GROUP_ROLE_MEMBER) {
+			grp_pass_end();
+			return 0;
+		}
+		g_pass_until = now + GROUP_JOIN_S;
+		g_join_res = GRP_J_SEARCHING;
+		snprintf(g_last, sizeof g_last, "searching for the group this passphrase opens");
+		diag_printf("group: searching for the group of this passphrase (up to %d s)\n", GROUP_JOIN_S);
+		return 0;
+	}
+	if (!g_pass_on)
+		return 0;
+	if (g_role != GROUP_ROLE_MEMBER) {
+		grp_pass_end();
+		return 0;
+	}
+	return grp_search_step(now);
+}
+
+/* an LVG2 announcement: a device of the old protocol is on the LAN (one log line every 10 minutes) */
+static void grp_old_protocol(long now)
+{
+	g_v2_at = now ? now : 1;
+	if (!g_v2_logged || now - g_v2_logged >= 600) {
+		g_v2_logged = now ? now : 1;
+		diag_printf("group: LVG2 announcement heard: a device with the old group protocol is on the LAN, update every device of the group to firmware %s or later\n",
+			    SYS_INTERNEL_VER_STR);
+	}
 }
 
 static void grp_announce(int s)
@@ -1343,7 +1780,7 @@ static void grp_announce(int s)
 	a.mem_kb = (unsigned short)(mi.fordblks / 1024 > 65535 ? 65535 : mi.fordblks / 1024);
 	if (x_getrandom(nonce, sizeof nonce) < 0)
 		return;
-	group_announce_seal(g_key, g_gid, nonce, &a, out);
+	group_announce_seal(g_key, g_gid, g_salt, nonce, &a, out);
 	memset(&to, 0, sizeof to);
 	to.sin_len = sizeof to;
 	to.sin_family = AF_INET;
@@ -1356,11 +1793,29 @@ static void grp_announce(int s)
 static void grp_heard(const unsigned char *in, int n, unsigned long ip)
 {
 	struct group_announce a;
-	unsigned char mac[6];
+	unsigned char mac[6], gid[8], salt[GROUP_SALT_LEN];
 	int i, free_i = -1, old_i = 0;
 	long now = grp_now();
 
-	if (group_announce_open(g_key, g_gid, in, n, &a))
+	if (group_is_v2_announce(in, n)) {
+		grp_old_protocol(now);
+		return;
+	}
+	if (group_announce_head(in, n, gid, salt))
+		return;
+	/* a member searching for its group: each group heard is a candidate for the passphrase
+	 * (at most GROUP_JOIN_MAX, each derived once by the thread, never here) */
+	if (g_pass_on && g_role == GROUP_ROLE_MEMBER)
+		group_join_offer(g_join, &g_join_n, salt, gid);
+	if (!g_have_key)
+		return;
+	/* in normal running only the group's own salt and id are opened: any other announcement
+	 * costs no derivation, it is only noted for the page */
+	if (memcmp(salt, g_salt, GROUP_SALT_LEN) || memcmp(gid, g_gid, 8)) {
+		g_other_at = now ? now : 1;
+		return;
+	}
+	if (group_announce_open(g_key, g_gid, g_salt, in, n, &a))
 		return;
 	grp_mac(mac);
 	if (!memcmp(a.mac, mac, 6))
@@ -1375,17 +1830,22 @@ static void grp_heard(const unsigned char *in, int n, unsigned long ip)
 	}
 	/* an announcement is sealed but carries no nonce of ours: one recorded earlier and sent
 	 * again from another address must not move a device that is still heard to that address
-	 * (a member would fetch from it). A real device's uptime only grows, except after a
-	 * restart, which keeps its address or makes it silent for longer than the age limit. */
-	if (i < GROUP_PEERS && now - g_peers[i].seen <= GROUP_PEER_AGE_S &&
-	    g_peers[i].ip != ip && a.uptime < g_peers[i].a.uptime)
+	 * (a member would fetch from it). A real device's uptime grows with every announcement
+	 * (the same second twice does not happen from two addresses). A restart keeps its
+	 * address (the same address is never refused here), or comes from a new one: refused
+	 * until the device was silent for GROUP_PEER_AGE_S, never for ever, because nothing
+	 * refused updates the time it was heard. */
+	if (i < GROUP_PEERS && group_announce_replayed(now, g_peers[i].seen, GROUP_PEER_AGE_S, g_peers[i].ip, ip,
+						       g_peers[i].a.uptime, a.uptime))
 		return;
 	if (i == GROUP_PEERS)
 		i = free_i >= 0 ? free_i : old_i;
-	if (!g_peers[i].seen || memcmp(g_peers[i].a.mac, a.mac, 6))
+	if (!g_peers[i].seen || memcmp(g_peers[i].a.mac, a.mac, 6)) {
+		g_peers[i].served = 0;
 		diag_printf("group: %s %02x:%02x:%02x:%02x:%02x:%02x (%s) joined\n",
 			    a.role == GROUP_ROLE_CONTROLLER ? "controller" : "member",
 			    a.mac[0], a.mac[1], a.mac[2], a.mac[3], a.mac[4], a.mac[5], a.name[0] ? a.name : "no name");
+	}
 	g_peers[i].a = a;
 	g_peers[i].ip = ip;
 	g_peers[i].seen = now ? now : 1;
@@ -1518,6 +1978,34 @@ static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)
 	return cmd;
 }
 
+/* controller: may this address have a package now? The request is not authenticated until
+ * its bytes are read (the thread waits for them), so only a device that announced itself
+ * (sealed, in the last GROUP_PEER_AGE_S seconds) is served, and each address once in
+ * GROUP_SERVE_GAP_S seconds. A member announces before it asks (at once when it gets its
+ * key, then every GROUP_ANNOUNCE_S); a refused or failed request is repeated by the member
+ * after 5 s at the earliest (group_retry_wait). The time of the request is kept for every
+ * entry of that address. */
+static int grp_serve_allowed(unsigned long ip)
+{
+	long now = grp_now(), seen = 0, last = 0;
+	int i, ok;
+
+	for (i = 0; i < GROUP_PEERS; i++) {
+		if (!g_peers[i].seen || g_peers[i].ip != ip)
+			continue;
+		if (g_peers[i].seen > seen)
+			seen = g_peers[i].seen;
+		if (g_peers[i].served > last)
+			last = g_peers[i].served;
+	}
+	ok = group_serve_ok(now, seen, GROUP_PEER_AGE_S, last, GROUP_SERVE_GAP_S);
+	if (ok)
+		for (i = 0; i < GROUP_PEERS; i++)
+			if (g_peers[i].seen && g_peers[i].ip == ip)
+				g_peers[i].served = now ? now : 1;
+	return ok;
+}
+
 /* controller: answer one transfer request */
 static void grp_serve(int ls, char *buf)
 {
@@ -1529,12 +2017,13 @@ static void grp_serve(int ls, char *buf)
 	s = accept(ls, (struct sockaddr *)&from, &fl);
 	if (s < 0)
 		return;
-	if (!grp_on_lan(from.sin_addr.s_addr)) {
+	if (!grp_on_lan(from.sin_addr.s_addr) || !grp_serve_allowed(from.sin_addr.s_addr)) {
 		close(s);
 		return;
 	}
 	grp_timeouts(s, 1);
-	if (grp_read_all(s, req, sizeof req, cyg_current_time() + 200) || group_request_check(g_gid, req, sizeof req, nonce_m, mac)) {
+	/* the member writes the request as soon as it is connected: 1.5 s is plenty */
+	if (grp_read_all(s, req, sizeof req, cyg_current_time() + 150) || group_request_check(g_gid, req, sizeof req, nonce_m, mac)) {
 		close(s);
 		return;
 	}
@@ -1705,6 +2194,8 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	g_gen = gen;
 	g_gap = r.gap;
 	g_err = 0;
+	if (g_join_res == GRP_J_NOMATCH || g_join_res == GRP_J_NOGROUP)
+		g_join_res = GRP_J_NONE;	/* the group answers: the old search result is moot */
 	if (r.changed & GROUP_C_ADMIN) {
 		/* the web server keeps its own copy of the credentials (user_config) */
 		extern int HTTPD_reconf;
@@ -1799,6 +2290,25 @@ static void grp_identify_tick(long now)
 	}
 }
 
+/* The pool starts from the seed in flash, the MAC and the boot jitter; with restarts one
+ * after the other the seed does not change before an hour of uptime. So the time of the
+ * first randomness the group asks for and the arrival times of its first network
+ * packets (the CPU cycle counter with them, added by the pool) are mixed in too. Nothing is
+ * written to flash. */
+#define GROUP_ENTROPY_EVENTS	16
+static int g_ent_n;
+
+static void grp_entropy_time(void)
+{
+	cyg_tick_count_t t;
+
+	if (g_ent_n >= GROUP_ENTROPY_EVENTS)
+		return;
+	g_ent_n++;
+	t = cyg_current_time();
+	crypto_entropy_add(&t, sizeof t);
+}
+
 static void group_thread(cyg_addrword_t arg)
 {
 	static unsigned char in[GROUP_ANN_LEN + 8];
@@ -1811,17 +2321,21 @@ static void group_thread(cyg_addrword_t arg)
 	/* nonces come from the entropy pool the WireGuard boot fills (about 5 s after start) */
 	while (!crypto_entropy_ready())
 		cyg_thread_delay(100);
+	grp_entropy_time();	/* the first request for random numbers of the group */
 	for (;;) {
 		long now = grp_now();
 		struct timeval tv;
 		fd_set r;
-		int maxfd;
+		int maxfd, refresh = 0, searching;
 
 		if (g_reboot_at && now >= g_reboot_at) {
 			g_reboot_at = 0;
+			restart_reason_set(RR_GROUP, 0);
 			mon_snd_cmd(MON_CMD_REBOOT);
 		}
 		grp_identify_tick(now);
+		if ((g_join_res == GRP_J_NOMATCH || g_join_res == GRP_J_NOGROUP) && group_join_res_stale(now, g_join_res_at, GROUP_JOIN_RES_S))
+			g_join_res = GRP_J_NONE;
 		if (g_wake || now - last_cfg >= GROUP_ANNOUNCE_S) {
 			int was = g_role;
 			g_wake = 0;
@@ -1834,18 +2348,32 @@ static void group_thread(cyg_addrword_t arg)
 				last_ann = -1000;
 				last_pull = -1000;
 				pull_fails = 0;
+				/* the passphrase and the search belong to the old role (a new passphrase
+				 * saved with this role waits in g_pend) */
+				grp_pass_end();
+				g_join_res = GRP_J_NONE;
 			}
-			if (g_role != GROUP_ROLE_OFF && g_have_key) {
-				if (!buf && !(buf = malloc(GROUP_REPLY_HDR + 5 + GROUP_BLOB_MAX + 16))) {
-					g_state = "insufficient memory";
-					cyg_thread_delay(GROUP_ANNOUNCE_S * 100);
-					continue;
-				}
-				grp_refresh(buf);
-			}
+			refresh = 1;
 			last_cfg = now;
 		}
-		if (g_role == GROUP_ROLE_OFF || !g_have_key) {
+		if (grp_pass_tick(now)) {	/* the key changed */
+			refresh = 1;
+			last_ann = -1000;
+			last_pull = -1000;
+			pull_fails = 0;
+		}
+		if (g_role != GROUP_ROLE_OFF && g_have_key) {
+			if (!buf && !(buf = malloc(GROUP_REPLY_HDR + 5 + GROUP_BLOB_MAX + 16))) {
+				g_state = "insufficient memory";
+				cyg_thread_delay(GROUP_ANNOUNCE_S * 100);
+				continue;
+			}
+			if (refresh)
+				grp_refresh(buf);
+		}
+		/* a member without a valid key listens while it searches for its group */
+		searching = g_role == GROUP_ROLE_MEMBER && g_pass_on;
+		if (g_role == GROUP_ROLE_OFF || (!g_have_key && !searching)) {
 			if (us >= 0) { close(us); us = -1; }
 			if (ts >= 0) { close(ts); ts = -1; }
 			if (buf) { free(buf); buf = NULL; }
@@ -1864,7 +2392,7 @@ static void group_thread(cyg_addrword_t arg)
 			continue;
 		}
 		if (g_role != GROUP_ROLE_CONTROLLER && ts >= 0) { close(ts); ts = -1; }
-		if (g_ann_now || now - last_ann >= GROUP_ANNOUNCE_S) {
+		if (g_have_key && (g_ann_now || now - last_ann >= GROUP_ANNOUNCE_S)) {
 			g_ann_now = 0;
 			grp_announce(us);
 			last_ann = now;
@@ -1884,15 +2412,23 @@ static void group_thread(cyg_addrword_t arg)
 				struct sockaddr_in from;
 				socklen_t fl = sizeof from;
 				int n = recvfrom(us, in, sizeof in, 0, (struct sockaddr *)&from, &fl);
+				if (n > 0)
+					grp_entropy_time();
 				if (n > 0 && grp_on_lan(from.sin_addr.s_addr))
 					grp_heard(in, n, from.sin_addr.s_addr);
 			}
-			if (ts >= 0 && FD_ISSET(ts, &r))
+			if (ts >= 0 && FD_ISSET(ts, &r)) {
+				grp_entropy_time();
 				grp_serve(ts, buf);
+			}
 		}
 		if (g_role == GROUP_ROLE_CONTROLLER) {
 			int c;
 			g_state = grp_controller(&c) ? "another controller in the group" : "controller";
+			continue;
+		}
+		if (!g_have_key) {
+			g_state = "searching for the group";
 			continue;
 		}
 		{
@@ -1901,7 +2437,7 @@ static void group_thread(cyg_addrword_t arg)
 			struct grp_peer *ctl = grp_controller(&c);
 			now = grp_now();
 			if (!ctl) {
-				g_state = "no controller heard";
+				g_state = g_other_at && now - g_other_at <= 60 ? "no controller heard (another group heard: other passphrase or salt)" : "no controller heard";
 				continue;
 			}
 			grp_mac(mac);
@@ -2010,32 +2546,17 @@ int group_reboot_minutes(void)
 	return group_reboot_offset(mac);
 }
 
-static int grp_json_str(char *out, int size, const char *s)
-{
-	int n = 0;
-	if (size < 3)
-		return 0;
-	out[n++] = '"';
-	for (; *s && n < size - 8; s++) {
-		unsigned char c = (unsigned char)*s;
-		if (c == '"' || c == '\\') { out[n++] = '\\'; out[n++] = c; }
-		else if (c < 0x20 || c >= 0x7f) n += sprintf(out + n, "\\u%04x", c);
-		else out[n++] = c;
-	}
-	out[n++] = '"';
-	out[n] = 0;
-	return n;
-}
-
 int group_state_json(char *buf, int size)
 {
 	static const char *const roles[] = { "off", "controller", "member" };
+	static const char *const joins[] = { "", "deriving", "searching", "nomatch", "nogroup", "error" };
 	char v[96], h[33];
 	unsigned char ctl_hash[16];
 	struct group_set ctl_set;
 	struct grp_peer *ctl;
+	struct grp_jbuf jb, *j = &jb;
 	long now = grp_now();
-	int n = 0, i, first = 1, c;
+	int i, first = 1, c, join;
 
 	if (!g_started)
 		grp_load_cfg();		/* no thread: show the stored settings */
@@ -2047,10 +2568,15 @@ int group_state_json(char *buf, int size)
 		memcpy(ctl_hash, ctl ? ctl->a.hash : g_ctl_hash, 16);
 		ctl_set = g_got;
 	}
-#define ADD(...) do { if (n < size) n += snprintf(buf + n, size - n, __VA_ARGS__); } while (0)
-#define STR(s) do { if (n < size) n += grp_json_str(buf + n, size - n, s); } while (0)
-	ADD("{\"role\":\"%s\",\"key\":%s,\"port\":%d,\"state\":", roles[g_role], g_have_key ? "true" : "false", GROUP_PORT);
-	STR(g_started ? g_state : g_role == GROUP_ROLE_OFF ? "off" : "starting");
+	join = g_started ? g_join_res : GRP_J_NONE;
+	if (join < 0 || join > GRP_J_ERROR)
+		join = GRP_J_NONE;
+	grp_jinit(j, buf, size);
+	GRP_JADD(j, "{\"role\":\"%s\",\"key\":%s,\"port\":%d,\"state\":", roles[g_role], g_have_key ? "true" : "false", GROUP_PORT);
+	grp_jstr(j, g_started ? g_state : g_role == GROUP_ROLE_OFF ? "off" : "starting");
+	/* join: deriving (controller), searching (member), nomatch, nogroup or error once a search is over */
+	GRP_JADD(j, ",\"join\":\"%s\",\"heard\":%d,\"old_protocol\":%s,\"other_group\":%s", joins[join], g_join_n,
+		 g_v2_at && now - g_v2_at <= 60 ? "true" : "false", g_other_at && now - g_other_at <= 60 ? "true" : "false");
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_SET, v, sizeof v);
 	{
@@ -2058,10 +2584,10 @@ int group_state_json(char *buf, int size)
 		if (group_set_parse(v, &s)) group_set_parse("", &s);
 		group_set_format(&s, v, sizeof v);
 	}
-	ADD(",\"set\":\"%s\"", v);
+	GRP_JADD(j, ",\"set\":\"%s\"", v);
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_MANAGED, v, sizeof v);
-	ADD(",\"managed\":\"%s\"", g_role == GROUP_ROLE_MEMBER ? v : "");
+	GRP_JADD(j, ",\"managed\":\"%s\"", g_role == GROUP_ROLE_MEMBER ? v : "");
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_ACCEPT, v, sizeof v);
 	{
@@ -2069,14 +2595,13 @@ int group_state_json(char *buf, int size)
 		if (group_accept_parse(v, &s)) group_accept_parse("", &s);
 		group_set_format(&s, v, sizeof v);
 	}
-	ADD(",\"accept\":\"%s\"", v);
+	GRP_JADD(j, ",\"accept\":\"%s\"", v);
 	grp_hex(h, g_role == GROUP_ROLE_MEMBER ? g_ctl_hash : g_hash, 4);
-	ADD(",\"gen\":%lu,\"hash\":\"%s\",\"gap\":%u,\"local\":%s,\"last\":", g_gen, h, g_gap, grp_local_changed() ? "true" : "false");
-	STR(g_last);
-	ADD(",\"peers\":[");
+	GRP_JADD(j, ",\"gen\":%lu,\"hash\":\"%s\",\"gap\":%u,\"local\":%s,\"last\":", g_gen, h, g_gap, grp_local_changed() ? "true" : "false");
+	grp_jstr(j, g_last);
+	GRP_JADD(j, ",\"peers\":[");
 	for (i = 0; i < GROUP_PEERS; i++) {
 		struct grp_peer *p = &g_peers[i];
-		struct group_set acc;
 		struct in_addr ia;
 		long age;
 		int k, pending = 0;
@@ -2088,27 +2613,17 @@ int group_state_json(char *buf, int size)
 				pending = g_cmds[k].cmd;
 		cyg_scheduler_unlock();
 		ia.s_addr = p->ip;
-		grp_hex(h, p->a.hash, 4);
-		ADD("%s{\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"ip\":\"%s\",\"name\":", first ? "" : ",",
-		    p->a.mac[0], p->a.mac[1], p->a.mac[2], p->a.mac[3], p->a.mac[4], p->a.mac[5], inet_ntoa(ia));
-		STR(p->a.name);
-		ADD(",\"fw\":");
-		STR(p->a.fw);
-		ADD(",\"role\":\"%s\",\"uplink\":\"%s\",\"gen\":%lu,\"hash\":\"%s\",\"age\":%ld,\"sync\":%s,\"state\":\"%s\"",
-		    p->a.role == GROUP_ROLE_CONTROLLER ? "controller" : "member", p->a.uplink == 2 ? "wifi" : "cable",
-		    p->a.gen, h, age, !memcmp(p->a.hash, ctl_hash, 16) ? "true" : "false",
-		    group_peer_state(&p->a, ctl_hash, &ctl_set));
-		acc.cats = p->a.accept_cats;
-		acc.nets = p->a.accept_nets;
-		group_set_format(&acc, v, sizeof v);
-		ADD(",\"accept\":\"%s\",\"uptime\":%lu,\"rssi\":%d,\"rate\":%u,\"clients\":%u,\"channel\":%u,\"cpu\":%u,\"mem_kb\":%u,\"pending\":\"%s\"}",
-		    p->a.role == GROUP_ROLE_MEMBER ? v : "", p->a.uptime, p->a.rssi, p->a.rate, p->a.clients, p->a.channel,
-		    p->a.cpu, p->a.mem_kb, pending ? grp_cmd_name(pending) : "");
+		grp_peer_json(j, first, &p->a, inet_ntoa(ia), age, ctl_hash, &ctl_set, pending ? grp_cmd_name(pending) : "");
 		first = 0;
 	}
-	ADD("]}");
-#undef ADD
-#undef STR
-	return n < size ? n : size - 1;
+	GRP_JADD(j, "]}");
+	if (j->bad) {
+		/* never a JSON cut off in the middle: a short answer the page reads as an error */
+		if (size < 32)
+			return 0;
+		snprintf(buf, size, "{\"error\":\"state too large\"}");
+		return (int)strlen(buf);
+	}
+	return j->n;
 }
 #endif

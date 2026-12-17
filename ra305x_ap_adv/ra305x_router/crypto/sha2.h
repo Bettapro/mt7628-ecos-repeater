@@ -34,4 +34,12 @@ void hmac_sha256(uint8_t out[32], const uint8_t *key, size_t kl,
 void hkdf_label(uint8_t *out, const uint8_t secret[32], const char *label,
                 const uint8_t *ctx, size_t cl, size_t len);
 
+/* PBKDF2-HMAC-SHA256 (RFC 8018 section 5.2). Writes out_len bytes of the derived
+ * key. The salt can have any length (it is hashed as a stream). Returns 0, or -1
+ * if iterations is 0, out_len is 0 or too large, or a pointer is NULL while its
+ * length is not 0. Each iteration costs 2 compressions (the HMAC key pads are
+ * hashed once). Stack use is under 1 KB. */
+int pbkdf2_hmac_sha256(const uint8_t *pass, size_t pass_len,
+                       const uint8_t *salt, size_t salt_len,
+                       unsigned int iterations, uint8_t *out, size_t out_len);
 #endif

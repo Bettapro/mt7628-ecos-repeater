@@ -52,6 +52,7 @@
 <dt>Networks</dt><dd id="st-nets">–</dd>
 <dt>Uplink mode</dt><dd id="st-upmode">–</dd>
 <dt>Uptime</dt><dd id="st-uptime">–</dd>
+<dt>Last restart</dt><dd id="st-lastrestart">–</dd>
 </dl></div>
 </div>
 <p id="st-apply" class="msg"></p>
@@ -531,13 +532,13 @@
 <button type="button" id="grp-key-copy" class="secondary">Copy</button>
 </div>
 <p id="grp-key-warn" class="msg warn" hidden></p>
-<small>A new secret for the group, not a password you already have: make one up or press Generate on the first device, then type the same one on every device of the group (8–63 printable characters; 12 or more recommended). It encrypts what the devices send each other, including the Wi-Fi passwords. Empty: keep the one saved (the device keeps only a key made from it, so a saved passphrase cannot be shown again).</small>
+<small>A new secret for the group, not a password you already have: make one up or press Generate on the first device, then type the same one on every device of the group (12–63 printable characters; Generate makes 20). It encrypts what the devices send each other, including the Wi-Fi passwords. The device keeps only a key made from it, not the passphrase, so a saved one cannot be shown again; empty: keep the saved key. A member needs the controller on and in range when it saves a passphrase: it looks for the group for up to a minute.</small>
 </div>
 <div class="row actions"><button type="button" id="grp-save">Save</button><button type="button" id="grp-forget" class="secondary" hidden>Forget key</button></div>
-<small id="grp-forget-info" hidden>Not in a group, but a passphrase and the settings to share are still saved. Forget key removes both from this device; joining a group again needs a passphrase again.</small>
+<small id="grp-forget-info" hidden>Not in a group, but a key made from the passphrase (with its salt) and the settings to share are still saved. Forget key removes both from this device; joining a group again needs the passphrase again.</small>
 </form>
 <p id="grp-msg" class="msg" role="status" aria-live="polite"></p>
-<small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. A role needs an admin password (System &gt; Access). Every device of a group needs firmware 3.6.7 or later (devices with older firmware are not heard).</small>
+<small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. A role needs an admin password (System &gt; Access). Every device of a group needs firmware 3.6.15 or later (devices with older firmware are not heard; one on the LAN is reported in Sync state).</small>
 </details>
 
 <details class="pane" aria-labelledby="h-grp-share" id="group-share"><summary><h2 id="h-grp-share">Shared settings</h2></summary>

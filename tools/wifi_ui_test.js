@@ -119,7 +119,7 @@ async function fixture(state, opts = {}) {
     toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); }};
 }
 const base = {busy: 0, revision: 3, error: 0, saved: 1, mode: 'ap', ssid: 'Extender-A03E9C1D0E54', uplink: 'ECOSAPClient', channel: 6,
-  security: 'WPA2PSK', device_security: 'open', admin_user: 'admin', admin_password_set: 0, telnet: 0, chip: 'MT7628KN', version: '1.0', build: 1700000000, uptime: 3700};
+  security: 'WPA2PSK', device_security: 'open', admin_user: 'admin', admin_password_set: 0, telnet: 0, chip: 'MT7628KN', version: '1.0', build: 1700000000, uptime: 3700, last_restart: 'scheduled'};
 const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
 
 (async () => {
@@ -134,6 +134,9 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert(!f.els['admin-open-warn'].hidden && /download the settings backup/.test(page) && /Wi-Fi, uplink and admin passwords/.test(page), 'no admin password: warning in Access about the backup');
   assert(f.els['st-telnet'].textContent.startsWith('Disabled'));
   assert.strictEqual(f.els['st-uptime'].textContent, '1 h 1 min');
+  assert.strictEqual(f.els['st-lastrestart'].textContent, 'Scheduled restart', 'Last restart: the reason read at boot');
+  { const g = await fixture(Object.assign({}, fbase, {last_restart: 'power_on'})), h = await fixture(Object.assign({}, fbase, {last_restart: 'new_reason'})), n = await fixture(Object.assign({}, fbase, {last_restart: undefined}));
+    assert(/^Power on/.test(g.els['st-lastrestart'].textContent) && h.els['st-lastrestart'].textContent === 'new_reason' && n.els['st-lastrestart'].textContent === '–', 'Last restart: known, unknown and missing reason'); }
   assert(f.els['st-mode'].textContent.includes('Ethernet cable (192.168.1.221)'));
   assert(f.els['st-nets'].textContent.includes('NAT 192.168.11.1/24'));
   assert.strictEqual(f.els['net-count'].value, '1'); assert(!f.els['net1-box'].hidden && f.els['net2-box'].hidden);
@@ -1025,7 +1028,10 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(/Enter the group passphrase/.test(f.els['grp-msg'].textContent) && !f.posts().length);
     f.els['grp-key'].value = 'short';
     await f.els['grp-save'].listeners.click();
-    assert(/8–63 printable/.test(f.els['grp-msg'].textContent) && !f.posts().length);
+    assert(/12–63 printable/.test(f.els['grp-msg'].textContent) && !f.posts().length);
+    f.els['grp-key'].value = 'abcdefghijk';
+    await f.els['grp-save'].listeners.click();
+    assert(/12–63 printable/.test(f.els['grp-msg'].textContent) && !f.posts().length, 'eleven characters are refused, not only warned about');
     /* weak: a warning, not a refusal */
     f.els['grp-key'].value = 'pass word1'; f.els['grp-key'].listeners.input();
     assert(!f.els['grp-key-warn'].hidden && /short: 12 characters/.test(f.els['grp-key-warn'].textContent) && /easy to mistype/.test(f.els['grp-key-warn'].textContent));
@@ -1071,6 +1077,18 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.els['grp-role'].value = 'controller'; f.els['grp-key'].value = 'long enough pass';
     await f.els['grp-save'].listeners.click();
     assert(/admin password first/.test(f.els['grp-msg'].textContent) && !f.posts().length);
+    /* 3.6.15: the passphrase is 12-63 printable ASCII characters, checked in the page */
+    f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
+    await tick(); await tick();
+    for (const [key, ok] of [['a'.repeat(11), false], ['a'.repeat(12), true], ['b c'.repeat(21), true], ['a'.repeat(64), false], ['pässword-long-enough', false], ['tab\tinside-long-enough', false]]) {
+      f.els['grp-role'].value = 'member';
+      f.els['grp-key'].value = key;
+      const sent = f.posts().length;
+      await f.els['grp-save'].listeners.click();
+      assert.strictEqual(f.posts().length, sent + (ok ? 1 : 0), 'passphrase of ' + key.length + ' characters: ' + (ok ? 'sent' : 'refused'));
+      if (ok) assert.strictEqual(f.posts().pop().options.body.get('KEY'), key);
+      else assert(/12–63 printable ASCII characters/.test(f.els['grp-msg'].textContent) && /bad/.test(f.els['grp-msg'].className), f.els['grp-msg'].textContent);
+    }
     /* a member shows what it receives and what could not follow, and offers Sync now */
     o.json['/group_state.html'] = Object.assign({}, gs, {role: 'member', set: '', managed: 'wifi:2,3', gap: 4, state: 'in sync, some networks could not follow', last: 'generation 4 applied (wifi:2,3)'});
     f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
@@ -1149,6 +1167,57 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.els['grp-role'].value = 'off';
     await f.els['grp-role'].listeners.change();
     assert(f.els['grp-forget'].hidden, 'role chosen off but still a member on the device: Save first, no Forget key');
+    /* 3.6.15 (LVG3): Forget key removes the key made from the passphrase and its salt */
+    assert(/key made from the passphrase \(with its salt\)/.test(page) && /Forget key removes both/.test(page), 'Forget key: the salt goes with the key');
+
+    /* 3.6.15 (LVG3): the key is made in the group thread and a member searches for its group, so the
+     * page shows what the device is doing, and keeps asking while it does */
+    const joinState = async extra => {
+      o.json['/group_state.html'] = Object.assign({}, gs, {role: 'member', key: true, peers: [], set: '', managed: '', state: 'in sync', last: '', join: '', heard: 0, old_protocol: false, other_group: false}, extra);
+      const g = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
+      await tick(); await tick();
+      return g;
+    };
+    const says = (g, re, why) => assert(re.test(g.els['grp-state'].textContent), why + ': ' + g.els['grp-state'].textContent);
+    f = await joinState({key: false, join: 'searching', heard: 2, state: 'searching for the group'});
+    says(f, /State: searching for the group\./, 'searching');
+    says(f, /Searching for the group this passphrase opens \(up to a minute\)/, 'searching');
+    says(f, /Groups heard so far: 2\./, 'searching');
+    assert(!/No valid group key/.test(f.els['grp-state'].textContent), 'a search is not a missing key');
+    assert.strictEqual(f.els['grp-key'].placeholder, 'required', 'no valid key: the passphrase is required');
+    f = await joinState({role: 'controller', key: false, join: 'deriving', state: 'deriving the group key', set: 'wifi:1;clients'});
+    says(f, /Making the group key from the passphrase \(about a second\)/, 'deriving');
+    f = await joinState({key: false, join: 'nomatch', heard: 3, state: 'no group passphrase', last: 'no group matches this passphrase (heard 3 groups)'});
+    says(f, /No group heard matches this passphrase \(groups heard: 3\)/, 'nomatch');
+    says(f, /Last: no group matches this passphrase \(heard 3 groups\)\./, 'nomatch');
+    f = await joinState({key: false, join: 'nogroup', heard: 0, state: 'no group passphrase', last: 'no group heard'});
+    says(f, /No group heard: check that the controller is on and on the same network, then save again\./, 'nogroup');
+    /* a key of the older protocol (no salt): not valid, the passphrase is asked again */
+    f = await joinState({key: false, join: '', state: 'no group passphrase'});
+    says(f, /No valid group key: enter the group passphrase and save/, 'key without a salt');
+    assert.strictEqual(f.els['grp-key'].placeholder, 'required');
+    /* a device of the old protocol, or of another group, on the LAN */
+    f = await joinState({old_protocol: true});
+    says(f, /A device with the old group protocol \(LVG2\) is on the LAN: update every device of the group together\./, 'old_protocol');
+    f = await joinState({role: 'controller', state: 'controller', old_protocol: true, other_group: true});
+    says(f, /old group protocol \(LVG2\)/, 'old_protocol on a controller');
+    says(f, /Another group \(other passphrase or salt\) is heard on the LAN\./, 'other_group');
+    /* nothing to report: nothing said */
+    f = await joinState({});
+    assert(!/Searching|Making the group key|No group heard|No valid group key|LVG2|Another group/.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
+    assert.strictEqual(f.els['grp-key'].placeholder, 'saved (unchanged)');
+    /* a role off says only that, whatever the old fields hold */
+    f = await joinState({role: 'off', key: false, state: 'off'});
+    assert.strictEqual(f.els['grp-state'].textContent, 'Not in a group.');
+    /* an error answer of the device (state too large, insufficient memory) is shown, not "State: undefined" */
+    f = await joinState({error: 'state too large'});
+    assert(/Could not read the group state: state too large/.test(f.els['grp-msg'].textContent) && !/undefined/.test(f.els['grp-state'].textContent), f.els['grp-msg'].textContent + ' / ' + f.els['grp-state'].textContent);
+    f = await joinState({error: 'insufficient memory'});
+    assert(/Could not read the group state: insufficient memory/.test(f.els['grp-msg'].textContent));
+    /* asked again every 2 s while the key is made or the group searched for (setInterval is a stub here) */
+    assert(groupCode.includes("setInterval(function () { if (!document.hidden && ui.visible()) load(false); }, 2000)") && /d\.join === 'deriving' \|\| d\.join === 'searching'/.test(groupCode), 'fast polling while joining');
+    /* group.js is ES5 as the rest of the page's code: no async functions, arrow functions, template strings, let, const or globalThis */
+    assert(!/\basync\b|\bawait\b|=>|`|\blet\b|\bconst\b|globalThis/.test(groupCode), 'group.js is ES5');
   }
 
   console.log('PASS: channel occupancy, port forwarding, static routes and LED cards (night setting, LED functions)');

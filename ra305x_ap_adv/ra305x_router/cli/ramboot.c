@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
+#include <restart_reason.h>
 
 #define RB_MAX_PAYLOAD (1024U * 1024U)
 #define RB_LOAD 0x80500000U
@@ -38,6 +39,10 @@ static unsigned char *rb_stack;
 static volatile int rb_started, rb_busy;
 /* 1 while the firmware area is erased and programmed: a restart waits for it */
 static volatile int rb_flashing;
+/* Set before the first erase of the firmware area and cleared only when a later install is
+ * written and verified completely. In RAM only: a power cycle starts U-Boot anyway. While it is
+ * set the monitor thread refuses every restart (the area is erased or partial). */
+static volatile int rb_fw_incomplete;
 static const char * volatile rb_state = "idle";
 static const char * volatile rb_error = "none";
 static volatile unsigned int rb_received;
@@ -218,6 +223,11 @@ static int rb_launch(unsigned char *image, unsigned int size)
     void (*jump)(unsigned int, unsigned int, unsigned int, unsigned int);
     if (n == 0 || n > 0x300) { rb_error = "invalid trampoline size"; return -1; }
     diag_printf("ramboot: CRC OK; launching in RAM, flash untouched\n");
+    /* Allowed: a RAM image is how the device is recovered after a failed install (a good
+     * firmware is started and the install is repeated from it). That image does not know the
+     * flag, which lives only in this RAM: it would restart into the damaged flash. */
+    if (rb_fw_incomplete)
+        diag_printf("ramboot: WARNING: flash install incomplete: do not restart the RAM image before installing again\n");
     cyg_thread_delay(100);
     HAL_DISABLE_INTERRUPTS(irq);
     if (rb_dma_stop(&eth, &wifi) < 0) {
@@ -226,6 +236,7 @@ static int rb_launch(unsigned char *image, unsigned int size)
         rb_error = "DMA did not become idle; launch cancelled";
         return -1;
     }
+    restart_reason_set(RR_RAM_TEST, 0);	/* DMA is idle: nothing returns from here */
     HAL_DCACHE_SYNC();
     memcpy((void *)RB_TRAMP, ramboot_jump_start, n);
     __asm__ volatile("sync" ::: "memory");
@@ -241,10 +252,6 @@ static int rb_launch(unsigned char *image, unsigned int size)
 #include <cyg/io/flash.h>
 #include <flash_policy.h>
 extern void watchdog_tmr_func(void);
-/* Set before the first erase of the firmware area and cleared only when a later install is
- * written and verified completely. In RAM only: a power cycle starts U-Boot anyway. While it is
- * set the monitor thread refuses every restart (the area is erased or partial). */
-static volatile int rb_fw_incomplete;
 
 static int rb_flash_geometry(unsigned int size, int erase)
 {
@@ -414,6 +421,7 @@ static void rb_worker(cyg_addrword_t unused)
                     if (rb_install && rb_reboot_after) {
                         extern int mon_snd_cmd(int cmd);
                         diag_printf("ramboot: installed; restarting into the new firmware\n");
+                        restart_reason_set(RR_INSTALL, 0);
                         cyg_thread_delay(200);
                         mon_snd_cmd(2 /* MON_CMD_REBOOT */);
                     }
@@ -507,6 +515,16 @@ int cmd_ramboot(int argc, char **argv)
     }
     if (argc == 1 && !strcmp(argv[0], "watchdog-test")) {
 #ifdef CONFIG_HARDWARE_WATCHDOG
+        /* the test makes the watchdog reset the device: never over a firmware write, nor
+         * with an incomplete install (the same rule as a restart, init/mon_task.c) */
+        if (rb_flashing) {
+            diag_printf("ramboot: watchdog-test refused: the firmware is being written\n");
+            return -1;
+        }
+        if (rb_fw_incomplete) {
+            diag_printf("ramboot: watchdog-test refused: the firmware install did not complete; install the firmware again\n");
+            return -1;
+        }
         Watchdog_network_test();
 #else
         diag_printf("ramboot: hardware watchdog unavailable\n");

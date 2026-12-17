@@ -15,7 +15,12 @@ implementation = source[start:end]
 admin_start = source.index('/* Printable ASCII, no spaces or colons')
 admin_end = source.index('/* Site survey as JSON', admin_start)
 implementation += '\n' + source[admin_start:admin_end]
-constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed'})
+lines_start = source.index('/* POST bodies with one item per line')
+lines_end = source.index('/* ---------------- port forwarding', lines_start)
+routes_start = source.index('static int rt_apply_line(')
+routes_end = source.index('/* ---------------- group of nodes', routes_start)
+implementation += '\n' + source[lines_start:lines_end] + '\n' + source[routes_start:routes_end]
+constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed', 'CFG_del'})
 defines = '#define CFG_NO_EVENT 999\n' + ''.join(f'#define {name} {i+1}\n' for i, name in enumerate(constants))
 harness = (repo / 'tools/wifi_ui_test.c').read_text()
 harness = defines + harness.replace('/* IMPLEMENTATION */', implementation)
@@ -110,7 +115,7 @@ scaffold = (repo / 'tools/flash_policy_test.c').read_text()
 with tempfile.TemporaryDirectory(prefix='tomada-flash-tests-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
-    cfile.write_text(scaffold.replace('/* IMPLEMENTATION */', policy + '\n' + fragment))
+    cfile.write_text(scaffold.replace('/* IMPLEMENTATION */', policy + '\nstatic volatile int rb_fw_incomplete;  /* declared before the extracted fragment in ramboot.c */\n' + fragment))
     subprocess.run(['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', str(cfile), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 
@@ -146,6 +151,12 @@ with tempfile.TemporaryDirectory(prefix='tomada-mdns-tests-') as temp:
 with tempfile.TemporaryDirectory(prefix='tomada-log-tests-') as temp:
     binary = Path(temp) / 'logbuf_test'
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DLOGBUF_HOST_TEST', f'-I{router}/init', '-o', str(binary), str(repo / 'tools/logbuf_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+
+# Reason for the last restart (init/restart_reason.c)
+with tempfile.TemporaryDirectory(prefix='tomada-restart-tests-') as temp:
+    binary = Path(temp) / 'restart_reason_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DRESTART_REASON_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/restart_reason_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
 
 # Network schedule (init/sched.c)
@@ -265,9 +276,9 @@ with tempfile.TemporaryDirectory(prefix='tomada-static-rt-') as temp:
 with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
     binary = Path(temp) / 'group_test'
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DGROUP_HOST_TEST', f'-I{router}/init', f'-I{router}/include', f'-I{router}/crypto', '-o', str(binary),
-                    str(repo / 'tools/group_test.c'), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c')], check=True)
+                    str(repo / 'tools/group_test.c'), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
     subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
-    print('PASS: group of nodes (shared settings and networks, what a member accepts, uplink following the shared network, member writes only the manifest, networks without gaps, sealed announcements and transfer, replay, when to fetch, commands, LAN check)')
+    print('PASS: group of nodes (shared settings and networks, what a member accepts, uplink following the shared network, member writes only the manifest, networks without gaps, LVG3: salted PBKDF2 key and id with fixed vectors, sealed announcements with the salt in the associated data, LVG2 recognised and refused, table of groups heard, truncation of packages and JSON, UTF-8 round trip, transfer, replay, when to fetch, commands, LAN check)')
     # the PC tool (tools/group_peer.py of this repository, outside the upstream tree) and the
     # firmware make the same bytes from the same values and open each other's messages
     peer = next((d / 'tools/group_peer.py' for d in repo_dirs if (d / 'tools/group_peer.py').is_file()), None)
@@ -280,20 +291,24 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
         spec.loader.exec_module(gp)
         sealed = subprocess.run([str(binary), 'seal'], check=True, stdout=subprocess.PIPE, text=True).stdout
         out = dict(line.split(' ', 1) for line in sealed.splitlines() if line)
-        key = gp.derive_key('interop test passphrase')
+        salt = bytes(range(0xa0, 0xb0))
+        key = gp.derive_key('interop test passphrase', salt)
         gid = gp.group_id(key)
+        assert key.hex() == out['key'] and gid.hex() == out['gid'], 'same key and group id from the same passphrase and salt (PBKDF2-HMAC-SHA256 in C and in Python)'
+        subprocess.run(['python3', str(peer), 'selftest'], check=True, stdout=subprocess.PIPE)
         blob = b'#GROUP_SET=fw;time\nSYS_TZ_OFFSET=60\n'
         mac, nm = bytes.fromhex('021122334455'), b'\x22' * 16
         fields = dict(fw='3.6.7', uplink=2, uptime=3600, accept=(0x09, 0x05), flags=8, rssi=-61, rate=144, clients=3, channel=6, cpu=12, mem_kb=1234)
-        assert gp.announce(key, gid, 2, 7, b'\xab' * 16, mac, 'node-b', nonce=b'\x11' * 12, **fields).hex() == out['ann'], 'same announcement'
+        assert gp.announce(key, gid, salt, 2, 7, b'\xab' * 16, mac, 'node-b', nonce=b'\x11' * 12, **fields).hex() == out['ann'], 'same announcement (the salt in the header and in the associated data)'
         assert gp.reply(key, gid, nm, 42, blob, 3, nonce=b'\x33' * 12).hex() == out['reply'], 'same reply'
         assert gp.request(gid, nm, mac).hex() == out['req'], 'same request'
-        d = gp.parse_announce(key, gid, bytes.fromhex(out['ann']))
+        d = gp.parse_announce(key, gid, salt, bytes.fromhex(out['ann']))
+        assert gp.parse_head(bytes.fromhex(out['ann'])) == (gid, salt) and gp.parse_announce(key, gid, salt[:-1] + b'\x00', bytes.fromhex(out['ann'])) is None
         assert d['role'] == 'member' and d['accept'] == 'wifi:1,3;time' and d['rssi'] == -61 and d['mem_kb'] == 1234 and d['fw'] == '3.6.7'
         assert gp.open_reply(key, gid, nm, bytes.fromhex(out['reply'])) == (42, 3, blob)
-        ann = gp.announce(key, gid, 2, 7, b'\xab' * 16, mac, 'node-b', **fields)
+        ann = gp.announce(key, gid, salt, 2, 7, b'\xab' * 16, mac, 'node-b', **fields)
         subprocess.run([str(binary), 'open', ann.hex(), gp.reply(key, gid, nm, 42, blob, 3).hex()], check=True, stdout=subprocess.PIPE)
-        print('PASS: group interop with tools/group_peer.py (same announcement, request and reply bytes; each side opens the other)')
+        print('PASS: group interop with tools/group_peer.py (same PBKDF2 key and id, same announcement, request and reply bytes; each side opens the other; the PC tool selftest)')
 
 # 3.6.14: CFG_restore_text starts from the defaults (a key missing from the file is not kept)
 cfgp_text = (router / 'cfg/cfg_prof.c').read_bytes().decode('latin1')
@@ -338,6 +353,52 @@ def c_function(text, signature):
 def source_of(rel):
     return (router / rel).read_bytes().decode('latin1').replace('\r\n', '\n')
 
+# SNTP clock helpers (wg/wg_time.h): NTP to UNIX around 2036, 2038 and 2106, reply validation
+with tempfile.TemporaryDirectory(prefix='tomada-wg-time-tests-') as temp:
+    binary = Path(temp) / 'wg_time_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(repo / 'tools/wg_time_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+
+# HTTP Date format (httpd/include/http_date.h): 1970, 2038, 2100 and 2106 with an unsigned time
+with tempfile.TemporaryDirectory(prefix='tomada-httpd-date-tests-') as temp:
+    binary = Path(temp) / 'httpd_date_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DHTTPD_DATE_HOST_TEST', f'-I{router}/httpd/include', '-o', str(binary), str(repo / 'tools/httpd_date_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+
+# Content-Type code of the web server (httpd/include/http_mime.h): table, charset, JSON pages
+with tempfile.TemporaryDirectory(prefix='tomada-httpd-mime-tests-') as temp:
+    binary = Path(temp) / 'httpd_mime_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/httpd/include', '-o', str(binary), str(repo / 'tools/httpd_mime_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+
+diag15 = (router.parent.parent / 'packages/infra/v3_0/src/diag.cxx').read_bytes().decode('latin1').replace('\r\n', '\n')
+diag15_start = diag15.index('static cyg_bool diag_check_string(')
+diag15_end = diag15.index('void\ndiag_vdump_buf_with_offset(')
+with tempfile.TemporaryDirectory(prefix='tomada-diag-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/diag_test.c').read_text().replace('/* IMPLEMENTATION */', diag15[diag15_start:diag15_end]))
+    sanitize = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-to-int-cast', '-Wno-unused-but-set-variable', '-Wno-shift-count-overflow', *sanitize, str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+vprintf15 = diag15[diag15.index('_vprintf(void (*putc)'):diag15.index('struct _sputc_info')]
+assert 'int console = (putc != _sputc);' in vprintf15 and 'if (console && !diag_check_string(fmt, -1))' in vprintf15 and 'else if (console && !diag_check_string(cp, right_prec))' in vprintf15, 'diag: the printable checks apply to the console only, not to buffers'
+assert "if (c == '*')" in vprintf15 and vprintf15.count('va_arg(ap, int)') >= 3 and '(right_prec < 0 || length < right_prec) && cp[length]' in vprintf15, 'diag: * width and precision; %s reads at most the precision'
+sp15 = diag15[diag15.index('struct _sputc_info'):diag15.index('int\ndiag_printf(')]
+nul15 = "buf[0] = '\\0';"
+assert sp15.count(nul15) == 3 and 'info.len == 0 && len > 0' in sp15, 'diag: NUL for an empty output'
+assert sp15.index(nul15) > sp15.index('_vprintf(_sputc'), 'diag: the NUL of an empty output is written after _vprintf'
+assert 'info.max = 1024;' in sp15 and sp15.count('return (info.len);') == 3, 'diag: 1024 limit and return value unchanged'
+print('PASS: 3.6.15 diag_printf family: any byte in %s into a buffer, * width and precision, %.Ns, NUL for an empty output')
+
+# PBKDF2-HMAC-SHA256 (crypto/sha2.c): RFC 7914 vectors, known vectors, parameter errors
+with tempfile.TemporaryDirectory(prefix='tomada-pbkdf2-') as temp:
+    binary = Path(temp) / 'pbkdf2_test'
+    subprocess.run(['gcc', '-O2', '-std=gnu99', '-Wall', f'-I{router}/crypto', '-o', str(binary),
+                    str(repo / 'tools/pbkdf2_test.c'), str(router / 'crypto/sha2.c'), str(router / 'crypto/aead.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+    print('PASS: PBKDF2-HMAC-SHA256 (RFC 7914 vectors, c=1/2/4096/20000, long keys and salts, several output lengths, parameter errors)')
+
 ping_src = source_of('lib/ping.c')
 assert 'snprintf(SavePingResult, sizeof(SavePingResult),' in ping_src and 'sprintf(SavePingResult' not in ping_src, 'the ping result is bounded'
 assert 'from.sin_addr.s_addr == to->sin_addr.s_addr' in c_function(ping_src, 'int icmp_ping ('), 'only the queried host answers a ping'
@@ -377,14 +438,14 @@ start = c_function(group_src, 'void group_start(void)')
 assert start.index('return;\t\t/* no role') < start.index('cyg_thread_create'), 'no thread without a role'
 assert (router / 'websrc/web/group_state.html').read_text() == '<% CGI_GROUP_STATE(); %>' and (router / 'websrc/web/group_apply.html').read_text() == '<% CGI_GROUP_APPLY(); %>'
 apply_cgi = c_function(diag, 'void CGI_group_apply(http_req *req)')
-assert apply_cgi.index('CFG_SYS_ADMPASS') < apply_cgi.index('group_key_derive'), 'a role needs an admin password'
+assert apply_cgi.index('CFG_SYS_ADMPASS') < apply_cgi.index('group_set_pass'), 'a role needs an admin password (the passphrase is handed over only after that check)'
 assert '\\"group_managed\\"' in diag and 'CGI_group_state' in source_of('include/cgi_api.h')
 print('PASS: 3.6.4 group of nodes in the firmware (keys 210-214, start, never-shared settings, endpoints, admin password)')
 print('PASS: 3.6.5 Overview and connection panes')
 # 3.6.7: protocol LVG2, what a member accepts (key 215), commands, save lock
 assert re.search(r'#define CFG_SYS_GROUP_ACCEPT\s+CFG_SYS_\(215,CFG_TYPE_STR\)', cfg_ids) and len(re.findall(r'CFG_SYS_\(215,', cfg_ids)) == 1
 assert 'CFG_STR_ENTRY_( SYS_GROUP_ACCEPT )' in source_of('cfg/cfg_data.c') and '\nSYS_GROUP_ACCEPT=\n' in source_of('config/ap_router/outline/profile.txt')
-assert "{ 'L', 'V', 'G', '2' }" in group_src, 'protocol v2 magic'
+assert "{ 'L', 'V', 'G', '3' }" in group_src, 'protocol v3 magic (3.6.15; v2 only to recognise an old device)'
 commit = c_function(diag, 'static int cfg_commit_save(void)')
 assert commit.index('group_cfg_lock();') < commit.index('CFG_commit') and 'group_cfg_unlock();' in commit, 'page saves and group saves do not overlap'
 assert 'group_reboot_minutes()' in sched_src, 'members restart some minutes after the shared time'
@@ -394,7 +455,7 @@ for d in repo_dirs:
     break
 else:
     print('SKIP: .gitignore check (the repository is not next to the source tree)')
-print('PASS: 3.6.7 group: protocol LVG2, accept key 215, commands, save lock, restart offset, package files outside git')
+print('PASS: 3.6.7 group: accept key 215, commands, save lock, restart offset, package files outside git (protocol now LVG3, see 3.6.15)')
 css = parts['index.css']
 assert 'a.mini-link{' in css, 'group actions: small buttons, as in the clients table (one row since 3.6.12)'
 print('PASS: 3.6.8 group device actions styled as the Wi-Fi client buttons')
@@ -415,6 +476,15 @@ assert 'WEB_query(req,"COMMAND")' in c_function(diag, 'void CGI_group_apply(http
 httpd_src = source_of('httpd/src/httpd.c')
 assert 'group_cfg_lock();\n\t\tdo_file(req);\n\t\tgroup_cfg_unlock();' in httpd_src, 'a POST and the group do not change settings at the same time'
 assert '"[http]: file \\"%.64s\\" not found\\n"' in httpd_src and 'last_nf' in httpd_src, 'not-found lines cut and rate limited'
+httpd_src = source_of('httpd/src/httpd.c')
+hdrs = c_function(httpd_src, 'void add_headers( http_req *req, int s, char *title, char *extra_header,')
+assert 'wg_ecos_unix_time(0)' in hdrs and 'http_date_format(' in hdrs and not any(w in re.sub(r'/\*.*?\*/', '', httpd_src, flags=re.S) for w in ('ntp_time', 'gmtime', 'strftime')), 'Date from the real clock, no 32-bit signed gmtime (comments ignored)'
+assert hdrs.index('now != 0') < hdrs.index('"Date: %s'), 'no Date header while the time is unknown'
+assert 'mime_fix(fixed_type, sizeof(fixed_type), type, CHARSET, req->file);' in httpd_src, 'Content-Type without an empty charset'
+for json_page in ('device_state', 'wifi_state', 'group_state', 'clients', 'fw_rules', 'port_fwd', 'routes', 'wifi_scan'):
+    assert '"' + json_page + '.html"' in c_function(source_of('httpd/include/http_mime.h'), 'static int is_json_page('), json_page + ' is JSON'
+assert 'application/json' in c_function(source_of('httpd/include/http_mime.h'), 'static void mime_fix( char *out,') and '"application/x-javascript"' not in source_of('httpd/include/http_mime.h')
+print('PASS: 3.6.15 HTTP Date from the real clock (none while unknown), JSON pages as application/json, no empty charset')
 group_src_new = source_of('init/group.c')
 glock = c_function(group_src_new, 'void group_cfg_lock(void)')
 assert 'g_cfg_depth++' in glock, 'the group lock is recursive'
@@ -426,9 +496,18 @@ assert 'strcpy(out, first)' not in diag and 'wifi_ui_cat(out, NET_LIST_SZ, val)'
 wg = source_of('wg/wg_ecos.c')
 assert 'seed_renew_pending = 1;' in wg and 'uptime() >= SEED_RENEW_AFTER' in wg and wg.count('CFG_save_user()') == 1, 'the seed is not written at every boot'
 assert 'mon_reboot_lost = 1;' in source_of('init/mon_task.c'), 'a restart is never lost on a full mailbox'
-assert 'sched_due(last_min, now, at)' in sched_src and 'at == now) {' not in sched_src, 'a skipped minute does not skip the restart'
-assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 200)' in group_src_new and 'memset(ctl->a.cmd_mac, 0, 6);' in group_src_new and 'grp_undo_end(1);' in group_src_new
-assert 'a.uptime < g_peers[i].a.uptime' in group_src_new, 'a replayed announcement does not move a device'
+assert 'sched_reboot_due(last_min, now, at)' in sched_src and 'at == now) {' not in sched_src, 'a skipped minute does not skip the restart'
+# 2038 (UNIX time unsigned, valid to 2106): types and the restart retry, as source assertions
+assert 'unsigned long wg_ecos_unix_time(int sync)' in source_of('wg/wg_ecos.c') and 'static unsigned long clock_base_unix;' in source_of('wg/wg_ecos.c')
+assert 'unsigned long wg_ecos_unix_time(int sync);' in source_of('wg/wg_ecos.h')
+for f in ('init/sched.c', 'init/fw_rules.c', 'init/health.c', 'websrc/cgi/cgi_v2/cgi_api.c'):
+    assert 'extern long wg_ecos_unix_time' not in source_of(f), f + ': the time is unsigned'
+assert 'if (t < 0)' not in c_function(source_of('init/fw_rules.c'), 'void fw_local_time(')
+refused = sched_src.index('sched: scheduled restart refused')
+assert sched_src.index('ramboot_fw_incomplete()') < refused < sched_src.index('sched_reboot_mark_sent();'), 'a refused scheduled restart is logged and not marked as sent (tried again the next day)'
+print('PASS: 3.6.15 UNIX time unsigned (2038), SNTP reply validation, refused scheduled restart tried again')
+assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 150)' in group_src_new and 'memset(ctl->a.cmd_mac, 0, 6);' in group_src_new and 'grp_undo_end(1);' in group_src_new
+assert 'group_announce_replayed(now, g_peers[i].seen, GROUP_PEER_AGE_S, g_peers[i].ip, ip,' in group_src_new, 'a replayed announcement does not move a device'
 assert 'is_block_ifp(ip_fwd_ifp(dst))' in source_of('ipfilter/ip_state.c'), 'no light state entry for traffic to the Internet side'
 fnat = source_of('ipfilter/ip_fastnat.c')
 assert '(m->m_len < 40)' in fnat and 'in_cksum(m, hlen)' not in fnat, 'fast NAT: header in the first mbuf, inline header checksum'
@@ -606,7 +685,8 @@ assert 'static int flsh_verify(cyg_flashaddr_t a, const char *p, unsigned int le
 
 # time after the 2036 NTP rollover, seed saved under the group lock, random pool locked
 wg_src = source_of('wg/wg_ecos.c')
-assert 'ref == 0 || ref > secs) return -1;' in wg_src and 'secs >= 61505152UL' in wg_src and 'if (secs < 3900000000UL) return -1;' not in wg_src
+wg_time_src = source_of('wg/wg_time.h')
+assert 'ref == 0 || ref > secs' in wg_time_src and 'secs >= WG_NTP_TO_UNIX' in wg_time_src and '61505152' not in wg_src and 'if (secs < 3900000000UL) return -1;' not in wg_time_src
 renew = c_function(wg_src, 'static void seed_renew(void)\n{')
 assert renew.index('group_cfg_lock();') < renew.index('CFG_set_str(CFG_SYS_RND_SEED, val);') < renew.index('CFG_save_user()') < renew.index('group_cfg_unlock();')
 assert 'CFG_get_strn(CFG_SYS_GROUP_ROLE, role, sizeof role);' in wg_src, 'a group node renews its seed too'
@@ -626,8 +706,9 @@ assert 'are taken only when ticked here' in source_of('websrc/web/index.html')
 print('PASS: 3.6.11 settings backup and restore up to 32000 bytes, CLI profile bound, admin and maintenance opt-in text')
 # Review fixes of 3.6.11
 sntp = c_function(source_of('wg/wg_ecos.c'), 'static int sntp_ask(')
-assert '(pkt[0] >> 6) == 3 || pkt[1] == 0' in sntp and 'ref == 0 ||' in sntp, 'SNTP: no LI 3, stratum 0 or zero timestamp'
-assert sntp.index('pkt[1] == 0') < sntp.index('clock_base_unix = nu;')
+assert '(pkt[0] >> 6) == 3 || pkt[1] == 0 || pkt[1] > 15' in wg_time_src and '(pkt[0] & 7) != 4' in wg_time_src, 'SNTP: no LI 3, stratum 0 or above 15, server mode only'
+assert 'if (zero)' in wg_time_src, 'SNTP: no zero transmit timestamp'
+assert sntp.index('wg_sntp_parse(pkt, n, &nu)') < sntp.index('clock_base_unix = nu;')
 flsh = c_function(source_of('drivers/flshdrv.c'), 'int flsh_erase(')
 full_branch = flsh[flsh.index('if ((addr <= baddr) && ((addr + len) >= baddr_end))'):flsh.index('} else if (((addr+len) > baddr)')]
 assert 'rc != CYG_FLASH_ERR_OK' in full_branch and 'rc = -1;' in full_branch and 'break;' in full_branch, 'flsh_erase: full block erase error stops the loop'
@@ -693,7 +774,7 @@ print('PASS: 3.6.12 compact group devices table')
 # 3.6.13: group light fixes (source assertions)
 serve_b = c_function(grp_src, 'static void grp_serve(int ls, char *buf)')
 find_b = c_function(grp_src, 'static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)')
-assert 'cyg_current_time() + 200)' in serve_b and 'cyg_current_time() + 300)' not in serve_b, 'idle connection: 2 s read deadline'
+assert 'cyg_current_time() + 150)' in serve_b and 'cyg_current_time() + 300)' not in serve_b, 'idle connection: 1.5 s read deadline'
 assert 'listen(s, 4) < 0' in c_function(grp_src, 'static int grp_tcp_listen(void)'), 'listen backlog 4'
 assert 'cmd = g_cmds[i].cmd;' in find_b and 'return cmd;' in find_b and 'slot' not in find_b, 'the command is copied under the lock'
 assert 'slot' not in serve_b and 'cmd = grp_cmd_find(mac, from.sin_addr.s_addr);' in serve_b, 'no slot used after the unlock'
@@ -719,8 +800,8 @@ spi_prog = c_function(spi_src, 'static int mx25lxxx_program(')
 assert spi_prog.count('if (raspi_wait_ready(') == 4 and spi_prog.count('return CYG_FLASH_ERR_PROGRAM;') == 3 and re.search(r'\n\traspi_wait_ready\(', spi_prog) is None, 'a page write that never finishes is an error, not ignored'
 pf_src = source_of('init/port_fwd.c')
 assert 'else if (lo == 1)' in pf_src and '"port <= %d"' in pf_src, 'a range starting at 1 is "port <= hi", not "port 0 >< hi+1"'
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.14"', source_of('include/version.h'))
-print('PASS: 3.6.13 group command copied under the lock, load without memory, 2 s idle deadline and backlog 4, peer default accept; dead code removed, lan_start and net_rt declarations, SPI program errors, port range from 1, version')
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.15"', source_of('include/version.h'))
+print('PASS: 3.6.13 group command copied under the lock, load without memory, 2 s idle deadline and backlog 4, peer default accept; dead code removed, lan_start and net_rt declarations, SPI program errors, port range from 1, version 3.6.15')
 
 # 3.6.13: critical review fixes (incomplete install blocks restarts, failed saves keep the change count, factory reset saves, firewall reload under splimp, SPI wait by time and BP3 bit, login after a password change, 2 s group idle deadline, SNTP era 1 check, 32 timeouts)
 # 3.6.13 flash and restart fixes (review findings 1, 2, 6, 9)
@@ -777,13 +858,13 @@ assert 'if (auth_refused)\n\t\t\treturn HTTP_FORBIDDEN;' in auth_fx, 'refused wi
 assert auth_fx.index('auth_failed(req->ip);') < auth_fx.index('if (auth_refused)\n\t\t\treturn HTTP_FORBIDDEN;'), 'a wrong password during a refusal still counts'
 assert 'auth_fail[s].until = 0;' in auth_fx, 'right password clears the refusal'
 group_fx = source_of('init/group.c')
-assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 200)' in group_fx and 'cyg_current_time() + 100)' not in c_function(group_fx, 'static void grp_serve(int ls, char *buf)'), 'idle connection: 2 s read deadline'
+assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 150)' in group_fx and 'cyg_current_time() + 100)' not in c_function(group_fx, 'static void grp_serve(int ls, char *buf)'), 'idle connection: 1.5 s read deadline'
 wg_fx = source_of('wg/wg_ecos.c')
-assert 'if (secs < 3900000000UL) {' in wg_fx and 'ref == 0 || ref > secs' in wg_fx and 'secs >= 61505152UL' in wg_fx, 'SNTP era 1 needs an era 1 reference timestamp'
+assert 'secs < 3900000000UL' in wg_time_src and 'ref == 0 || ref > secs' in wg_time_src and 'secs >= WG_NTP_TO_UNIX' in wg_time_src, 'SNTP era 1 needs an era 1 reference timestamp'
 assert re.search(r'#define NTIMEOUTS 32\b', source_of('tcpip/os/timeout.c')), 'timeout table: 32 slots'
 print('PASS: 3.6.13 critical review fixes: restarts refused after an incomplete install and never cut an install, failed saves keep pending changes, factory reset always saves, firewall reload under splimp, SPI wait by time and no BP3 false error, login after a password change, 2 s idle group deadline, SNTP era 1 reference check, 32 timeout slots')
 # 3.6.13: second review of patch 0032 (modules started again after a late refused restart, refused logins checked once a second without blocking)
-assert final_reboot.index('mon_reboot_allowed()') < final_reboot.index('(cmd & ~0xff) | MON_CMD_INIT') < final_reboot.index('continue;'), 'a late refused restart starts the stopped modules again'
+assert final_reboot.index('mon_reboot_allowed()') < final_reboot.index('mon_reboot_refused(cmd);') < final_reboot.index('continue;') and '(cmd & ~0xff) | MON_CMD_INIT' in c_function(mon_src, 'static void mon_reboot_refused(int cmd)'), 'a late refused restart starts the stopped modules again'
 auth_r2 = source_of('websrc/auth/auth_v2/auth_check.c')
 assert 'time_t tried;' in auth_r2 and 'if (auth_fail[s].tried == now)' in auth_r2 and 'auth_fail[s].tried = now;' in auth_r2, 'a refused address gets one password check a second'
 print('PASS: 3.6.13 second review: modules restarted after a late refused restart, refused logins checked once a second without blocking the HTTP thread')
@@ -801,7 +882,7 @@ fw14 = c_function(api14, 'void CGI_fw_apply(http_req *req)')
 assert fw14.index('CFG_get_strn(FW_RULE_CFG(i), line, sizeof line);') < fw14.index('if (!strcmp(line, want)) continue;') < fw14.index('CFG_set_str(FW_RULE_CFG(i), (char *)want)'), 'fw_apply writes only the rules that changed'
 assert 'CFG_set_str(FW_RULE_CFG(i), i < n ? out[i] : "")' not in fw14, 'fw_apply no longer sets every rule key'
 grp14 = c_function(api14, 'void CGI_group_apply(http_req *req)')
-assert 'WEB_query(req,"FORGET")' in grp14 and 'FORGET=1 needs ROLE=off' in grp14 and 'CFG_SYS_GROUP_KEY, CFG_SYS_GROUP_SET' in grp14, 'group_apply: FORGET=1 with ROLE=off drops the passphrase and the shared set'
+assert 'WEB_query(req,"FORGET")' in grp14 and 'FORGET=1 needs ROLE=off' in grp14 and 'CFG_SYS_GROUP_KEY, CFG_SYS_GROUP_SALT, CFG_SYS_GROUP_SET' in grp14, 'group_apply: FORGET=1 with ROLE=off drops the key, its salt and the shared set'
 assert 'id="grp-forget"' in page and 'Forget key' in page and "body.set('FORGET', '1')" in parts['group.js'], 'Group tab: Forget key'
 assert 'id="admin-open-warn"' in page and "$('admin-open-warn').hidden = !!state.admin_password_set;" in parts['index.js'] and 'download the settings backup' in page, 'Access: a clear warning without an admin password'
 assert 'first 10 minutes after power-up' in page and 'happens the next day' in page, 'Automatic restart: the 10 minute rule and the next-day rule'
@@ -829,3 +910,200 @@ print('PASS: 3.6.14 scan GET answer, no uplink.connected, complete restore, fw_a
 restore_fn = c_function(source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'void CGI_config_restore(http_req *req)')
 assert restore_fn.index('group_cfg_lock();') < restore_fn.index('CFG_restore_text(copy, len)') < restore_fn.index('group_cfg_unlock();') < restore_fn.index('cfg_commit_save()'), 'config restore: settings lock around CFG_restore_text, released before the save'
 print('PASS: 3.6.14 config restore keeps the admin password unless the file has one, under the settings lock')
+# Reason for the last restart: RAM record in an area of the linker script, announced where the reason is known
+for ld_name in ('target.ld', 'arch/mips/target.ld.tmp'):	# the generated script is in the upstream tree: both are kept equal
+    ld_src = source_of(ld_name)
+    assert ld_src.index('__bss_end = .;') < ld_src.index('. = ALIGN (32); restart_reason_area = .; . = . + 32;') < ld_src.index('__heap1 = ALIGN (0x8);'), f'{ld_name}: restart record after the BSS (not cleared at start-up), before the heap, on its own cache line'
+assert 'restart_reason.o' in source_of('init/Makefile'), 'restart_reason.c is built'
+rr_src = source_of('init/restart_reason.c')
+assert '| 0x20000000U' in rr_src and 'extern unsigned char restart_reason_area[];' in rr_src, 'the record is read and written through the uncached alias of the linker area'
+main_src = source_of('init/main.c')
+assert main_src.index('restart_reason_take(0);') < main_src.index('logbuf_capture();') < main_src.index('CFG_start(1);'), 'the record is read first thing in main()'
+health_src = source_of('init/health.c')
+assert 'health_event("Started (%s)", restart_reason_text(restart_reason_last(0)));' in health_src and 'health_event("Started");' not in health_src, 'the Started event carries the reason'
+assert health_src.index('restart_reason_set(RR_UPLINK, 0);') < health_src.index('mon_snd_cmd(MON_CMD_REBOOT);', health_src.index('restart_reason_set(RR_UPLINK, 0);')) and health_src.index('health_event("Restarting: %s", d);') < health_src.index('restart_reason_set(RR_UPLINK, 0);'), 'uplink restart announces its reason'
+sched_src = source_of('init/sched.c')
+assert re.search(r'restart_reason_set\(RR_SCHEDULED, 0\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', sched_src), 'scheduled restart announces its reason'
+assert sched_src.index('#include <restart_reason.h>') < sched_src.index('#endif'), 'sched.c: the header only in the firmware build (the host test has no include path for it)'
+assert re.search(r'restart_reason_set\(RR_GROUP, 0\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', source_of('init/group.c')), 'group restart announces its reason'
+btn_src = source_of('init/btn_func.c')
+assert re.search(r'restart_reason_set\(RR_BUTTON, 0\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', btn_src) and re.search(r'CFG_reset_default\(\);\s*restart_reason_set\(RR_BUTTON, 1\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', btn_src), 'button restart (detail 0) and factory defaults (detail 1)'
+rb_src = source_of('cli/ramboot.c')
+assert re.search(r'restart_reason_set\(RR_INSTALL, 0\);\s*cyg_thread_delay\(200\);\s*mon_snd_cmd\(2', rb_src), 'the end of an installation announces its reason'
+assert re.search(r'rb_dma_stop\(&eth, &wifi\) < 0\).*?return -1;\s*\}\s*restart_reason_set\(RR_RAM_TEST, 0\);.*?memcpy\(\(void \*\)RB_TRAMP', rb_src, re.S), 'Test in RAM announces its reason once the DMA is idle, right before the jump'
+wd_src = source_of('watchdog/watchdog_main.c')
+assert 'mask |= 1 << i;' in wd_src and wd_src.index('wd_tripped = 1;\n\trestart_reason_set(RR_WATCHDOG, mask);') > wd_src.index('mask |= 1 << i;'), 'the thread watchdog announces its reason with the mask of the silent threads'
+mon_src = source_of('init/mon_task.c')
+assert mon_src.count('restart_reason_cancel();') == 3, 'a refused restart gives the record back to "running" (lost restart, first refusal, mon_reboot_refused)'
+assert mon_src.index('restart_reason_default(RR_REQUESTED);') < mon_src.index('CFG_save_before_reboot();') and mon_src.index('restart_reason_default(RR_REQUESTED);') > mon_src.index('Restart refused; modules not restarted'), 'mon_main: a restart nobody announced counts as requested'
+api_rr = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+assert re.search(r'WEB_printf\(req,"OK"\);\s*restart_reason_set\(RR_REQUESTED, 0\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', c_function(api_rr, 'void CGI_system_apply(http_req *req)')), 'restart from the page announces its reason'
+assert '\\"last_restart\\":\\"%s\\"' in c_function(api_rr, 'void CGI_wifi_state(http_req *req)') and '\\"last_restart\\":\\"%s\\"' in c_function(api_rr, 'void CGI_device_state(http_req *req)'), 'last_restart in wifi_state and device_state'
+# the page shows every reason the firmware can give
+reasons = re.findall(r'return "(\w+)";', rr_src)
+shown = set(re.findall(r"(\w+): '", re.search(r'var RESTART_TEXT = \{(.*?)\};', parts['index.js'], re.S).group(1)))
+assert len(reasons) == 10 and set(shown) == set(reasons), 'Last restart: text for each reason (8 announced, unannounced, power_on)'
+assert '<dt>Last restart</dt><dd id="st-lastrestart">' in page and "$('st-lastrestart').textContent = state.last_restart" in parts['index.js'], 'Overview: Last restart row'
+
+# cgi_api.c: rollback when a write fails, bounded read, tables of the old CGI removed
+assert 'ps_cgi_cmds' not in api_rr and 'as_cgi_cmds' not in api_rr, 'unused command tables of the old CGI are gone'
+router_fn = c_function(api_rr, 'static int wifi_ui_is_router(void)\n{')
+assert 'CFG_get_str(' not in router_fn and router_fn.count('CFG_get_strn(') == 2, 'wifi_ui_is_router: bounded reads'
+routes_fn = c_function(api_rr, 'void CGI_routes_apply(http_req *req)')
+assert routes_fn.index('olds[i].had = CFG_get_strn(CFG_RT_ENTRY + i + 1, olds[i].old') < routes_fn.index('rt_routes_remove();') < routes_fn.index('CFG_set_str(CFG_RT_ENTRY + i + 1, line)') < routes_fn.index('if (olds[i].had) CFG_set_str(CFG_RT_ENTRY + i + 1, olds[i].old);') < routes_fn.index('free(olds);'), 'routes_apply: the old lines come back if a write fails'
+group_fn = c_function(api_rr, 'void CGI_group_apply(http_req *req)')
+assert 'CFG_set_str(' not in group_fn and group_fn.count('goto fail;') == 7 and re.search(r'fail:\s*group_undo_run\(undo, nundo\);\s*CFG_commit\(CFG_NO_EVENT\);\s*WEB_printf\(req,"ERROR: settings could not be applied"\);', group_fn), 'group_apply: every write goes through the undo list'
+assert re.search(r'static int group_undo_set\(.*?CFG_get_strn\(id, u\[\*n\]\.old.*?return CFG_set_str\(id, val\);', api_rr, re.S), 'group_undo_set keeps the old value before writing'
+dbg_src = (router / 'cli/cmd_dbg.c').read_text()
+wd_src = (router / 'watchdog/watchdog_main.c').read_text()
+mon_src = (router / 'init/mon_task.c').read_text()
+d6_src = (router / 'dhcpv6/common.c').read_text()
+# rst: console restart goes through the same guard as the other restarts
+assert '"rst" , &sys_rst_cmd' in dbg_src and '"rst" , &sys_reboot' not in dbg_src, 'rst does not call sys_reboot directly'
+assert re.search(r'static int sys_rst_cmd\(int argc, char\* argv\[\]\)\s*\{.*?ramboot_flash_busy\(\).*?rst refused.*?ramboot_fw_incomplete\(\).*?rst refused.*?sys_reboot\(\);', dbg_src, re.S), 'rst refuses during/after an incomplete install before sys_reboot'
+# thread watchdog: no trip (hardware watchdog keeps being fed) while the install is incomplete
+assert re.search(r'if \(!n\)\s*return 0;\s*if \(ramboot_fw_incomplete\(\)\) \{.*?return 0;\s*\}\s*wd_tripped = 1;', wd_src, re.S), 'wd_check does not trip when the firmware install is incomplete'
+assert wd_src.count('wd_refused = 1;') == 1 and 'if (!wd_refused)' in wd_src, 'watchdog refusal is logged once'
+# mon_task: a restart lost in the full mailbox no longer replaces the command just read when refused
+assert re.search(r'if \(mon_reboot_lost\) \{[^}]*?mon_reboot_lost = 0;\s*if \(mon_reboot_allowed\(\)\)\s*cmd = MON_CMD_REBOOT;\s*else\s*restart_reason_cancel\(\);\s*\}', mon_src, re.S), 'lost restart keeps the original command when refused, and gives the record back'
+# dhcpv6 duidstr: truncation detected with diag_snprintf semantics (return <= size - 1)
+assert re.search(r'cp \+= n;\s*/\*[^*]*\*/\s*if \(n >= ep - \(cp - n\) - 1\)\s*break;', d6_src, re.S), 'duidstr detects a full buffer'
+
+# 3.6.15: group protocol LVG3 (PBKDF2-HMAC-SHA256 key with a per-group salt, made in the group thread),
+# the corrections in group.c, group.js in ES5 (host test: tools/group_test.c, tools/wifi_ui_test.js)
+g15 = source_of('init/group.c')
+gh15 = source_of('include/group.h')
+api15 = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+cfg15 = source_of('include/cfg_id.h')
+assert re.search(r'#define CFG_SYS_GROUP_SALT\s+CFG_SYS_\(216,CFG_TYPE_STR\)', cfg15) and len(re.findall(r'CFG_SYS_\(216,', cfg15)) == 1, 'key 216 used once'
+assert 'CFG_STR_ENTRY_( SYS_GROUP_SALT )' in source_of('cfg/cfg_data.c') and '\nSYS_GROUP_SALT=\n' in source_of('config/ap_router/outline/profile.txt'), 'SYS_GROUP_SALT in the three places, empty by default'
+assert "{ 'L', 'V', 'G', '3' }" in g15 and "{ 'L', 'V', 'G', '2' }" in g15
+for name, value in (('GROUP_KDF_ITER', 40000), ('GROUP_PASS_MIN', 12), ('GROUP_PASS_MAX', 63), ('GROUP_JOIN_S', 60), ('GROUP_ANN_HDR', 40), ('GROUP_SALT_LEN', 16)):
+    assert re.search(r'#define %s\s+%d\b' % (name, value), gh15), name
+assert '"lvwr-group-v3"' in g15 and '"lvwr-group-v3 gid"' in g15 and 'GROUP_ANN_PLAIN + 16)' in gh15 and '(GROUP_ANN_HDR + GROUP_ANN_PLAIN + 16)' in gh15
+assert 'pbkdf2_hmac_sha256(' in c_function(g15, 'void group_key_derive_n(') and 'hmac_sha256(' in c_function(g15, 'void group_gid(') and '#include "sha2.h"' in g15
+# the derivation runs in the group thread only, one place, with its time in the log; the CGI makes no key
+assert len(re.findall(r'\bgroup_key_derive\(', g15)) == 2 and 'group_key_derive(g_pass, salt, key);' in c_function(g15, 'static void grp_derive_timed('), 'group_key_derive: its definition and grp_derive_timed'
+assert 'group: key derived in %u ms (%u iterations)' in c_function(g15, 'static void grp_derive_timed(') and 'group_key_derive' not in api15
+apply15 = c_function(api15, 'void CGI_group_apply(http_req *req)')
+assert 'group_pass_ok(key)' in apply15 and 'KEY must be the group passphrase, 12-63 printable ASCII characters' in apply15 and '8-63' not in apply15 and 'CFG_get_strn(CFG_SYS_GROUP_SALT' in apply15
+assert apply15.index('CFG_SYS_ADMPASS') < apply15.index('group_set_pass(key)') and apply15.index('cfg_commit_save()') < apply15.index('group_set_pass(key)'), 'the passphrase is handed over after the check and the save'
+assert 'static const int ids[3] = { CFG_SYS_GROUP_KEY, CFG_SYS_GROUP_SALT, CFG_SYS_GROUP_SET };' in apply15 and 'i < 3' in apply15
+# the passphrase waits in RAM only for the derivation or the search, and is wiped in every exit
+assert 'wipe(g_pass, sizeof g_pass);' in c_function(g15, 'static void grp_pass_end(void)') and 'wipe(g_pend, sizeof g_pend);' in c_function(g15, 'static int grp_pass_take(void)')
+assert c_function(g15, 'void group_set_pass(const char *pass)').count('wipe(g_pend, sizeof g_pend);') == 2 and 'g_wake = 1;' in c_function(g15, 'void group_set_pass(const char *pass)')
+tick15 = c_function(g15, 'static int grp_pass_tick(long now)')
+assert tick15.count('grp_pass_end();') == 3 and 'now + GROUP_JOIN_S' in tick15, 'controller done, role off, role changed under a search'
+search15 = c_function(g15, 'static int grp_search_step(long now)')
+assert search15.count('grp_pass_end();') == 2 and search15.count('wipe(key, sizeof key);') == 1, 'timeout and found'
+assert c_function(g15, 'static int grp_controller_key(void)').count('wipe(key, sizeof key);') == 3 and 'wipe(kh, sizeof kh);' in c_function(g15, 'static void grp_key_store(')
+thr15 = c_function(g15, 'static void group_thread(cyg_addrword_t arg)')
+assert thr15.index('if (was != g_role)') < thr15.index('grp_pass_end();') < thr15.index('grp_pass_tick(now)'), 'another role: the passphrase goes before a new one is taken'
+assert 'group_set_pass(key)' in apply15 and 'if (g_pend_on && !g_wake)' in c_function(g15, 'static int grp_pass_take(void)'), 'a passphrase is taken after the role it belongs to was read'
+# the same passphrase again keeps salt and key; a member searches, one group at a time, only the table's groups
+ctl15 = c_function(g15, 'static int grp_controller_key(void)')
+assert ctl15.index('grp_derive_timed(g_salt, key);') < ctl15.index('memcmp(key, g_key, 32)') < ctl15.index('x_getrandom(salt, sizeof salt)') < ctl15.index('grp_key_store(key, salt, 0);')
+assert 'grp_key_store(key, g_join[i].salt, 1);' in search15 and 'g_join[i].done = 1;' in search15
+assert 'strlen(k) == 64' in c_function(g15, 'static void grp_load_cfg(void)') and 'strlen(s) == 32' in c_function(g15, 'static void grp_load_cfg(void)'), 'a key is valid with its salt'
+# announcements: LVG2 reported (every 10 minutes, and in the state), other groups cost no derivation
+heard15 = c_function(g15, 'static void grp_heard(')
+assert heard15.index('group_is_v2_announce(in, n)') < heard15.index('group_announce_head(') < heard15.index('group_join_offer(') < heard15.index('memcmp(salt, g_salt, GROUP_SALT_LEN) || memcmp(gid, g_gid, 8)') < heard15.index('group_announce_open(')
+assert 'group_key_derive' not in heard15 and 'group_announce_replayed(' in heard15 and 'a.uptime < g_peers[i].a.uptime' not in heard15
+old15 = c_function(g15, 'static void grp_old_protocol(long now)')
+assert 'now - g_v2_logged >= 600' in old15 and 'group: LVG2 announcement heard: a device with the old group protocol is on the LAN' in old15
+state15 = c_function(g15, 'int group_state_json(char *buf, int size)')
+assert '\\"join\\":\\"%s\\",\\"heard\\":%d,\\"old_protocol\\":%s,\\"other_group\\":%s' in state15
+# corrections in group.c: no "%.*s", truncation checks for the firmware's snprintf, the JSON, the settings lock
+assert '%.*' not in g15 and 'memcpy(base, name, hash - name);' in c_function(g15, 'static void grp_value(')
+assert 'k >= b->size - b->len - 1' in c_function(g15, 'static int grp_build_cb(') and 'k >= size - 1' in c_function(g15, 'int group_build(')
+assert 'k >= j->size - j->n - 1' in c_function(g15, 'static void grp_jstep(') and '#define ADD(' not in g15 and 'if (j->bad) {' in state15 and '{\\"error\\":\\"state too large\\"}' in state15
+assert int(re.search(r'#define GROUP_JSON_MAX\s+(\d+)', gh15).group(1)) >= 6144
+cgs15 = c_function(api15, 'void CGI_group_state(http_req *req)')
+assert 'malloc(GROUP_JSON_MAX)' in cgs15 and 'group_state_json(buf, GROUP_JSON_MAX)' in cgs15 and '4608' not in cgs15, 'heap buffer, sized for 8 devices'
+ref15 = c_function(g15, 'static int grp_refresh(char *buf)')
+assert ref15.count('group_cfg_lock();') == 1 and ref15.count('group_cfg_unlock();') == 4
+assert ref15.index('group_cfg_lock();') < ref15.index('n = grp_package(buf);') < ref15.index('group_hash(buf, n, h);') < ref15.index('CFG_set_str(CFG_SYS_GROUP_GEN, v);') < ref15.rindex('group_cfg_unlock();'), 'the package is made under the settings lock'
+# the log lines of the group are not hidden as noise by the page
+noise15 = re.compile(re.search(r'var logNoise = /(.*)/;', parts['index.js']).group(1))
+logs15 = re.findall(r'diag_printf\("(group: [^"]*)"', g15)
+assert len(logs15) > 20 and not [m for m in logs15 if noise15.search(m)], 'logNoise does not match the group log lines'
+# page: group.js in ES5, 12-63 characters, texts; the other pages keep 8-63 for the Wi-Fi passwords
+gjs15 = (web / 'group.js').read_text(encoding='utf-8')
+assert not re.search(r'\basync\b|\bawait\b|=>|`|\blet\b|\bconst\b|globalThis', gjs15), 'group.js is ES5'
+assert r'var KEY_OK = /^[\x20-\x7e]{12,63}$/;' in gjs15 and 'Passphrase: 12–63 printable ASCII characters.' in gjs15 and 'ui.asciiKey' not in gjs15
+assert r'function asciiKey(v) { return /^[\x20-\x7e]{8,63}$/.test(v); }' in parts['index.js'], 'asciiKey (Wi-Fi passwords) untouched'
+assert '12–63 printable characters; Generate makes 20' in parts['index.html'] and 'firmware 3.6.15 or later' in parts['index.html'] and '3.6.7 or later' not in parts['index.html']
+llms15 = (web / 'llms.txt').read_text(encoding='utf-8')
+assert '12-63 printable ASCII' in llms15 and 'LVG3' in llms15 and 'old_protocol' in llms15 and 'firmware 3.6.15 or later' in llms15 and '8-63 printable ASCII; empty or absent keeps the saved one' not in llms15
+print('PASS: 3.6.15 group LVG3: key 216, PBKDF2 constants, derivation only in the group thread with its time logged, passphrase wiped in every exit, same passphrase keeps salt and key, LVG2 reported, other groups cost no derivation, group.c corrections (no %.*s, truncation, JSON buffer and error, package under the settings lock), 12-63 passphrase in CGI and page, group.js in ES5')
+
+# 3.6.15, review fixes: diag, httpd, restarts
+diag_fx = (router.parent.parent / 'packages/infra/v3_0/src/diag.cxx').read_bytes().decode('latin1').replace('\r\n', '\n')
+chk_fx = diag_fx[diag_fx.index('static cyg_bool diag_check_string('):]
+chk_fx = chk_fx[:chk_fx.index('\n}\n') + 3]
+assert 'int maxlen' in chk_fx and '(maxlen < 0 || s-str < maxlen)' in chk_fx, 'diag: the string check reads at most the precision'
+vp_fx = diag_fx[diag_fx.index('_vprintf(void (*putc)'):diag_fx.index('struct _sputc_info')]
+assert vp_fx.index('diag_check_string(fmt, -1)') < vp_fx.index('if (fmt == NULL)\n        return 0;') < vp_fx.index('while ((c = *fmt++)'), 'diag: a NULL format returns 0 on every path (the console refuses it first)'
+mon_fx = source_of('init/mon_task.c')
+assert 'if (mon_reboot_allowed())\n\t\t\t\tcmd = MON_CMD_REBOOT;\n\t\t\telse\n\t\t\t\trestart_reason_cancel();' in mon_fx, 'mon: a refused lost restart gives the record back'
+final_fx = mon_fx[mon_fx.index('if (cmd & MON_CMD_REBOOT)\n'):]
+final_fx = final_fx[:final_fx.index('sys_reboot();')]
+assert final_fx.count('mon_reboot_allowed()') == 2 and final_fx.index('CFG_save_before_reboot();') < final_fx.rindex('mon_reboot_allowed()') < final_fx.index('0xb0000034'), 'mon: the restart is checked again after the config save and the delay, before the reset registers'
+assert final_fx.count('mon_reboot_refused(cmd);') == 2, 'mon: both late refusals start the modules again'
+assert 'sched_reboot_refused();' in c_function(mon_fx, 'static int mon_reboot_allowed(void)'), 'mon: an incomplete install lets a scheduled restart be sent again'
+sched_fx = source_of('init/sched.c')
+assert 'int tries = 0, last_min = -1;' in sched_fx and 'reboot_sent' not in re.sub(r'sched_reboot_sent', '', sched_fx) and 'sched_reboot_mark_sent();' in sched_fx, 'sched: the sent flag is shared with mon (cleared on refusal)'
+rb_fx = source_of('cli/ramboot.c')
+wdt_fx = rb_fx[rb_fx.index('"watchdog-test"'):]
+wdt_fx = wdt_fx[:wdt_fx.index('Watchdog_network_test();')]
+assert 'if (rb_flashing)' in wdt_fx and 'if (rb_fw_incomplete)' in wdt_fx and wdt_fx.count('return -1;') == 2, 'ramboot: watchdog-test refused while writing or with an incomplete install'
+launch_fx = c_function(rb_fx, 'static int rb_launch(')
+assert 'WARNING: flash install incomplete: do not restart the RAM image before installing again' in launch_fx and 'if (rb_fw_incomplete)' in launch_fx and launch_fx.index('if (rb_fw_incomplete)') < launch_fx.index('HAL_DISABLE_INTERRUPTS(irq);'), 'ramboot: Test in RAM with an incomplete install only warns (it is the recovery path)'
+httpd_fx = source_of('httpd/src/httpd.c')
+assert 'static char *get_mime_type(' not in httpd_fx and 'static int is_json_page(' not in httpd_fx and 'static void mime_fix(' not in httpd_fx and '#include <http_mime.h>' in httpd_fx, 'httpd: the Content-Type code lives in http_mime.h'
+print('PASS: 3.6.15 review fixes: diag precision and NULL format, mime header test, restarts rechecked, scheduled restart sent again after a refusal, watchdog-test guarded')
+# 3.6.15 (group review): flood during the search, unauthenticated TCP, replay, rollback, passphrase, key in RAM, join result, nonce
+g16 = source_of('init/group.c')
+gh16 = source_of('include/group.h')
+api16 = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+js16 = (web / 'group.js').read_text(encoding='utf-8')
+# the search tries the pair heard most often; a full table makes room by dropping the oldest pair already tried
+assert 'i = group_join_next(g_join, g_join_n);' in c_function(g16, 'static int grp_search_step(long now)') and 'unsigned char heard;' in gh16
+assert 'int group_join_next(' in gh16 and 'int group_join_next(const struct group_join *t, int n)' in g16
+# the controller serves only an address that announced in the last 35 s, once in 2 s, and waits 1.5 s for the request
+serve16 = c_function(g16, 'static void grp_serve(int ls, char *buf)')
+allowed16 = c_function(g16, 'static int grp_serve_allowed(unsigned long ip)')
+assert 'group_serve_ok(now, seen, GROUP_PEER_AGE_S, last, GROUP_SERVE_GAP_S)' in allowed16 and '#define GROUP_SERVE_GAP_S\t2' in g16
+assert serve16.index('grp_serve_allowed(from.sin_addr.s_addr)') < serve16.index('grp_read_all(') and 'cyg_current_time() + 150)' in serve16, 'refused before anything is read'
+# the replay check does not refuse the same address, and never for ever
+assert 'return seen && now - seen <= age && old_ip != ip && uptime <= old_uptime;' in g16
+# a failed save: the old values back and no change left pending (as grp_pull), in both exits
+apply16 = c_function(api16, 'void CGI_group_apply(http_req *req)')
+assert re.search(r'if \(cfg_commit_save\(\)\) \{\s*/\*[^*]*\*/\s*group_undo_run\(undo, nundo\);\s*CFG_commit\(CFG_NO_EVENT\);', apply16), 'save failed: undo, then CFG_commit'
+assert re.search(r'fail:\s*group_undo_run\(undo, nundo\);\s*CFG_commit\(CFG_NO_EVENT\);', apply16), 'fail: undo, then CFG_commit'
+# the passphrase is cleared from the request body after it was handed over; only its own span
+assert apply16.index('group_set_pass(key);') < apply16.index('group_query_wipe(req, key);')
+wipe16 = c_function(api16, 'static void group_query_wipe(http_req *req, char *val)')
+assert 'req->method != METHOD_POST' in wipe16 and 'req->query != base' in wipe16 and 'val < base || val >= end' in wipe16 and 'ADMPASS' not in wipe16
+# the group state: an error answer is shown
+assert 'if (d.error) throw new Error(d.error);' in js16 and "'Could not read the group state' + (e && e.message ? ': ' + e.message : '.')" in js16
+# a key that is not valid leaves nothing in RAM; the old key without a salt is dropped by a save that happens anyway
+load16 = c_function(g16, 'static void grp_load_cfg(void)')
+assert load16.count('wipe(g_key, sizeof g_key);') == 1 and 'wipe(g_gid, sizeof g_gid);' in load16 and 'wipe(g_salt, sizeof g_salt);' in load16
+save16 = c_function(g16, 'static int grp_save(void)')
+assert save16.index('CFG_set_str(CFG_SYS_GROUP_KEY, "");') < save16.index('CFG_commit(CFG_NO_EVENT)') and 'if (k[0] && !sl[0])' in save16
+# the search result goes after a pull that worked and after 5 minutes
+assert '#define GROUP_JOIN_RES_S\t300' in g16 and 'group_join_res_stale(now, g_join_res_at, GROUP_JOIN_RES_S)' in c_function(g16, 'static void group_thread(cyg_addrword_t arg)')
+pull16 = c_function(g16, 'static void grp_pull(struct grp_peer *ctl, char *buf)')
+assert re.search(r'g_err = 0;\s*if \(g_join_res == GRP_J_NOMATCH \|\| g_join_res == GRP_J_NOGROUP\)\s*g_join_res = GRP_J_NONE;', pull16)
+# the nonces: the pool takes later input (time of the first request, arrival of the first packets); nothing is written to flash
+thr16 = c_function(g16, 'static void group_thread(cyg_addrword_t arg)')
+ent16 = c_function(g16, 'static void grp_entropy_time(void)')
+assert 'crypto_entropy_add(&t, sizeof t);' in ent16 and 'cyg_current_time()' in ent16 and 'CFG_' not in ent16
+assert thr16.index('crypto_entropy_ready()') < thr16.index('grp_entropy_time();') < thr16.index('for (;;)') and thr16.count('grp_entropy_time();') == 3
+pool16 = c_function(source_of('crypto/sys_ecos.c'), 'void crypto_entropy_add(const void *d, size_t n)')
+assert 'if (pool_ready) {' in pool16 and pool16.index('blake2s_update(&x, pool_key, 32);') < pool16.index('blake2s_final(&x, pool_key);') < pool16.index('blake2s_update(&pool')
+# routes: the rollback deletes the new entries from the last (CFG_del moves the later ones down)
+rb16 = routes_fn[routes_fn.index('if (rc) {'):routes_fn.index('free(olds);')]
+assert 'for (i = RT_ROUTES_MAX - 1; i >= 0; i--)' in rb16 and 'for (i = 0; i < RT_ROUTES_MAX; i++)' not in rb16, 'routes rollback: descending'
+print('PASS: 3.6.15 group review (flood during the search, TCP only for announced addresses and once in 2 s, replay, undo after a failed save, passphrase cleared from the request, error shown, key wiped, join result, nonce pool, routes rollback)')

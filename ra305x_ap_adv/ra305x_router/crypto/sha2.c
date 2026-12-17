@@ -1,5 +1,6 @@
 /* SHA-256, SHA-512, HMAC e HKDF; ver sha2.h */
 #include "sha2.h"
+#include "aead.h" /* wipe() */
 
 static const uint32_t k256[64] = {
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -206,4 +207,96 @@ void hkdf_label(uint8_t *out, const uint8_t secret[32], const char *label,
 	info[n++] = 1;
 	hmac_sha256(t, secret, 32, info, n, 0, 0);
 	for (size_t i = 0; i < len; i++) out[i] = t[i];
+}
+
+/* ---------------------------------------------------------------- PBKDF2 */
+
+/* One step of an HMAC-SHA256 over a 32-byte message, from the saved state after
+ * the key pad: u (the message, or the inner hash) -> state "st" + one block ->
+ * u. The message is 32 bytes after the 64-byte pad block, so the block is fixed:
+ * blk[32..63] is 0x80, zeros and the length 96 * 8 = 768 bits, set once by the
+ * caller. One compression, no byte-wise padding. */
+static void pbkdf2_step(uint8_t u[32], const uint32_t st[8], uint8_t blk[64])
+{
+	uint32_t s[8];
+	int i;
+	for (i = 0; i < 32; i++) blk[i] = u[i];
+	for (i = 0; i < 8; i++) s[i] = st[i];
+	block256(s, blk);
+	for (i = 0; i < 32; i++) u[i] = (uint8_t)(s[i / 4] >> (24 - 8 * (i % 4)));
+	wipe(s, sizeof s);
+}
+
+int pbkdf2_hmac_sha256(const uint8_t *pass, size_t pass_len,
+                       const uint8_t *salt, size_t salt_len,
+                       unsigned int iterations, uint8_t *out, size_t out_len)
+{
+	uint8_t k[64] = {0}, blk[64], u[32], t[32], cnt[4];
+	uint32_t is[8], os[8];
+	sha256_ctx x;
+	uint32_t bn;
+	size_t done = 0, take;
+	unsigned int it;
+	int i;
+
+	if (iterations == 0 || out_len == 0 || out == 0 ||
+	    (pass_len && !pass) || (salt_len && !salt))
+		return -1;
+	/* dkLen <= (2^32 - 1) * 32 (RFC 8018); only reachable with a 64-bit size_t */
+	if ((uint64_t)out_len > (uint64_t)0xffffffffu * 32)
+		return -1;
+
+	if (pass_len > 64) {
+		sha256_init(&x);
+		sha256_update(&x, pass, pass_len);
+		sha256_final(&x, k);
+	} else {
+		for (size_t j = 0; j < pass_len; j++) k[j] = pass[j];
+	}
+	for (i = 0; i < 64; i++) blk[i] = k[i] ^ 0x36;
+	sha256_init(&x);
+	sha256_update(&x, blk, 64);
+	for (i = 0; i < 8; i++) is[i] = x.s[i];
+	for (i = 0; i < 64; i++) blk[i] = k[i] ^ 0x5c;
+	sha256_init(&x);
+	sha256_update(&x, blk, 64);
+	for (i = 0; i < 8; i++) os[i] = x.s[i];
+
+	for (i = 0; i < 64; i++) blk[i] = 0;
+	blk[32] = 0x80;
+	blk[62] = 0x03; /* 768 bits, big endian */
+
+	for (bn = 1; done < out_len; bn++) {
+		/* U1 = HMAC(pass, salt || INT_32_BE(bn)) */
+		cnt[0] = (uint8_t)(bn >> 24);
+		cnt[1] = (uint8_t)(bn >> 16);
+		cnt[2] = (uint8_t)(bn >> 8);
+		cnt[3] = (uint8_t)bn;
+		x.s[0] = is[0]; x.s[1] = is[1]; x.s[2] = is[2]; x.s[3] = is[3];
+		x.s[4] = is[4]; x.s[5] = is[5]; x.s[6] = is[6]; x.s[7] = is[7];
+		x.len = 64;
+		x.n = 0;
+		sha256_update(&x, salt, salt_len);
+		sha256_update(&x, cnt, 4);
+		sha256_final(&x, u);
+		pbkdf2_step(u, os, blk);
+		for (i = 0; i < 32; i++) t[i] = u[i];
+		for (it = 1; it < iterations; it++) {
+			pbkdf2_step(u, is, blk);
+			pbkdf2_step(u, os, blk);
+			for (i = 0; i < 32; i++) t[i] ^= u[i];
+		}
+		take = out_len - done < 32 ? out_len - done : 32;
+		for (size_t j = 0; j < take; j++) out[done + j] = t[j];
+		done += take;
+	}
+
+	wipe(k, sizeof k);
+	wipe(blk, sizeof blk);
+	wipe(u, sizeof u);
+	wipe(t, sizeof t);
+	wipe(is, sizeof is);
+	wipe(os, sizeof os);
+	wipe(&x, sizeof x);
+	return 0;
 }

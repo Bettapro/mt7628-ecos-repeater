@@ -132,6 +132,32 @@ int main(void)
 	assert(minute == 0 && weekday == 4);			/* 1 January 1970, Thursday */
 	fw_local_time(1763942400L + 3600, 60, &minute, &weekday);	/* 24/11/2025 01:00 UTC */
 	assert(minute == 120 && weekday == 1);			/* Monday 02:00 at UTC+1 */
+	/* past 2038-01-19 03:14:07 (the time is unsigned, no clamp); values from Python datetime */
+	fw_local_time(2085978496UL, 60, &minute, &weekday);	/* 2036-02-07 06:28:16 UTC, Thursday */
+	assert(minute == 448 && weekday == 4);
+	fw_local_time(2147483647UL, -180, &minute, &weekday);	/* 2038-01-19 03:14:07 UTC, Tuesday */
+	assert(minute == 14 && weekday == 2);
+	fw_local_time(2147483648UL, -180, &minute, &weekday);	/* 03:14:08, Tuesday */
+	assert(minute == 14 && weekday == 2);
+	fw_local_time(2216250000UL, 60, &minute, &weekday);	/* 2040-03-25 01:00 UTC, Sunday */
+	assert(minute == 120 && weekday == 7);
+	fw_local_time(2224756800UL, -180, &minute, &weekday);	/* 2040-07-01 12:00 UTC, Sunday */
+	assert(minute == 540 && weekday == 7);
+	fw_local_time(4291747199UL, 60, &minute, &weekday);	/* 2105-12-31 23:59:59 UTC is Thursday; 00:59 Friday at UTC+1 */
+	assert(minute == 59 && weekday == 5);
+	/* The local time is computed on an unsigned long: with a 32-bit unsigned long the sum of the
+	 * time and a positive zone wraps in the last seconds before 2106-02-07 06:28:16 UTC (the same
+	 * as the SNTP era limit), so the cases below keep time + zone under 2^32 and are valid
+	 * with 32 and 64 bits. */
+	fw_local_time(4294960095UL, 120, &minute, &weekday);	/* 2106-02-07 04:28:15 UTC +2 h = 06:28:15, Sunday */
+	assert(minute == 388 && weekday == 7);
+	fw_local_time(4294967295UL, 0, &minute, &weekday);	/* 2106-02-07 06:28:15 UTC, no zone: no wrap */
+	assert(minute == 388 && weekday == 7);
+	fw_local_time(4294967295UL, 120, &minute, &weekday);	/* 06:28:15 UTC +2 h */
+	if (sizeof(unsigned long) == 4)
+		assert(minute == 119 && weekday == 4);		/* wraps modulo 2^32: 1970-01-01 01:59:59, Thursday */
+	else
+		assert(minute == 508 && weekday == 7);		/* 2106-02-07 08:28:15, Sunday */
 
 	env_init(&env);
 

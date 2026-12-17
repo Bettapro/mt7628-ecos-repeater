@@ -1,10 +1,35 @@
 /* Host test for init/group.c: what a controller shares, how a member applies it (only the
  * settings named by the manifest, per-network items of the driver's lists, networks without
- * gaps), the sealed messages and when a member fetches the package.
- * Built by tools/test_wifi_ui.py with -DGROUP_HOST_TEST and crypto/aead.c, crypto/blake2s.c. */
+ * gaps), the LVG3 key derivation and sealed messages, the search for a group, the JSON state
+ * and when a member fetches the package.
+ * Built by tools/test_wifi_ui.py with -DGROUP_HOST_TEST and crypto/aead.c, crypto/blake2s.c,
+ * crypto/sha2.c. */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* The firmware's snprintf (diag.cxx) returns the number of characters written, at most
+ * size - 1, where the C library returns the length the text needs: group.c must work with
+ * both (fw_semantic 0 or 1). Until 3.6.15 it did not do "%.*s" either, so group.c must not
+ * use one: the wrapper refuses it. */
+static int fw_semantic = 1;
+static int fw_snprintf(char *buf, size_t size, const char *fmt, ...)
+{
+	va_list ap;
+	int r;
+
+	assert(!strstr(fmt, ".*"));
+	va_start(ap, fmt);
+	r = vsnprintf(buf, size, fmt, ap);
+	va_end(ap);
+	if (fw_semantic && size && r >= (int)size)
+		r = (int)size - 1;
+	return r;
+}
+#undef snprintf
+#define snprintf fw_snprintf
 #include "group.c"
 
 /* ---- a settings store by name ---- */
@@ -366,7 +391,7 @@ static void test_networks_on_off(void)
 static void test_messages(void)
 {
 	unsigned char key[32], key2[32], gid[8], gid2[8], nonce[12], nonce_m[16], nonce_m2[16], hash[16], ref[16];
-	unsigned char pkt[GROUP_ANN_LEN], req[GROUP_REQ_LEN], back[16], mac[6];
+	unsigned char pkt[GROUP_ANN_LEN], req[GROUP_REQ_LEN], back[16], mac[6], salt[GROUP_SALT_LEN], salt2[GROUP_SALT_LEN];
 	static unsigned char reply[GROUP_REPLY_HDR + 5 + GROUP_BLOB_MAX + 16], copy[sizeof reply];
 	struct group_announce a, b;
 	const char *pkg = "#GROUP_SET=fw\nSYS_FWRULE1=x\n";
@@ -374,10 +399,12 @@ static void test_messages(void)
 	char *blob, text[100];
 	int n, len, cmd;
 
-	group_key_derive("correct horse", key);
-	group_key_derive("correct horse", key2);
+	memset(salt, 0x5a, sizeof salt);
+	memset(salt2, 0x5b, sizeof salt2);
+	group_key_derive("correct horse", salt, key);
+	group_key_derive("correct horse", salt, key2);
 	assert(!memcmp(key, key2, 32));
-	group_key_derive("correct horsf", key2);
+	group_key_derive("correct horsf", salt, key2);
 	assert(memcmp(key, key2, 32));
 	group_gid(key, gid);
 	group_gid(key2, gid2);
@@ -402,20 +429,35 @@ static void test_messages(void)
 	a.cpu = 12;
 	a.mem_kb = 2345;
 	memcpy(a.cmd_mac, "\x02\xaa\xbb\xcc\xdd\xee", 6);
-	assert(GROUP_ANN_LEN == 134);
-	assert(group_announce_seal(key, gid, nonce, &a, pkt) == GROUP_ANN_LEN);
-	assert(!memcmp(pkt, "LVG2", 4));
-	assert(group_announce_open(key, gid, pkt, sizeof pkt, &b) == 0);
+	assert(GROUP_ANN_LEN == 150 && GROUP_ANN_HDR == 40);
+	assert(group_announce_seal(key, gid, salt, nonce, &a, pkt) == GROUP_ANN_LEN);
+	assert(!memcmp(pkt, "LVG3", 4) && !memcmp(pkt + 4, gid, 8) && !memcmp(pkt + 12, salt, 16) && !memcmp(pkt + 28, nonce, 12));
+	assert(group_announce_open(key, gid, salt, pkt, sizeof pkt, &b) == 0);
 	assert(b.role == 1 && b.uplink == 2 && b.gen == 0x01020304 && b.uptime == 1234 && !memcmp(b.hash, a.hash, 16));
 	assert(!memcmp(b.mac, a.mac, 6) && !strcmp(b.name, a.name) && !strcmp(b.fw, "3.6.7"));
 	assert(b.accept_cats == a.accept_cats && b.accept_nets == 5 && b.flags == a.flags && b.rssi == -67 && b.rate == 300);
 	assert(b.clients == 4 && b.channel == 11 && b.cpu == 12 && b.mem_kb == 2345 && !memcmp(b.cmd_mac, a.cmd_mac, 6));
-	assert(group_announce_open(key2, gid, pkt, sizeof pkt, &b) == -1);	/* another passphrase */
-	assert(group_announce_open(key, gid2, pkt, sizeof pkt, &b) == -1);	/* another group */
-	assert(group_announce_open(key, gid, pkt, sizeof pkt - 1, &b) == -1);
-	assert(group_announce_open(key, gid, pkt, 117, &b) == -1);		/* a 3.6.6 announcement */
+	assert(group_announce_open(key2, gid, salt, pkt, sizeof pkt, &b) == -1);	/* another passphrase */
+	assert(group_announce_open(key, gid2, salt, pkt, sizeof pkt, &b) == -1);	/* another group */
+	assert(group_announce_open(key, gid, salt2, pkt, sizeof pkt, &b) == -1);	/* another salt */
+	assert(group_announce_open(key, gid, salt, pkt, sizeof pkt - 1, &b) == -1);
+	assert(group_announce_open(key, gid, salt, pkt, 117, &b) == -1);	/* a 3.6.6 announcement */
+	assert(group_announce_open(key, gid, salt, pkt, GROUP_ANN_V2_LEN, &b) == -1);	/* an LVG2 one */
+	/* the salt is authenticated: the same bytes with another salt written in them, and that
+	 * salt expected, still fail (the tag covers the first 28 bytes) */
+	memcpy(copy, pkt, sizeof pkt);
+	memcpy(copy + 12, salt2, 16);
+	assert(group_announce_open(key, gid, salt2, copy, sizeof pkt, &b) == -1);
+	/* so is the group id */
+	memcpy(copy, pkt, sizeof pkt);
+	memcpy(copy + 4, gid2, 8);
+	assert(group_announce_open(key, gid2, salt, copy, sizeof pkt, &b) == -1);
+	/* the nonce is not part of the associated data, but the tag depends on it */
+	memcpy(copy, pkt, sizeof pkt);
+	copy[28] ^= 1;
+	assert(group_announce_open(key, gid, salt, copy, sizeof pkt, &b) == -1);
 	pkt[40] ^= 1;
-	assert(group_announce_open(key, gid, pkt, sizeof pkt, &b) == -1);	/* tampered */
+	assert(group_announce_open(key, gid, salt, pkt, sizeof pkt, &b) == -1);	/* tampered */
 	/* transfer */
 	memset(nonce_m, 3, sizeof nonce_m);
 	memcpy(mac, "\x02\x01\x02\x03\x04\x05", 6);
@@ -676,11 +718,13 @@ static void test_on_lan(void)
 
 /* ---- interop with tools/group_peer.py: fixed nonces, so both sides make the same bytes ---- */
 #define IO_PASS "interop test passphrase"
+static const unsigned char io_salt[GROUP_SALT_LEN] = { 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+	0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf };
 static const char io_blob[] = "#GROUP_SET=fw;time\nSYS_TZ_OFFSET=60\n";
 
 static void io_key(unsigned char key[32], unsigned char gid[8])
 {
-	group_key_derive(IO_PASS, key);
+	group_key_derive(IO_PASS, io_salt, key);
 	group_gid(key, gid);
 }
 
@@ -724,8 +768,10 @@ static int io_seal(void)
 
 	io_key(key, gid);
 	io_announce(&a);
+	io_print("key", key, 32);
+	io_print("gid", gid, 8);
 	memset(nonce, 0x11, sizeof nonce);
-	assert(group_announce_seal(key, gid, nonce, &a, out) == GROUP_ANN_LEN);
+	assert(group_announce_seal(key, gid, io_salt, nonce, &a, out) == GROUP_ANN_LEN);
 	io_print("ann", out, GROUP_ANN_LEN);
 	memset(nonce, 0x33, sizeof nonce);
 	memset(nonce_m, 0x22, sizeof nonce_m);
@@ -747,7 +793,7 @@ static int io_open(const char *ann_hex, const char *reply_hex)
 
 	io_key(key, gid);
 	io_announce(&want);
-	if (grp_unhex(buf, GROUP_ANN_LEN, ann_hex) || group_announce_open(key, gid, buf, GROUP_ANN_LEN, &a))
+	if (grp_unhex(buf, GROUP_ANN_LEN, ann_hex) || group_announce_open(key, gid, io_salt, buf, GROUP_ANN_LEN, &a))
 		return printf("announcement not opened\n"), 1;
 	if (a.role != want.role || a.gen != want.gen || memcmp(a.mac, want.mac, 6) || strcmp(a.name, want.name) || strcmp(a.fw, want.fw)
 	    || a.accept_cats != want.accept_cats || a.accept_nets != want.accept_nets || a.flags != want.flags || a.rssi != want.rssi
@@ -762,6 +808,375 @@ static int io_open(const char *ann_hex, const char *reply_hex)
 		return printf("reply fields differ\n"), 1;
 	printf("opened\n");
 	return 0;
+}
+
+/* ---- LVG3: key derivation, the group id, the passphrase check ---- */
+/* values made with Python's hashlib.pbkdf2_hmac and hmac, not with this code; the same ones are
+ * in the selftest of tools/group_peer.py */
+#define V3_PASS "correct horse battery"
+static const unsigned char v3_salt[GROUP_SALT_LEN] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+#define V3_KEY "760536cf3b73e479b7cef2daee98a844e1adc8e6ef05c4cdf47007ac35d088cf"
+#define V3_GID "866734b9bc8384a2"
+#define V3_KEY_N1 "74dc0043baf72a04bc1a246fd4b8538beeda4a77552952cf22121c8fb3c48321"
+#define V3_KEY_SALT_FF "bd35289b38b875d4e058757467191c51a711bddf301be4cc995b668b1ad9f4cf"
+
+static void test_v3_keys(void)
+{
+	unsigned char key[32], key2[32], gid[8], gid2[8], salt[GROUP_SALT_LEN], zero[32];
+	char hex[65];
+	int i;
+
+	assert(GROUP_KDF_ITER == 40000);
+	group_key_derive(V3_PASS, v3_salt, key);
+	grp_hex(hex, key, 32);
+	assert(!strcmp(hex, V3_KEY));
+	group_gid(key, gid);
+	grp_hex(hex, gid, 8);
+	assert(!strcmp(hex, V3_GID));
+	group_key_derive_n(V3_PASS, v3_salt, 1, key2);
+	grp_hex(hex, key2, 32);
+	assert(!strcmp(hex, V3_KEY_N1));
+	memset(salt, 0xff, sizeof salt);
+	group_key_derive(V3_PASS, salt, key2);
+	grp_hex(hex, key2, 32);
+	assert(!strcmp(hex, V3_KEY_SALT_FF));
+	/* a salt that differs in one bit: another key and another id (two groups with the same
+	 * passphrase share nothing) */
+	memcpy(salt, v3_salt, sizeof salt);
+	salt[15] ^= 1;
+	group_key_derive(V3_PASS, salt, key2);
+	group_gid(key2, gid2);
+	assert(memcmp(key, key2, 32) && memcmp(gid, gid2, 8));
+	/* another passphrase: another id */
+	group_key_derive(V3_PASS "x", v3_salt, key2);
+	group_gid(key2, gid2);
+	assert(memcmp(key, key2, 32) && memcmp(gid, gid2, 8));
+	/* the id says nothing of the key: it is not part of it */
+	assert(memcmp(gid, key, 8) && memcmp(gid, key + 24, 8));
+	/* the same inputs, the same key; no iterations: no key rather than an unmixed one */
+	group_key_derive(V3_PASS, v3_salt, key2);
+	assert(!memcmp(key, key2, 32));
+	memset(zero, 0, sizeof zero);
+	memset(key2, 0x77, sizeof key2);
+	group_key_derive_n(V3_PASS, v3_salt, 0, key2);
+	assert(!memcmp(key2, zero, 32));
+	/* the passphrase is the whole text: no NUL, no length limit but the terminator */
+	group_key_derive_n("abc", v3_salt, 3, key);
+	group_key_derive_n("abcd", v3_salt, 3, key2);
+	assert(memcmp(key, key2, 32));
+	/* passphrase check: 12-63 printable ASCII */
+	assert(!group_pass_ok(NULL) && !group_pass_ok("") && !group_pass_ok("elevenchars"));
+	assert(group_pass_ok("twelvechars!") && group_pass_ok("with some spaces in"));
+	{
+		char p[80];
+		for (i = 0; i < 70; i++) p[i] = 'a';
+		p[63] = 0;
+		assert(group_pass_ok(p));
+		p[63] = 'a'; p[64] = 0;
+		assert(!group_pass_ok(p));
+	}
+	assert(!group_pass_ok("tab\there is bad") && !group_pass_ok("delete\x7f is bad!!") && !group_pass_ok("caf\xc3\xa9 is not ASCII"));
+	assert(group_pass_ok("~ and ! are fine") && group_pass_ok("   spaces only 12"));
+	printf("v3 keys ok\n");
+}
+
+/* ---- LVG3: announcement header, LVG2 recognised, the table of groups heard ---- */
+static void test_v3_announce(void)
+{
+	unsigned char key[32], gid[8], salt[GROUP_SALT_LEN], g2[8], s2[GROUP_SALT_LEN], nonce[12], pkt[GROUP_ANN_LEN + 4], v2[GROUP_ANN_V2_LEN];
+	struct group_announce a, b;
+	struct group_join t[GROUP_JOIN_MAX];
+	int i, n = 0;
+
+	group_key_derive_n(V3_PASS, v3_salt, 5, key);	/* the cost is not under test here */
+	group_gid(key, gid);
+	memset(nonce, 9, sizeof nonce);
+	memset(&a, 0, sizeof a);
+	a.role = GROUP_ROLE_MEMBER;
+	memcpy(a.mac, "\x02\x01\x02\x03\x04\x05", 6);
+	assert(group_announce_seal(key, gid, v3_salt, nonce, &a, pkt) == GROUP_ANN_LEN);
+	assert(group_announce_head(pkt, GROUP_ANN_LEN, g2, s2) == 0 && !memcmp(g2, gid, 8) && !memcmp(s2, v3_salt, 16));
+	assert(group_announce_open(key, g2, s2, pkt, GROUP_ANN_LEN, &b) == 0 && b.role == GROUP_ROLE_MEMBER && !memcmp(b.mac, a.mac, 6));
+	assert(group_announce_head(pkt, GROUP_ANN_LEN - 1, g2, s2) == -1 && group_announce_head(pkt, GROUP_ANN_LEN + 1, g2, s2) == -1);
+	pkt[3] = '2';
+	assert(group_announce_head(pkt, GROUP_ANN_LEN, g2, s2) == -1 && !group_is_v2_announce(pkt, GROUP_ANN_LEN));
+	pkt[3] = '3';
+	assert(!group_is_v2_announce(pkt, GROUP_ANN_LEN));
+	/* an LVG2 announcement: 134 bytes with the old magic; refused as a v3 message, known as v2 */
+	memset(v2, 0x33, sizeof v2);
+	memcpy(v2, "LVG2", 4);
+	assert(group_is_v2_announce(v2, GROUP_ANN_V2_LEN));
+	assert(!group_is_v2_announce(v2, GROUP_ANN_V2_LEN - 1) && !group_is_v2_announce(v2, GROUP_ANN_V2_LEN + 1) && !group_is_v2_announce(v2, 4));
+	assert(group_announce_head(v2, GROUP_ANN_V2_LEN, g2, s2) == -1);
+	assert(group_announce_open(key, gid, v3_salt, v2, GROUP_ANN_V2_LEN, &b) == -1);
+	memcpy(v2, "LVG3", 4);
+	assert(!group_is_v2_announce(v2, GROUP_ANN_V2_LEN) && group_announce_head(v2, GROUP_ANN_V2_LEN, g2, s2) == -1);
+	/* a request or a reply of LVG2 is not one of this group either */
+	{
+		unsigned char req[GROUP_REQ_LEN], nm[16], mac[6];
+		group_request(gid, nm, a.mac, req);
+		memcpy(req, "LVG2", 4);
+		assert(group_request_check(gid, req, sizeof req, nm, mac) == -1);
+	}
+	/* the table of groups heard during a search */
+	memset(salt, 1, sizeof salt);
+	memset(g2, 2, sizeof g2);
+	assert(group_join_offer(t, &n, salt, g2) == GROUP_JOIN_NEW && n == 1 && !t[0].done);
+	assert(group_join_offer(t, &n, salt, g2) == GROUP_JOIN_KNOWN && n == 1);
+	g2[7] ^= 1;
+	assert(group_join_offer(t, &n, salt, g2) == GROUP_JOIN_NEW && n == 2);		/* same salt, other id */
+	salt[0] ^= 1;
+	assert(group_join_offer(t, &n, salt, g2) == GROUP_JOIN_NEW && n == 3);		/* other salt, same id */
+	for (i = n; i < GROUP_JOIN_MAX; i++) {
+		salt[1] = (unsigned char)i;
+		assert(group_join_offer(t, &n, salt, g2) == GROUP_JOIN_NEW);
+	}
+	assert(n == GROUP_JOIN_MAX);
+	salt[2] = 0x99;
+	assert(group_join_offer(t, &n, salt, g2) == GROUP_JOIN_FULL && n == GROUP_JOIN_MAX);	/* a flood fills it, no more */
+	assert(group_join_offer(t, &n, t[0].salt, t[0].gid) == GROUP_JOIN_KNOWN && n == GROUP_JOIN_MAX);
+	/* nothing is written past the table, and what is there is unchanged: checked below */
+	/* full of pairs not tried yet: still FULL; once some were tried, the oldest of those makes
+	 * room, so the real controller (it announces every 10 s) gets a turn in spite of the flood
+	 * (on a copy: the checks after this block are about the table above) */
+	{
+		struct group_join u[GROUP_JOIN_MAX], keep[GROUP_JOIN_MAX];
+		unsigned char real_salt[GROUP_SALT_LEN], real_gid[8];
+		int un = n, k, tried = 0;
+
+		memcpy(u, t, sizeof u);
+		memcpy(keep, t, sizeof keep);
+		memset(real_salt, 0x77, sizeof real_salt);
+		memset(real_gid, 0x78, sizeof real_gid);
+		assert(group_join_offer(u, &un, real_salt, real_gid) == GROUP_JOIN_FULL);
+		assert(!memcmp(keep, u, sizeof keep) && group_join_next(u, un) == 0);
+		u[0].done = 1;
+		u[1].done = 1;
+		assert(group_join_offer(u, &un, real_salt, real_gid) == GROUP_JOIN_NEW && un == GROUP_JOIN_MAX);
+		assert(!memcmp(u[GROUP_JOIN_MAX - 1].salt, real_salt, GROUP_SALT_LEN) && !memcmp(u[GROUP_JOIN_MAX - 1].gid, real_gid, 8) && u[GROUP_JOIN_MAX - 1].heard == 1);
+		/* the oldest tried pair left, the order kept: what was second is first, and was tried */
+		assert(u[0].done == 1 && !memcmp(u[0].salt, keep[1].salt, GROUP_SALT_LEN) && !memcmp(u[1].salt, keep[2].salt, GROUP_SALT_LEN) && !u[1].done);
+		/* heard again, 10 s later: more often than the invented ones, so tried first */
+		assert(group_join_offer(u, &un, real_salt, real_gid) == GROUP_JOIN_KNOWN && u[GROUP_JOIN_MAX - 1].heard == 2);
+		assert(group_join_next(u, un) == GROUP_JOIN_MAX - 1);
+		u[GROUP_JOIN_MAX - 1].done = 1;
+		assert(group_join_next(u, un) == 1 && group_join_next(u, 1) == -1);
+		for (k = 0; k < 300; k++)
+			group_join_offer(u, &un, real_salt, real_gid);
+		assert(u[GROUP_JOIN_MAX - 1].heard == 255);	/* the count stops at 255 */
+		/* a burst of 20 invented pairs (more than the table holds), then quiet, while the thread
+		 * tries one for every two heard: the real controller, announcing every 10 s, gets its turn
+		 * (before: the table stayed full of untried pairs and the real one was dropped, then
+		 * dropped again). A flood that never stops, faster than the pairs are tried, can still keep
+		 * it out for a while: the search lasts GROUP_JOIN_S seconds and is started again. */
+		memset(u, 0, sizeof u);
+		un = 0;
+		for (k = 0; k < 60 && !tried; k++) {
+			unsigned char fs[GROUP_SALT_LEN], fg[8];
+			int j;
+
+			if (k < 20) {
+				memset(fs, k + 1, sizeof fs);
+				memset(fg, 0x40, sizeof fg);
+				group_join_offer(u, &un, fs, fg);
+			}
+			if (k % 10 == 5)
+				group_join_offer(u, &un, real_salt, real_gid);
+			if (k % 2 && (j = group_join_next(u, un)) >= 0) {
+				u[j].done = 1;
+				tried = !memcmp(u[j].salt, real_salt, GROUP_SALT_LEN);
+			}
+		}
+		assert(tried && k < 60);
+	}
+	/* nothing is written past the table, and what is there is unchanged */
+	assert(!memcmp(t[0].salt, "\x01\x01\x01\x01", 4) && t[0].gid[0] == 2);
+	printf("v3 announcement and search ok\n");
+}
+
+/* ---- the package and the state: no truncation goes unnoticed, with either snprintf ---- */
+static void test_truncation(void)
+{
+	struct store c;
+	struct group_set g;
+	static char full[GROUP_BLOB_MAX], part[GROUP_BLOB_MAX];
+	int mode, n, size, r;
+
+	controller(&c);
+	cur = &c;
+	assert(group_set_parse("wifi:1,3;clients;fw;time", &g) == 0);
+	for (mode = 0; mode < 2; mode++) {
+		fw_semantic = mode;
+		n = group_build(&g, get_cb, full, sizeof full);
+		assert(n > 100 && n < GROUP_BLOB_MAX - 1);
+		/* every size: the whole package or an error, never a cut one */
+		for (size = 1; size <= n + 2; size++) {
+			memset(part, 'x', sizeof part);
+			r = group_build(&g, get_cb, part, size);
+			if (r >= 0) {
+				assert(r == n && !memcmp(part, full, n) && part[n] == 0);
+				assert(size >= n + 2);	/* a text filling the buffer to its last byte counts as full */
+			}
+		}
+		assert(group_build(&g, get_cb, part, n + 2) == n);
+		assert(group_build(&g, get_cb, part, n + 1) == -1);
+		assert(group_build(&g, get_cb, part, 10) == -1);
+		/* the header alone does not fit, or just fits */
+		assert(group_build(&g, get_cb, part, 20) == -1);
+	}
+	fw_semantic = 1;
+	printf("truncation of packages ok\n");
+}
+
+static void test_json(void)
+{
+	static char big[GROUP_JSON_MAX * 2];
+	char small[64];
+	struct grp_jbuf j;
+	struct group_announce a;
+	struct group_set cs;
+	unsigned char ch[16];
+	int mode, i, peer_max = 0, peers;
+
+	for (mode = 0; mode < 2; mode++) {
+		fw_semantic = mode;
+		grp_jinit(&j, small, sizeof small);
+		GRP_JADD(&j, "{\"a\":%d}", 12);
+		assert(!j.bad && j.n == 8 && !strcmp(small, "{\"a\":12}"));
+		/* a text of the room's size or one less fills the buffer: an error (the firmware's snprintf
+		 * cannot tell a fit from a cut); two less is kept */
+		for (i = 55; i <= 70; i++) {
+			char s[80];
+			memset(s, 'x', i);
+			s[i] = 0;
+			grp_jinit(&j, small, sizeof small);
+			GRP_JADD(&j, "%s", s);
+			assert(j.bad == (i >= (int)sizeof small - 1));
+			assert(j.bad || (j.n == i && !strcmp(small, s)));
+		}
+		grp_jinit(&j, small, 1);
+		assert(j.bad);
+		/* once bad, nothing more is written */
+		grp_jinit(&j, small, 8);
+		GRP_JADD(&j, "%s", "too long for it");
+		assert(j.bad);
+		GRP_JADD(&j, "%s", "x");
+		grp_jstr(&j, "y");
+		assert(j.bad && j.n == 0);
+		/* strings: escapes, bytes outside ASCII as \u00xx, a string cut by the buffer is an error */
+		grp_jinit(&j, small, sizeof small);
+		grp_jstr(&j, "a\"b\\c\n\xc3\xa9");
+		assert(!j.bad && !strcmp(small, "\"a\\\"b\\\\c\\u000a\\u00c3\\u00a9\""));
+		grp_jinit(&j, small, sizeof small);
+		grp_jstr(&j, "0123456789012345678901234567890123456789012345678901234567890123456789");	/* 70 */
+		assert(j.bad);
+		for (i = 3; i < 39; i++) {
+			char s[40];
+			memset(s, 'q', 36);
+			s[36] = 0;
+			grp_jinit(&j, small, i);
+			grp_jstr(&j, s);
+			assert(j.bad);		/* 36 characters and two quotes never fit in under 39 bytes */
+		}
+		{
+			char s[40];
+			memset(s, 'q', 36);
+			s[36] = 0;
+			grp_jinit(&j, small, 39);
+			grp_jstr(&j, s);
+			assert(!j.bad && j.n == 38);
+		}
+		grp_jinit(&j, small, 2);
+		grp_jstr(&j, "");
+		assert(j.bad);			/* no room for two quotes and a NUL */
+		grp_jinit(&j, small, 3);
+		grp_jstr(&j, "");
+		assert(!j.bad && !strcmp(small, "\"\""));
+	}
+	fw_semantic = 1;
+
+	/* worst case of the device list: 8 devices, names and firmware of bytes outside ASCII,
+	 * every number at its largest. The buffer of the page's request must hold them with the
+	 * rest of the state (GROUP_JSON_MAX). */
+	memset(&a, 0, sizeof a);
+	a.role = GROUP_ROLE_MEMBER;
+	a.uplink = 2;
+	a.gen = 0xffffffffUL;
+	memset(a.hash, 0xff, 16);
+	memset(a.mac, 0xff, 6);
+	a.uptime = 0xffffffffUL;
+	memset(a.name, 0xff, 32);
+	memset(a.fw, 0xff, 12);
+	a.accept_cats = GROUP_C_ALL;
+	a.accept_nets = 0x7f;
+	a.flags = 0xff;
+	a.rssi = -128;
+	a.rate = 65535;
+	a.clients = 255;
+	a.channel = 255;
+	a.cpu = 255;
+	a.mem_kb = 65535;
+	memset(ch, 0, sizeof ch);
+	cs.cats = GROUP_C_ALL;
+	cs.nets = 0x7f;
+	grp_jinit(&j, big, sizeof big);
+	for (peers = 0; peers < GROUP_PEERS; peers++) {
+		int before = j.n;
+		grp_peer_json(&j, !peers, &a, "255.255.255.255", 99999999L, ch, &cs, "restart");
+		assert(!j.bad);
+		if (j.n - before > peer_max)
+			peer_max = j.n - before;
+	}
+	/* the rest (about 600 bytes at the most): the state text, the join fields, the sets, the last
+	 * event of 96 characters, the brackets; 800 with a margin */
+	printf("json worst case: %d bytes per device, %d for 8; buffer %d\n", peer_max, j.n, GROUP_JSON_MAX);
+	fflush(stdout);
+	assert(j.n + 800 <= GROUP_JSON_MAX);
+	/* a device that does not fit: the state is an error, never half a JSON */
+	grp_jinit(&j, small, sizeof small);
+	grp_peer_json(&j, 1, &a, "10.0.0.2", 3, ch, &cs, "");
+	assert(j.bad);
+	printf("json ok\n");
+}
+
+/* ---- a package with UTF-8 and numbered items goes from a controller to a member intact:
+ * what the old "%.*s" in grp_value (not supported by the firmware's snprintf before 3.6.15)
+ * would have lost is NET_ON#n and the WLN_AuthMode#n items ---- */
+static void test_roundtrip_utf8(void)
+{
+	struct store c, m;
+	struct group_apply_result r;
+	static char blob[GROUP_BLOB_MAX], blob2[GROUP_BLOB_MAX];
+	int n, n2, mode;
+	static const char ssid2[] = "Caf\xc3\xa9 \xe2\x98\x95 \xe2\x80\x9cOffice\xe2\x80\x9d";	/* "Café ☕ “Office”" */
+
+	for (mode = 0; mode < 2; mode++) {
+		fw_semantic = mode;
+		controller(&c);
+		st_put(&c, "WLN_SSID2", ssid2);
+		st_put(&c, "WLN_WPAPSK2", "p\xc3\xa4ss w\xc3\xb6rd #2");
+		st_put(&c, "WLN_AuthMode", "WPA2PSK;WPA3PSK;WPA2PSK;OPEN");
+		st_put(&c, "WLN_EncrypType", "AES;AES;TKIP;NONE");
+		st_put(&c, "WLN_HideSSID", "0;1;0;0");
+		st_put(&c, "SYS_NET_OFF", "3");
+		n = build(&c, "wifi:1,2,3", blob);
+		assert(strstr(blob, "NET_ON#1=1\n") && strstr(blob, "NET_ON#2=1\n") && strstr(blob, "NET_ON#3=1\n"));
+		assert(strstr(blob, "NET_OFF#3=1\n") && strstr(blob, "NET_OFF#2=0\n"));
+		assert(strstr(blob, "WLN_AuthMode#2=WPA3PSK\n") && strstr(blob, "WLN_EncrypType#3=TKIP\n") && strstr(blob, "WLN_HideSSID#2=1\n"));
+		assert(strstr(blob, "WLN_SSID2=Caf\xc3\xa9 \xe2\x98\x95 \xe2\x80\x9cOffice\xe2\x80\x9d\n"));
+		member(&m);
+		apply(&m, blob, n, &r);
+		assert(!strcmp(st_get(&m, "WLN_SSID2"), ssid2));
+		assert(!strcmp(st_get(&m, "WLN_WPAPSK2"), "p\xc3\xa4ss w\xc3\xb6rd #2"));
+		assert(!strcmp(st_get(&m, "WLN_AuthMode"), "WPA2PSK;WPA3PSK;WPA2PSK;OPEN;OPEN;OPEN;OPEN"));
+		assert(!strcmp(st_get(&m, "WLN_HideSSID"), "0;1;0;0"));	/* unchanged: its items already agree */
+		assert(!strcmp(st_get(&m, "WLN_BssidNum"), "3") && !strcmp(st_get(&m, "SYS_NET_OFF"), "3"));
+		/* the member's package is the controller's, byte for byte */
+		n2 = build(&m, "wifi:1,2,3", blob2);
+		assert(n2 == n && !memcmp(blob, blob2, n));
+	}
+	fw_semantic = 1;
+	printf("UTF-8 round trip ok\n");
 }
 
 /* grp_key_cat classifies a name directly: the same answers as the enumeration of grp_keys */
@@ -809,6 +1224,37 @@ static void test_key_cat(void)
 	assert(kc_count > 100);
 }
 
+/* an announcement sealed earlier and sent again from another address; the transfer request of an
+ * address that did not announce; the search result that stays on the page */
+static void test_replay_serve(void)
+{
+	/* never heard, or heard long ago: nothing to protect */
+	assert(!group_announce_replayed(100, 0, 35, 1, 2, 50, 10));
+	assert(!group_announce_replayed(100, 60, 35, 1, 2, 50, 10));
+	/* heard now from address 1 with uptime 500; the same uptime or less from another is a replay */
+	assert(group_announce_replayed(100, 95, 35, 1, 2, 500, 499));
+	assert(group_announce_replayed(100, 95, 35, 1, 2, 500, 500));
+	assert(!group_announce_replayed(100, 95, 35, 1, 2, 500, 501));
+	/* the same address: a repeated announcement (same uptime) and a restart (low uptime) pass */
+	assert(!group_announce_replayed(100, 95, 35, 1, 1, 500, 500));
+	assert(!group_announce_replayed(100, 95, 35, 1, 1, 500, 3));
+	/* a restart on a new address is refused only while the old one was heard within age seconds:
+	 * not for ever, because a refused announcement does not update the time it was heard */
+	assert(group_announce_replayed(100, 95, 35, 1, 2, 500, 3));
+	assert(group_announce_replayed(130, 95, 35, 1, 2, 500, 3));
+	assert(!group_announce_replayed(131, 95, 35, 1, 2, 500, 3));
+	/* the transfer: announced in the last 35 s, once in 2 s */
+	assert(!group_serve_ok(100, 0, 35, 0, 2));			/* never announced */
+	assert(!group_serve_ok(100, 64, 35, 0, 2));			/* announced 36 s ago */
+	assert(group_serve_ok(100, 65, 35, 0, 2));
+	assert(!group_serve_ok(100, 95, 35, 99, 2) && group_serve_ok(101, 95, 35, 99, 2));	/* once in 2 s */
+	assert(!group_serve_ok(101, 95, 35, 100, 2) && group_serve_ok(102, 95, 35, 100, 2) && group_serve_ok(105, 95, 35, 100, 2));
+	/* a member that was refused asks again after 5 s (group_retry_wait(1)) and is served */
+	assert(group_retry_wait(1) >= 2 && group_serve_ok(100 + group_retry_wait(1), 100, 35, 100, 2));
+	/* NOMATCH and NOGROUP are cleared after 5 minutes */
+	assert(!group_join_res_stale(1000, 0, 300) && !group_join_res_stale(1299, 1000, 300) && group_join_res_stale(1300, 1000, 300));
+}
+
 static void test_retry_wait(void)
 {
 	assert(group_retry_wait(0) == 0 && group_retry_wait(-1) == 0);
@@ -829,6 +1275,11 @@ int main(int argc, char **argv)
 	test_outside_manifest();
 	test_networks_on_off();
 	test_messages();
+	test_v3_keys();
+	test_v3_announce();
+	test_truncation();
+	test_json();
+	test_roundtrip_utf8();
 	test_pull();
 	test_accept();
 	test_uplink_follow();
@@ -837,6 +1288,7 @@ int main(int argc, char **argv)
 	test_on_lan();
 	test_key_cat();
 	test_retry_wait();
+	test_replay_serve();
 	printf("PASS group\n");
 	return 0;
 }

@@ -84,7 +84,7 @@ int fw_rule_lines(const struct fw_rule *r, const struct fw_env *env, void (*set)
  * before the first rule. Returns how many lines. */
 int fw_rules_guard(const struct fw_rule *rules, int n, const struct fw_env *env, void (*set)(char *));
 /* minute of the day and weekday (1 Monday ... 7 Sunday) of a UNIX time with tz minutes */
-void fw_local_time(long unix_time, int tz_minutes, int *minute, int *weekday);
+void fw_local_time(unsigned long unix_time, int tz_minutes, int *minute, int *weekday);
 
 #ifndef FW_RULES_HOST_TEST
 /* firmware side */

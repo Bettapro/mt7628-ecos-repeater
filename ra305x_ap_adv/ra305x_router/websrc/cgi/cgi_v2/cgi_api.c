@@ -63,6 +63,7 @@
 #include <cfg_net.h>
 #include <time.h>
 #include <cgi_api.h>
+#include <restart_reason.h>
 
 #if defined(RT3052) || defined(RT3352) || defined(RT6352) || defined(MT7620)||defined(CONFIG_MT7628_ASIC)
 #define	SYS_TX_ANTENNA	2
@@ -184,38 +185,6 @@ int  parse_config_file(void);
 int save_mbss_value_to_flash(int save_level);
 void ConverterStringToDisplay(char *str);
 void ConverterStringToDisplay2(char *str);
-
-cgi_cmd ps_cgi_cmds[]=
-{
-	{ "SYS_CONF", &CGI_do_sys_config },
-#if	MODULE_SYSLOG
-	{ "SYS_LOG", &CGI_do_sys_log },
-	{ "SECURE_LOG",&CGI_do_secure_log},
-#endif
-	{ "SYS_PASS", &CGI_do_sys_chk_pass },
-	{ "WAN_CON", &CGI_do_wan_connect },
-	{ "SYS_UPG", &CGI_upgrade },
-	{ "SYS_ULD", &CGI_upgrade_upload },
-#if	MODULE_DHCPS
-	{ "LAN_DHC", &CGI_do_lan_dhcp_clients },
-#endif
-	{ "RT_ADD"  , &CGI_do_rt_add },
-	{ "WIRELESS_SECURITY", &CGI_do_wireless_security },
-	{ "WIRELESS_SIMPLE_CONFIG_DEVICE", &CGI_do_wireless_simple_config_device },
-	{ "ACL", &CGI_do_wireless_security },
-	{ "UPDATE_MAC", &CGI_do_update_mac },//add by seen
-};
-
-cgi_cmd as_cgi_cmds[]=
-{
-#if		MODULE_SYSLOG
-	{ "SYS_LOG_MAIL", &CGI_do_sys_log_mail },
-#endif
-#ifdef CONFIG_NTP
-	{ "NTP", &CGI_do_ntp_config },
-#endif
-};
-
 
 struct cfgobj_list_t;
 
@@ -522,7 +491,8 @@ void CGI_wifi_state(http_req *req)
     WEB_printf(req, ",\"country_region\":%d,\"country_code\":", atoi(val));
     val[0] = '\0'; CFG_get_str(CFG_WLN_CountryCode, val); wifi_ui_json(req, val);
     WEB_printf(req, ",\"chip\":\"MT7628KN\",\"version\":"); wifi_ui_json(req,sys_cust_ver);
-    WEB_printf(req, ",\"build\":%u,\"uptime\":%u", sys_build_time, (unsigned int)(cyg_current_time()/100));
+    WEB_printf(req, ",\"build\":%u,\"uptime\":%u,\"last_restart\":\"%s\"", sys_build_time, (unsigned int)(cyg_current_time()/100),
+        restart_reason_text(restart_reason_last(0)));
     CFG_get_str(CFG_WLN_ApCliEnable, val);
     if (atoi(val)) {
         int up = wifi_ui_uplink_connected();
@@ -591,10 +561,10 @@ void CGI_wifi_state(http_req *req)
     val[0] = '\0'; CFG_get_str(CFG_SYS_MDNS_NAME, val);
     WEB_printf(req, ",\"mdns_name\":"); wifi_ui_json(req, val);
     {
-        extern long wg_ecos_unix_time(int sync);
+        extern unsigned long wg_ecos_unix_time(int sync);
         extern int sched_tz(void);
-        extern int sched_minute(long unix_time, int tz_minutes);
-        long t = wg_ecos_unix_time(0);
+        extern int sched_minute(unsigned long unix_time, int tz_minutes);
+        unsigned long t = wg_ecos_unix_time(0);
         int m = t ? sched_minute(t, sched_tz()) : 0;
         if (t) WEB_printf(req, ",\"time\":\"%02d:%02d\"", m / 60, m % 60);
         else WEB_printf(req, ",\"time\":\"\"");
@@ -679,9 +649,9 @@ static int wifi_ui_is_gateway(void)
 static int wifi_ui_is_router(void)
 {
     char v[16];
-    v[0] = 0; CFG_get_str(CFG_SYS_OPMODE, v);
+    v[0] = 0; CFG_get_strn(CFG_SYS_OPMODE, v, sizeof v);
     if (atoi(v) != 2) return 0;
-    v[0] = 0; CFG_get_str(CFG_WLN_ApCliEnable, v);
+    v[0] = 0; CFG_get_strn(CFG_WLN_ApCliEnable, v, sizeof v);
     return atoi(v) != 0;
 }
 
@@ -7887,6 +7857,7 @@ void CGI_system_apply(http_req *req)
     if (wifi_ui_busy) { WEB_printf(req,"ERROR: configuration is busy"); return; }
     if (action && !strcmp(action,"reboot")) {
         WEB_printf(req,"OK");
+        restart_reason_set(RR_REQUESTED, 0);
         mon_snd_cmd(MON_CMD_REBOOT);
     } else if (action && !strcmp(action,"factory")) {
         WEB_printf(req,"OK");
@@ -8547,11 +8518,11 @@ void CGI_device_state(http_req *req)
     }
     {
         /* recent events and uplink history (init/health.c) */
-        extern int health_event_get(int i, unsigned long *up, long *when, char *text, int len);
+        extern int health_event_get(int i, unsigned long *up, unsigned long *when, char *text, int len);
+        extern int sched_minute(unsigned long unix_time, int tz_minutes);
         extern int health_uplink_hist(int i, int *rssi, int *rate);
         extern int sched_tz(void);
-        unsigned long now = (unsigned long)(cyg_current_time() / 100), eup;
-        long ewhen;
+        unsigned long now = (unsigned long)(cyg_current_time() / 100), eup, ewhen;
         char etext[72];
         int k, rssi, rate, tz = sched_tz();
 
@@ -8559,8 +8530,8 @@ void CGI_device_state(http_req *req)
         for (k = 0; health_event_get(k, &eup, &ewhen, etext, sizeof(etext)) == 0; k++) {
             char t[8] = "";
             if (ewhen) {
-                long m = ((ewhen / 60 + tz) % 1440 + 1440) % 1440;
-                snprintf(t, sizeof(t), "%02ld:%02ld", m / 60, m % 60);
+                int m = sched_minute(ewhen, tz);
+                snprintf(t, sizeof(t), "%02d:%02d", m / 60, m % 60);
             }
             WEB_printf(req, "%s{\"time\":\"%s\",\"ago\":%lu,\"text\":", k ? "," : "", t, now - eup);
             wifi_ui_json(req, etext);
@@ -8578,7 +8549,8 @@ void CGI_device_state(http_req *req)
             }
         }
     }
-    WEB_printf(req, ",\"uptime\":%u,\"interfaces\":[", (unsigned int)(cyg_current_time() / 100));
+    WEB_printf(req, ",\"uptime\":%u,\"last_restart\":\"%s\",\"interfaces\":[", (unsigned int)(cyg_current_time() / 100),
+        restart_reason_text(restart_reason_last(0)));
     for (i = 0; i < (int)(sizeof(ifs) / sizeof(ifs[0])); i++) {
         /* 64-bit totals since the start or the last reset, as [high, low] 32-bit halves */
         extern int netif_totals(const char *name, unsigned long *rx_hi, unsigned long *rx_lo,
@@ -8815,11 +8787,11 @@ void CGI_firmware_apply(http_req *req)
 /* GET /fw_rules.html: the rules, which networks can be a source, what is known now */
 void CGI_fw_rules(http_req *req)
 {
-    extern long wg_ecos_unix_time(int sync);
+    extern unsigned long wg_ecos_unix_time(int sync);
     extern int sched_tz(void);
     static const char *keys[12] = { "on", "name", "proto", "src", "src_ip", "src_port", "dest", "dest_ip", "dest_port", "action", "time", "days" };
     char line[CFG_STR_MAX_SZ + 1], st[24], *f[12], *p;
-    long t = wg_ecos_unix_time(0);
+    unsigned long t = wg_ecos_unix_time(0);
     int i, k, n, count, minute = 0, weekday = 1, wan = 0, wg = 0, first = 1;
 
     if (t)
@@ -9070,7 +9042,8 @@ static int rt_apply_line(http_req *req, const char *line, int n, void *arg)
 void CGI_routes_apply(http_req *req)
 {
     struct rt_route r[RT_ROUTES_MAX];
-    char line[64], old[CFG_STR_MAX_SZ + 1], *routes;
+    struct rt_old { int had; char old[CFG_STR_MAX_SZ + 1]; } *olds;
+    char line[64], *routes;
     int n, i, rc = 0;
 
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
@@ -9078,16 +9051,29 @@ void CGI_routes_apply(http_req *req)
     if (!routes) { WEB_printf(req,"ERROR: ROUTES missing (the whole list, one route per line; empty for none)"); return; }
     n = cgi_lines(req, routes, RT_ROUTES_MAX, "routes", rt_apply_line, r);
     if (n < 0) return;
+    /* the saved lines: if a write fails halfway they all come back, as in CGI_wifi_apply */
+    olds = calloc(RT_ROUTES_MAX, sizeof(*olds));
+    if (!olds) { WEB_printf(req,"ERROR: insufficient memory"); return; }
+    for (i = 0; i < RT_ROUTES_MAX; i++)
+        olds[i].had = CFG_get_strn(CFG_RT_ENTRY + i + 1, olds[i].old, sizeof olds[i].old) == 0 && olds[i].old[0];
     rt_routes_remove();	/* the routes saved before leave the table; the new ones are added below */
     for (i = 0; i < n && !rc; i++) {
         rt_route_entry(&r[i], line, sizeof line);
         rc = CFG_set_str(CFG_RT_ENTRY + i + 1, line) < 0;
     }
-    for (i = RT_ROUTES_MAX; i > n && !rc; i--) {
-        old[0] = 0;
-        if (CFG_get_strn(CFG_RT_ENTRY + i, old, sizeof old) == 0 && old[0])
+    for (i = RT_ROUTES_MAX; i > n && !rc; i--)
+        if (olds[i - 1].had)
             CFG_del(CFG_RT_ENTRY + i);	/* from the end: nothing after it moves */
+    if (rc) {
+        /* from the last: CFG_del moves the later entries down by one, so going up would skip one */
+        for (i = RT_ROUTES_MAX - 1; i >= 0; i--) {
+            char cur[2];
+            cur[0] = 0;
+            if (olds[i].had) CFG_set_str(CFG_RT_ENTRY + i + 1, olds[i].old);
+            else if (CFG_get_strn(CFG_RT_ENTRY + i + 1, cur, sizeof cur) == 0 && cur[0]) CFG_del(CFG_RT_ENTRY + i + 1);
+        }
     }
+    free(olds);
     if (rc) WEB_printf(req,"ERROR: settings could not be applied");
     else if (cfg_commit_save()) WEB_printf(req,"ERROR: saving to flash failed");
     else {
@@ -9105,28 +9091,71 @@ void CGI_routes_apply(http_req *req)
 void CGI_group_state(http_req *req)
 {
     extern int httpd_write(http_req *req, char *buf, int len);
-    char *buf = malloc(4608);	/* 8 peers with their uplink, load and accepted settings */
+    char *buf = malloc(GROUP_JSON_MAX);	/* 8 peers with their uplink, load and accepted settings, worst case */
     int n;
     if (!buf) { WEB_printf(req,"{\"error\":\"insufficient memory\"}"); return; }
-    n = group_state_json(buf, 4608);
+    n = group_state_json(buf, GROUP_JSON_MAX);
     httpd_write(req, buf, n);
     free(buf);
 }
 
-/* POST /group_apply.html ROLE=off|controller|member, KEY=<group passphrase> (empty: keep the
- * stored key), SET=<what a controller shares, as SYS_GROUP_SET>, ACCEPT=<what a member takes,
+/* Group settings written by one request: the old values are kept so that a failure further on
+ * puts them all back (as CGI_wifi_apply does). Values are at most 96 characters (SET, ACCEPT). */
+#define GROUP_UNDO_MAX 10
+struct group_undo { int id; char old[100]; };
+
+static int group_undo_set(struct group_undo *u, int *n, int id, char *val)
+{
+    if (*n >= GROUP_UNDO_MAX) return -1;
+    u[*n].id = id;
+    u[*n].old[0] = '\0';
+    CFG_get_strn(id, u[*n].old, sizeof u[*n].old);
+    (*n)++;
+    return CFG_set_str(id, val);
+}
+
+static void group_undo_run(struct group_undo *u, int n)
+{
+    while (n-- > 0) CFG_set_str(u[n].id, u[n].old);
+}
+
+/* The decoded passphrase sits in the POST body (the request's content buffer, which the
+ * query table points into: query_init unescapes in place, so the span of this field may also
+ * hold the tail of the encoded text). Nothing but this field's own span is cleared, up to
+ * where the next field's name starts; a value that is not inside the body (a GET, a
+ * multipart request) is left alone. The admin password is not touched. */
+static void group_query_wipe(http_req *req, char *val)
+{
+    char *base, *end, *next;
+    volatile char *p;
+    int i;
+
+    if (req->method != METHOD_POST || !req->content || !req->query_tbl || !val) return;
+    base = req->content->buf;
+    if (!base || req->query != base) return;
+    end = base + req->content->len;
+    if (val < base || val >= end) return;
+    next = end;
+    for (i = 0; i < NUM_QUERYVAR && req->query_tbl[i].name; i++)
+        if (req->query_tbl[i].name > val && req->query_tbl[i].name < next) next = req->query_tbl[i].name;
+    for (p = (volatile char *)val; p < (volatile char *)next; p++) *p = 0;
+}
+
+/* POST /group_apply.html ROLE=off|controller|member, KEY=<group passphrase, 12-63 printable
+ * ASCII> (empty: keep the stored key and salt; the group thread makes the key from it, the
+ * answer does not wait for that), SET=<what a controller shares, as SYS_GROUP_SET>, ACCEPT=<what a member takes,
  * as SYS_GROUP_ACCEPT>; FORGET=1 with ROLE=off (forgets the stored passphrase and the shared set); or SYNC=1 (a member fetches the package now); or, on a controller,
  * COMMAND=identify|sync|restart and MAC=<a member> (the member fetches it with the package);
  * not CMD: cgiFunc ignores the legacy CMD=... requests (CGI_do_cmd is not called).
  * A role needs an admin password: the group carries the Wi-Fi passwords. */
 void CGI_group_apply(http_req *req)
 {
-    static const char hexd[] = "0123456789abcdef";
-    char cur[80], old[32], v[96], hex[65];
+    char cur[80], old[32], v[96];
+    struct group_undo undo[GROUP_UNDO_MAX];
+    int nundo = 0;
     char *role = WEB_query(req,"ROLE"), *key = WEB_query(req,"KEY"), *set = WEB_query(req,"SET"), *sync = WEB_query(req,"SYNC");
     char *accept = WEB_query(req,"ACCEPT"), *cmd = WEB_query(req,"COMMAND"), *forget = WEB_query(req,"FORGET");
     struct group_set g, acc;
-    unsigned char k[32];
     int i, on;
 
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
@@ -9151,57 +9180,66 @@ void CGI_group_apply(http_req *req)
         cur[0] = '\0'; CFG_get_strn(CFG_SYS_ADMPASS, cur, sizeof cur);
         if (!cur[0]) { WEB_printf(req,"ERROR: set an admin password before joining a group"); return; }
         if (key && *key) {
-            int n = (int)strlen(key);
-            for (i = 0; i < n; i++)
-                if ((unsigned char)key[i] < 32 || (unsigned char)key[i] > 126) break;
-            if (n < 8 || n > 63 || i < n) { WEB_printf(req,"ERROR: KEY must be the group passphrase, 8-63 printable ASCII characters"); return; }
+            if (!group_pass_ok(key)) { WEB_printf(req,"ERROR: KEY must be the group passphrase, 12-63 printable ASCII characters"); return; }
         } else {
+            /* a stored key is valid with its salt (a key of an older firmware has none) */
             v[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_KEY, v, sizeof v);
-            if (strlen(v) != 64) { WEB_printf(req,"ERROR: KEY must be the group passphrase, 8-63 printable ASCII characters"); return; }
+            cur[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_SALT, cur, sizeof cur);
+            if (strlen(v) != 64 || strlen(cur) != 32) { WEB_printf(req,"ERROR: KEY must be the group passphrase, 12-63 printable ASCII characters"); return; }
         }
     }
     if (set && !strcmp(role, "controller") && group_set_parse(set, &g)) { WEB_printf(req,"ERROR: SET must be categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, dhcp, maint, or none"); return; }
     if (accept && !strcmp(role, "member") && group_accept_parse(accept, &acc)) { WEB_printf(req,"ERROR: ACCEPT must be empty (the default: everything but admin and maint), none, or categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, dhcp, maint"); return; }
     old[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_ROLE, old, sizeof old);
-    if (on && key && *key) {
-        group_key_derive(key, k);
-        for (i = 0; i < 32; i++) { hex[2 * i] = hexd[k[i] >> 4]; hex[2 * i + 1] = hexd[k[i] & 15]; }
-        hex[64] = '\0';
-        if (CFG_set_str(CFG_SYS_GROUP_KEY, hex) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-    }
     if (strcmp(old[0] ? old : "off", role)) {
-        if (CFG_set_str(CFG_SYS_GROUP_ROLE, role) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (group_undo_set(undo, &nundo, CFG_SYS_GROUP_ROLE, role) < 0) goto fail;
         /* a member that leaves keeps what it was sent, as its own settings; a new member
          * starts from no package, so it fetches the controller's at once */
-        CFG_set_str(CFG_SYS_GROUP_MANAGED, "");
-        if (!strcmp(role, "member")) CFG_set_str(CFG_SYS_GROUP_GEN, "");
+        if (group_undo_set(undo, &nundo, CFG_SYS_GROUP_MANAGED, "") < 0) goto fail;
+        if (!strcmp(role, "member") && group_undo_set(undo, &nundo, CFG_SYS_GROUP_GEN, "") < 0) goto fail;
     }
     if (forget && !strcmp(forget, "1")) {
-        /* role off: drop the passphrase and what the controller shared (an empty key and set
-         * are the same as never set up; only a value that exists is written) */
-        static const int ids[2] = { CFG_SYS_GROUP_KEY, CFG_SYS_GROUP_SET };
-        for (i = 0; i < 2; i++) {
+        /* role off: drop the passphrase's key and salt and what the controller shared (empty
+         * ones are the same as never set up; only a value that exists is written) */
+        static const int ids[3] = { CFG_SYS_GROUP_KEY, CFG_SYS_GROUP_SALT, CFG_SYS_GROUP_SET };
+        for (i = 0; i < 3; i++) {
             v[0] = '\0'; CFG_get_strn(ids[i], v, sizeof v);
-            if (v[0] && CFG_set_str(ids[i], "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            if (v[0] && group_undo_set(undo, &nundo, ids[i], "") < 0) goto fail;
         }
     }
     if (set && !strcmp(role, "controller")) {
         group_set_format(&g, v, sizeof v);
-        if (CFG_set_str(CFG_SYS_GROUP_SET, v) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (group_undo_set(undo, &nundo, CFG_SYS_GROUP_SET, v) < 0) goto fail;
     }
     if (accept && !strcmp(role, "member")) {
         char was[96];
         if (*accept) group_set_format(&acc, v, sizeof v); else v[0] = '\0';
         was[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_ACCEPT, was, sizeof was);
         if (strcmp(was, v)) {
-            if (CFG_set_str(CFG_SYS_GROUP_ACCEPT, v) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            if (group_undo_set(undo, &nundo, CFG_SYS_GROUP_ACCEPT, v) < 0) goto fail;
             /* fetched again at once: the accepted part is applied, MANAGED follows it */
-            CFG_set_str(CFG_SYS_GROUP_GEN, "");
+            if (group_undo_set(undo, &nundo, CFG_SYS_GROUP_GEN, "") < 0) goto fail;
             group_sync_now();
         }
     }
-    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+    if (cfg_commit_save()) {
+        /* the old values back, then no change left pending for the next save (as grp_pull) */
+        group_undo_run(undo, nundo);
+        CFG_commit(CFG_NO_EVENT);
+        WEB_printf(req,"ERROR: saving to flash failed");
+        return;
+    }
     diag_printf("group: role %s saved\n", role);
-    group_wake();
+    /* the key is made in the group thread, not here: it takes about a second on this CPU */
+    if (on && key && *key) {
+        group_set_pass(key);
+        group_query_wipe(req, key);
+    }
+    else group_wake();
     WEB_printf(req,"OK");
+    return;
+fail:
+    group_undo_run(undo, nundo);
+    CFG_commit(CFG_NO_EVENT);
+    WEB_printf(req,"ERROR: settings could not be applied");
 }

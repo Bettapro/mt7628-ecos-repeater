@@ -283,13 +283,11 @@ int fw_rule_active(const struct fw_rule *r, int minute, int weekday, int time_kn
 	                       : minute >= r->from || minute < r->to;
 }
 
-void fw_local_time(long unix_time, int tz_minutes, int *minute, int *weekday)
+void fw_local_time(unsigned long unix_time, int tz_minutes, int *minute, int *weekday)
 {
-	long t = unix_time + (long)tz_minutes * 60;
-	long days;
+	unsigned long t = unix_time + (unsigned long)((long)tz_minutes * 60);	/* modulo 2^32 */
+	unsigned long days;
 
-	if (t < 0)
-		t = 0;
 	days = t / 86400;
 	*minute = (int)(t % 86400 / 60);
 	*weekday = (int)((days + 3) % 7) + 1;	/* 1 January 1970 was a Thursday */
@@ -429,7 +427,7 @@ int fw_rules_guard(const struct fw_rule *rules, int n, const struct fw_env *env,
 
 #ifndef FW_RULES_HOST_TEST
 extern int sched_tz(void);
-extern long wg_ecos_unix_time(int sync);
+extern unsigned long wg_ecos_unix_time(int sync);
 extern int net_extra_routed(int n, unsigned long *ip, unsigned long *mask);
 extern int net_extra_eth_net(void);
 extern int net_extra_reaches(int n, const char *item);
@@ -570,7 +568,7 @@ static unsigned long fw_active_now(struct fw_rule *rules, const char **status)
 {
 	char line[CFG_STR_MAX_SZ + 1];
 	struct fw_rule one;
-	long t = wg_ecos_unix_time(0);
+	unsigned long t = wg_ecos_unix_time(0);
 	int i, minute = 0, weekday = 1;
 	unsigned long mask = 0;
 

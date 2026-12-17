@@ -34,6 +34,7 @@
 #include <cyg/infra/diag.h>
 #include <cfg_def.h>
 #include <cfg_id.h>
+#include "restart_reason.h"
 
 //==============================================================================
 //                          LOCAL FUNCTION PROTOTYPES
@@ -66,6 +67,9 @@ extern int watchdog_cmd(int argc,char** argv);
 #endif
 
 extern void sys_reboot(void);
+extern int ramboot_flash_busy(void);
+extern int ramboot_fw_incomplete(void);
+static int sys_rst_cmd(int argc, char* argv[]);
 #ifdef SUPPORT_BREAKP_CMD
 static int sys_breakp( int argc, char* argv[]);
 #endif
@@ -97,7 +101,7 @@ stCLI_cmd dbg_cmds[] =
 	{ "w" , &dbg_write_word_cmd,   "w  <addr>", CLI_DBGCMD_FLAG, 0, 0 },
 	{ "wh" , &dbg_write_short_cmd, "wh <addr>", CLI_DBGCMD_FLAG, 0, 0 },
 	{ "wb" , &dbg_write_byte_cmd,  "wb <addr>", CLI_DBGCMD_FLAG, 0, 0 },
-	{ "rst" , &sys_reboot,  "reboot", 0, 0, 0 },
+	{ "rst" , &sys_rst_cmd,  "reboot", 0, 0, 0 },
 #ifdef SUPPORT_BREAKP_CMD
 	{ "brk" , &sys_breakp,  "breakpoint", CLI_DBGCMD_FLAG, 0, 0 },
 #endif
@@ -578,6 +582,23 @@ static int dbg_write_short_cmd( int argc, char* argv[])
 static int dbg_write_word_cmd( int argc, char* argv[])
 {
     return write_mem(argc, argv, 2);
+}
+
+/* Same rule as the other restarts (mon_reboot_allowed): never while a firmware install is
+ * writing or after one that did not complete, the device would not boot again. */
+static int sys_rst_cmd(int argc, char* argv[])
+{
+    if (ramboot_flash_busy()) {
+        diag_printf("rst refused: firmware install in progress\n");
+        return 0;
+    }
+    if (ramboot_fw_incomplete()) {
+        diag_printf("rst refused: firmware install incomplete\n");
+        return 0;
+    }
+    restart_reason_set(RR_REQUESTED, 0);
+    sys_reboot();
+    return 0;
 }
 
 #ifdef SUPPORT_BREAKP_CMD

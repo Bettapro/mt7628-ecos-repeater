@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <cfg_def.h>
 #include <cfg_id.h>
+#include <restart_reason.h>
 #endif
 #include "sched.h"
 
@@ -37,10 +38,10 @@ int sched_on(int now, int from, int to)
 	return from < to ? now >= from && now < to : now >= from || now < to;
 }
 
-/* local minute of the day for a UNIX time and an offset in minutes */
-int sched_minute(long unix_time, int tz_minutes)
+/* local minute of the day for a UNIX time (unsigned: valid until 2106) and an offset in minutes */
+int sched_minute(unsigned long unix_time, int tz_minutes)
 {
-	long m = (unix_time / 60 + tz_minutes) % 1440;
+	long m = ((long)(unix_time / 60) + tz_minutes) % 1440;
 	return (int)(m < 0 ? m + 1440 : m);
 }
 
@@ -115,23 +116,46 @@ static long sched_last_sunday(int y, int m)
 	return d - (d + 4) % 7;	/* 1970-01-01 was a Thursday: (d + 4) % 7 == 0 is a Sunday */
 }
 
-/* EU summer time: from the last Sunday of March to the last of October, at 01:00 UTC */
-int sched_eu_dst(long unix_time)
+/* EU summer time: from the last Sunday of March to the last of October, at 01:00 UTC.
+ * Compared in minutes and days, so that nothing overflows 32 bits up to 2106. */
+int sched_eu_dst(unsigned long unix_time)
 {
-	int y = 1970 + (int)(unix_time / 31556952L);
-	long start, end;
-	if (unix_time < sched_days(y, 1, 1) * 86400L) y--;
-	else if (unix_time >= sched_days(y + 1, 1, 1) * 86400L) y++;
-	start = sched_last_sunday(y, 3) * 86400L + 3600L;
-	end = sched_last_sunday(y, 10) * 86400L + 3600L;
-	return unix_time >= start && unix_time < end;
+	unsigned long day = unix_time / 86400UL, min = unix_time / 60UL, start, end;
+	int y = 1970 + (int)(unix_time / 31556952UL);
+	if (day < (unsigned long)sched_days(y, 1, 1)) y--;
+	else if (day >= (unsigned long)sched_days(y + 1, 1, 1)) y++;
+	start = (unsigned long)sched_last_sunday(y, 3) * 1440UL + 60UL;
+	end = (unsigned long)sched_last_sunday(y, 10) * 1440UL + 60UL;
+	return min >= start && min < end;
+}
+
+/* Scheduled restart sent to the mon thread and not refused. mon refuses a restart while the
+ * firmware install is incomplete (init/mon_task.c) and then calls sched_reboot_refused(): the
+ * restart is tried again at the next due time (sched_due is true once, never twice in the
+ * same minute, so this does not repeat within the minute). While it is sent and not refused
+ * it is not sent again: mon_snd_cmd keeps a restart that does not fit in the mailbox. */
+static volatile int sched_reboot_sent;
+
+int sched_reboot_due(int last, int now, int at)
+{
+	return !sched_reboot_sent && sched_due(last, now, at);
+}
+
+void sched_reboot_mark_sent(void)
+{
+	sched_reboot_sent = 1;
+}
+
+void sched_reboot_refused(void)
+{
+	sched_reboot_sent = 0;
 }
 
 #ifndef SCHED_HOST_TEST
 extern int CFG_get_str(int id, char *val);
 extern cyg_bool_t netif_down(const char *intf);
 extern cyg_bool_t netif_up(const char *intf);
-extern long wg_ecos_unix_time(int sync);
+extern unsigned long wg_ecos_unix_time(int sync);
 
 static const int sched_ids[6] = { CFG_SYS_NET2_SCHED, CFG_SYS_NET3_SCHED, CFG_SYS_NET4_SCHED, CFG_SYS_NET5_SCHED, CFG_SYS_NET6_SCHED, CFG_SYS_NET7_SCHED };
 static signed char off_now[6]; /* 1: turned off by the schedule */
@@ -152,7 +176,7 @@ void sched_net_apply(void)
 {
 	extern int wlan_net_off(int n);
 	char v[CFG_STR_MAX_SZ + 1], bss[CFG_STR_MAX_SZ + 1], ifn[8];	/* CFG_get_str copies without a limit */
-	long t = wg_ecos_unix_time(0);
+	unsigned long t = wg_ecos_unix_time(0);
 	int n, count, now = 0, from, to, want, off;
 
 	if (t)
@@ -186,7 +210,7 @@ static int led_btn_base = -1;
 static int sched_led_setting_dark(void)
 {
 	char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
-	long t = wg_ecos_unix_time(0);
+	unsigned long t = wg_ecos_unix_time(0);
 	int mode, from, to;
 
 	v[0] = 0;
@@ -237,7 +261,7 @@ int sched_tz(void)
 	CFG_get_str(CFG_SYS_TZ_OFFSET, v);
 	if (!v[0]) return -180;
 	if (!strncmp(v, "EU:", 3)) {
-		long t = wg_ecos_unix_time(0);
+		unsigned long t = wg_ecos_unix_time(0);
 		tz = atoi(v + 3);
 		if (tz < -720 || tz > 840) return -180;
 		return t && sched_eu_dst(t) ? tz + 60 : tz;
@@ -255,11 +279,11 @@ static char sched_stack[8192];
 
 static void sched_thread(cyg_addrword_t arg)
 {
-	int tries = 0, last_min = -1, reboot_sent = 0;
+	int tries = 0, last_min = -1;
 	(void)arg;
 	for (;;) {
 		char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
-		long t;
+		unsigned long t;
 		int now;
 		cyg_thread_delay(3000);
 		{
@@ -302,11 +326,20 @@ static void sched_thread(cyg_addrword_t arg)
 			int at = sched_hhmm(v);
 			if (at >= 0)
 				at = (at + group_reboot_minutes()) % 1440;
-			if (!reboot_sent && sched_due(last_min, now, at)) {
-				diag_printf("sched: scheduled restart (%s local)\n", v);
-				/* once: mon_snd_cmd keeps a restart that does not fit in the mailbox */
-				reboot_sent = 1;
-				mon_snd_cmd(MON_CMD_REBOOT);
+			if (sched_reboot_due(last_min, now, at)) {
+				extern int ramboot_fw_incomplete(void);
+				if (ramboot_fw_incomplete()) {
+					/* the mon thread refuses a restart while the firmware install is incomplete
+					 * (init/mon_task.c): not marked as sent, so the next day tries again
+					 * (sched_due is true once per day, never twice in the same minute) */
+					diag_printf("sched: scheduled restart refused (firmware install incomplete)\n");
+				} else {
+					diag_printf("sched: scheduled restart (%s local)\n", v);
+					/* once, until mon refuses it (an install may fail after this check) */
+					sched_reboot_mark_sent();
+					restart_reason_set(RR_SCHEDULED, 0);
+					mon_snd_cmd(MON_CMD_REBOOT);
+				}
 			}
 		}
 		last_min = now;

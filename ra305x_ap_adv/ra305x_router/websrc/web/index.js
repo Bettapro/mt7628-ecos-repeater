@@ -158,6 +158,14 @@ function msg(el, text, kind) { el.textContent = text; el.className = 'msg' + (ki
 function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 function asciiKey(v) { return /^[\x20-\x7e]{8,63}$/.test(v); }
 function ssidOK(v) { return v.length > 0 && new TextEncoder().encode(v).length <= 32 && !/[\x00-\x1f\x7f]/.test(v); }
+/* reasons of init/restart_reason.c */
+var RESTART_TEXT = {
+  requested: 'Requested (page, command or settings change)', scheduled: 'Scheduled restart', ram_test: 'Test in RAM',
+  watchdog: 'Watchdog (a thread stopped answering)', button: 'Reset button', group: 'Group controller',
+  install: 'Firmware installed', uplink: 'No main router for too long',
+  unannounced: 'Not announced (crash or hardware reset)', power_on: 'Power on, power loss or reset'
+};
+
 function uptime(s) {
   var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return (d ? d + ' d ' : '') + (d || h ? h + ' h ' : '') + m + ' min';
@@ -202,6 +210,7 @@ function renderStatus() {
   $('st-opmode').textContent = mt.charAt(0).toUpperCase() + mt.slice(1);
   $('st-telnet').textContent = state.telnet ? 'Enabled (TCP 23)' : state.telnet_off ? 'Off' : 'Disabled — requires an admin password and a WPA2 device network';
   $('st-uptime').textContent = state.uptime != null ? uptime(state.uptime) : '–';
+  $('st-lastrestart').textContent = state.last_restart ? (RESTART_TEXT[state.last_restart] || state.last_restart) : '–';
   /* how bridged clients reach the main router: only with a Wi-Fi uplink and a bridged network */
   var bridgedNet = nets.some(function (n) { return n.type === 'bridge' || !n.address; });
   $('st-upmode').textContent = !rep ? 'Ethernet cable (no translation)' : !bridgedNet ? 'Routed (NAT networks only)' :

@@ -19,6 +19,7 @@ const char *wg_ecos_status(void);
 int wg_ecos_public_key(char b64[45]);   /* 0 when the device key exists */
 long wg_ecos_handshake_age(void);       /* seconds since the last handshake, -1 if none */
 void wg_ecos_counters(unsigned long *rx, unsigned long *tx);
+unsigned long wg_ecos_unix_time(int sync); /* UNIX time (unsigned, until 2106), 0 while unknown; sync: ask SNTP if needed */
 
 /* base64 of 32-byte keys (WireGuard format); also used by the web interface */
 int wg_b64_decode32(unsigned char out[32], const char *s);

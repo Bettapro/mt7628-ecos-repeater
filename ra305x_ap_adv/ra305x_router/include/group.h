@@ -59,10 +59,42 @@ struct group_apply_result {
 int group_apply(const char *blob, int len, const struct group_set *accept, group_get_fn get, group_set_fn set,
 		struct group_apply_result *r);
 
-/* key from the passphrase, group id from the key */
-void group_key_derive(const char *pass, unsigned char key[32]);
+/* Group key (protocol "LVG3"): PBKDF2-HMAC-SHA256 of the passphrase, with the salt
+ * "lvwr-group-v3" followed by the group's 16 random salt bytes, GROUP_KDF_ITER iterations,
+ * 32 bytes. The group id is the first 8 bytes of HMAC-SHA256(key, "lvwr-group-v3 gid"), so a
+ * guessed passphrase costs a whole derivation to check. The salt is public (in every
+ * announcement): it keeps groups apart, it does not slow down an attack on one group. */
+#define GROUP_SALT_LEN		16
+#define GROUP_KDF_ITER		40000	/* part of the protocol version: every node uses the same; measured on the device, 20000 iterations take about 0.52 s, so 40000 take about 1 s */
+#define GROUP_PASS_MIN		12	/* passphrase: printable ASCII, GROUP_PASS_MIN..GROUP_PASS_MAX characters */
+#define GROUP_PASS_MAX		63
+#define GROUP_JOIN_S		60	/* member: how long a new passphrase is kept to find the group's salt */
+#define GROUP_JOIN_MAX		8	/* groups (salt and id pairs) tried in one search */
+#define GROUP_JSON_MAX		6144	/* group_state_json: 8 devices with 32-byte names, worst case, and the state */
+void group_key_derive_n(const char *pass, const unsigned char salt[GROUP_SALT_LEN], unsigned iterations,
+			unsigned char key[32]);
+void group_key_derive(const char *pass, const unsigned char salt[GROUP_SALT_LEN], unsigned char key[32]);
 void group_gid(const unsigned char key[32], unsigned char gid[8]);
+int group_pass_ok(const char *pass);	/* 1 if the passphrase has the right length and characters */
 void group_hash(const char *blob, int len, unsigned char hash[16]);
+
+/* member searching for its group: the (salt, id) pairs heard, each tried once */
+struct group_join {
+	unsigned char salt[GROUP_SALT_LEN];
+	unsigned char gid[8];
+	unsigned char done;		/* derived and compared */
+	unsigned char heard;		/* announcements heard from this pair, at most 255 */
+};
+#define GROUP_JOIN_NEW		1
+#define GROUP_JOIN_KNOWN	0
+#define GROUP_JOIN_FULL		-1
+/* adds the pair to t (*n used of GROUP_JOIN_MAX): NEW, KNOWN (already there, heard once more)
+ * or FULL. With the table full of pairs not tried yet, a new one is FULL; if some pair was
+ * already tried, the oldest of those makes room (NEW), so a flood of invented groups cannot
+ * keep the real one out for ever: the real controller announces every 10 s. */
+int group_join_offer(struct group_join *t, int *n, const unsigned char salt[GROUP_SALT_LEN], const unsigned char gid[8]);
+/* the pair to try next: not tried yet, heard most often (the first of those), or -1 */
+int group_join_next(const struct group_join *t, int n);
 
 /* SYS_GROUP_GEN: "<generation>:<hash, 32 hex digits>[:<local hash, 32 hex digits>]"; the
  * member keeps the hash of the controller's package and of its own accepted part as applied */
@@ -99,11 +131,20 @@ struct group_announce {
 };
 #define GROUP_ANN_PLAIN		94	/* type, role, uplink, gen, hash, mac, uptime, name, fw, accept,
 					 * flags, rssi, rate, clients, channel, cpu, memory, command MAC */
-#define GROUP_ANN_LEN		(24 + GROUP_ANN_PLAIN + 16)
-int group_announce_seal(const unsigned char key[32], const unsigned char gid[8], const unsigned char nonce[12],
-			const struct group_announce *a, unsigned char *out);
-int group_announce_open(const unsigned char key[32], const unsigned char gid[8], const unsigned char *in, int n,
-			struct group_announce *a);
+/* "LVG3" | group id (8) | salt (16) | nonce (12) | sealed(GROUP_ANN_PLAIN) + tag (16); the
+ * associated data is the first 28 bytes (magic, id, salt) */
+#define GROUP_ANN_HDR		40
+#define GROUP_ANN_LEN		(GROUP_ANN_HDR + GROUP_ANN_PLAIN + 16)
+#define GROUP_ANN_V2_LEN	134	/* an "LVG2" announcement (firmware before the LVG3 protocol) */
+int group_announce_seal(const unsigned char key[32], const unsigned char gid[8], const unsigned char salt[GROUP_SALT_LEN],
+			const unsigned char nonce[12], const struct group_announce *a, unsigned char *out);
+/* the id and salt of an LVG3 announcement, 0, or -1 if it is not one (magic, length) */
+int group_announce_head(const unsigned char *in, int n, unsigned char gid[8], unsigned char salt[GROUP_SALT_LEN]);
+/* opens an announcement of the group with this key, id and salt; 0 or -1 */
+int group_announce_open(const unsigned char key[32], const unsigned char gid[8], const unsigned char salt[GROUP_SALT_LEN],
+			const unsigned char *in, int n, struct group_announce *a);
+/* an LVG2 announcement: the old protocol, which is not spoken any more (nothing else is said of it) */
+int group_is_v2_announce(const unsigned char *in, int n);
 
 /* state of a member as the controller sees it: "in sync", "in sync (partial)", "paused",
  * "changed here", "error" or "waiting" */
@@ -160,10 +201,27 @@ int group_reboot_offset(const unsigned char mac[6]);
 /* the group talks only to the LAN of network 1: ip in the subnet of lan_ip/mask (all three in
  * the same byte order); nothing is while the LAN has no address (lan_ip 0) */
 int group_on_lan(unsigned long ip, unsigned long lan_ip, unsigned long mask);
+/* 1 if an announcement must be ignored as a replay: the device was heard (seen, 0 if never)
+ * within age seconds from another address (old_ip) and the uptime does not grow (an
+ * announcement sealed earlier and sent again by someone else). The same address is never a
+ * replay (a repeated announcement, a restart); a device that restarts on a new address is
+ * ignored for at most age seconds after the last announcement accepted. */
+int group_announce_replayed(long now, long seen, long age, unsigned long old_ip, unsigned long ip,
+			    unsigned long old_uptime, unsigned long uptime);
+/* 1 if the controller serves a transfer request: the address announced (peer_seen, 0 if
+ * not) within age seconds, and the last request from it (last, 0 if none) at least gap
+ * seconds ago */
+int group_serve_ok(long now, long peer_seen, long age, long last, long gap);
+/* 1 if the result of a passphrase search (NOMATCH, NOGROUP) is old enough to be cleared */
+int group_join_res_stale(long now, long at, long limit);
 
 #ifndef GROUP_HOST_TEST
 void group_start(void);		/* boot and page: starts the thread once, if a role is set */
 void group_wake(void);		/* settings saved: read them again now */
+/* a passphrase to use now (CGI_group_apply, after the role is saved): the group thread
+ * derives the key from it (controller) or looks for the group it opens (member), then
+ * wipes its copy; nothing is kept for more than GROUP_JOIN_S seconds */
+void group_set_pass(const char *pass);
 void group_sync_now(void);	/* member: fetch the package at once */
 int group_command(const unsigned char mac[6], int cmd);	/* controller: 0, or -1 (not a controller, table full) */
 int group_reboot_minutes(void);	/* this device's offset for SYS_REBOOT_AT, 0 if none */

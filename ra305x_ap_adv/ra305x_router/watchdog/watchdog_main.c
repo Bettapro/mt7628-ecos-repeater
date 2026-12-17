@@ -30,6 +30,7 @@
 #include <cyg/hal/hal_if.h>     /* For CYGACC_CALL_IF_DELAY_US */
 #include <health.h>
 #include <string.h>
+#include <restart_reason.h>
 
 /* Watched threads: time of the last sign of life (0 = not started yet, not
  * watched). The hardware watchdog is fed by a priority-1 thread, which
@@ -41,6 +42,8 @@
 static volatile unsigned long wd_seen[WD_NUM];
 static const char *const wd_names[WD_NUM] = { "httpd", "mon", "sched", "Network alarm" };
 static int wd_tripped;
+static int wd_refused;
+extern int ramboot_fw_incomplete(void);
 
 void wd_alive(int id)
 {
@@ -54,7 +57,7 @@ static int wd_check(void)
 {
 	unsigned long now = (unsigned long)cyg_current_time();
 	char who[40];
-	int i, n = 0;
+	int i, n = 0, mask = 0;
 
 	if (wd_tripped)
 		return 1;
@@ -68,11 +71,22 @@ static int wd_check(void)
 				strcpy(who + l, wd_names[i]);
 			}
 			n++;
+			mask |= 1 << i;
 		}
 	}
 	if (!n)
 		return 0;
+	if (ramboot_fw_incomplete()) {
+		/* a restart now would leave the device without a bootable image: keep feeding the
+		 * hardware watchdog, log once and check again */
+		if (!wd_refused) {
+			wd_refused = 1;
+			diag_printf("watchdog: thread not responding (%s): restart refused, the firmware install did not complete\n", who);
+		}
+		return 0;
+	}
 	wd_tripped = 1;
+	restart_reason_set(RR_WATCHDOG, mask);	/* bit i: wd_names[i] */
 	diag_printf("watchdog: thread not responding for %d s (%s): restarting\n", WD_LIMIT_S, who);
 	return 1;
 }
