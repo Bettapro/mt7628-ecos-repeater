@@ -1,0 +1,851 @@
+/* Network tab: uplink, Wi-Fi networks, radio, address, devices and client access, port forwarding, routes.
+ * Loaded by index.js the first time the tab is shown. ES5 only. */
+(function (glob) {
+'use strict';
+(glob.lvwrMods = glob.lvwrMods || {}).network = {api: 1, init: function (P) {
+var $ = P.$, IPV4 = P.IPV4, asciiKey = P.asciiKey, dvNameOK = P.dvNameOK, dvOne = P.dvOne;
+var fin = P.fin, getJSON = P.getJSON, listEmpty = P.listEmpty, listItem = P.listItem, modeText = P.modeText;
+var msg = P.msg, pane = P.pane, postOK = P.postOK, renderStatus = P.renderStatus, reveal = P.reveal;
+var saveRestart = P.saveRestart, securityName = P.securityName, ssidOK = P.ssidOK;
+var state = {};
+P.watchState(function (s) { state = s; });
+var setupForm = $('setup-form');
+/* Channel menu: 1-13, or 1-11 where the saved Wi-Fi region is 0 (US, CA); the device checks the same
+ * (wifi_region_channels). No region in the settings: 1-13. */
+function channelLast() { return state.country_region === 0 ? 11 : 13; }
+function channelMenu() {
+  var sel = $('channel'), last = channelLast(), keep = sel.value;
+  sel.textContent = '';
+  for (var c = 1; c <= last; c++) {
+    var o = document.createElement('option'); o.value = String(c); o.textContent = String(c); sel.appendChild(o);
+  }
+  if (keep && +keep <= last) sel.value = keep;
+}
+channelMenu();
+
+function currentUplink() { var r = setupForm.querySelector('input[name=UPLINK]:checked'); return r ? r.value : 'cable'; }
+function isRepeater() { return currentUplink() === 'wifi'; } /* has a Wi-Fi uplink */
+var NET_MAX = 7; /* 8 beacons on the radio, one kept for a Wi-Fi uplink */
+var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6, 7].map(function (n) { return ['net' + n, 'Network ' + n]; }), [['lan', 'Local network on the Internet side'], ['wg', 'WireGuard']]);
+(function () {
+  var list = $('net-list');
+  for (var n = 1; n <= NET_MAX; n++) {
+    var whole = document.createElement('div'), hdr = document.createElement('div');
+    var hd = document.createElement('button'), hn = document.createElement('span'), hs = document.createElement('span'), tog = document.createElement('input');
+    var body = document.createElement('div'), fs = body;
+    whole.id = 'net' + n + '-box'; whole.className = 'net-box'; hdr.className = 'net-hd';
+    /* the header row is a button that opens and closes the box (name, then a summary when closed, chevron at the
+     * right); the on/off switch sits in the row, outside the button, so it does not toggle the box */
+    hd.type = 'button'; hd.id = 'net' + n + '-head'; hd.className = 'net-head';
+    hd.setAttribute('aria-expanded', 'true'); hd.setAttribute('aria-controls', 'net' + n + '-body');
+    hn.textContent = 'Network ' + n; hn.className = 'net-name'; hs.id = 'net' + n + '-sum'; hs.className = 'net-sum'; hs.hidden = true;
+    hd.appendChild(hn); hd.appendChild(hs); hdr.appendChild(hd);
+    tog.type = 'checkbox'; tog.id = 'net' + n + '-on'; tog.className = 'fwr-switch net-tog'; tog.checked = true;
+    tog.setAttribute('aria-label', 'Network ' + n + ' switched on');
+    hdr.appendChild(tog); whole.appendChild(hdr);
+    body.id = 'net' + n + '-body'; body.className = 'net-body'; whole.appendChild(body);
+    (function (n, tog) {
+      hd.addEventListener('click', function () { netShow(n, $('net' + n + '-body').hidden); });
+      tog.addEventListener('change', function () { return netSwitch(n, tog); });
+    })(n, tog);
+    function add(el) { fs.appendChild(el); return el; }
+    (function (n) {
+      /* the switch is applied at once (ACTION=netoff), separate from Save & restart */
+      var row = document.createElement('div'), sm = document.createElement('small');
+      row.className = 'net-switch';
+      sm.id = 'net' + n + '-on-hint';
+      sm.textContent = n === 1 ? 'Off: hidden, nobody can join; the uplink and the Ethernet port keep working.' : 'Off: not broadcast at all.';
+      sm.hidden = true;
+      row.appendChild(sm);
+      var gb = document.createElement('button');
+      gb.type = 'button'; gb.id = 'net' + n + '-guest'; gb.className = 'mini secondary'; gb.textContent = 'Make it a guest network';
+      gb.addEventListener('click', function () { netGuest(n); });
+      row.appendChild(gb);
+      add(row);
+    })(n);
+    function input(id, label, attrs) {
+      var l = document.createElement('label'); l.htmlFor = id; l.textContent = label; add(l);
+      var i = document.createElement('input'); i.id = id; Object.keys(attrs || {}).forEach(function (k) { i[k] = attrs[k]; }); return add(i);
+    }
+    function select(id, label, opts) {
+      var l = document.createElement('label'); l.htmlFor = id; l.textContent = label; add(l);
+      var s = document.createElement('select'); s.id = id;
+      opts.forEach(function (o) { var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; s.appendChild(op); });
+      return add(s);
+    }
+    function check(id, label) {
+      var l = document.createElement('label'); l.className = 'check';
+      var c = document.createElement('input'); c.type = 'checkbox'; c.id = id; l.appendChild(c); l.appendChild(document.createTextNode(' ' + label)); return add(l);
+    }
+    /* two columns on wide screens (SSID | Security, Password | Type); the order of the fields stays the same */
+    var g1 = document.createElement('div'), g1a = document.createElement('div'), g1b = document.createElement('div');
+    var g2 = document.createElement('div'), g2a = document.createElement('div'), g2b = document.createElement('div');
+    g1.className = g2.className = 'net-grid';
+    g1.appendChild(g1a); g1.appendChild(g1b); g2.appendChild(g2a); g2.appendChild(g2b); add(g1); add(g2);
+    fs = g1a; input('net' + n + '-ssid', 'Network name (SSID)', {maxLength: 32, spellcheck: false, autocomplete: 'off'});
+    fs = g1b; select('net' + n + '-security', 'Security', [['wpa2', 'WPA2-Personal (AES)'], ['open', 'Open (no password)']]);
+    fs = g2a;
+    /* password with a Show button; the length hint only with WPA2 */
+    var pl = document.createElement('label'), ph = document.createElement('small'), ph0 = document.createElement('div'), pr = document.createElement('div'), pb = document.createElement('button');
+    pl.htmlFor = 'net' + n + '-password'; pl.textContent = 'Password'; ph0.className = 'pw-head';
+    ph.id = 'net' + n + '-pw-hint'; ph.textContent = '8-63 characters'; ph0.appendChild(pl); ph0.appendChild(ph); add(ph0);
+    pr.className = 'inline';
+    var pi = document.createElement('input'); pi.id = 'net' + n + '-password'; pi.type = 'password'; pi.maxLength = 63; pi.autocomplete = 'new-password'; pi.spellcheck = false; pi.setAttribute('aria-describedby', ph.id); pi.placeholder = 'leave empty to keep the saved one';
+    pb.type = 'button'; pb.id = 'net' + n + '-pw-show'; pb.className = 'secondary'; pb.textContent = 'Show';
+    (function (n) { pb.addEventListener('click', function () { pwShow(n, $('net' + n + '-password').type === 'password'); }); })(n);
+    pr.appendChild(pi); pr.appendChild(pb); add(pr);
+    fs = g2b;
+    select('net' + n + '-type', 'Type', [['nat', 'NAT: own address range and DHCP'], ['bridge', 'Bridge with the Internet side']]);
+    fs = body;
+    var nat = document.createElement('div'); nat.id = 'net' + n + '-nat'; add(nat);
+    var keep = fs; fs = nat;
+    input('net' + n + '-address', 'Address/prefix', {maxLength: 18, spellcheck: false, autocomplete: 'off', placeholder: n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24'});
+    if (n === 1) check('net1-dhcp', 'Hand out addresses (DHCP)');
+    select('net' + n + '-inet', 'Internet', [['none', 'No Internet'], ['wan', 'Direct'], ['wg', 'Through WireGuard']]);
+    var p = document.createElement('p'); p.className = 'hint'; p.textContent = 'Clients of this network may also reach:'; add(p);
+    var box = document.createElement('div'); box.className = 'checks'; box.id = 'net' + n + '-reach'; add(box);
+    REACH.forEach(function (rr) {
+      if (rr[0] === 'net' + n) return;
+      var l = document.createElement('label'), t = document.createElement('span'); l.className = 'check'; l.id = 'net' + n + '-reach-lab-' + rr[0];
+      var c = document.createElement('input'); c.type = 'checkbox'; c.id = 'net' + n + '-reach-' + rr[0];
+      t.id = 'net' + n + '-reach-txt-' + rr[0]; t.textContent = rr[1];
+      l.appendChild(c); l.appendChild(document.createTextNode(' ')); l.appendChild(t); box.appendChild(l);
+    });
+    fs = keep;
+    check('net' + n + '-isolate', 'Clients cannot see each other');
+    if (n > 1) {
+      input('net' + n + '-sched', 'On only between (local time, optional)', {maxLength: 11, spellcheck: false, autocomplete: 'off', placeholder: '08:00-22:00'});
+      var sh = document.createElement('small'); sh.id = 'net' + n + '-sched-hint'; add(sh);
+      /* 802.1Q VLAN on the Ethernet port: bridged network, cable uplink */
+      var vb = document.createElement('div'); vb.id = 'net' + n + '-vlan-box'; add(vb);
+      keep = fs; fs = vb;
+      input('net' + n + '-vlan', 'VLAN ID (optional)', {maxLength: 4, inputMode: 'numeric', spellcheck: false, autocomplete: 'off', placeholder: '3-4094'});
+      var vh = document.createElement('small'); vh.textContent = 'Tagged on the Ethernet port; the main router handles this network (empty: none)'; add(vh);
+      fs = keep;
+    }
+    list.appendChild(whole);
+  }
+}());
+
+/* Network boxes: collapsible, one line of summary when closed. Closed by default with two or
+ * more active networks; a box made visible by "Active networks" opens; a box with a wrong
+ * field opens on save (bad() in the setup form). */
+function netShow(n, open) {
+  $('net' + n + '-body').hidden = !open;
+  $('net' + n + '-head').setAttribute('aria-expanded', open ? 'true' : 'false');
+  $('net' + n + '-sum').hidden = open;
+  if (!open) netSum(n);
+}
+function netSum(n) {
+  var nat = $('net' + n + '-type').value === 'nat', addr = $('net' + n + '-address').value.trim();
+  $('net' + n + '-sum').textContent = [$('net' + n + '-ssid').value || 'no name', $('net' + n + '-security').value === 'open' ? 'open' : 'WPA2',
+    nat ? 'NAT' + (addr ? ' ' + addr : '') : 'Bridge'].concat($('net' + n + '-on').checked ? [] : ['off']).join(' · ');
+}
+/* a network is a guest network when it is NAT, has Direct Internet, may reach nothing and isolates its clients (the
+ * result of netGuest) */
+function netIsGuest(n) {
+  var any = false, count = +$('net-count').value;
+  /* the reach box of a network beyond the active count is hidden but keeps its value: it does not count */
+  REACH.forEach(function (rr) {
+    var c = $('net' + n + '-reach-' + rr[0]), m = /^net(\d)$/.exec(rr[0]);
+    if (c && c.checked && !(m && +m[1] > count)) any = true;
+  });
+  return $('net' + n + '-type').value === 'nat' && $('net' + n + '-inet').value === 'wan' && !any && $('net' + n + '-isolate').checked;
+}
+/* the "Off" hint only while the network is switched off; the guest button only while it is not a guest network yet */
+function netGuestUi() {
+  for (var n = 1; n <= NET_MAX; n++) {
+    $('net' + n + '-on-hint').hidden = $('net' + n + '-on').checked;
+    $('net' + n + '-guest').disabled = netIsGuest(n);
+  }
+}
+function netSums() { netGuestUi(); for (var n = 1; n <= NET_MAX; n++) if ($('net' + n + '-body').hidden) netSum(n); }
+/* "May reach": only the active networks, named with their live SSID; a hidden one keeps its box (and value) */
+function netReach() {
+  var count = +$('net-count').value, n, m;
+  for (m = 1; m <= NET_MAX; m++) {
+    var ss = $('net' + m + '-ssid').value;
+    for (n = 1; n <= NET_MAX; n++) {
+      if (n === m) continue;
+      $('net' + n + '-reach-lab-net' + m).hidden = m > count;
+      $('net' + n + '-reach-txt-net' + m).textContent = 'Network ' + m + (ss ? ' (' + ss + ')' : '');
+    }
+  }
+}
+function netDim(n, off) { $('net' + n + '-box').className = 'net-box' + (off ? ' net-off' : ''); }
+function pwShow(n, on) {
+  $('net' + n + '-password').type = on ? 'text' : 'password';
+  $('net' + n + '-pw-show').textContent = on ? 'Hide' : 'Show';
+}
+/* Internet choice <-> INTERNETn (0/1) and VIAn (wan/wg) */
+function netInetMode(x) { return x.internet === 0 ? 'none' : x.via === 'wg' ? 'wg' : 'wan'; }
+/* a way back to this page when network 1 does not reach the device (as the form is now): another network that is
+ * active and switched on and is NAT with "This device" in its reach; the rescue address, which exists only next to
+ * a bridged network that is active and on (empty field: 192.168.11.1/24); or WireGuard saved as enabled (the page
+ * does not know whether the tunnel may reach the device: enabled is enough) */
+var WAY_BACK = 'Keep a way back first: keep a bridged network (it keeps the rescue address), enable WireGuard, or let another NAT network reach this device.';
+function netWayBack() {
+  var count = +$('net-count').value, wg = state.wireguard || {}, bridged = false, m;
+  for (m = 2; m <= count; m++) {
+    if (!$('net' + m + '-on').checked) continue;
+    if ($('net' + m + '-type').value !== 'nat') bridged = true;
+    else if ($('net' + m + '-reach-device').checked) return true;
+  }
+  return bridged || !!wg.enabled;
+}
+/* guest preset, nothing saved: NAT on the first free 10.0.K.1/24, Direct Internet, reaches nothing, clients isolated;
+ * the name and the security stay. Network 1 carries the address of this page: confirmation and a way back first */
+function netGuest(n) {
+  var used = {}, k, m, out = $('setup-msg');
+  if (n === 1) {
+    if (!window.confirm('Network 1 carries this device’s address (and usually the Ethernet port). As a guest network, its clients and the cable will no longer reach this settings page. Continue?')) return;
+    if (!netWayBack()) { msg(out, WAY_BACK, 'bad'); return; }
+  } else if (location.hostname && location.hostname === $('net' + n + '-address').value.trim().replace(/\/.*/, '') &&
+      !window.confirm('This page is open through network ' + n + '. As a guest network, its clients will no longer reach this settings page. Continue?')) return;
+  for (m = 1; m <= NET_MAX; m++) if (m !== n && $('net' + m + '-type').value === 'nat') used[$('net' + m + '-address').value.trim().replace(/\.\d+\/\d+$/, '')] = 1;
+  for (k = 0; k < 254 && used['10.0.' + (((n - 1 + k) % 254) + 1)]; k++);
+  $('net' + n + '-type').value = 'nat';
+  $('net' + n + '-address').value = '10.0.' + (((n - 1 + k) % 254) + 1) + '.1/24';
+  $('net' + n + '-inet').value = 'wan';
+  REACH.forEach(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); if (c) c.checked = false; });
+  $('net' + n + '-isolate').checked = true;
+  update(); netShow(n, true); netSums();
+  /* the button just disabled itself: keep keyboard focus in the box instead of letting it fall to the body */
+  $('net' + n + '-ssid').focus();
+}
+var netCount = 0;	/* "Active networks" at the last update(); 0 before the first one */
+
+function fillNetwork() {
+  channelMenu();
+  var up = state.uplink_type === 'wifi' ? 'wifi' : 'cable';
+  setupForm.querySelector('input[name=UPLINK][value=' + up + ']').checked = true;
+  $('channel').value = String(state.channel >= 1 && state.channel <= channelLast() ? state.channel : 6);
+  $('uplink').value = state.uplink && state.uplink !== 'ECOSAPClient' ? state.uplink : '';
+  $('uplink-security').value = securityName(state.security);
+  $('ethernet').value = /^(net[1-7]|internet)$/.test(state.ethernet || '') ? state.ethernet : 'net1';
+  $('uplink-mat').value = state.uplink_mat ? '1' : '0';
+  $('radio-mode').value = ['9', '7', '6'].indexOf(String(state.radio_mode)) >= 0 ? String(state.radio_mode) : '9';
+  $('radio-prot').value = ['0', '1', '2'].indexOf(String(state.bg_protection)) >= 0 ? String(state.bg_protection) : '0';
+  $('radio-gi').value = String(state.ht_gi) === '0' ? '0' : '1';
+  $('cl-rssi').value = ['-75', '-80', '-85'].indexOf(String(state.rssi_min)) >= 0 ? String(state.rssi_min) : '0';
+  $('cl-down').value = String(+state.rate_down || 0);
+  $('cl-up').value = String(+state.rate_up || 0);
+  aclRender();
+  dvFill();
+  var pw = +state.tx_power || 100;
+  $('radio-power').value = pw >= 88 ? '100' : pw >= 63 ? '75' : pw >= 38 ? '50' : '25';
+  $('radio-bw').value = state.ht_bw ? '1' : '0';
+  $('addr-mode').value = state.lan_static ? 'static' : 'auto';
+  $('addr-fixed').hidden = !state.lan_static;
+  if (state.lan_static) {
+    $('addr-ip').value = state.lan_ip || ''; $('addr-mask').value = state.lan_mask || '';
+    $('addr-gw').value = state.lan_gw || ''; $('addr-dns').value = state.lan_dns && state.lan_dns !== '0.0.0.0' ? state.lan_dns : '';
+  }
+  $('rescue-addr').value = state.rescue_address || '';
+  $('rescue-wait').value = ['30', '120', 'off'].indexOf(state.rescue_wait) >= 0 ? state.rescue_wait : 'now';
+  document.querySelectorAll('.rescue-now').forEach(function (el) { el.textContent = (state.rescue_address || '192.168.11.1/24').replace(/\/.*/, ''); });
+  var nets = state.networks || [];
+  $('net-count').value = String(Math.max(1, nets.filter(function (x) { return x.enabled; }).length));
+  for (var n = 1; n <= NET_MAX; n++) {
+    var x = nets[n - 1] || {};
+    $('net' + n + '-on').checked = !x.off;
+    netDim(n, x.off);
+    $('net' + n + '-ssid').value = x.ssid || (n === 1 ? state.ssid || '' : '');
+    $('net' + n + '-security').value = x.security === 'open' || (n === 1 && !x.security && state.device_security === 'open') ? 'open' : 'wpa2';
+    $('net' + n + '-type').value = x.type === 'bridge' ? 'bridge' : 'nat';
+    $('net' + n + '-address').value = x.address || (n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24');
+    $('net' + n + '-inet').value = netInetMode(x);
+    var reach = (x.reach || (n === 1 ? 'device' : '')).split(',');
+    REACH.forEach(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); if (c) c.checked = reach.indexOf(rr[0]) >= 0; });
+    $('net' + n + '-isolate').checked = !!x.isolate;
+    if (n > 1) {
+      $('net' + n + '-sched').value = x.schedule || '';
+      $('net' + n + '-sched-hint').textContent = x.off_by_schedule ? 'Off now (outside its window).' : 'Empty: always on. The window may cross midnight, e.g. 22:00-06:00.';
+      $('net' + n + '-vlan').value = x.vlan || '';
+    }
+  }
+  $('net1-dhcp').checked = state.lan ? !!state.lan.dhcp : true;
+  for (n = 1; n <= NET_MAX; n++) netShow(n, n === 1 && +$('net-count').value < 2);
+  netCount = +$('net-count').value;
+  update();
+  listsOpen();
+}
+
+function update() {
+  var rep = isRepeater(), count = +$('net-count').value;
+  $('uplink-fields').hidden = !rep;
+  var upOpen = $('uplink-security').value === 'open';
+  $('uplink-password').disabled = upOpen;
+  $('uplink-password-hint').hidden = upOpen;
+  $('channel').disabled = rep;
+  $('channel-hint').textContent = rep ? 'With a Wi-Fi uplink the channel follows the selected network.' : '2.4 GHz channel for all networks.';
+  for (var n = 1; n <= NET_MAX; n++) {
+    var nat = $('net' + n + '-type').value === 'nat';
+    if (netCount && n > netCount && n <= count) netShow(n, true);
+    $('net' + n + '-box').hidden = n > count;
+    $('net' + n + '-nat').hidden = !nat;
+    $('net' + n + '-password').disabled = $('net' + n + '-security').value === 'open';
+    $('net' + n + '-pw-hint').hidden = $('net' + n + '-security').value === 'open';
+    if (n > 1) { $('net' + n + '-vlan-box').hidden = rep || nat; $('net' + n + '-vlan').disabled = rep || nat; }
+  }
+  netCount = count;
+  netSums(); netReach();
+  var types = [];
+  for (n = 1; n <= count; n++) types.push($('net' + n + '-type').value);
+  $('mode-line').textContent = 'Mode: ' + modeText(rep, types);
+}
+setupForm.addEventListener('change', update);
+setupForm.addEventListener('input', function () { netSums(); netReach(); });
+/* Uplink and Wi-Fi networks are saved together, with the button at the end of the networks:
+ * a change in Uplink opens that pane */
+function networksOpen() { var d = pane('h-networks'); if (d) d.open = true; }
+pane('h-internet').addEventListener('change', networksOpen);
+
+/* Site survey: fixed-width table; columns located from the header line. */
+function decodeSSID(s) {
+  var m = /^0x((?:[0-9A-Fa-f]{2})+)$/.exec(s);
+  if (!m) return s;
+  var bytes = new Uint8Array(m[1].match(/../g).map(function (h) { return parseInt(h, 16); }));
+  try { return new TextDecoder('utf-8', {fatal: true}).decode(bytes); } catch (e) { return s; }
+}
+function parseSurvey(raw) {
+  var lines = raw.split(/\r?\n/), head = -1, i;
+  for (i = 0; i < lines.length; i++) if (/^Ch\s+SSID\s+BSSID/.test(lines[i])) { head = i; break; }
+  if (head < 0) return [];
+  var h = lines[head];
+  var col = {ssid: h.indexOf('SSID'), bssid: h.indexOf('BSSID'), sec: h.indexOf('Security'), sig: h.search(/Sig(?:an|na)l/) /* driver prints "Siganl" */, mode: h.indexOf('W-Mode')};
+  var best = {};
+  for (i = head + 1; i < lines.length; i++) {
+    var l = lines[i];
+    if (!/^\d+\s/.test(l)) continue;
+    var ssid = decodeSSID(l.slice(col.ssid, col.bssid).trim());
+    if (!ssid) continue; /* hidden network */
+    var net = {ch: parseInt(l.slice(0, col.ssid), 10), ssid: ssid, sec: l.slice(col.sec, col.sig).trim(), signal: parseInt(l.slice(col.sig, col.mode), 10) || 0};
+    if (!best[ssid] || best[ssid].signal < net.signal) best[ssid] = net;
+  }
+  return Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.signal - a.signal; });
+}
+function surveySecurity(s) {
+  if (/^NONE/.test(s)) return {value: 'open', label: 'Open'};
+  if (/WPA3|SAE|8021X|EAP/i.test(s) || !/PSK/.test(s)) return {value: null, label: s};
+  if (/WPA1|TKIP/.test(s)) return {value: 'mixed', label: 'WPA/WPA2'};
+  return {value: 'wpa2', label: 'WPA2'};
+}
+function choose(net) {
+  var sec = surveySecurity(net.sec);
+  $('uplink').value = net.ssid;
+  if (sec.value) $('uplink-security').value = sec.value;
+  /* a channel outside the menu (the region does not allow it) leaves the menu as it is */
+  for (var i = 0, oc = $('channel').children; i < oc.length; i++) if (oc[i].value === String(net.ch)) $('channel').value = String(net.ch);
+  $('uplink-password').value = '';
+  update(); networksOpen();
+  if (!sec.value) return msg($('scan-msg'), '“' + net.ssid + '” uses unsupported security (' + sec.label + ').', 'bad');
+  msg($('scan-msg'), 'Selected “' + net.ssid + '” on channel ' + net.ch + '.' + (sec.value === 'open' ? '' : ' Enter its password below.'));
+  if (sec.value !== 'open') $('uplink-password').focus();
+}
+$('scan').addEventListener('click', function () {
+  var b = this, tb = $('scan-table').tBodies[0];
+  b.disabled = true; msg($('scan-msg'), 'Scanning… (about 5 seconds)');
+  return fin(scanFetch().then(function (data) {
+    var list = parseSurvey(data.raw);
+    chanShow(data.raw);	/* the channel occupancy of the Wi-Fi radio card */
+    tb.textContent = '';
+    list.forEach(function (net) {
+      var tr = document.createElement('tr'), sec = surveySecurity(net.sec);
+      var cells = [document.createElement('td'), document.createElement('td'), document.createElement('td'), document.createElement('td')];
+      var bar = document.createElement('span'), fill = document.createElement('i');
+      tr.tabIndex = 0;
+      cells[0].textContent = net.ssid;
+      bar.className = 'bar'; fill.style.width = Math.min(100, net.signal) + '%'; bar.appendChild(fill);
+      cells[1].appendChild(bar); cells[1].appendChild(document.createTextNode(net.signal + '%'));
+      cells[2].textContent = net.ch;
+      cells[3].textContent = sec.label;
+      cells.forEach(function (c) { tr.appendChild(c); });
+      tr.addEventListener('click', function () { choose(net); });
+      tr.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(net); } });
+      tb.appendChild(tr);
+    });
+    $('scan-table').hidden = !list.length;
+    msg($('scan-msg'), list.length ? list.length + ' networks found. Select one.' : 'No networks found.');
+  }).then(null, function (e) { msg($('scan-msg'), e.message || 'Scan failed.', 'bad'); }), function () { b.disabled = false; });
+});
+
+/* Channel occupancy (Wi-Fi radio card): every access point of the scan, hidden ones and
+ * several with the same name included, counted on its channel and, at 40 MHz (ExtCH ABOVE
+ * or BELOW), also on its second channel (4 above or below). */
+function surveyAll(raw) {
+  var lines = raw.split(/\r?\n/), head = -1, i, out = [];
+  for (i = 0; i < lines.length; i++) if (/^Ch\s+SSID\s+BSSID/.test(lines[i])) { head = i; break; }
+  if (head < 0) return out;
+  var h = lines[head], sig = h.search(/Sig(?:an|na)l/), mode = h.indexOf('W-Mode');
+  for (i = head + 1; i < lines.length; i++) {
+    var l = lines[i], ch = parseInt(l, 10), ext = /\b(ABOVE|BELOW)\b/.exec(mode > 0 ? l.slice(mode) : '');
+    if (!/^\d+\s/.test(l) || ch < 1 || ch > 14) continue;
+    var segs = [ch];
+    if (ext) segs.push(ext[1] === 'ABOVE' ? ch + 4 : ch - 4);
+    out.push({ch: ch, segs: segs, signal: parseInt(l.slice(sig, mode), 10) || 0});
+  }
+  return out;
+}
+/* per channel 1-13: networks and strongest signal; the least used of 1, 6 and 11 (overlap
+ * within 4 channels, weighted by the signal; the current one wins a tie) */
+function chanUse(aps, current) {
+  var ch = [], c, best = null;
+  for (c = 0; c <= 13; c++) ch.push({count: 0, best: 0, near: 0});
+  aps.forEach(function (ap) {
+    ap.segs.forEach(function (s) { if (s >= 1 && s <= 13) { ch[s].count++; ch[s].best = Math.max(ch[s].best, ap.signal); } });
+  });
+  [1, 6, 11].forEach(function (c) {
+    var score = 0, near = 0;
+    aps.forEach(function (ap) {
+      var d = Math.min.apply(null, ap.segs.map(function (s) { return Math.abs(s - c); }));
+      if (d <= 4) { near++; score += (1 + ap.signal / 25) * (d <= 2 ? 1 : 0.5); }
+    });
+    ch[c].near = near;
+    if (!best || score < best.score - 1e-9 || (Math.abs(score - best.score) < 1e-9 && c === current)) best = {ch: c, score: score};
+  });
+  return {ch: ch, suggest: best.ch};
+}
+/* the site survey: the driver's text, or an Error with the message to show */
+function scanFetch() {
+  return fetch('/wifi_scan.html', {method: 'POST', cache: 'no-store', signal: AbortSignal.timeout(15000)}).then(function (r) { return r.json(); }).then(function (data) {
+    if (data.error) throw new Error(data.error === 'busy' ? 'The device is busy; try again shortly.' : 'Scan failed.');
+    return data;
+  });
+}
+function chanLevel(best) { return best >= 60 ? 'bad' : best >= 30 ? 'warn' : 'good'; }
+function chanShow(raw) {
+  var aps = surveyAll(raw || ''), cur = +state.channel || 0, use = chanUse(aps, cur), chart = $('chan-chart'), max = 1, c;
+  for (c = 1; c <= 13; c++) max = Math.max(max, use.ch[c].count);
+  chart.textContent = '';
+  for (c = 1; c <= 13; c++) {
+    var x = use.ch[c], col = document.createElement('div'), bar = document.createElement('i'), n = document.createElement('b'), label = document.createElement('span');
+    col.className = 'chan-col' + (c === cur ? ' cur' : '') + (c === use.suggest ? ' sug' : '');
+    bar.className = x.count ? chanLevel(x.best) : '';
+    bar.style.height = Math.round(x.count / max * 100) + '%';
+    n.textContent = x.count ? String(x.count) : '';
+    label.textContent = (c === cur ? '▲' : c === use.suggest ? '★' : '') + c;
+    col.appendChild(n); col.appendChild(bar); col.appendChild(label);
+    chart.appendChild(col);
+  }
+  chart.hidden = $('chan-legend').hidden = false;
+  var busy = [];
+  for (c = 1; c <= 13; c++) if (use.ch[c].count) busy.push(c + ': ' + use.ch[c].count + (use.ch[c].count === 1 ? ' network' : ' networks') + ', strongest ' + use.ch[c].best + '%');
+  var curText = cur >= 1 && cur <= 13 ? 'Current channel ' + cur + ': ' + use.ch[cur].count + (use.ch[cur].count === 1 ? ' network' : ' networks') + '. ' : '';
+  var sug = use.suggest === cur ? 'It is already the least used of 1, 6 and 11.'
+    : 'Least used of 1, 6 and 11: channel ' + use.suggest + ' (' + use.ch[use.suggest].near + ' overlapping).' + (isRepeater() ? ' With a Wi-Fi uplink the channel follows the main router.' : ' Choose it above and save to move there.');
+  msg($('chan-summary'), aps.length + (aps.length === 1 ? ' access point' : ' access points') + ' found. ' + curText + sug);
+  $('chan-detail').textContent = busy.length ? 'Channels in use: ' + busy.join('; ') + '.' : 'No networks found.';
+}
+$('chan-scan').addEventListener('click', function () {
+  var b = this;
+  b.disabled = true; msg($('chan-summary'), 'Scanning… (about 5 seconds)');
+  return fin(scanFetch().then(function (data) { chanShow(data.raw); }).then(null, function (e) { msg($('chan-summary'), e.message || 'Scan failed.', 'bad'); }), function () { b.disabled = false; });
+});
+
+setupForm.addEventListener('submit', function (e) {
+  e.preventDefault();
+  /* Uplink and Wi-Fi networks: one save, its button and message at the end of the networks;
+   * a wrong field opens its pane and gets the focus */
+  var out = $('setup-msg'), rep = isRepeater(), count = +$('net-count').value, body = new URLSearchParams();
+  function say(text, kind) { msg(out, text, kind); }
+  function bad(field, text) {
+    var nb = /^net(\d)-/.exec(field);
+    say(text, 'bad'); if (nb) netShow(+nb[1], true); reveal($(field));
+  }
+  var uplink = $('uplink').value, upOpen = $('uplink-security').value === 'open', upPw = $('uplink-password').value, bssid = $('uplink-bssid').value.trim();
+  var cidr = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/, bridged = rep && $('ethernet').value === 'internet';
+  if (rep && !ssidOK(uplink)) return bad('uplink', 'Uplink: network name must be 1–32 bytes without control characters.');
+  if (rep && !upOpen && (upPw ? !asciiKey(upPw) : uplink !== state.uplink)) return bad('uplink-password', 'Uplink: enter the uplink password (8–63 ASCII characters).');
+  if (rep && bssid && !/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) return bad('uplink-bssid', 'Uplink: BSSID aa:bb:cc:dd:ee:ff, or leave empty.');
+  body.set('UPLINK', rep ? 'wifi' : 'cable');
+  body.set('CHANNEL', $('channel').value);
+  if (rep) {
+    body.set('UPLINK_SSID', uplink); body.set('UPLINK_SECURITY', $('uplink-security').value); body.set('UPLINK_PASSWORD', upOpen ? '' : upPw);
+    body.set('UPLINK_BSSID', bssid); body.set('ETHERNET', $('ethernet').value); body.set('UPLINK_MAT', $('uplink-mat').value);
+  }
+  body.set('COUNT', String(count));
+  for (var n = 1; n <= count; n++) {
+    var x = (state.networks || [])[n - 1] || {}, ssid = $('net' + n + '-ssid').value, sec = $('net' + n + '-security').value, pw = $('net' + n + '-password').value;
+    var nat = $('net' + n + '-type').value === 'nat', addr = $('net' + n + '-address').value.trim();
+    if (!ssidOK(ssid)) return bad('net' + n + '-ssid', 'Network ' + n + ': name must be 1–32 bytes.');
+    if (sec === 'wpa2' && (pw ? !asciiKey(pw) : x.security !== 'wpa2')) return bad('net' + n + '-password', 'Network ' + n + ': password of 8–63 ASCII characters.');
+    if (nat && !cidr.test(addr)) return bad('net' + n + '-address', 'Network ' + n + ': address/prefix, for example ' + (n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24') + '.');
+    if (!nat) bridged = true;
+    body.set('SSID' + n, ssid); body.set('SECURITY' + n, sec); body.set('PASSWORD' + n, sec === 'wpa2' ? pw : '');
+    body.set('TYPE' + n, nat ? 'nat' : 'bridge');
+    if (nat) {
+      body.set('ADDRESS' + n, addr);
+      var inet = $('net' + n + '-inet').value;
+      body.set('INTERNET' + n, inet === 'none' ? '0' : '1');
+      body.set('VIA' + n, inet === 'wg' || (inet === 'none' && x.via === 'wg') ? 'wg' : 'wan');
+      body.set('REACH' + n, REACH.map(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); return c && c.checked ? rr[0] : ''; }).filter(Boolean).join(','));
+    }
+    body.set('ISOLATE' + n, $('net' + n + '-isolate').checked ? '1' : '0');
+    if (n > 1) {
+      var sc = $('net' + n + '-sched').value.trim();
+      if (sc && !/^([01]\d|2[0-3]):[0-5]\d-(([01]\d|2[0-3]):[0-5]\d|24:00)$/.test(sc)) return bad('net' + n + '-sched', 'Network ' + n + ': schedule HH:MM-HH:MM, for example 08:00-22:00, or empty.');
+      body.set('SCHED' + n, sc);
+      /* VLAN ID: bridged network with the cable uplink only; 1 and 2 are the driver's */
+      var vl = !rep && !nat ? $('net' + n + '-vlan').value.trim() : '';
+      if (vl && (!/^[1-9]\d{0,3}$/.test(vl) || +vl < 3 || +vl > 4094)) return bad('net' + n + '-vlan', 'Network ' + n + ': VLAN ID 3–4094 (1 and 2 are reserved), or empty.');
+      for (var m = 2; m < n && vl; m++) if (body.get('VLAN' + m) === vl) return bad('net' + n + '-vlan', 'Network ' + n + ': VLAN ID ' + vl + ' is already used by network ' + m + '.');
+      body.set('VLAN' + n, vl);
+    }
+  }
+  body.set('DHCP1', $('net1-dhcp').checked ? '1' : '0');
+  /* network 1 NAT that does not reach this page: something else must */
+  if (body.get('TYPE1') === 'nat' && !$('net1-reach-device').checked && !netWayBack()) return bad('net1-reach-device', WAY_BACK);
+  if (rep && $('ethernet').value === 'net1' && bridged) return bad('ethernet', 'Ethernet “part of network 1” needs network 1 as NAT and no bridged network.');
+  var en = rep ? /^net([2-7])$/.exec($('ethernet').value) : null;
+  if (en && (+en[1] > count || $('net' + en[1] + '-type').value !== 'nat')) return bad('ethernet', 'Ethernet “part of network ' + en[1] + '” needs network ' + en[1] + ' active and NAT.');
+  if (!window.confirm('Save the uplink and network settings and restart the device?')) return;
+  /* the address of the device changes with network 1 (NAT address, or NAT <-> bridged): no reload */
+  var ipOf = function (a) { return String(a || '').replace(/\/.*/, ''); }, cur1 = (state.networks || [])[0] || {};
+  var nat1 = body.get('TYPE1') === 'nat', moved = nat1 !== (cur1.type === 'nat') || (nat1 && ipOf(body.get('ADDRESS1')) !== ipOf(cur1.address));
+  return saveRestart(out, $('apply'), '/setup_apply.html', body, {
+    text: 'Saved. Restarting…',
+    moved: moved ? (nat1 ? 'The address changes: reconnect, then open http://' + ipOf(body.get('ADDRESS1')) + '/ in about a minute.' : 'The address changes: reconnect, find the device on the main router and open it in about a minute.') : '',
+    after: function () {
+      $('uplink-password').value = '';
+      for (var k = 1; k <= NET_MAX; k++) { $('net' + k + '-password').value = ''; pwShow(k, false); }
+    }
+  });
+});
+
+$('radio-save').addEventListener('click', function () {
+  var out = $('radio-msg'), body = new URLSearchParams();
+  if (!window.confirm('Save the radio settings and restart the device?')) return;
+  body.set('ACTION', 'radio'); body.set('TXPOWER', $('radio-power').value); body.set('BW', $('radio-bw').value);
+  body.set('MODE', $('radio-mode').value); body.set('PROT', $('radio-prot').value); body.set('GI', $('radio-gi').value);
+  /* the channel is sent only if editable: with a Wi-Fi uplink the main router decides it. It is
+   * the saved one: the menu belongs to the Uplink card and may hold a change not saved yet */
+  if (!$('channel').disabled && state.channel >= 1 && state.channel <= channelLast()) body.set('CHANNEL', String(state.channel));
+  return saveRestart(out, $('radio-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…'});
+});
+$('addr-mode').addEventListener('change', function () {
+  $('addr-fixed').hidden = this.value !== 'static';
+  if (this.value === 'static' && !$('addr-ip').value) {
+    /* suggestion: the current address received from the router */
+    var devPrev = P.devLast();
+    if (devPrev && devPrev.ip) $('addr-ip').value = devPrev.ip;
+    if (devPrev && devPrev.netmask) $('addr-mask').value = devPrev.netmask;
+    if (devPrev && devPrev.gateway) $('addr-gw').value = devPrev.gateway;
+  }
+});
+$('addr-save').addEventListener('click', function () {
+  var out = $('addr-msg'), body = new URLSearchParams(), mode = $('addr-mode').value;
+  var ip4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+  var ip = $('addr-ip').value.trim(), mask = $('addr-mask').value.trim(), gw = $('addr-gw').value.trim(), dns = $('addr-dns').value.trim();
+  body.set('ACTION', 'address'); body.set('MODE', mode);
+  if (mode === 'static') {
+    if (!ip4.test(ip)) return msg(out, 'IP address: four numbers 0–255 separated by dots.', 'bad');
+    if (!ip4.test(mask)) return msg(out, 'Netmask: for example 255.255.255.0.', 'bad');
+    if (!ip4.test(gw)) return msg(out, 'Gateway: the address of the main router.', 'bad');
+    if (dns && !ip4.test(dns)) return msg(out, 'DNS server: an IPv4 address, or empty.', 'bad');
+    body.set('IP', ip); body.set('MASK', mask); body.set('GW', gw); body.set('DNS', dns);
+  }
+  if (!window.confirm(mode === 'static' ? 'Save the fixed address ' + ip + ' and restart? Open http://' + ip + '/ afterwards.' : 'Use an automatic address and restart?')) return;
+  /* the address changes: no automatic reload */
+  return saveRestart(out, $('addr-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…',
+    moved: mode === 'static' ? 'Open http://' + ip + '/ in about a minute.' : 'It will ask the main router for an address: find it there and open it in about a minute.'});
+});
+$('rescue-save').addEventListener('click', function () {
+  var out = $('rescue-msg'), body = new URLSearchParams(), addr = $('rescue-addr').value.trim();
+  var cidr = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}\/([89]|[12]\d|30)$/;
+  if (addr && !cidr.test(addr)) return msg(out, 'Rescue address: address/prefix, for example 192.168.11.1/24, or empty.', 'bad');
+  var ip = (addr || '192.168.11.1/24').replace(/\/.*/, '');
+  if (!window.confirm('Use ' + ip + ' as the rescue address and restart?')) return;
+  body.set('ACTION', 'rescue'); body.set('ADDRESS', addr); body.set('WAIT', $('rescue-wait').value);
+  return saveRestart(out, $('rescue-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting; the rescue address will be ' + ip + '.'});
+});
+/* Wi-Fi network on/off (ACTION=netoff with the numbers of the networks that are off) */
+function netSwitch(n, c) {
+  var out = $('setup-msg'), body = new URLSearchParams(), off = [], k;
+  if (!c.checked && n === 1 && !window.confirm('Switch off network 1? It becomes hidden and nobody can join it; a device connected through it loses the connection. The page stays reachable through the main router\'s network, the Ethernet port and the rescue address ' + ((state.rescue_address || '192.168.11.1/24').replace(/\/.*/, '')) + '.')) { c.checked = true; return; }
+  for (k = 1; k <= NET_MAX; k++) if (!$('net' + k + '-on').checked) off.push(k);
+  body.set('ACTION', 'netoff'); body.set('OFF', off.join(','));
+  c.disabled = true;
+  return fin(postOK('/system_apply.html', body).then(function () {
+    (state.networks || []).forEach(function (x, i) { x.off = off.indexOf(i + 1) >= 0 ? 1 : 0; });
+    netDim(n, !c.checked);
+    msg(out, 'Network ' + n + (c.checked ? ' switched on.' : ' switched off.') + ' Applied at once, kept after a restart.', 'good');
+    netSums(); renderStatus();
+  }).then(null, function (err) { c.checked = !c.checked; netSums(); msg(out, err.message || 'Could not change the network.', 'bad'); }), function () { c.disabled = false; });
+}
+/* Port forwarding and static routes (panes of the Network tab): read from the device when
+ * the pane opens (and after a save, for the status of each line); edited as a list, saved
+ * whole with one request. */
+var pfRules = [], pfLoaded = false, pfDirty = false, PF_PROTO = {tcp: 'TCP', udp: 'UDP', tcpudp: 'TCP+UDP'};
+function pfPorts(s) { var m = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(s); if (!m) return null; var a = +m[1], b = m[2] ? +m[2] : a; return a >= 1 && b <= 65535 && a <= b ? [a, b] : null; }
+function pfText(r) {
+  var e = pfPorts(r.ext) || [0, 0], i = r.int ? +r.int : e[0];
+  return (r.name ? r.name + ': ' : '') + PF_PROTO[r.proto] + ' ' + r.ext + ' → ' + r.ip + ':' + (e[1] > e[0] ? i + '-' + (i + e[1] - e[0]) : i);
+}
+function pfOverlap(a, b) {
+  var x = pfPorts(a.ext), y = pfPorts(b.ext);
+  return a.on && b.on && (a.proto === b.proto || a.proto === 'tcpudp' || b.proto === 'tcpudp') && x[0] <= y[1] && y[0] <= x[1];
+}
+function pfRender() {
+  var ul = $('pf-list');
+  if (!pfRules.length) return listEmpty(ul, 'None.');
+  ul.textContent = '';
+  pfRules.forEach(function (r, i) {
+    listItem(ul, pfText(r), r.status || 'not saved', r.status === 'applied', r.on,
+      function () { r.on = !r.on; r.status = 'not saved'; pfDirty = true; pfRender(); msg($('pf-msg'), 'Changed: press Save to apply.'); },
+      function () { pfRules.splice(i, 1); pfDirty = true; pfRender(); msg($('pf-msg'), 'Removed from the list: press Save to apply.'); });
+  });
+}
+function pfLoad() {
+  return getJSON('/port_fwd.html').then(function (d) {
+    pfRules = (d.rules || []).map(function (r) { return {on: !!r.on, name: r.name || '', proto: r.proto, ext: r.ext, ip: r.ip, int: r.int || '', status: r.status}; });
+    pfLoaded = true; pfDirty = false;
+    $('pf-where').textContent = d.available
+      ? 'Forwarded from ' + (d.address || 'the Internet-side address (not known yet)') + ' to NAT network' + ((d.networks || []).length > 1 ? 's ' : ' ') + (d.networks || []).join(', ') + '.'
+      : 'Not available now: forwarding needs a NAT network behind this device (a router mode, or a NAT network next to bridged ones).';
+    pfRender();
+  }).then(null, function () { msg($('pf-msg'), 'Could not read the forwarding rules.', 'bad'); });
+}
+$('pf-add').addEventListener('click', function () {
+  var out = $('pf-msg'), r = {on: true, name: $('pf-name').value.trim(), proto: $('pf-proto').value, ext: $('pf-ext').value.trim(), ip: $('pf-ip').value.trim(), int: $('pf-int').value.trim()};
+  var e = pfPorts(r.ext), tcp = r.proto !== 'udp', udp = r.proto !== 'tcp';
+  if (!pfLoaded) return msg(out, 'The rules are not loaded yet.', 'bad');
+  if (!/^[\x20-\x3a\x3c-\x7e]{0,32}$/.test(r.name)) return msg(out, 'Name: up to 32 printable ASCII characters, without “;”.', 'bad');
+  if (!e) return msg(out, 'External port: 1–65535, or a range such as 6000-6010.', 'bad');
+  if (!IPV4.test(r.ip)) return msg(out, 'Device address: four numbers 0-255, for example 10.0.1.50.', 'bad');
+  if (r.int && (!/^\d{1,5}$/.test(r.int) || +r.int < 1 || +r.int + e[1] - e[0] > 65535)) return msg(out, 'Device port: 1–65535 (the range must fit), or empty for the external port.', 'bad');
+  if (+r.int === e[0]) r.int = '';
+  if ((tcp && e[0] <= 80 && e[1] >= 80) || (tcp && e[0] <= 23 && e[1] >= 23) || (udp && e[0] <= 68 && e[1] >= 67)) return msg(out, 'TCP 80 (web page), TCP 23 (Telnet) and UDP 67-68 (DHCP) stay with this device.', 'bad');
+  if (pfRules.length >= 16) return msg(out, 'At most 16 rules.', 'bad');
+  if (pfRules.some(function (x) { return pfOverlap(x, r); })) return msg(out, 'That external port is already forwarded.', 'bad');
+  pfRules.push(r); pfDirty = true;
+  ['pf-name', 'pf-ext', 'pf-ip', 'pf-int'].forEach(function (id) { $(id).value = ''; });
+  pfRender(); msg(out, 'Added to the list: press Save to apply.');
+});
+$('pf-save').addEventListener('click', function () {
+  var out = $('pf-msg'), body = new URLSearchParams();
+  if (!pfLoaded) return msg(out, 'The rules are not loaded yet.', 'bad');
+  body.set('RULES', pfRules.map(function (r) { return [r.on ? 1 : 0, r.name, r.proto, r.ext, r.ip, r.int].join(';'); }).join('\n'));
+  return postOK('/port_fwd_apply.html', body).then(function () {
+    msg(out, pfRules.length ? 'Saved and applied: ' + pfRules.length + (pfRules.length === 1 ? ' rule.' : ' rules.') : 'Saved: no forwarding.', 'good');
+    pfDirty = false;
+    return pfLoad();
+  }).then(null, function (err) { msg(out, err.message || 'Could not save the rules.', 'bad'); });
+});
+
+var rtRoutes = [], rtLoaded = false, rtDirty = false;
+function rtRender() {
+  var ul = $('rt-list');
+  if (!rtRoutes.length) return listEmpty(ul, 'None.');
+  ul.textContent = '';
+  rtRoutes.forEach(function (r, i) {
+    listItem(ul, r.dest + ' via ' + r.gateway, r.status || 'not saved', r.status === 'active', r.on,
+      function () { r.on = !r.on; r.status = 'not saved'; rtDirty = true; rtRender(); msg($('rt-msg'), 'Changed: press Save to apply.'); },
+      function () { rtRoutes.splice(i, 1); rtDirty = true; rtRender(); msg($('rt-msg'), 'Removed from the list: press Save to apply.'); });
+  });
+}
+function rtLoad() {
+  return getJSON('/routes.html').then(function (d) {
+    rtRoutes = (d.routes || []).map(function (r) { return {on: !!r.on, dest: r.dest, gateway: r.gateway, status: r.status}; });
+    rtLoaded = true; rtDirty = false;
+    rtRender();
+  }).then(null, function () { msg($('rt-msg'), 'Could not read the routes.', 'bad'); });
+}
+$('rt-add').addEventListener('click', function () {
+  var out = $('rt-msg'), dest = $('rt-dest').value.trim(), gw = $('rt-gw').value.trim(), m = /^([\d.]+)\/(\d{1,2})$/.exec(dest);
+  if (!rtLoaded) return msg(out, 'The routes are not loaded yet.', 'bad');
+  if (!m || !IPV4.test(m[1]) || +m[2] < 1 || +m[2] > 32) return msg(out, 'Destination: network/prefix, for example 10.9.0.0/16.', 'bad');
+  if (!IPV4.test(gw)) return msg(out, 'Gateway: four numbers 0-255, for example 192.168.1.2.', 'bad');
+  /* the network address of the destination (as the device stores it) */
+  var bits = +m[2], n = m[1].split('.').reduce(function (a, o) { return a * 256 + +o; }, 0), size = Math.pow(2, 32 - bits);
+  n = n - n % size;
+  dest = [n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255].join('.') + '/' + bits;
+  if (rtRoutes.length >= 16) return msg(out, 'At most 16 routes.', 'bad');
+  if (rtRoutes.some(function (r) { return r.dest === dest; })) return msg(out, dest + ' is already in the list.', 'bad');
+  rtRoutes.push({on: true, dest: dest, gateway: gw}); rtDirty = true;
+  $('rt-dest').value = ''; $('rt-gw').value = '';
+  rtRender(); msg(out, 'Added to the list: press Save to apply.');
+});
+$('rt-save').addEventListener('click', function () {
+  var out = $('rt-msg'), body = new URLSearchParams();
+  if (!rtLoaded) return msg(out, 'The routes are not loaded yet.', 'bad');
+  body.set('ROUTES', rtRoutes.map(function (r) { return [r.on ? 1 : 0, r.dest, r.gateway].join(';'); }).join('\n'));
+  return postOK('/routes_apply.html', body).then(function () {
+    msg(out, rtRoutes.length ? 'Saved and applied: ' + rtRoutes.length + (rtRoutes.length === 1 ? ' route.' : ' routes.') : 'Saved: no static routes.', 'good');
+    rtDirty = false;
+    return rtLoad();
+  }).then(null, function (err) { msg(out, err.message || 'Could not save the routes.', 'bad'); });
+});
+/* read when the pane opens (not over changes not saved yet); at the start for the panes that were left open */
+function listsOpen() {
+  if (pane('h-pfwd').open) pfLoad();
+  if (pane('h-routes').open) rtLoad();
+}
+/* reopening a card keeps a list with changes not saved yet */
+pane('h-pfwd').addEventListener('toggle', function () { if (pane('h-pfwd').open && P.ready() && !pfDirty) pfLoad(); });
+pane('h-routes').addEventListener('toggle', function () { if (pane('h-routes').open && P.ready() && !rtDirty) rtLoad(); });
+
+/* Devices (init/wifi_acl.c): state.devices = [{mac, name, ip, access: default|allow|block, nets: [] (all) or [n..]}],
+ * state.devices_max, state.allow_nets = networks open only to the allowed devices. dvList is the list being edited,
+ * sent whole with Save (ACTION=devices); the Status tab changes one device at once (ACTION=client). */
+var dvList = [], dvNew = {nets: []}, dvGone = {};	/* dvGone: devices removed in the list being edited, not saved yet */
+var DV_ACCESS = [['default', 'Default'], ['allow', 'Allow'], ['block', 'Block']];
+function dvActive() { var a = []; (state.networks || []).forEach(function (x, i) { if (x.enabled) a.push(i + 1); }); return a; }
+function dvMax() { return +state.devices_max || 48; }
+/* first problem of a list: {i: row, f: field, text}, or null */
+function dvCheck(list) {
+  var macs = {}, ips = {}, i, d, who;
+  for (i = 0; i < list.length; i++) {
+    d = list[i]; who = (d.name ? d.name + ' ' : '') + '(' + d.mac + '): ';
+    if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(d.mac)) return {i: i, f: 'mac', text: 'MAC: six pairs of hexadecimal digits, for example aa:bb:cc:dd:ee:ff.'};
+    if (parseInt(d.mac.slice(0, 2), 16) & 1) return {i: i, f: 'mac', text: d.mac + ' is a group address, not a device.'};
+    if (macs[d.mac]) return {i: i, f: 'mac', text: d.mac + ' is already in the list.'};
+    macs[d.mac] = 1;
+    if (!dvNameOK(d.name)) return {i: i, f: 'name', text: who + 'the name may have up to 16 bytes (fewer with accented letters), without ; | =.'};
+    if (d.ip && !IPV4.test(d.ip)) return {i: i, f: 'ip', text: who + 'address: four numbers 0-255, for example 10.0.1.50.'};
+    if (d.ip && ips[d.ip]) return {i: i, f: 'ip', text: d.ip + ' is already the fixed address of another device.'};
+    if (d.ip) ips[d.ip] = 1;
+    if (!d.name && !d.ip && d.access === 'default') return {i: i, f: 'name', text: who + 'give it a name, a fixed address or an access.'};
+  }
+  return list.length > dvMax() ? {i: dvMax(), f: 'mac', text: 'At most ' + dvMax() + ' devices.'} : null;
+}
+function dvNorm(d) { return {mac: String(d.mac).trim().toLowerCase().replace(/-/g, ':'), name: String(d.name || '').trim(), ip: String(d.ip || '').trim(), access: d.access || 'default', nets: (d.nets || []).slice()}; }
+function dvToggleNet(d, n, on) {
+  d.nets = d.nets.filter(function (x) { return x !== n; });
+  if (on) d.nets.push(n);
+  d.nets.sort(function (a, b) { return a - b; });
+}
+/* ticks for the active networks; none ticked = all. Networks not active keep their value in d.nets */
+function dvNetBoxes(box, d, idp, who) {
+  var act = dvActive();
+  box.textContent = '';
+  if (act.length < 2) { box.textContent = 'All'; return; }
+  act.forEach(function (n) {
+    var l = document.createElement('label'), c = document.createElement('input');
+    l.className = 'check'; c.type = 'checkbox'; c.id = idp + n; c.checked = d.nets.indexOf(n) >= 0;
+    c.setAttribute('aria-label', 'Network ' + n + ' for ' + who);
+    c.addEventListener('change', function () { dvToggleNet(d, n, c.checked); });
+    l.appendChild(c); l.appendChild(document.createTextNode(' ' + n)); box.appendChild(l);
+  });
+}
+function dvSelect(id, value, label) {
+  var s = document.createElement('select');
+  s.id = id; s.setAttribute('aria-label', label);
+  DV_ACCESS.forEach(function (o) { var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; s.appendChild(op); });
+  s.value = value; return s;
+}
+function dvRender() {
+  var body = $('dv-list');
+  body.textContent = '';
+  if (!dvList.length) {
+    var tr0 = document.createElement('tr'), td0 = document.createElement('td');
+    td0.colSpan = 6; td0.textContent = 'No devices.'; tr0.appendChild(td0); body.appendChild(tr0);
+  }
+  dvList.forEach(function (d, i) {
+    var tr = document.createElement('tr'), id = 'dv-r' + i + '-', cells = [], k;
+    for (k = 0; k < 6; k++) { cells.push(document.createElement('td')); tr.appendChild(cells[k]); }
+    var nm = document.createElement('input'), ip = document.createElement('input'), ac = dvSelect(id + 'access', d.access, 'Access of ' + d.mac);
+    nm.id = id + 'name'; nm.maxLength = 16; nm.autocomplete = 'off'; nm.spellcheck = false; nm.value = d.name; nm.setAttribute('aria-label', 'Name of ' + d.mac);
+    nm.addEventListener('input', function () { d.name = nm.value; });
+    ip.id = id + 'ip'; ip.maxLength = 15; ip.autocomplete = 'off'; ip.spellcheck = false; ip.value = d.ip; ip.placeholder = 'none'; ip.setAttribute('aria-label', 'Fixed address of ' + d.mac);
+    ip.addEventListener('input', function () { d.ip = ip.value; });
+    ac.addEventListener('change', function () { d.access = ac.value; });
+    cells[0].appendChild(nm);
+    var mac = document.createElement('span'); mac.className = 'mono'; mac.textContent = d.mac; cells[1].appendChild(mac);
+    cells[2].appendChild(ip); cells[3].appendChild(ac);
+    cells[4].className = 'dv-nets'; dvNetBoxes(cells[4], d, id + 'net', d.name || d.mac);
+    var rm = document.createElement('button');
+    rm.type = 'button'; rm.id = id + 'rm'; rm.className = 'mini secondary'; rm.textContent = 'Remove';
+    rm.addEventListener('click', function () { dvGone[d.mac] = 1; dvList.splice(i, 1); dvRender(); msg($('dv-msg'), 'Removed from the list: press Save to apply.'); });
+    cells[5].className = 'right'; cells[5].appendChild(rm);
+    body.appendChild(tr);
+  });
+}
+function dvFill() {
+  dvList = (state.devices || []).map(dvNorm);
+  dvNew = {nets: []}; dvGone = {};
+  dvNetBoxes($('dv-nets'), dvNew, 'dv-n', 'the new device');
+  dvRender();
+}
+/* one device changed by the Status tab: the core has merged it in state.devices (dvMergeState); the list being edited gets the same change */
+P.on('devices', function (op, mac, name, ip) {
+  dvOne(dvList, !dvGone[mac], op, mac, name, ip);
+  dvRender();
+});
+$('dv-add').addEventListener('click', function () {
+  var out = $('dv-msg'), item = dvNorm({mac: $('dv-mac').value, name: $('dv-name').value, ip: $('dv-ip').value, access: $('dv-access').value, nets: dvNew.nets});
+  var err = dvCheck(dvList.concat([item]));
+  if (err && err.i === dvList.length) { msg(out, err.text, 'bad'); return reveal($('dv-' + err.f)); }
+  dvList.push(item); delete dvGone[item.mac];
+  $('dv-mac').value = ''; $('dv-name').value = ''; $('dv-ip').value = ''; $('dv-access').value = 'default';
+  dvNew = {nets: []}; dvNetBoxes($('dv-nets'), dvNew, 'dv-n', 'the new device');
+  dvRender(); msg(out, 'Added to the list: press Save to apply.');
+});
+$('dv-save').addEventListener('click', function () {
+  var out = $('dv-msg'), list = dvList.map(dvNorm), body = new URLSearchParams(), err = dvCheck(list);
+  if (err) {
+    msg(out, err.text, 'bad');
+    if (err.i < list.length) reveal($('dv-r' + err.i + '-' + (err.f === 'mac' ? 'name' : err.f)));
+    return;
+  }
+  body.set('ACTION', 'devices');
+  body.set('LIST', list.map(function (d) { return [d.mac, d.name, d.ip, d.access, d.nets.join(',')].join('|'); }).join(';'));
+  return postOK('/system_apply.html', body).then(function () {
+    dvList = list; dvGone = {}; state.devices = list.map(dvNorm); dvRender();
+    msg(out, list.length ? 'Saved: ' + list.length + (list.length === 1 ? ' device' : ' devices') + '. A fixed address is given at the next request of the device (reconnect it to apply at once).' : 'Saved: no devices.', 'good');
+  }).then(null, function (err2) { msg(out, err2.message || 'Could not save the devices.', 'bad'); });
+});
+/* who may connect, per active network (ACTION=wifiaccess) */
+function aclRender() {
+  var box = $('acl-nets'), on = state.allow_nets || [];
+  box.textContent = '';
+  (state.networks || []).forEach(function (x, i) {
+    if (!x.enabled) return;
+    var n = i + 1, div = document.createElement('div'), lab = document.createElement('label'), sel = document.createElement('select');
+    lab.htmlFor = 'acl-net' + n; lab.textContent = 'Network ' + n + (x.ssid ? ' (' + x.ssid + ')' : '');
+    sel.id = 'acl-net' + n;
+    [['all', 'Everyone except the blocked devices'], ['allowed', 'Only the allowed devices']].forEach(function (o) {
+      var opt = document.createElement('option'); opt.value = o[0]; opt.textContent = o[1]; sel.appendChild(opt);
+    });
+    sel.value = on.indexOf(n) >= 0 ? 'allowed' : 'all';
+    div.appendChild(lab); div.appendChild(sel); box.appendChild(div);
+  });
+}
+$('acl-save').addEventListener('click', function () {
+  var out = $('acl-msg'), nets = [], body = new URLSearchParams();
+  /* a network not shown (not active) keeps its saved choice */
+  for (var n = 1; n <= NET_MAX; n++) {
+    var sel = $('acl-net' + n);
+    if (sel ? sel.value === 'allowed' : (state.allow_nets || []).indexOf(n) >= 0) nets.push(n);
+  }
+  if (nets.length && !(state.devices || []).some(function (d) { return d.access === 'allow'; })) { msg(out, 'Allow at least one device first: in Devices, or Allow in the client list.', 'bad'); return; }
+  body.set('ACTION', 'wifiaccess'); body.set('ALLOW_NETS', nets.join(','));
+  return postOK('/system_apply.html', body).then(function () {
+    state.allow_nets = nets;
+    msg(out, nets.length ? 'Saved. Applied at once: network ' + nets.join(', ') + ' refuses the devices not allowed.' : 'Saved. Every network is open to everyone except the blocked devices.', 'good');
+  }).then(null, function (err) { msg(out, err.message || 'Could not save.', 'bad'); });
+});
+/* Client limits: one request sets the minimum signal (Wi-Fi radio pane) and the speed limits
+ * (Client access pane) together; each pane saves its own part and sends the saved value of the
+ * other, so nothing else changes */
+function clientLimits(rssi, dn, up, out, done) {
+  var body = new URLSearchParams();
+  body.set('ACTION', 'clientlimits'); body.set('RSSI', String(rssi)); body.set('DOWN', String(dn)); body.set('UP', String(up));
+  return postOK('/system_apply.html', body).then(function () {
+    state.rssi_min = +rssi; state.rate_down = +dn; state.rate_up = +up;
+    msg(out, done, 'good');
+  }).then(null, function (err) { msg(out, err.message || 'Could not save.', 'bad'); });
+}
+$('rssi-save').addEventListener('click', function () {
+  var v = $('cl-rssi').value;
+  return clientLimits(v, +state.rate_down || 0, +state.rate_up || 0, $('rssi-msg'), +v ? 'Saved and applied: clients weaker than ' + v + ' dBm are refused.' : 'Saved and applied: no minimum signal.');
+});
+$('climits-save').addEventListener('click', function () {
+  var out = $('climits-msg'), dn = $('cl-down').value.trim() || '0', up = $('cl-up').value.trim() || '0';
+  if (!/^\d{1,3}$/.test(dn) || +dn > 200) { msg(out, 'Speed limits: whole numbers from 0 (none) to 200 Mbps.', 'bad'); return reveal($('cl-down')); }
+  if (!/^\d{1,3}$/.test(up) || +up > 200) { msg(out, 'Speed limits: whole numbers from 0 (none) to 200 Mbps.', 'bad'); return reveal($('cl-up')); }
+  return clientLimits(+state.rssi_min || 0, +dn, +up, out, 'Saved and applied.' + (+dn || +up ? ' Limit per client: ↓ ' + (+dn ? +dn + ' Mbps' : 'none') + ', ↑ ' + (+up ? +up + ' Mbps' : 'none') + '.' : ' No speed limit.'));
+});
+return {fill: fillNetwork, show: null};
+}};
+}(typeof globalThis !== 'undefined' ? globalThis : window));

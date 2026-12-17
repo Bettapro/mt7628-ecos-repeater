@@ -4,6 +4,11 @@ const page = fs.readFileSync(process.argv[2], 'utf8');
 const code = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.js'), 'utf8');
 /* the Group tab's code, loaded by index.js when the tab is shown (run in the page's context) */
 const groupCode = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'group.js'), 'utf8');
+/* the tab modules, loaded by index.js the first time their tab is shown (run in the page's context) */
+const modSrc = {};
+['network', 'vpn', 'system', 'maint'].forEach(n => { modSrc['/' + n + '.js'] = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), n + '.js'), 'utf8'); });
+/* text assertions and extractions by regex look in all the page's code: where a function lives is not what they test */
+const allCode = code + Object.values(modSrc).join('\n');
 const ids = [...page.matchAll(/id="([^"]+)"/g)].map(m => m[1]);
 /* Cards are panes (<details class="pane" [open]><summary><h2 id>): from the markup, each pane
  * (open in the markup or not, its tab and h2) and for each id its innermost pane and its tab,
@@ -83,13 +88,32 @@ async function fixture(state, opts = {}) {
   ['acl-nets', 'dv-list', 'dv-nets'].forEach(id => { els[id].appendChild = c => { els[id].children.push(c); return reg(c); }; });
   els['scan-table'].tBodies = [element('tbody')];
   const calls = [], loc = {hash: opts.hash || '', hostname: opts.hostname || '', reloads: 0, reload() { loc.reloads++; }}, copied = [], scripts = [];
+  /* scripts index.js appends to the body: group.js and the tab modules, run in the page's context.
+   * opts.loadFail: {url: n}, the first n loads of url fail (onerror); opts.loadHold: [url], onload is
+   * held until f.release(url); opts.modPatch: {url: fn}, rewrites the source of a module */
+  const scriptSrc = Object.assign({'/group.js': groupCode}, modSrc), stateAt = [], held = {}, failLeft = Object.assign({}, opts.loadFail);
+  let stateOk = 0;
+  const docL = {}, timers = [];
+  const navTabs = ['status', 'network', 'vpn', 'group', 'maintenance', 'system'].map(n => {
+    const b = element('button'); b.setAttribute('data-tab', n); b.getAttribute = k => k in b.attrs ? b.attrs[k] : null; return b;
+  });
+  const runScript = s => { const patch = opts.modPatch && opts.modPatch[s.src]; vm.runInContext(patch ? patch(scriptSrc[s.src]) : scriptSrc[s.src], context); s.onload(); };
+  const body = {children: [],
+    appendChild(s) {
+      if (!s || !(s.src in scriptSrc)) return s;
+      scripts.push(s.src); stateAt.push(stateOk); s.parentNode = body; body.children.push(s);
+      if (failLeft[s.src] > 0) { failLeft[s.src]--; if (s.onerror) s.onerror(); return s; }
+      if ((opts.loadHold || []).includes(s.src)) { held[s.src] = () => runScript(s); return s; }
+      runScript(s); return s;
+    },
+    removeChild(s) { body.children = body.children.filter(x => x !== s); s.parentNode = null; return s; }};
   let current = Object.assign({}, state), stateFails = opts.stateFails || 0;
   const context = {TextEncoder, TextDecoder, URLSearchParams, Uint8Array, AbortSignal: opts.noTimeout ? {} : AbortSignal, AbortController, navigator: opts.navigator || {}, FormData: class { append(k, v) { this[k] = v; } }, console, Promise, Object, Math, Date, JSON,
-    setTimeout(fn) { fn(); }, setInterval() {}, clearInterval() {},
+    setTimeout(fn, ms) { if (opts.manualTimers && ms >= 400) { timers.push({fn}); return timers.length; } fn(); }, clearTimeout(id) { if (timers[id - 1]) timers[id - 1].dead = true; }, setInterval() {}, clearInterval() {},
     window: {confirm(q) { if (opts.confirms) opts.confirms.push(q); return opts.confirm !== false; }, prompt(q, d) { if (opts.prompts) opts.prompts.push([q, d]); return opts.promptReply === undefined ? null : opts.promptReply; }, getSelection: opts.getSelection},
     location: loc, history: {replaceState() {}},
-    document: {hidden: false, body: {appendChild(s) { if (s && s.src === '/group.js') { scripts.push(s.src); vm.runInContext(groupCode, context); s.onload(); } }}, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
-      querySelectorAll(sel) { return sel === 'details.pane' ? paneEls : []; }},
+    document: {hidden: false, body, addEventListener(type, fn) { (docL[type] = docL[type] || []).push(fn); }, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
+      querySelectorAll(sel) { return sel === 'details.pane' ? paneEls : sel === 'nav.tabs button' ? navTabs : []; }},
     async fetch(url, options = {}) {
       calls.push({url, options});
       if (url.startsWith('/wifi_scan.html')) { assert.strictEqual(options.method, 'POST', 'the scan is a POST'); return {async json() { return {error: '', raw: opts.survey || survey}; }}; }
@@ -106,6 +130,7 @@ async function fixture(state, opts = {}) {
       if (url.startsWith('/wifi_state.html')) {
         if (opts.stateHang) return new Promise(() => {});
         if (stateFails > 0) { stateFails--; throw new Error('timeout'); }
+        stateOk++;
       }
       return {async json() { return current; }};
     }};
@@ -114,9 +139,34 @@ async function fixture(state, opts = {}) {
   /* the page reads the settings from /wifi_state.html after loading: let that finish */
   await new Promise(r => setImmediate(r));
   const pane = h => els[h].closest('details.pane');
-  return {ctx: context, els, radios, calls, pane, loc, copied, scripts, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST' && !c.url.startsWith('/wifi_scan.html')),
+  const settle = () => new Promise(r => setImmediate(r));
+  const fx = {ctx: context, els, radios, calls, pane, loc, copied, scripts, stateAt, body, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST' && !c.url.startsWith('/wifi_scan.html')),
     /* the user clicks the title of a pane: click (before), then the browser toggles it */
-    toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); }};
+    toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); },
+    /* the user clicks a tab button (the page shows the tab, and loads its module the first time) */
+    async tab(name) { navTabs.find(b => b.attrs['data-tab'] === name).listeners.click(); await settle(); await settle(); },
+    /* a submit event as the browser sends it: the capture listeners of the document first (the page's guard),
+     * then the listener of the form; {prevented, handled (a listener of the form ran), done (its result)} */
+    submit(id) {
+      const ev = {target: els[id], defaultPrevented: false, stopped: false, preventDefault() { ev.defaultPrevented = true; }, stopImmediatePropagation() { ev.stopped = true; }};
+      (docL.submit || []).forEach(fn => { if (!ev.stopped) fn(ev); });
+      const r = {handled: false, done: null};
+      if (!ev.stopped && els[id].listeners.submit) { r.handled = true; r.done = els[id].listeners.submit(ev); }
+      r.prevented = ev.defaultPrevented; return r;
+    },
+    /* the timers of 400 ms or more, when opts.manualTimers: not run until fire() */
+    fire() { timers.filter(t => !t.dead).forEach(t => { t.dead = true; t.fn(); }); },
+    /* a held module finishes loading (opts.loadHold) */
+    async release(url) { const r = held[url]; delete held[url]; r(); await settle(); await settle(); }};
+  /* Unless the test is about the lazy loading (opts.lazy) or opens a tab with the address (opts.hash):
+   * every tab module is already loaded, as the tests of each tab expect (the tab module is part of
+   * the page): visit the tabs and go back to Status. The loads are not in f.scripts. */
+  if (!opts.lazy && !opts.hash && !opts.stateHang) {
+    for (const n of ['network', 'system', 'maintenance', 'vpn', 'status']) await fx.tab(n);
+    scripts.splice(0, scripts.length, ...scripts.filter(u => !(u in modSrc)));
+    stateAt.length = scripts.length;
+  }
+  return fx;
 }
 const base = {busy: 0, revision: 3, error: 0, saved: 1, mode: 'ap', ssid: 'Extender-A03E9C1D0E54', uplink: 'ECOSAPClient', channel: 6,
   security: 'WPA2PSK', device_security: 'open', admin_user: 'admin', admin_password_set: 0, telnet: 0, chip: 'MT7628KN', version: '1.0', build: 1700000000, uptime: 3700, last_restart: 'scheduled'};
@@ -298,7 +348,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
 
   /* CPU card: averages over 1, 5 and 15 minutes, each with its interval (tenths of a percent) */
   {
-    const m = /function cpuAverages\(d\) \{[\s\S]*?\n\}\n/.exec(code.replace(/\r\n/g, '\n'));
+    const m = /function cpuAverages\(d\) \{[\s\S]*?\n\}\n/.exec(allCode.replace(/\r\n/g, '\n'));
     assert(m, 'cpuAverages in index.js');
     const g = {cpuAverages: new Function(m[0] + 'return cpuAverages;')()};
     assert.strictEqual(g.cpuAverages({cpu_10s: 5, cpu_1m: 72, cpu_5m: 41, cpu_15m: 18}), '1 min 7% · 5 min 4% · 15 min 2%');
@@ -529,7 +579,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(!lab(1, 2) && lab(1, 3) && lab(1, 7) && lab(2, 3) && !lab(2, 1), 'two active networks: no Network 3..7 in the lists');
     assert.strictEqual(txt(1, 2), 'Network 2 (guest)'); assert.strictEqual(txt(2, 1), 'Network 1 (Extender-A03E9C1D0E54)');
     assert.deepStrictEqual(['device', 'lan', 'wg'].map(k => f.els['net1-reach-txt-' + k].textContent), ['This device (settings page)', 'Local network on the Internet side', 'WireGuard']);
-    assert(code.includes("'Clients of this network may also reach:'"));
+    assert(allCode.includes("'Clients of this network may also reach:'"));
     f.els['net2-ssid'].value = 'lab'; f.els['setup-form'].listeners.input(); assert.strictEqual(txt(1, 2), 'Network 2 (lab)');
     f.els['net2-ssid'].value = ''; f.els['setup-form'].listeners.input(); assert.strictEqual(txt(1, 2), 'Network 2');
     f.els['net2-ssid'].value = 'guest';
@@ -704,10 +754,152 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert(['tab-network', 'tab-vpn', 'tab-group', 'tab-maint', 'tab-system'].every(t => !f.els[t].inert));
   f = await fixture(fbase, {stateHang: true});
   assert(['tab-network', 'tab-vpn', 'tab-group', 'tab-maint', 'tab-system'].every(t => f.els[t].inert), 'settings tabs inert before the state');
-  assert.strictEqual(f.els['net1-ssid'].value, '', 'forms not filled before the state');
+  assert.strictEqual(f.els['admin-user'].value, '', 'forms not filled before the state'); assert(!f.els['net1-ssid'], 'the network boxes are built by network.js, after the state');
   f = await fixture(fbase, {stateFails: 2});
   assert.strictEqual(f.calls.filter(c => c.url.startsWith('/wifi_state.html')).length, 3, 'state retried');
   assert(!f.els['tab-network'].inert && f.els['net1-ssid'].value === 'Extender-A03E9C1D0E54');
+
+  /* Tab modules (network.js, vpn.js, system.js, maint.js): index.js loads the one of a tab the first time the tab
+   * is shown; the contract is glob.lvwrMods.<name> = {api, init(P)}, init returns {fill, show} */
+  {
+    const settle = () => new Promise(r => setImmediate(r));
+    const lz = (extra, st) => fixture(Object.assign({}, fbase, st || {}), Object.assign({lazy: true}, extra));
+    const tabMod = {network: '/network.js', vpn: '/vpn.js', system: '/system.js', maintenance: '/maint.js'};
+    const wgState = {wireguard: withWg({}).wireguard, admin_password_set: 1, mdns_name: 'extender'};
+    /* (a) not with the Status tab; each tab loads its own file, once; the fields are filled when the module runs */
+    f = await lz({}, wgState);
+    assert.deepStrictEqual(f.scripts, [], 'no module with the Status tab');
+    assert.strictEqual(f.els['mod-msg'].textContent, '');
+    assert.strictEqual(f.els['wg-port'].value, '', 'the VPN fields are the markup ones until the module runs');
+    const seen = [];
+    for (const [t, src] of Object.entries(tabMod)) {
+      await f.tab(t); seen.push(src);
+      assert.deepStrictEqual(f.scripts, seen, t + ' loads ' + src + ' and nothing else');
+      assert.strictEqual(f.els['mod-msg'].textContent, '', t + ': no message once loaded');
+    }
+    assert.strictEqual(f.els['wg-port'].value, '51820', 'vpn.js filled the VPN card'); assert.strictEqual(f.els['mdns-name'].value, 'extender', 'system.js filled the name card');
+    assert.strictEqual(f.els['net1-ssid'].value, 'Extender-A03E9C1D0E54', 'network.js filled the networks');
+    await f.tab('status'); await f.tab('network'); await f.tab('vpn'); await f.tab('maintenance'); await f.tab('system');
+    assert.deepStrictEqual(f.scripts, seen, 'each module is loaded once');
+    assert.strictEqual(f.body.children.length, seen.length, 'the loaded scripts stay in the page');
+    f = await lz({}); await f.tab('vpn');
+    assert.deepStrictEqual(f.scripts, ['/vpn.js'], 'VPN: its own file, not the one of System');
+
+    /* (b) a failed load: one silent retry, then a red message; selecting the tab again tries again */
+    f = await lz({loadFail: {'/vpn.js': 1}}); await f.tab('vpn');
+    assert.deepStrictEqual(f.scripts, ['/vpn.js', '/vpn.js'], 'one retry'); assert.strictEqual(f.els['mod-msg'].textContent, '', 'a transient failure is silent');
+    f = await lz({loadFail: {'/maint.js': 2}}); await f.tab('maintenance');
+    assert.deepStrictEqual(f.scripts, ['/maint.js', '/maint.js'], 'two attempts, no more');
+    assert(/Could not load/.test(f.els['mod-msg'].textContent) && f.els['mod-msg'].className.includes('bad'), 'red message: ' + f.els['mod-msg'].textContent);
+    assert.strictEqual(f.body.children.length, 0, 'the failed scripts are removed');
+    await f.tab('status'); await f.tab('maintenance');
+    assert.strictEqual(f.scripts.length, 3, 'selecting the tab again loads it again');
+    assert.strictEqual(f.els['mod-msg'].textContent, '', 'the message goes away when the module loads'); assert.strictEqual(f.body.children.length, 1);
+    await f.tab('system'); assert.deepStrictEqual(f.scripts.slice(3), ['/system.js'], 'another tab only loads its own file');
+
+    /* (c) the tab changes while the file is loading: one script per module, no message or action on the wrong tab, the module still fills its fields */
+    f = await lz({loadHold: ['/network.js']}); await f.tab('network');
+    assert.deepStrictEqual(f.scripts, ['/network.js']);
+    await f.tab('system'); await f.tab('network');
+    assert.deepStrictEqual(f.scripts, ['/network.js', '/system.js'], 'a second visit while loading does not add a second script');
+    await f.tab('status');
+    assert(!f.els['net1-ssid'], 'the network boxes do not exist before network.js arrives');
+    await f.release('/network.js');
+    assert.strictEqual(f.els['mod-msg'].textContent, '', 'no message on the Status tab'); assert(!f.els['tab-status'].hidden && f.els['tab-network'].hidden);
+    assert.strictEqual(f.els['net1-ssid'].value, 'Extender-A03E9C1D0E54', 'filled when it arrived'); assert.deepStrictEqual(f.scripts, ['/network.js', '/system.js']);
+    await f.tab('network'); assert.strictEqual(f.scripts.length, 2, 'ready: not loaded again');
+    /* the held file arrives while another tab is shown: no message there either */
+    f = await lz({loadHold: ['/maint.js']}); await f.tab('maintenance'); await f.tab('vpn'); await f.release('/maint.js');
+    assert.strictEqual(f.els['mod-msg'].textContent, '', 'the message belongs to the tab that waits');
+
+    /* (d) a module of another version than the core: message, nothing run */
+    f = await lz({modPatch: {'/vpn.js': s => { assert(/api: ?1\b/.test(s), 'api: 1 in vpn.js'); return s.replace(/api: ?1\b/, 'api: 99'); }}}, wgState);
+    await f.tab('vpn');
+    assert(/reload/i.test(f.els['mod-msg'].textContent) && f.els['mod-msg'].className.includes('bad'), f.els['mod-msg'].textContent);
+    assert.deepStrictEqual(f.scripts, ['/vpn.js'], 'no retry for a page that is out of date'); assert.strictEqual(f.els['wg-port'].value, '', 'init and fill did not run');
+
+    /* (e) a tab selected before the settings are read: the module is loaded after the read */
+    f = await lz({hash: '#network', stateFails: 2});
+    assert.deepStrictEqual(f.scripts, ['/network.js']); assert(f.stateAt[0] >= 1, 'not before the settings arrived');
+    assert.strictEqual(f.els['net1-ssid'].value, 'Extender-A03E9C1D0E54'); assert(!f.els['tab-network'].hidden);
+    f = await lz({hash: '#network', stateHang: true});
+    assert.deepStrictEqual(f.scripts, [], 'settings never read: no module'); assert.strictEqual(f.els['mod-msg'].textContent, '');
+
+    /* (f) the fields of System and Maintenance are filled by their module as before (Network and VPN: (a)) */
+    f = await lz({}, {log_server: '10.0.0.9', drv_log: 3, reboot_at: '04:30', uplink_wd: 20, mdns_name: 'nodo'});
+    await f.tab('maintenance'); await f.tab('system');
+    assert.strictEqual(f.els['log-server'].value, '10.0.0.9'); assert.strictEqual(f.els['drv-log'].value, '3'); assert.strictEqual(f.els['reboot-mode'].value, 'on');
+    assert.strictEqual(f.els['reboot-time'].value, '04:30'); assert(!f.els['reboot-time-box'].hidden); assert.strictEqual(f.els['uplink-wd'].value, '20');
+    assert.strictEqual(f.els['mdns-name'].value, 'nodo');
+
+    /* a load error is not shown on the tabs that need no module (the message belongs to the tab that failed) */
+    f = await lz({loadFail: {'/maint.js': 2}}); await f.tab('maintenance');
+    assert(/Could not load/.test(f.els['mod-msg'].textContent)); await f.tab('status');
+    assert.strictEqual(f.els['mod-msg'].textContent, '', 'cleared on a tab without a module');
+    /* a module whose init throws: message, no retry, no second script */
+    f = await lz({modPatch: {'/vpn.js': s => { assert(/init: function \(P\) \{/.test(s)); return s.replace(/init: function \(P\) \{/, 'init: function (P) { throw new Error("boom");'); }}});
+    await f.tab('vpn');
+    assert(/could not start/.test(f.els['mod-msg'].textContent) && f.els['mod-msg'].className.includes('bad'), f.els['mod-msg'].textContent);
+    await f.tab('status'); await f.tab('vpn'); assert.deepStrictEqual(f.scripts, ['/vpn.js'], 'no retry after a failed init');
+
+    /* the forms of a tab with a module do nothing natively until the module is ready (a native submit is a GET with the passwords in the address) */
+    {
+      const forms = ['setup-form', 'wg-form', 'admin-form', 'startup-form', 'fwr-form'];
+      const blocked = (g, what) => forms.forEach(id => { const r = g.submit(id); assert(r.prevented && !r.handled, id + ' blocked ' + what); });
+      f = await lz({}, {admin_password_set: 1}); blocked(f, 'before its module is loaded'); assert.strictEqual(f.posts().length, 0);
+      f = await lz({loadHold: ['/network.js', '/vpn.js', '/system.js']}); await f.tab('network'); await f.tab('vpn'); await f.tab('system');
+      blocked(f, 'while the module is loading');
+      f = await lz({loadFail: {'/network.js': 2, '/vpn.js': 2, '/system.js': 2}}); await f.tab('network'); await f.tab('vpn'); await f.tab('system');
+      blocked(f, 'after a load error'); assert.strictEqual(f.posts().length, 0);
+      f = await lz({}, {admin_password_set: 1}); await f.tab('network'); await f.tab('vpn'); await f.tab('system');
+      for (const id of ['setup-form', 'wg-form', 'admin-form', 'startup-form']) {
+        const r = f.submit(id); assert(r.handled && r.prevented, id + ': handled by the page, no native submit when ready'); await r.done; await settle();
+      }
+      assert(!f.submit('fwr-form').prevented, 'the Traffic rules form is not blocked once Network is ready');
+      /* a module that did not start keeps its forms blocked, and the message comes back when the tab is selected again */
+      f = await lz({modPatch: {'/vpn.js': s => s.replace(/init: function \(P\) \{/, 'init: function (P) { throw new Error("boom");')}});
+      await f.tab('vpn'); const dead = f.els['mod-msg'].textContent;
+      assert(/could not start/.test(dead)); blocked(f, 'after init threw');
+      await f.tab('status'); assert.strictEqual(f.els['mod-msg'].textContent, ''); await f.tab('vpn');
+      assert.strictEqual(f.els['mod-msg'].textContent, dead, 'the message is shown again on a dead tab'); assert(f.els['mod-msg'].className.includes('bad'));
+      /* fill() that throws: the same error, not a stuck "Loading" */
+      f = await lz({modPatch: {'/maint.js': s => { assert(s.includes('return {fill: fillMaint'), 'fillMaint returned'); return s.replace('return {fill: fillMaint', "return {fill: function () { throw new Error('boom'); }"); }}});
+      await f.tab('maintenance');
+      assert(/could not start/.test(f.els['mod-msg'].textContent) && !/Loading/.test(f.els['mod-msg'].textContent) && f.els['mod-msg'].className.includes('bad'), f.els['mod-msg'].textContent);
+      await f.tab('status'); await f.tab('maintenance'); assert.deepStrictEqual(f.scripts, ['/maint.js'], 'no retry');
+      assert(/could not start/.test(f.els['mod-msg'].textContent));
+      /* the Loading message is per module: a module still loading after the user went to another tab and back keeps its timer */
+      f = await lz({manualTimers: true, loadHold: ['/network.js', '/system.js']});
+      await f.tab('network'); await f.tab('system'); await f.tab('network'); f.fire();
+      assert.strictEqual(f.els['mod-msg'].textContent, 'Loading…', 'Loading is shown for the tab that waits');
+      await f.tab('status'); assert.strictEqual(f.els['mod-msg'].textContent, '');
+      f = await lz({manualTimers: true, loadHold: ['/network.js', '/system.js']});
+      await f.tab('network'); await f.tab('system'); f.fire();
+      assert.strictEqual(f.els['mod-msg'].textContent, 'Loading…'); await f.release('/system.js'); assert.strictEqual(f.els['mod-msg'].textContent, '', 'loaded: message gone');
+    }
+
+    /* (g) a client action of the Status tab keeps the Devices list: without network.js loaded the saved list in the settings follows, with it the list in the page */
+    {
+      const anets = [{id: 1, enabled: 1, ssid: 'Home'}];
+      const c1 = {mac: 'aa:bb:cc:dd:ee:01', name: 'learned-tv', ip: '10.0.1.5', network: 1, ssid: 'home', rssi: -50, rate: 866, rx_rate: 600, connected: 100, tx: 1000, rx: 2000, idle: 0};
+      const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'allow', nets: []}];
+      const o = {lazy: true, json: {'/clients.html': () => ({clients: [c1]})}, promptReply: 'Kitchen TV', prompts: []};
+      f = await fixture(Object.assign({}, fbase, {networks: anets, devices: devs, devices_max: 48}), o);
+      await f.els['refresh-now'].listeners.click(); await settle();
+      const rows = () => f.els['cl-list'].children, acts = () => rows()[0].children[rows()[0].children.length - 1].children[0];
+      const click = async label => { acts().children.find(x => x.textContent === label).listeners.click(); await settle(); await settle(); };
+      assert.strictEqual(rows().length, 1); assert.deepStrictEqual(f.scripts, [], 'the client table is Status: network.js not loaded');
+      await click('Name');
+      assert.strictEqual(f.posts().pop().options.body.get('NAME'), 'Kitchen TV'); assert.deepStrictEqual(f.scripts, [], 'the action does not load Network');
+      await f.tab('network'); assert.deepStrictEqual(f.scripts, ['/network.js']);
+      assert.strictEqual(f.els['dv-r0-name'].value, 'Kitchen TV', 'network.js lists the name set before it was loaded');
+      /* and with network.js loaded: the list being edited follows (the devices hook) */
+      await f.tab('status'); await click('Block');
+      assert.strictEqual(f.els['dv-r0-access'].value, 'block', 'the Devices list follows an action of the client table');
+      assert.deepStrictEqual(f.scripts, ['/network.js'], 'still loaded once');
+    }
+  }
+  console.log('PASS: tab modules (loaded once with their tab, retry and message on failure, tab change while loading, version mismatch, tab before the settings, client action with and without Network)');
 
   /* Log: FROM=<position> returns "<start> <end>" and the text from start (64 characters of
    * overlap); the page appends, and reads it all after a wrap or a restart */
@@ -761,7 +953,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   await f.els.scan.listeners.click.call(f.els.scan);
   assert(!f.els['chan-chart'].hidden && f.els['chan-summary'].textContent.includes('already the least used'));
   {
-    const m = /function surveyAll\(raw\) \{[\s\S]*?\nfunction chanUse[\s\S]*?\n\}\n/.exec(code.replace(/\r\n/g, '\n'));
+    const m = /function surveyAll\(raw\) \{[\s\S]*?\nfunction chanUse[\s\S]*?\n\}\n/.exec(allCode.replace(/\r\n/g, '\n'));
     assert(m, 'surveyAll and chanUse in index.js');
     const g = new Function(m[0] + 'return {surveyAll, chanUse};')();
     const head = survey.split('\n')[0];
@@ -1004,7 +1196,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.els['acl-net2'].value = 'allowed'; await f.els['acl-save'].listeners.click();
     assert.strictEqual(f.posts().length, 0); assert(f.els['acl-msg'].textContent.includes('Allow at least one device'));
     /* name cleaned for the firmware (| too) */
-    const clean = /function dvCleanName\(name\) \{[\s\S]*?\n\}\n/.exec(code.replace(/\r\n/g, '\n'))[0];
+    const clean = /function dvCleanName\(name\) \{[\s\S]*?\n\}\n/.exec(allCode.replace(/\r\n/g, '\n'))[0];
     const dvClean = vm.runInNewContext(clean + 'dvCleanName', {TextEncoder, Array, String, DV_NAME_BYTES: 16});
     assert.strictEqual(dvClean(' Jo;h|n=s iPhone 15 Pro '), 'Johns iPhone 15 ');
     assert.strictEqual(new TextEncoder().encode(dvClean('è'.repeat(12))).length, 16);
@@ -1084,18 +1276,18 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   }
   {
     /* traceroute times: the firmware counts 10 ms ticks, so 0 is shown as under 10 ms */
-    const src = /function rttText\(ms\) \{[\s\S]*?\n\}\n/.exec(code.replace(/\r\n/g, '\n'))[0];
+    const src = /function rttText\(ms\) \{[\s\S]*?\n\}\n/.exec(allCode.replace(/\r\n/g, '\n'))[0];
     const rttText = vm.runInNewContext(src + 'rttText', {});
     assert.strictEqual(rttText(0), '<10 ms');
     assert.strictEqual(rttText(10), '10 ms');
     assert.strictEqual(rttText(230), '230 ms');
-    assert(code.includes("rttText(+f[2])"), 'traceroute rows use rttText');
+    assert(allCode.includes("rttText(+f[2])"), 'traceroute rows use rttText');
   }
   console.log('PASS: ping and traceroute times below the 10 ms timer step shown as <10 ms');
   console.log('PASS: Devices list (render, edit, add, remove, validation, ACTION=devices body), who may connect, Status buttons');
 
   /* the page's JavaScript is ES5: no async/await, arrow functions, let/const or template literals (and each file under the page limit) */
-  for (const name of ['index.js', 'firewall.js', 'group.js']) {
+  for (const name of ['index.js', 'firewall.js', 'group.js', 'network.js', 'vpn.js', 'system.js', 'maint.js']) {
     const src = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), name), 'utf8');
     assert(!/\basync\b/.test(src) && !/\bawait\b/.test(src), name + ': no async/await');
     assert(!/=>/.test(src), name + ': no arrow functions');
@@ -1371,7 +1563,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     /* networks 1 and 3 and the traffic rules, no more client access; another tab and back keeps the choice */
     f.els['grp-c-fw'].checked = true; f.els['grp-c-clients'].checked = false;
     f.els['grp-nets'].children[2].children[0].checked = true;
-    assert(code.includes("s.src = '/group.js'") && /function tab\(\) \{[\s\S]*?load\(!data\);/.test(groupCode) && code.replace(/\r\n/g, '\n').includes('  fwOpen();\n  grpTab();\n}'), 'read at each tab change; the form filled the first time only');
+    assert(code.includes("s.src = '/group.js'") && /function tab\(\) \{[\s\S]*?load\(!data\);/.test(groupCode) && code.replace(/\r\n/g, '\n').includes('  fwOpen();\n  grpTab();\n  modOpen();\n}'), 'read at each tab change; the form filled the first time only');
     let asked = '';
     f.ctx.window.confirm = q => { asked = q; return true; };
     await f.els['grp-share-save'].listeners.click();

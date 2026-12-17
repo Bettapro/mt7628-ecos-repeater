@@ -84,12 +84,12 @@ async function fixture(state, opts = {}) {
   const tabs = tabNames.map(t => { const b = element('button'); b.setAttribute('data-tab', t); return b; });
   const calls = [], scripts = [], intervals = [];
   let current = JSON.parse(JSON.stringify(state)), fwFails = opts.fwFails || 0;
-  const body = element('body');
+  const body = element('body'), docL = {};
   const context = {TextEncoder, TextDecoder, URLSearchParams, Uint8Array, AbortSignal, console, Promise, Object, Math, Date, JSON, String, Number,
     setTimeout(fn) { fn(); }, setInterval(fn, ms) { intervals.push({fn, ms}); return intervals.length; }, clearInterval() {}, clearTimeout() {},
     window: {confirm() { return opts.confirm !== false; }},
     location: {hash: opts.hash || '', reload() {}}, history: {replaceState() {}},
-    document: {hidden: false, body, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
+    document: {hidden: false, body, addEventListener(type, fn) { (docL[type] = docL[type] || []).push(fn); }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
       querySelectorAll(sel) { return sel === 'nav.tabs button' ? tabs : sel === 'details.pane' ? paneEls : []; }},
     async fetch(url, options = {}) {
       calls.push({url, options});
@@ -107,10 +107,11 @@ async function fixture(state, opts = {}) {
       return {status: 200, async json() { return {}; }, async text() { return ''; }};
     }};
   /* <script src="/firewall.js"> appended by index.js: run it in the same page (group.js of
-     the Group tab is not loaded here: it fails, and the tab shows its own message) */
+     the Group tab and the tab modules network.js, vpn.js, system.js and maint.js are not loaded
+     here: they fail, and the tab shows its own message; they are not in f.scripts) */
   body.appendChild = function (s) {
     element('x').appendChild.call(body, s);
-    if (s.src === '/group.js') return s.onerror && s.onerror();
+    if (s.src === '/group.js' || /^\/(network|vpn|system|maint)\.js$/.test(s.src)) return s.onerror && s.onerror();
     scripts.push(s.src);
     if (s.src !== '/firewall.js' || fwFails-- > 0) return s.onerror && s.onerror();
     vm.runInContext(firewallJs, context);
@@ -125,6 +126,8 @@ async function fixture(state, opts = {}) {
     fwGets: () => calls.filter(c => c.url.startsWith('/fw_rules.html')).length,
     rows: () => walk(els['fwr-list']), body: i => calls.filter(c => c.options.method === 'POST')[i].options.body.get('RULES'),
     async tab(name) { tabs.find(b => b.getAttribute('data-tab') === name).listeners.click(); await settle(); await settle(); },
+    /* a submit event of a form: the page's capture listener on the document first */
+    submitEvent(id) { const ev = {target: els[id], defaultPrevented: false, preventDefault() { ev.defaultPrevented = true; }, stopImmediatePropagation() { ev.stopped = true; }}; (docL.submit || []).forEach(fn => { if (!ev.stopped) fn(ev); }); return ev; },
     rulesPane: () => els['h-fwr-rules'].closest('details.pane'),
     /* the user clicks the title of the Traffic rules pane: the browser toggles it, then "toggle" */
     async toggle() { const d = f.rulesPane(); d.summary.listeners.click(); d.open = !d.open; d.listeners.toggle(); await settle(); await settle(); },
@@ -163,6 +166,8 @@ function fill(f, v) {
   await f.toggle(); assert.strictEqual(f.fwGets(), 2, 'each opening reads the rules');
   await f.tab('status'); await f.tab('network');
   assert.deepStrictEqual(f.scripts, ['/firewall.js'], 'loaded once'); assert.strictEqual(f.fwGets(), 3, 'selecting Network with the pane open reads the rules');
+  /* the Traffic rules form sits in the Network tab, whose module (network.js) cannot be loaded here: the page blocks a native submit of it */
+  assert(f.submitEvent('fwr-form').defaultPrevented, 'a form of the Network tab is blocked while its module is not ready');
   /* periodic refresh (60 s) only while the pane is open on the Network tab, not while editing */
   const fwTimer = f.intervals.filter(t => t.ms === 60000);
   assert.strictEqual(fwTimer.length, 1);

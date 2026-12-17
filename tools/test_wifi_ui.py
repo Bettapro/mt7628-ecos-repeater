@@ -8,6 +8,8 @@ import tempfile
 
 repo = Path(__file__).resolve().parents[1]
 web = repo / 'ra305x_ap_adv/ra305x_router/websrc/web'
+# the tab modules, loaded by index.js the first time their tab is shown
+modules = ('network.js', 'vpn.js', 'system.js', 'maint.js')
 # every page the server sends must stay below LVWR_ZWEB_PAGE_MAX (192 KB): over it the server answers 500 and tools/build.sh stops
 for page_file in sorted(p for p in web.rglob('*') if p.is_file()):
     assert page_file.stat().st_size < 196608, f'{page_file.name} is {page_file.stat().st_size} bytes: must stay below LVWR_ZWEB_PAGE_MAX (196608)'
@@ -39,6 +41,10 @@ with tempfile.TemporaryDirectory(prefix='tomada-wifi-tests-') as temp:
     subprocess.run([str(binary)], check=True)
 subprocess.run(['node', str(repo / 'tools/wifi_ui_test.js'), str(web / 'index.html')], check=True)
 subprocess.run(['node', str(repo / 'tools/firewall_ui_test.js'), str(web / 'index.html')], check=True)
+# a name left behind in the other file by the split of index.js is a ReferenceError only when the code runs: find them by parsing
+subprocess.run(['node', '--expose-internals', str(repo / 'tools/js_scope_check.js'), '--self-test'], check=True)
+subprocess.run(['node', '--expose-internals', str(repo / 'tools/js_scope_check.js'), '--core', str(web / 'index.js')]
+               + [str(web / n) for n in ('index.js', 'firewall.js', 'group.js') + modules], check=True)
 
 class FormParser(HTMLParser):
     def __init__(self):
@@ -56,14 +62,27 @@ page = (web / 'index.html').read_text(encoding='utf-8')
 parser = FormParser()
 parser.feed(page)
 # the main page is split: markup (index.html), style (index.css), code (index.js, and
-# firewall.js and group.js loaded by index.js on the first opening of the Traffic rules pane
+# firewall.js, group.js and the tab modules loaded by index.js on the first opening of the Traffic rules pane
 # and of the Group tab)
-parts = {name: (web / name).read_text(encoding='utf-8') for name in ('index.html', 'index.css', 'index.js', 'firewall.js', 'group.js')}
+parts = {name: (web / name).read_text(encoding='utf-8') for name in ('index.html', 'index.css', 'index.js', 'firewall.js', 'group.js') + modules}
+js_all = ''.join(parts[n] for n in ('index.js', 'firewall.js', 'group.js') + modules)
 assert '<script' not in page.replace('<script src="/index.js"></script>', ''), 'no inline script in index.html'
 assert '<style' not in page and '<link rel="stylesheet" href="/index.css">' in page
 assert re.search(r'<script src="/index.js"></script>\s*</body>\s*</html>\s*$', page), 'index.js runs at the end of body, after the markup'
 assert "s.src = '/firewall.js'" in parts['index.js'] and 'firewall.js' not in page, 'firewall.js is loaded only by the Traffic rules pane'
 assert "s.src = '/group.js'" in parts['index.js'] and 'group.js' not in page, 'group.js is loaded only by the Group tab'
+# the tab modules: one file per tab, loaded by index.js (s.src = '/' + n + '.js') the first time the tab is shown, never named in the page
+assert "s.src = '/' + n + '.js'" in parts['index.js'] and not any(m in page for m in modules), 'the tab modules are loaded only by index.js'
+assert page.count('<script') == 1, 'index.js is the only script tag of the page'
+tab_mod = re.search(r'\bTAB_MOD = \{([^}]*)\}', parts['index.js'])
+assert tab_mod and dict(re.findall(r"(\w+): '(\w+)'", tab_mod.group(1))) == {'network': 'network', 'vpn': 'vpn', 'system': 'system', 'maintenance': 'maint'}, 'TAB_MOD: one module per tab (not Status, Group)'
+assert re.search(r'\bUI_API = 1\b', parts['index.js']) and 'modOpen();' in parts['index.js'], 'the core knows the module API version and opens modules'
+assert re.search(r'<p id="mod-msg" class="msg"[^>]*role="status"></p>', page), '#mod-msg: Loading and load errors of a tab module'
+for m in modules:
+    stem = m[:-3]
+    assert re.search(r"\.lvwrMods = glob\.lvwrMods \|\| \{\}\)\.%s = \{api: 1, init: function \(P\)" % stem, parts[m]), f'{m}: registers glob.lvwrMods.{stem} = {{api: 1, init(P)}}'
+    assert "'use strict'" in parts[m] and 'index.js' in parts[m], f'{m}: strict mode, header names the loader'
+    assert not re.search(r'\bTAB_MOD\b|\bmodOpen\b', parts[m]), f'{m}: the loader stays in the core'
 assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of the Network tab of the main page'
 # tabs and cards: no Security or Wireless tab; every card a collapsible pane titled by its h2;
 # Access first in System; Internet and Wi-Fi networks one form with a single submit
@@ -77,9 +96,9 @@ assert re.findall(r'<h2 id="([^"]+)"', tab_group) == ['h-group', 'h-grp-share', 
 form = page[page.index('<form id="setup-form"'):]
 form = form[:form.index('</form>')]
 assert 'id="h-internet"' in form and 'id="h-networks"' in form and form.count('type="submit"') == 1
-assert 'form="setup-form"' not in page and 'wifi-form' not in page + parts['index.js']
+assert 'form="setup-form"' not in page and 'wifi-form' not in page + js_all
 assert 'details.pane>summary' in parts['index.css'] and 'prefers-color-scheme:dark' in parts['index.css']
-script = parts['index.js'] + parts['firewall.js'] + parts['group.js']
+script = js_all
 js_ids = {i for i in re.findall(r"\$\('([^']+)'\)", script) if not i.endswith('-') and not re.match(r'net\d-', i)}  # netN-* are built by the script
 assert js_ids <= parser.ids, js_ids - parser.ids
 assert parser.modes == {'cable', 'wifi'}
@@ -533,7 +552,7 @@ glock = c_function(group_src_new, 'void group_cfg_lock(void)')
 assert 'g_cfg_depth++' in glock, 'the group lock is recursive'
 assert 'boundary = req->content_type ? strstr(req->content_type, "boundary=") : NULL;' in source_of('init/httpd_config.c')
 scan = c_function(diag, 'void CGI_wifi_scan(http_req *req)')
-assert 'req->method != METHOD_POST' in scan and "fetch('/wifi_scan.html', {method: 'POST'" in parts['index.js'], 'the scan is POST only'
+assert 'req->method != METHOD_POST' in scan and "fetch('/wifi_scan.html', {method: 'POST'" in js_all, 'the scan is POST only'
 assert 'CGI_get_scan_result' not in diag and 'WEB_long_printf' not in api, 'the unused 10 KB stack printf is gone'
 assert 'strcpy(out, first)' not in diag and 'wifi_ui_cat(out, NET_LIST_SZ, val)' in diag, 'list helpers bounded'
 wg = source_of('wg/wg_ecos.c')
@@ -743,7 +762,7 @@ api_b = source_of('websrc/cgi/cgi_v2/cgi_api.c')
 assert 'CFG_backup_text(buf, 32768)' in c_function(api_b, 'void CGI_config_backup(http_req *req)'), 'backup buffer'
 assert 'len > 32000)' in c_function(api_b, 'void CGI_config_restore(http_req *req)'), 'restore limit'
 assert re.search(r'#define\s+HTTPD_BODY_CONFIG_MAX\s+\(40\*1024\)', source_of('httpd/src/httpd.c')), 'restore body limit'
-assert 'f.size > 32000' in parts['index.js']
+assert 'f.size > 32000' in js_all
 assert 'CFG_write_prof(fb, CFG_PROFILE_LEN_MAX - 1024)' in source_of('cli/cmd_cfg.c'), 'room for the last item'
 assert 'are taken only when ticked here' in source_of('websrc/web/index.html')
 print('PASS: 3.6.11 settings backup and restore up to 32000 bytes, CLI profile bound, admin and maintenance opt-in text')
@@ -869,7 +888,7 @@ final_reboot = final_reboot[:final_reboot.index('sys_reboot();')]
 assert final_reboot.index('mon_reboot_allowed()') < final_reboot.index('continue;') < final_reboot.index('CFG_save_before_reboot();') < final_reboot.index('0xb0000034'), 'checked again before the reset'
 api_src = source_of('websrc/cgi/cgi_v2/cgi_api.c')
 assert 'WEB_printf(req, ",\\"incomplete\\":%d}}", ramboot_fw_incomplete());' in api_src and 'extern int ramboot_fw_incomplete(void);' in api_src, 'wifi_state firmware.incomplete'
-assert 'state.firmware && state.firmware.incomplete' in parts['index.js'] and 'The firmware install did not complete' in parts['index.js'] and "'bad')" in parts['index.js'][parts['index.js'].index('state.firmware.incomplete'):][:420], 'red message on the status page'
+assert 'state.firmware && state.firmware.incomplete' in js_all and 'The firmware install did not complete' in js_all and "'bad')" in js_all[js_all.index('state.firmware.incomplete'):][:420], 'red message on the status page'
 llms_src = source_of('websrc/web/llms.txt')
 assert 'incomplete (1 when an installation started erasing' in llms_src and 'firmware.incomplete stays 1' in llms_src
 # a refused or failed save keeps the pending changes; factory reset always writes
@@ -918,7 +937,7 @@ assert 'if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required")
 ds14 = api14[api14.index('wifi_ui_get_uplink(sc, &ul)'):]
 ds14 = ds14[:ds14.index('else\n            WEB_printf(req, ",\\"uplink\\":null");')]
 assert '\\"connected\\"' not in ds14 and 'ul.connected' not in ds14 and '\\"tx\\":%u,\\"rx\\":%u}' in ds14, 'device_state.uplink has no always-zero connected field'
-assert 'd.uplink.connected' not in parts['index.js'], 'the page does not use uplink.connected'
+assert 'd.uplink.connected' not in js_all, 'the page does not use uplink.connected'
 rst14 = c_function(cfgp_text, 'int CFG_restore_text(char *buf, int n)')
 assert rst14.index('CFG_init_prof();') < rst14.index('CFG_read_prof(buf, n)') and 'CFG_SYS_WG_KEY' in rst14 and 'CFG_SYS_RND_SEED' in rst14 and 'cfg_update_cnt = 1;' in rst14, 'restore: defaults first, device key and seed kept, save pending'
 fw14 = c_function(api14, 'void CGI_fw_apply(http_req *req)')
@@ -927,7 +946,7 @@ assert 'CFG_set_str(FW_RULE_CFG(i), i < n ? out[i] : "")' not in fw14, 'fw_apply
 grp14 = c_function(api14, 'void CGI_group_apply(http_req *req)')
 assert 'WEB_query(req,"FORGET")' in grp14 and 'FORGET=1 needs ROLE=off' in grp14 and 'CFG_SYS_GROUP_KEY, CFG_SYS_GROUP_SALT, CFG_SYS_GROUP_SET' in grp14, 'group_apply: FORGET=1 with ROLE=off drops the key, its salt and the shared set'
 assert 'id="grp-forget"' in page and 'Forget key' in page and "body.set('FORGET', '1')" in parts['group.js'], 'Group tab: Forget key'
-assert 'id="admin-open-warn"' in page and "$('admin-open-warn').hidden = !!state.admin_password_set;" in parts['index.js'] and 'download the settings backup' in page, 'Access: a clear warning without an admin password'
+assert 'id="admin-open-warn"' in page and "$('admin-open-warn').hidden = !!state.admin_password_set;" in js_all and 'download the settings backup' in page, 'Access: a clear warning without an admin password'
 assert 'first 10 minutes after power-up' in page and 'happens the next day' in page, 'Automatic restart: the 10 minute rule and the next-day rule'
 assert 'returns to its default value' in page, 'Restore: missing settings return to their default'
 # 3.6.14: DNS and DDNS do nothing in repeater mode, httpd extra[] terminated, empty-output strings, CLI improvements
@@ -1067,7 +1086,7 @@ ref15 = c_function(g15, 'static int grp_refresh2(char *buf, int save)')
 assert ref15.count('group_cfg_lock();') == 1 and ref15.count('group_cfg_unlock();') == 4
 assert ref15.index('group_cfg_lock();') < ref15.index('n = grp_package(buf);') < ref15.index('group_hash(buf, n, h);') < ref15.index('CFG_set_str(CFG_SYS_GROUP_GEN, v);') < ref15.rindex('group_cfg_unlock();'), 'the package is made under the settings lock'
 # the log lines of the group are not hidden as noise by the page
-noise15 = re.compile(re.search(r'var logNoise = /(.*)/;', parts['index.js']).group(1))
+noise15 = re.compile(re.search(r'var logNoise = /(.*)/;', parts['maint.js']).group(1))
 logs15 = re.findall(r'diag_printf\("(group: [^"]*)"', g15)
 assert len(logs15) > 20 and not [m for m in logs15 if noise15.search(m)], 'logNoise does not match the group log lines'
 # page: group.js in ES5, 12-63 characters, texts; the other pages keep 8-63 for the Wi-Fi passwords
