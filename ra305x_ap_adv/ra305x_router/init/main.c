@@ -28,6 +28,10 @@
 #include <config.h>
 #include <cyg/kernel/kapi.h>
 #include <cfg_def.h> 
+#include <cfg_id.h>
+#include <sys/param.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <version.h>
 #include <network.h>
 #include <sys_status.h>
@@ -88,6 +92,31 @@ static cyg_mbox     reaper_mbox_info;
 
 
 int opmode = 1; /*1:Gateway, 2:Apcli as WAN port, 3:Repeater Mode */
+
+#if (MODULE_BRIDGE == 1)
+extern struct ifnet *ifunit(const char *name);
+
+/* The bridge needs the Wi-Fi interfaces: WLAN_start registers ra0 (and apcli0 with a Wi-Fi
+ * uplink) before it returns (Wireless_start calls netif_up for each), so they are normally
+ * there at once. Poll every 10 ticks instead of a fixed 2 s sleep, at most 200 ticks (the old
+ * delay, if the driver is slow), and log the time really waited. */
+static void wait_wifi_interfaces(void)
+{
+	char v[CFG_STR_MAX_SZ + 1];
+	int waited, apcli, ready = 0;
+
+	v[0] = 0;
+	CFG_get_strn(CFG_WLN_ApCliEnable, v, sizeof v);
+	apcli = atoi(v) != 0;
+	for (waited = 0; ; waited += 10) {
+		ready = ifunit("ra0") && (!apcli || ifunit("apcli0"));
+		if (ready || waited >= 200)
+			break;
+		cyg_thread_delay(10);
+	}
+	diag_printf("boot: Wi-Fi interfaces %s after %d ticks\n", ready ? "ready" : "not found", waited);
+}
+#endif
 int main(void)
 {
 	restart_reason_take(0);	/* first: the record is in RAM that nothing else has used yet */
@@ -138,7 +167,7 @@ int main(void)
 #endif
 
 #if (MODULE_BRIDGE == 1)
-    cyg_thread_delay(200);
+    wait_wifi_interfaces();
     bdginit();
     BRG_start(1);
     BRG_show();

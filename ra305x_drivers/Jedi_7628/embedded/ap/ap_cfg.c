@@ -5256,7 +5256,7 @@ INT	Set_ACLAddEntry_Proc(
 
 #ifdef DBG
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("=============== Entry ===============\n"));
-	for (i=0; i<pAd->ApCfg.MBSSID[pObj->ioctl_if].AccessControlList.Num; i++)
+	for (i=0; RTDebugLevel >= DBG_LVL_TRACE && i<pAd->ApCfg.MBSSID[pObj->ioctl_if].AccessControlList.Num; i++)
 	{
 		printk("Entry #%02d: ", i+1);
 		for (j=0; j<MAC_ADDR_LEN; j++)
@@ -5374,7 +5374,7 @@ INT	Set_ACLDelEntry_Proc(
 
 #ifdef DBG
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("=============== Entry ===============\n"));
-	for (i=0; i<pAd->ApCfg.MBSSID[pObj->ioctl_if].AccessControlList.Num; i++)
+	for (i=0; RTDebugLevel >= DBG_LVL_TRACE && i<pAd->ApCfg.MBSSID[pObj->ioctl_if].AccessControlList.Num; i++)
 	{
 		printk("Entry #%02d: ", i+1);
 		for (j=0; j<MAC_ADDR_LEN; j++)

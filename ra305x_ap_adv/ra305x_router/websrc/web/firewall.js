@@ -212,30 +212,27 @@ function fromForm() {
 }
 
 /* Sends the whole list; on success reads the rules back (status of each). */
-async function apply(next, out, done) {
-  if (busy) return false;
+function apply(next, out, done) {
+  if (busy) return Promise.resolve(false);
   busy = true; render();
   var body = new URLSearchParams(), ok = false;
   body.set('RULES', next.map(line).join('\n'));
   msg(out, 'Saving…');
-  try {
-    var text = await post('/fw_apply.html', body, 10000);
+  return post('/fw_apply.html', body, 10000).then(function (text) {
     if (text === 'OK') { ok = true; rules = next; msg(out, done, 'good'); }
     else msg(out, /^ERROR/.test(text) ? text : 'ERROR: ' + (text || 'no answer'), 'bad');
-  } catch (e) { msg(out, 'Not saved: ' + e.message, 'bad'); }
-  busy = false; render();
-  if (ok) await load();
-  return ok;
+  }).then(null, function (e) { msg(out, 'Not saved: ' + e.message, 'bad'); }).then(function () {
+    busy = false; render();
+    return ok ? load() : null;
+  }).then(function () { return ok; });
 }
-async function load() {
-  if (busy) return;
-  try {
-    var r = await fetch('/fw_rules.html?_=' + Date.now(), {signal: AbortSignal.timeout(8000)});
-    var d = await r.json();
+function load() {
+  if (busy) return Promise.resolve();
+  return fetch('/fw_rules.html?_=' + Date.now(), {signal: AbortSignal.timeout(8000)}).then(function (r) { return r.json(); }).then(function (d) {
     if (busy) return;
     data = d; rules = (d.rules || []).slice(); loaded = true;
     render();
-  } catch (e) { msg($('fwr-msg'), 'Could not read the rules: ' + e.message, 'bad'); }
+  }).then(null, function (e) { msg($('fwr-msg'), 'Could not read the rules: ' + e.message, 'bad'); });
 }
 
 $('fwr-add').addEventListener('click', function () {
@@ -245,7 +242,7 @@ $('fwr-add').addEventListener('click', function () {
 $('fwr-cancel').addEventListener('click', closeEdit);
 $('fwr-form').addEventListener('change', syncForm);
 /* a button, not a form submit: index.js holds back form submits until the settings arrive */
-$('fwr-save').addEventListener('click', async function () {
+$('fwr-save').addEventListener('click', function () {
   var r = fromForm(), out = $('fwr-edit-msg'), was = editing >= 0 ? rules[editing] : null;
   var err = !$('fwr-from').value !== !$('fwr-to').value ? 'Time: fill in both from and to, or neither.' : check(r, was);
   if (err) return msg(out, err, 'bad');
@@ -253,7 +250,9 @@ $('fwr-save').addEventListener('click', async function () {
   if (editing >= 0) next[editing] = r;
   else if (next.length >= max()) return msg(out, 'At most ' + max() + ' rules.', 'bad');
   else next.push(r);
-  if (await apply(next, out, 'Rule “' + r.name + '” saved.')) { closeEdit(); msg($('fwr-msg'), 'Rule “' + r.name + '” saved.', 'good'); }
+  return apply(next, out, 'Rule “' + r.name + '” saved.').then(function (ok) {
+    if (ok) { closeEdit(); msg($('fwr-msg'), 'Rule “' + r.name + '” saved.', 'good'); }
+  });
 });
 render();
 return {

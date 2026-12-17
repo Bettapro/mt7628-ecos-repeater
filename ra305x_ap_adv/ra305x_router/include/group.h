@@ -8,13 +8,13 @@
 
 /* categories of shared settings */
 #define GROUP_C_WIFI		0x01	/* the chosen Wi-Fi networks, with their VLAN */
-#define GROUP_C_CLIENTS		0x02	/* client access lists, minimum signal, speed limits */
+#define GROUP_C_CLIENTS		0x02	/* devices list (names, fixed addresses, access), minimum signal, speed limits */
 #define GROUP_C_FW		0x04	/* traffic rules */
 #define GROUP_C_TIME		0x08	/* time zone, LEDs and buttons */
 #define GROUP_C_ADMIN		0x10	/* admin user name and password */
-#define GROUP_C_DHCP		0x20	/* DHCP reservations */
+/* 0x20 was the DHCP reservations (3.6.16): now part of GROUP_C_CLIENTS, the bit is not reused */
 #define GROUP_C_MAINT		0x40	/* remote syslog, uplink watchdog, Telnet switch, daily restart */
-#define GROUP_C_ALL		0x7f
+#define GROUP_C_ALL		0x5f
 /* what a member accepts with no choice saved: everything but the admin credentials and
  * the maintenance settings (Telnet, remote syslog, restarts), which a member opts in to */
 #define GROUP_C_DEFAULT_ACCEPT	(GROUP_C_ALL & ~(GROUP_C_ADMIN | GROUP_C_MAINT))
@@ -28,7 +28,7 @@ struct group_set {
 	unsigned nets;
 };
 
-/* "wifi:1,3;clients;fw;time;admin;dhcp;maint", "none", or empty for the default
+/* "wifi:1,3;clients;fw;time;admin;maint", "none", or empty for the default
  * (wifi:1;clients;fw;time). 0, or -1 for a malformed text. */
 int group_set_parse(const char *s, struct group_set *g);
 void group_set_format(const struct group_set *g, char *out, int size);

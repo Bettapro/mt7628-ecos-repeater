@@ -19,6 +19,7 @@
 #include <cfg_dns.h>
 #include <net_extra.h>
 #include <cfg_def.h>
+#include <wifi_acl.h>
 
 extern int LIB_etherpacket_send(struct ifnet *ifp, struct mbuf *m, unsigned char *dst_hwaddr, char *data, int len);
 extern struct ifnet *ifunit(const char *name);
@@ -75,38 +76,31 @@ static struct lease *by_mac(struct net *n, const unsigned char *mac)
 }
 
 /* ---------------- reservations ----------------
- * SYS_DHCP_RES1/2, "aabbccddeeff=a.b.c.d;...", chosen on the page (Network > DHCP
- * reservations). Used here and by the main dhcpd (DHCPD_LoadStaticLeases). */
-/* all reservations, read and parsed once (both keys hold at most ~18) */
-#define RES_MAX 24
-struct res_tab { int n; unsigned char mac[RES_MAX][6]; unsigned long ip[RES_MAX]; };
+ * The fixed addresses of the devices list (SYS_DEV1..8, init/wifi_acl.c), chosen on the page
+ * (Network > Devices). Used here and by the main dhcpd (DHCPD_LoadStaticLeases). Addresses are
+ * handled as 4 bytes in network order (dev_fix_*), copied from and to the unsigned long of
+ * the interface. */
+/* all reservations, read and parsed once */
+struct res_tab { int n; struct dev_fix f[DEV_MAX]; };
 
 static void res_load(struct res_tab *t)
 {
-	static const int keys[2] = { CFG_SYS_DHCP_RES1, CFG_SYS_DHCP_RES2 };
-	char v[CFG_STR_MAX_SZ + 1], *p, *e, *eq, hx[3];
-	int k, j;
+	t->n = dev_fix_load(t->f, DEV_MAX);
+}
 
-	t->n = 0;
-	for (k = 0; k < 2; k++) {
-		v[0] = 0;
-		CFG_get_strn(keys[k], v, sizeof v);
-		for (p = v; *p && t->n < RES_MAX; p = e + 1) {
-			e = strchr(p, ';');
-			if (e)
-				*e = 0;
-			eq = strchr(p, '=');
-			if (eq && eq - p == 12) {
-				for (j = 0; j < 6; j++) {
-					hx[0] = p[2 * j]; hx[1] = p[2 * j + 1]; hx[2] = 0;
-					t->mac[t->n][j] = (unsigned char)strtoul(hx, 0, 16);
-				}
-				t->ip[t->n++] = inet_addr(eq + 1);
-			}
-			if (!e)
-				break;
-		}
-	}
+static void ip_bytes(unsigned long a, unsigned char b[4])
+{
+	unsigned int w = (unsigned int)a;
+
+	memcpy(b, &w, 4);
+}
+
+static unsigned long bytes_ip(const unsigned char b[4])
+{
+	unsigned int w;
+
+	memcpy(&w, b, 4);
+	return w;
 }
 
 int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip)
@@ -116,36 +110,31 @@ int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip)
 	res_load(&t);
 	if (i < 0 || i >= t.n)
 		return -1;
-	memcpy(mac, t.mac[i], 6);
-	*ip = t.ip[i];
+	memcpy(mac, t.f[i].mac, 6);
+	*ip = bytes_ip(t.f[i].ip);
 	return 0;
 }
 
 /* reserved address of mac inside the network net/mask (not its network or broadcast address) */
 static int res_find(const struct res_tab *t, const unsigned char *mac, unsigned long net, unsigned long mask, unsigned long *ip)
 {
-	int i;
+	unsigned char n[4], m[4], a[4];
 
-	for (i = 0; i < t->n; i++) {
-		unsigned long a = t->ip[i];
-		if (!memcmp(t->mac[i], mac, 6) && (a & mask) == (net & mask) && a != net &&
-		    (a & ~mask) && (a | mask) != 0xffffffff) {
-			*ip = a;
-			return 1;
-		}
-	}
-	return 0;
+	ip_bytes(net, n);
+	ip_bytes(mask, m);
+	if (!dev_fix_find(t->f, t->n, mac, n, m, a))
+		return 0;
+	*ip = bytes_ip(a);
+	return 1;
 }
 
 /* 1 if ip is reserved for a device other than mac */
 static int res_other(const struct res_tab *t, unsigned long ip, const unsigned char *mac)
 {
-	int i;
+	unsigned char a[4];
 
-	for (i = 0; i < t->n; i++)
-		if (t->ip[i] == ip && memcmp(t->mac[i], mac, 6))
-			return 1;
-	return 0;
+	ip_bytes(ip, a);
+	return dev_fix_other(t->f, t->n, a, mac);
 }
 
 static int ip_taken(struct net *n, unsigned long ip, const unsigned char *mac)
@@ -241,7 +230,8 @@ static void reply(struct net *n, const struct dhcpd *req, int type, unsigned lon
 	p.ip.ip_sum = DHCPD_checksum(&p.ip, sizeof(p.ip));
 	{
 		int rc = LIB_etherpacket_send(out, NULL, dst_mac, (char *)&p, sizeof p);
-		diag_printf("dhcps %s: sent type %d to %s rc=%d\n", n->ifname, type, inet_ntoa(*(struct in_addr *)&yiaddr), rc);
+		if (rc)
+			diag_printf("dhcps %s: send of type %d to %s failed rc=%d\n", n->ifname, type, inet_ntoa(*(struct in_addr *)&yiaddr), rc);
 	}
 }
 
@@ -252,21 +242,27 @@ static void handle(struct net *n, struct dhcpd *req, struct ifnet *out)
 	struct lease *l;
 	if (req->op != BOOTREQUEST || req->hlen != 6) return;
 	if (!dhcpd_pickup_opt(req, DHCP_MESSAGE_TYPE, sizeof type, &type)) return;
-	diag_printf("dhcps %s: got type %d from %02x:%02x:%02x:%02x:%02x:%02x\n", n->ifname, type, req->chaddr[0], req->chaddr[1], req->chaddr[2], req->chaddr[3], req->chaddr[4], req->chaddr[5]);
 	dhcpd_pickup_opt(req, DHCP_REQUESTED_IP, sizeof want, &want);
 	dhcpd_pickup_opt(req, DHCP_SERVER_ID, sizeof server, &server);
 	switch (type) {
 	case DHCPDISCOVER:
 		if ((l = assign(n, req->chaddr, want))) reply(n, req, DHCPOFFER, l->ip, out);
+		else diag_printf("dhcps %s: %02x:%02x:%02x:%02x:%02x:%02x no free address\n", n->ifname, req->chaddr[0], req->chaddr[1],
+		                 req->chaddr[2], req->chaddr[3], req->chaddr[4], req->chaddr[5]);
 		break;
 	case DHCPREQUEST:
 		if (server && server != n->ip) { l = by_mac(n, req->chaddr); if (l) l->ip = 0; break; } /* chose another server */
 		if (!want) want = req->ciaddr; /* renewing */
 		l = assign(n, req->chaddr, want);
-		if (!l || l->ip != want) { reply(n, req, DHCPNAK, 0, out); break; }
+		if (!l || l->ip != want) {
+			diag_printf("dhcps %s: %02x:%02x:%02x:%02x:%02x:%02x -> %s (NAK)\n", n->ifname, req->chaddr[0], req->chaddr[1],
+			            req->chaddr[2], req->chaddr[3], req->chaddr[4], req->chaddr[5], inet_ntoa(*(struct in_addr *)&want));
+			reply(n, req, DHCPNAK, 0, out);
+			break;
+		}
 		l->expires = now() + LEASE_SECS;
 		reply(n, req, DHCPACK, l->ip, out);
-		diag_printf("dhcps %s: %02x:%02x:%02x:%02x:%02x:%02x -> %s\n", n->ifname, req->chaddr[0], req->chaddr[1],
+		diag_printf("dhcps %s: %02x:%02x:%02x:%02x:%02x:%02x -> %s (ACK)\n", n->ifname, req->chaddr[0], req->chaddr[1],
 		            req->chaddr[2], req->chaddr[3], req->chaddr[4], req->chaddr[5], inet_ntoa(*(struct in_addr *)&l->ip));
 		break;
 	case DHCPRELEASE:

@@ -204,12 +204,38 @@ static void health_uplink(void *dev, unsigned long up)
 	}
 }
 
+/* A client present in both snapshots whose association is younger than the time since the
+ * previous snapshot was removed and joined again in between (for example the driver flushed the
+ * clients when the uplink dropped and they came back before this round): the two snapshots alone
+ * show no change. The 3 s margin covers the jitter of the round period and of the driver clock. */
+static int health_client_rejoined(unsigned int connected_s, unsigned long elapsed_s)
+{
+	return (unsigned long)connected_s + 3 < elapsed_s;
+}
+
+static void health_client_event(const char *what, const unsigned char *mac, int rssi)
+{
+	char name[33];
+	unsigned int ip = 0;
+
+	name[0] = 0;
+	dhcp_snoop_lookup(mac, &ip, name, sizeof(name));
+	if (rssi)
+		health_event("Client %s: %s%s%02x:%02x:%02x:%02x:%02x:%02x (%d dBm)",
+			what, name, name[0] ? " " : "", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], rssi);
+	else
+		health_event("Client %s: %s%s%02x:%02x:%02x:%02x:%02x:%02x",
+			what, name, name[0] ? " " : "", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
 static void health_clients(void *dev)
 {
 	static struct wifi_ui_client cur[WIFI_UI_MAX_CLIENTS];
 	static unsigned char prev[WIFI_UI_MAX_CLIENTS][6];
 	static int nprev = -1;
+	static unsigned long prev_up;
 	unsigned char now[WIFI_UI_MAX_CLIENTS][6];
+	unsigned long up = uptime_s();
 	int i, j, n;
 
 	n = dev ? wifi_ui_get_clients(dev, cur, WIFI_UI_MAX_CLIENTS) : 0;
@@ -221,29 +247,22 @@ static void health_clients(void *dev)
 			for (j = 0; j < nprev && memcmp(now[i], prev[j], 6); j++)
 				;
 			if (j == nprev) {
-				char name[33];
-				unsigned int ip = 0;
-				name[0] = 0;
-				dhcp_snoop_lookup(now[i], &ip, name, sizeof(name));
-				health_event("Client joined: %s%s%02x:%02x:%02x:%02x:%02x:%02x (%d dBm)",
-					name, name[0] ? " " : "", now[i][0], now[i][1], now[i][2], now[i][3], now[i][4], now[i][5], cur[i].rssi);
+				health_client_event("joined", now[i], cur[i].rssi);
+			} else if (health_client_rejoined(cur[i].connected, up - prev_up)) {
+				health_client_event("left", now[i], 0);
+				health_client_event("joined", now[i], cur[i].rssi);
 			}
 		}
 		for (j = 0; j < nprev; j++) {
 			for (i = 0; i < n && memcmp(now[i], prev[j], 6); i++)
 				;
-			if (i == n) {
-				char name[33];
-				unsigned int ip = 0;
-				name[0] = 0;
-				dhcp_snoop_lookup(prev[j], &ip, name, sizeof(name));
-				health_event("Client left: %s%s%02x:%02x:%02x:%02x:%02x:%02x",
-					name, name[0] ? " " : "", prev[j][0], prev[j][1], prev[j][2], prev[j][3], prev[j][4], prev[j][5]);
-			}
+			if (i == n)
+				health_client_event("left", prev[j], 0);
 		}
 	}
 	memcpy(prev, now, sizeof(prev[0]) * n);
 	nprev = n;
+	prev_up = up;
 }
 
 /* wrong Wi-Fi password reports queued by the driver (init/wpa_fail.c) */

@@ -659,9 +659,9 @@ int wlan_drv_set(const char *ifn, const char *cmd)
 /*
  * Settings for the clients of the device's Wi-Fi networks, applied with driver commands
  * after every Wi-Fi start and when they are saved on the page (no restart):
- * - access lists (init/wifi_acl.c): a network open only to the allowed devices gets the
- *   allowed list as "allow", the others the blocked list as "deny"; devices refused are also
- *   disconnected;
+ * - devices list (init/wifi_acl.c): a network open only to the allowed devices gets the allowed
+ *   devices that apply to it as "allow", the others the blocked devices that apply to it as
+ *   "deny"; devices refused are also disconnected;
  * - minimum client signal (SYS_RSSI_MIN): new connections refused below it, connected
  *   clients disconnected 5 dB below it (hysteresis, so a client at the edge does not flap);
  * - speed limit per client (SYS_RATE_DOWN / SYS_RATE_UP, in the bridge).
@@ -678,12 +678,39 @@ int wlan_net_off(int n)
 	return strchr(v, '0' + n) != NULL;
 }
 
+/* One run at a time: the access list is rebuilt with several driver commands (policy off, clear,
+ * entries, policy on), so two runs at once (the web server, the group thread, the Wi-Fi start)
+ * could interleave and leave a half-built list or a wrong policy.
+ * Lock order: the settings lock (group_cfg_lock) and the web server POST lock come BEFORE this
+ * mutex; this mutex is a leaf: the body takes no other mutex (no group_cfg_lock, no
+ * fw_reload_lock, no cfg save lock), only the short scheduler lock inside CFG_get_str and the
+ * driver's own locks, so no cycle is possible. It is created on first use under the scheduler
+ * lock, so it exists before any caller (httpd, group, Wireless_start) runs the body. */
+static cyg_mutex_t wlan_apply_mx;
+static volatile int wlan_apply_mx_ok;
+
+static void wlan_apply_runtime_locked(void);
+
 void wlan_apply_runtime(void)
+{
+	cyg_scheduler_lock();
+	if (!wlan_apply_mx_ok) {
+		cyg_mutex_init(&wlan_apply_mx);
+		wlan_apply_mx_ok = 1;
+	}
+	cyg_scheduler_unlock();
+	cyg_mutex_lock(&wlan_apply_mx);
+	wlan_apply_runtime_locked();
+	cyg_mutex_unlock(&wlan_apply_mx);
+}
+
+static void wlan_apply_runtime_locked(void)
 {
 	extern void bdg_ratelimit_set(unsigned int down_mbps, unsigned int up_mbps);
 	char v[CFG_STR_MAX_SZ + 1], ifn[8], cmd[48], nets_txt[16];
-	struct acl_ent *acl;
-	int n, count, rssi, nacl[2] = { 0, 0 }, i;
+	struct dev_ent *dev;
+	unsigned char (*macs)[6];
+	int n, count, rssi, ndev = 0, i, nmac, policy = 0;
 	unsigned int down, up, nets;
 
 	v[0] = 0;
@@ -691,13 +718,12 @@ void wlan_apply_runtime(void)
 	count = atoi(v);
 	if (count < 1 || count > 7)
 		count = 1;
-	/* blocked devices at acl[0..], allowed ones at acl[ACL_MAX..] */
-	acl = malloc(2 * ACL_MAX * sizeof(*acl));
-	if (acl) {
-		nacl[ACL_BLOCKED] = acl_load(ACL_BLOCKED, acl);
-		nacl[ACL_ALLOWED] = acl_load(ACL_ALLOWED, acl + ACL_MAX);
-	} else
-		diag_printf("Wi-Fi clients: no memory for the access lists, applied empty\n");
+	dev = malloc(DEV_MAX * sizeof(*dev));
+	macs = malloc(DEV_MAX * sizeof(*macs));
+	if (dev && macs)
+		ndev = dev_load(dev);
+	else
+		diag_printf("Wi-Fi clients: no memory for the devices list, applied empty\n");
 	nets = acl_allow_nets();
 	v[0] = 0;
 	CFG_get_str(CFG_SYS_RSSI_MIN, v);
@@ -705,7 +731,6 @@ void wlan_apply_runtime(void)
 	if (rssi < -95 || rssi > -50)
 		rssi = 0;
 	for (n = 0; n < count; n++) {
-		int allow = (nets >> n) & 1, list = allow ? ACL_ALLOWED : ACL_BLOCKED;
 		snprintf(ifn, sizeof(ifn), "ra%d", n);
 		/* policy off while the list is rebuilt: the driver checks the connected clients at
 		 * every change, so clearing the list of an "allow" network would drop them all */
@@ -727,15 +752,20 @@ void wlan_apply_runtime(void)
 			CFG_get_str(CFG_WLN_HideSSID, h);	/* "0;0;..." first = network 1 */
 			wlan_drv_set(ifn, h[0] == '1' ? "HideSSID=1" : "HideSSID=0");
 		}
-		for (i = 0; acl && i < nacl[list]; i++) {
+		/* the devices that apply to this network: policy 1 "allow" with the allowed ones (even
+		 * none: then nobody joins) on a network open only to them, else policy 2 "deny" with
+		 * the blocked ones, off (0) when none is blocked */
+		nmac = dev && macs ? dev_acl_build(dev, ndev, n + 1, nets, macs, &policy) : 0;
+		if (!dev || !macs)
+			policy = (nets >> n) & 1 ? 1 : 0;
+		for (i = 0; i < nmac; i++) {
 			char mac[18];
-			acl_mac_format(acl[list * ACL_MAX + i].mac, mac);
+			acl_mac_format(macs[i], mac);
 			snprintf(cmd, sizeof(cmd), "ACLAddEntry=%s", mac);
 			wlan_drv_set(ifn, cmd);
 		}
-		/* "allow" with the allowed devices (even none: then nobody joins), "deny" with the
-		 * blocked ones, off when none is blocked */
-		wlan_drv_set(ifn, allow ? "AccessPolicy=1" : nacl[list] ? "AccessPolicy=2" : "AccessPolicy=0");
+		snprintf(cmd, sizeof(cmd), "AccessPolicy=%d", policy);
+		wlan_drv_set(ifn, cmd);
 		snprintf(cmd, sizeof(cmd), "AssocReqRssiThres=%d", rssi);
 		wlan_drv_set(ifn, cmd);
 		snprintf(cmd, sizeof(cmd), "KickStaRssiLow=%d", rssi ? rssi - 5 : 0);
@@ -749,9 +779,10 @@ void wlan_apply_runtime(void)
 	up = (unsigned int)atoi(v);
 	bdg_ratelimit_set(down <= 1000 ? down : 0, up <= 1000 ? up : 0);
 	acl_nets_format(nets, nets_txt);
-	diag_printf("Wi-Fi clients: %d blocked, %d allowed, networks only for the allowed devices: %s, minimum signal %d dBm (0 = off), speed limit %u/%u Mbps (0 = none)\n",
-		nacl[ACL_BLOCKED], nacl[ACL_ALLOWED], nets_txt[0] ? nets_txt : "none", rssi, down, up);
-	free(acl);
+	diag_printf("Wi-Fi clients: %d devices listed, networks only for the allowed devices: %s, minimum signal %d dBm (0 = off), speed limit %u/%u Mbps (0 = none)\n",
+		ndev, nets_txt[0] ? nets_txt : "none", rssi, down, up);
+	free(dev);
+	free(macs);
 }
 
 extern void sched_net_reset(void);

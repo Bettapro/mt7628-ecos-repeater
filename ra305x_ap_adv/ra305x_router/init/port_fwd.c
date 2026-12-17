@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <port_fwd.h>
+#include <ipv4_strict.h>
 
 /* ---------------- parsing and checking ---------------- */
 
@@ -104,13 +105,13 @@ int pf_rule_parse(const char *line, struct pf_rule *r, char *err, int errlen)
 	if (pf_ports(f[3], 1, &r->ext_lo, &r->ext_hi))
 		return pf_err(err, errlen, "external port must be p or p-q (1-65535)");
 
-	/* a.b.c.d only: inet_aton also takes "10.1" and hex */
+	/* a.b.c.d only: inet_aton also takes "10.1", hex and octal ("010.0.0.1" = 8.0.0.1) */
 	for (i = 0, n = 0, p = f[4]; *p; p++)
 		if (*p == '.')
 			n++;
 		else if (*p < '0' || *p > '9')
 			i = 1;
-	if (i || n != 3 || strlen(f[4]) > 15 || !inet_aton(f[4], &in))
+	if (i || n != 3 || strlen(f[4]) > 15 || !ipv4_aton_strict(f[4], &in))
 		return pf_err(err, errlen, "address must be a.b.c.d");
 	h = ntohl(in.s_addr);
 	if ((h >> 24) == 0 || (h >> 24) == 127 || (h >> 24) >= 224)

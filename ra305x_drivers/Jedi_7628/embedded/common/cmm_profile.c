@@ -588,7 +588,7 @@ static int rtmp_parse_key_buffer_from_file(IN  PRTMP_ADAPTER pAd,IN  RTMP_STRING
 			return RT_CfgSetWepKey(pAd, buffer, pSharedKey, KeyIdx);
 		else
 #endif
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("Key%dStr is Invalid key length(%ld) or Type(%ld)\n",
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Key%dStr is Invalid key length(%ld) or Type(%ld)\n",
 								KeyIdx+1, KeyLen, KeyType));
 		return FALSE;
 	}

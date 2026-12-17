@@ -18,6 +18,7 @@
 #include <sys_status.h>
 #endif
 #include "net_extra.h"
+#include <ipv4_strict.h>
 
 extern int CFG_get_str(int id, char *val);
 extern void fw_rules_load(void (*set)(char *));
@@ -56,7 +57,7 @@ int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask)
 	memcpy(a, s, slash - s);
 	a[slash - s] = 0;
 	bits = atoi(slash + 1);
-	if (bits < 8 || bits > 30 || !inet_aton(a, &in)) return -1;
+	if (bits < 8 || bits > 30 || !ipv4_aton_strict(a, &in)) return -1;
 	*ip = in.s_addr;
 	*mask = htonl(~(0xffffffffUL >> bits));
 	if (((*ip) & ~(*mask)) == 0 || ((*ip) | (*mask)) == 0xffffffffUL) return -1; /* network or broadcast */

@@ -304,7 +304,7 @@
 #define CFG_SYS_SERIAL_QUIET	CFG_SYS_(134,CFG_TYPE_STR)
 /* Wi-Fi driver message level "0".."4" (page: System > Logging); empty = as before (LOG_MODE) */
 #define CFG_SYS_DRV_LOG	CFG_SYS_(135,CFG_TYPE_STR)
-/* blocked Wi-Fi devices, first key of the list (with BLOCK2..5 below): "mac[=name];..." (empty = none) */
+/* old blocked Wi-Fi devices list (not used since 3.6.17, see SYS_DEV1..8) */
 #define CFG_SYS_WIFI_BLOCK	CFG_SYS_(136,CFG_TYPE_STR)
 /* minimum client signal in dBm, e.g. "-80" (empty or "0" = off) */
 #define CFG_SYS_RSSI_MIN	CFG_SYS_(137,CFG_TYPE_STR)
@@ -318,8 +318,7 @@
  * Empty = at once (default), "30" or "120" = after that many seconds, "off" = never (the rescue
  * address is still added next to the DHCP address once a lease arrives) */
 #define CFG_SYS_RESCUE_WAIT	CFG_SYS_(141,CFG_TYPE_STR)
-/* DHCP reservations of this device's DHCP servers (dhcpd/src/dhcps_net.c):
- * "aabbccddeeff=a.b.c.d;..." up to 8 per key */
+/* old DHCP reservations (not used since 3.6.17: the fixed addresses are in SYS_DEV1..8) */
 #define CFG_SYS_DHCP_RES1	CFG_SYS_(142,CFG_TYPE_STR)
 #define CFG_SYS_DHCP_RES2	CFG_SYS_(143,CFG_TYPE_STR)
 /* Wi-Fi networks switched off on the page: their numbers, e.g. "1,3" (empty = all on).
@@ -388,9 +387,9 @@
 #define CFG_SYS_BTN_RST	CFG_SYS_(197,CFG_TYPE_STR)
 #define CFG_SYS_BTN1	CFG_SYS_(198,CFG_TYPE_STR)
 #define CFG_SYS_BTN2	CFG_SYS_(199,CFG_TYPE_STR)
-/* Wi-Fi access lists (init/wifi_acl.c, include/wifi_acl.h): blocked devices SYS_WIFI_BLOCK and
- * BLOCK2..5, allowed devices ALLOW1..5, each "mac[=name];..."; ALLOWNET = networks open only to
- * the allowed devices ("2,3") */
+/* Wi-Fi access (init/wifi_acl.c, include/wifi_acl.h): SYS_WIFI_BLOCK, BLOCK2..5 and ALLOW1..5 are
+ * the old blocked and allowed lists (3.6.16 and before): no longer read or written, the ids are
+ * never reused. ALLOWNET = networks open only to the allowed devices ("2,3") */
 #define CFG_SYS_WIFI_BLOCK2	CFG_SYS_(200,CFG_TYPE_STR)
 #define CFG_SYS_WIFI_BLOCK3	CFG_SYS_(201,CFG_TYPE_STR)
 #define CFG_SYS_WIFI_BLOCK4	CFG_SYS_(202,CFG_TYPE_STR)
@@ -404,7 +403,7 @@
 /* Group of nodes with shared settings (init/group.c, include/group.h): ROLE off|controller|member,
  * KEY = key derived from the passphrase (64 hex digits), SALT = the 16 random bytes of that
  * derivation (32 hex digits; a key without its salt is not valid), SET = what the controller shares
- * ("wifi:1,3;clients;fw;time;admin;dhcp;maint", empty: wifi:1;clients;fw;time),
+ * ("wifi:1,3;clients;fw;time;admin;maint", empty: wifi:1;clients;fw;time),
  * GEN = "<generation>:<hash>[:<local hash>]" (controller: published; member: last applied),
  * MANAGED = member: what it applied, ACCEPT = member: what it takes (same syntax, empty:
  * everything, "none": nothing) */
@@ -415,6 +414,16 @@
 #define CFG_SYS_GROUP_MANAGED	CFG_SYS_(214,CFG_TYPE_STR)
 #define CFG_SYS_GROUP_ACCEPT	CFG_SYS_(215,CFG_TYPE_STR)
 #define CFG_SYS_GROUP_SALT	CFG_SYS_(216,CFG_TYPE_STR)
+/* Devices list (init/wifi_acl.c): DEV1..8 hold one list, "aabbccddeeff|name|a.b.c.d|X|nets;..."
+ * (X empty, A allow or B block; nets = digits 1-7, empty = all), at most 48 entries */
+#define CFG_SYS_DEV1	CFG_SYS_(217,CFG_TYPE_STR)
+#define CFG_SYS_DEV2	CFG_SYS_(218,CFG_TYPE_STR)
+#define CFG_SYS_DEV3	CFG_SYS_(219,CFG_TYPE_STR)
+#define CFG_SYS_DEV4	CFG_SYS_(220,CFG_TYPE_STR)
+#define CFG_SYS_DEV5	CFG_SYS_(221,CFG_TYPE_STR)
+#define CFG_SYS_DEV6	CFG_SYS_(222,CFG_TYPE_STR)
+#define CFG_SYS_DEV7	CFG_SYS_(223,CFG_TYPE_STR)
+#define CFG_SYS_DEV8	CFG_SYS_(224,CFG_TYPE_STR)
 /* Static routes of the page: the SDK's RT_ENTRY1..16 (init/static_rt.c, include/static_rt.h) */
 /* WireGuard client (wg/wg_ecos.c) */
 #define CFG_SYS_WG_EN	CFG_SYS_(50,CFG_TYPE_STR)

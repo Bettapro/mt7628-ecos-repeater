@@ -11,9 +11,9 @@
 glob.groupTab = function (ui) {
 var $ = ui.$, msg = ui.msg, post = ui.post, parse = ui.parse, nets = ui.nets, describe = ui.describe;
 var CATS = ui.cats, NAMES = ui.names;
-var FULL = 'wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint';
+var FULL = 'wifi:1,2,3,4,5,6,7;clients;fw;time;admin;maint';
 /* what a member accepts with no choice saved (empty ACCEPT): admin and maint are opted in */
-var DEFAULT_ACCEPT = 'wifi:1,2,3,4,5,6,7;clients;fw;time;dhcp';
+var DEFAULT_ACCEPT = 'wifi:1,2,3,4,5,6,7;clients;fw;time';
 var CMD_LABEL = {identify: 'Identify', sync: 'Sync', restart: 'Restart'};
 /* the group passphrase: 12-63 printable ASCII characters (the device checks the same) */
 var KEY_OK = /^[\x20-\x7e]{12,63}$/;

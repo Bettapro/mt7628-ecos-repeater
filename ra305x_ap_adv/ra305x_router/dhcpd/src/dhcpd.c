@@ -185,7 +185,7 @@ void DHCPD_LoadStaticLeases(void)
         DHCPD_FindAndSetLease(mac, sa, flag);
     }
 
-    /* LV-WR01M: reservations from the page (SYS_DHCP_RES1/2) inside this network,
+    /* LV-WR01M: fixed addresses of the devices list (SYS_DEV1..8) inside this network,
      * as static leases; the others belong to the extra networks (dhcps_net.c) */
     {
         extern int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip);
@@ -217,7 +217,7 @@ void DHCPD_LoadStaticLeases(void)
     return;
 }
 
-/* LV-WR01M: reservations changed on the page: reload the static entries. Done by the
+/* LV-WR01M: fixed addresses changed on the page: reload the static entries. Done by the
  * DHCP server thread (within auto_time, its receive timeout): the lease table is not
  * locked, and from the httpd thread the reload could overlap a request (double free
  * of a lease's host name). */

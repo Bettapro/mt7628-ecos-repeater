@@ -1237,7 +1237,9 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 			if (CLIENT_STATUS_TEST_FLAG(pMacEntry, fCLIENT_STATUS_WMM_CAPABLE))
 				ApclibQosNull = TRUE;
 
+			/* the null frame keep-alive stays on a 2 s period (the monitor itself runs every second) */
 			if ((bForceBrocken == FALSE)
+				&& ((pAd->Mlme.OneSecPeriodicRound % 2) == 0)
 #ifdef CONFIG_MULTI_CHANNEL
 			&& (pAd->Mlme.bStartMcc == FALSE)	
 #endif /* CONFIG_MULTI_CHANNEL */

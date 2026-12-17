@@ -355,13 +355,13 @@ VOID MtPsWatchDog(RTMP_ADAPTER *pAd)
 				if (dw3->field.psm == 1)
 				{
 					pEntry->PsmUpDuration++;
-					DBGPRINT(RT_DEBUG_OFF, ("%s(): HIT PsmPktCount/Dur: %d/%d on Wcid %d (SW_PSM:[%d|%d])\n\n\n\n\n",
+					DBGPRINT(RT_DEBUG_TRACE, ("%s(): HIT PsmPktCount/Dur: %d/%d on Wcid %d (SW_PSM:[%d|%d])\n",
                                         	__FUNCTION__, pEntry->PsmPktCount, pEntry->PsmUpDuration, pEntry->wcid, pEntry->PsMode, 
 						tr_entry->PsMode));
 
 		                        if (pEntry->PsmUpDuration >= MT_PS_WATCHDOG_THRES)
                 		        {
-                                		DBGPRINT(RT_DEBUG_OFF, ("%s():Hit the PSM Case > %d x 100ms with Wcid %d (SW_PSM:[%d|%d])\n\n\n\n\n",
+                                		DBGPRINT(RT_DEBUG_TRACE, ("%s():Hit the PSM Case > %d x 100ms with Wcid %d (SW_PSM:[%d|%d])\n",
                                         		__FUNCTION__, MT_PS_WATCHDOG_THRES, pEntry->wcid, pEntry->PsMode, tr_entry->PsMode));
 
 
@@ -528,7 +528,7 @@ VOID MtPsRedirectDisableCheck(
 	if (pfgForce)
 	{
 		wlan_idx = (UINT32)wcid;
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, ("%s(%d): [wlan_idx=0x%x] PS Redirect mode(pfgForce = %d) is enabled. Send PC Clear command to FW.\n", 
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE | DBG_FUNC_PS, ("%s(%d): [wlan_idx=0x%x] PS Redirect mode(pfgForce = %d) is enabled. Send PC Clear command to FW.\n", 
 			__FUNCTION__, __LINE__, wlan_idx, pfgForce));
 
 		MtClearPseRdTab(pAd, wlan_idx);

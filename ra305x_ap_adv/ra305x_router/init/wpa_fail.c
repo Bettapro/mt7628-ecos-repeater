@@ -20,6 +20,9 @@
 #ifdef WPA_FAIL_HOST_TEST
 #define WF_LOCK()	do { } while (0)
 #define WF_UNLOCK()	do { } while (0)
+/* clock of the host test, in ticks (100 per second) */
+static unsigned long long wf_host_ticks;
+#define cyg_current_time()	wf_host_ticks
 #else
 #include <cyg/kernel/kapi.h>
 #define WF_LOCK()	cyg_scheduler_lock()
@@ -103,11 +106,11 @@ int wpa_fail_take(unsigned char *mac, int *bss)
 	return got;
 }
 
-#ifndef WPA_FAIL_HOST_TEST
 /* called by the Wi-Fi driver (common/cmm_wpa.c, WPAMsgSanity) when the MIC of
- * pairwise message 2 is wrong; bss is the 0-based BSS index of the client */
-void wpa_fail_report(const unsigned char *mac, int bss)
+ * pairwise message 2 is wrong; bss is the 0-based BSS index of the client.
+ * Returns 1 if the report was accepted (not rate limited), so the driver
+ * prints its own message only for the reports that are accepted. */
+int wpa_fail_report(const unsigned char *mac, int bss)
 {
-	wpa_fail_note(mac, bss, (unsigned long)(cyg_current_time() / 100));
+	return wpa_fail_note(mac, bss, (unsigned long)(cyg_current_time() / 100));
 }
-#endif

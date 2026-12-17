@@ -50,6 +50,7 @@
 #include <led_func.h>
 #include <btn_func.h>
 #include <wifi_acl.h>
+#include <ipv4_strict.h>
 #include <net/route.h>
 #include <net/if.h>
 #include <stdlib.h>
@@ -247,9 +248,11 @@ static void wifi_ui_worker(cyg_addrword_t arg)
         if (!wifi_ui_error && wifi_ui_save_pending) {
             extern void group_cfg_lock(void);
             extern void group_cfg_unlock(void);
+            extern void group_cfg_precommit(void);
             wifi_ui_stage="saving_config";
             /* as every POST: never in the middle of a group package being applied */
             group_cfg_lock();
+            group_cfg_precommit();	/* a group controller: its new generation in this save */
             if (CFG_save_user()) wifi_ui_error=-3;
             else wifi_ui_saved=1;
             group_cfg_unlock();
@@ -281,19 +284,26 @@ static int wifi_ui_key(const char *s)
 
 static void wifi_ui_json(http_req *req, const char *s);
 
-/* one access list (init/wifi_acl.c) as [{"mac":"..","name":".."},...] */
-static void wifi_ui_acl_json(http_req *req, int list)
+/* the devices list (init/wifi_acl.c) as [{"mac":"..","name":"..","ip":"..","access":"default|allow|block","nets":[1,3]},...]
+ * (nets [] = every network) */
+static void wifi_ui_devices_json(http_req *req)
 {
-    struct acl_ent *e = malloc(ACL_MAX * sizeof(*e));
-    char m[18];
-    int i, n = e ? acl_load(list, e) : 0;
+    struct dev_ent *e = malloc(DEV_MAX * sizeof(*e));
+    char m[18], ip[16];
+    int i, k, first, n = e ? dev_load(e) : 0;
 
     WEB_printf(req, "[");
     for (i = 0; i < n; i++) {
         acl_mac_format(e[i].mac, m);
+        ip[0] = 0;
+        if (e[i].ip[0] | e[i].ip[1] | e[i].ip[2] | e[i].ip[3]) dev_ip_format(e[i].ip, ip);
         WEB_printf(req, "%s{\"mac\":\"%s\",\"name\":", i ? "," : "", m);
         wifi_ui_json(req, e[i].name);
-        WEB_printf(req, "}");
+        WEB_printf(req, ",\"ip\":\"%s\",\"access\":\"%s\",\"nets\":[", ip,
+            e[i].access == DEV_ALLOW ? "allow" : e[i].access == DEV_BLOCK ? "block" : "default");
+        for (k = 1, first = 1; k <= ACL_NETS; k++)
+            if (e[i].nets & (1u << (k - 1))) { WEB_printf(req, "%s%d", first ? "" : ",", k); first = 0; }
+        WEB_printf(req, "]}");
     }
     WEB_printf(req, "]");
     free(e);
@@ -439,15 +449,15 @@ void CGI_wifi_state(http_req *req)
         WEB_printf(req, ",\"bg_protection\":%d", atoi(r));
         r[0] = '\0'; CFG_get_str(CFG_WLN_HT_GI, r);
         WEB_printf(req, ",\"ht_gi\":%d", r[0] ? atoi(r) : 1);
-        /* clients of the device's networks: minimum signal, speed limit, access lists */
+        /* clients of the device's networks: minimum signal, speed limit, devices list */
         r[0] = '\0'; CFG_get_str(CFG_SYS_RSSI_MIN, r);
         WEB_printf(req, ",\"rssi_min\":%d", atoi(r));
         r[0] = '\0'; CFG_get_str(CFG_SYS_RATE_DOWN, r);
         WEB_printf(req, ",\"rate_down\":%d", atoi(r));
         r[0] = '\0'; CFG_get_str(CFG_SYS_RATE_UP, r);
         WEB_printf(req, ",\"rate_up\":%d", atoi(r));
-        WEB_printf(req, ",\"blocked\":"); wifi_ui_acl_json(req, ACL_BLOCKED);
-        WEB_printf(req, ",\"allowed\":"); wifi_ui_acl_json(req, ACL_ALLOWED);
+        WEB_printf(req, ",\"devices\":"); wifi_ui_devices_json(req);
+        WEB_printf(req, ",\"devices_max\":%d", DEV_MAX);
         {
             unsigned int nets = acl_allow_nets();
             int k, first = 1;
@@ -470,21 +480,6 @@ void CGI_wifi_state(http_req *req)
     val[0] = '\0'; CFG_get_str(CFG_SYS_RESCUE_IP, val); wifi_ui_json(req, val);
     WEB_printf(req, ",\"rescue_wait\":");
     val[0] = '\0'; CFG_get_str(CFG_SYS_RESCUE_WAIT, val); wifi_ui_json(req, val);
-    {
-        /* DHCP reservations of this device's DHCP servers */
-        extern int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip);
-        unsigned char rm[6];
-        unsigned long rip;
-        struct in_addr ra;
-        int k;
-        WEB_printf(req, ",\"dhcp_res\":[");
-        for (k = 0; dhcp_res_get(k, rm, &rip) == 0; k++) {
-            ra.s_addr = rip;
-            WEB_printf(req, "%s{\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"ip\":\"%s\"}", k ? "," : "",
-                rm[0], rm[1], rm[2], rm[3], rm[4], rm[5], inet_ntoa(ra));
-        }
-        WEB_printf(req, "]");
-    }
     WEB_printf(req, ",\"uplink_wd\":");
     val[0] = '\0'; CFG_get_str(CFG_SYS_UPLINK_WD, val); wifi_ui_json(req, val);
     val[0] = '\0'; CFG_get_str(CFG_WLN_CountryRegion, val);
@@ -789,6 +784,16 @@ void CGI_wifi_apply(http_req *req)
     free(changes);
     /* Suppress automatic monitor events: this worker applies without reboot. */
     CFG_commit(CFG_NO_EVENT);
+    {
+        /* a group controller: the new generation is set now, so the group thread does not publish
+         * and save it before the worker (or the save below) writes the change: one save */
+        extern void group_cfg_lock(void);
+        extern void group_cfg_unlock(void);
+        extern void group_cfg_precommit(void);
+        group_cfg_lock();
+        group_cfg_precommit();
+        group_cfg_unlock();
+    }
     if (routed || was_routed) {
         /* the LAN address and the WAN change only at boot: save and restart */
         if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
@@ -7061,8 +7066,11 @@ static int cfg_commit_save(void)
     /* one save at a time: the group thread (init/group.c) also commits and saves */
     extern void group_cfg_lock(void);
     extern void group_cfg_unlock(void);
+    extern void group_cfg_precommit(void);
     int rc;
     group_cfg_lock();
+    /* a group controller: the new generation of the package goes into this same save */
+    group_cfg_precommit();
     if (!CFG_commit(CFG_NO_EVENT) && !cfg_save_failed) {
         group_cfg_unlock();
         return 0;
@@ -7160,7 +7168,7 @@ void CGI_wg_apply(http_req *req)
     if (wkey && *wkey && (strlen(wkey) != 64 || strspn(wkey, "0123456789abcdefABCDEF") != 64)) { WEB_printf(req,"ERROR: WSS key must be the server's Ed25519 public key in hex (64 characters)"); return; }
     if (dns && *dns) {
         struct in_addr a;
-        if (!inet_aton(dns, &a) || !a.s_addr || a.s_addr == 0xffffffffUL) { WEB_printf(req,"ERROR: DNS must be an IPv4 address, for example 1.1.1.1"); return; }
+        if (!ipv4_aton_strict(dns, &a) || !a.s_addr || a.s_addr == 0xffffffffUL) { WEB_printf(req,"ERROR: DNS must be an IPv4 address, for example 1.1.1.1"); return; }
     }
     if (!en || (strcmp(en,"0") && strcmp(en,"1"))) { WEB_printf(req,"ERROR: ENABLED must be 0 or 1"); return; }
     if (!addr) addr = "";
@@ -7850,6 +7858,122 @@ static int wifi_ui_requester(http_req *req, unsigned char mac[6])
     return net;
 }
 
+/* Devices list (init/wifi_acl.c), saved and applied at once: the Wi-Fi access (wlan_apply_runtime)
+ * and the DHCP servers' fixed addresses. A change is refused if it would shut out the device the
+ * page is used from, or leave nobody allowed on a network open only to the allowed devices. */
+static int devices_ui_save(http_req *req, struct dev_ent *e, int n)
+{
+    extern void wlan_apply_runtime(void);
+    extern void DHCPD_reservations_reload(void);
+    char err[160];
+    unsigned char me[6];
+    int me_net = wifi_ui_requester(req, me), rc;
+    char *old;
+
+    if (acl_lockout(acl_allow_nets(), e, n, me_net, me, err, sizeof(err))) { WEB_printf(req,"ERROR: %s", err); return -1; }
+    old = malloc(DEV_KEYS * (ACL_KEY_LEN + 1));
+    if (!old) { WEB_printf(req,"ERROR: insufficient memory"); return -1; }
+    dev_keys_get((char (*)[ACL_KEY_LEN + 1])old);
+    rc = dev_save(e, n);	/* puts the old keys back itself if one cannot be written */
+    if (rc == -1) { free(old); WEB_printf(req,"ERROR: the list does not fit in the settings: shorten names or remove devices"); return -1; }
+    if (rc) { free(old); WEB_printf(req,"ERROR: settings could not be applied"); return -1; }
+    if (cfg_commit_save()) {
+        /* the save failed: the new list must not stay in RAM, a later save would write it */
+        dev_keys_set((char (*)[ACL_KEY_LEN + 1])old);
+        CFG_commit(CFG_NO_EVENT);
+        free(old);
+        WEB_printf(req,"ERROR: saving to flash failed");
+        return -1;
+    }
+    free(old);
+    wlan_apply_runtime();
+    DHCPD_reservations_reload();
+    return 0;
+}
+
+/* ACTION=devices&LIST="aa:bb:cc:dd:ee:ff|name|a.b.c.d|default|allow|block|1,3;...": replaces the list;
+ * validated as a whole (the reply names the first bad entry), one save */
+static void devices_ui_list(http_req *req)
+{
+    char *list = WEB_query(req,"LIST"), err[160];
+    struct dev_ent *e;
+    int n;
+
+    if (!list) { WEB_printf(req,"ERROR: LIST must be aa:bb:cc:dd:ee:ff|name|a.b.c.d|default, allow or block|networks entries separated by ';'"); return; }
+    e = malloc(DEV_MAX * sizeof(*e));
+    if (!e) { WEB_printf(req,"ERROR: insufficient memory"); return; }
+    n = dev_api_parse(list, e, DEV_MAX, err, sizeof(err));
+    if (n < 0) { free(e); WEB_printf(req,"ERROR: %s", err); return; }
+    if (devices_ui_save(req, e, n)) { free(e); return; }
+    free(e);
+    diag_printf("Devices list: %d devices saved from the page\n", n);
+    WEB_printf(req,"OK");
+}
+
+/* ACTION=client&OP=disconnect|allow|block|default|name|fixip|remove&MAC=aa:bb:cc:dd:ee:ff[&NAME=..][&IP=..] */
+static void devices_ui_client(http_req *req)
+{
+    extern int wlan_drv_set(const char *ifn, const char *cmd);
+    char *op = WEB_query(req,"OP"), *mac = WEB_query(req,"MAC"), *name = WEB_query(req,"NAME"), *ip = WEB_query(req,"IP");
+    char ms[18], cmd[40], ifn[8], err[160];
+    struct dev_ent *e;
+    unsigned char m[6];
+    int i, n;
+
+    if (!op || (strcmp(op,"disconnect") && strcmp(op,"allow") && strcmp(op,"block") && strcmp(op,"default") &&
+        strcmp(op,"name") && strcmp(op,"fixip") && strcmp(op,"remove"))) { WEB_printf(req,"ERROR: OP must be disconnect, allow, block, default, name, fixip or remove"); return; }
+    if (acl_mac_parse(mac, m)) { WEB_printf(req,"ERROR: MAC must be aa:bb:cc:dd:ee:ff"); return; }
+    acl_mac_format(m, ms);
+    if (!strcmp(op,"disconnect")) {
+        for (i = 0; i < ACL_NETS; i++) {
+            snprintf(ifn, sizeof(ifn), "ra%d", i);
+            snprintf(cmd, sizeof(cmd), "DisConnectSta=%s", ms);
+            wlan_drv_set(ifn, cmd);
+        }
+        diag_printf("Wi-Fi client %s disconnected from the page\n", ms);
+        WEB_printf(req,"OK");
+        return;
+    }
+    if (!strcmp(op,"name") && !name) { WEB_printf(req,"ERROR: NAME is needed (empty clears the name)"); return; }
+    if (!strcmp(op,"fixip") && !ip) { WEB_printf(req,"ERROR: IP is needed (empty clears the fixed address)"); return; }
+    e = malloc(DEV_MAX * sizeof(*e));
+    if (!e) { WEB_printf(req,"ERROR: insufficient memory"); return; }
+    n = dev_load(e);
+    n = dev_op(e, n, DEV_MAX, op, m, name, ip, err, sizeof(err));
+    if (n < 0) { free(e); WEB_printf(req,"ERROR: %s", err); return; }
+    if (devices_ui_save(req, e, n)) { free(e); return; }
+    free(e);
+    diag_printf("Device %s: %s from the page\n", ms, op);
+    WEB_printf(req,"OK");
+}
+
+/* ACTION=wifiaccess&ALLOW_NETS="2,3": the networks open only to the allowed devices; empty: every
+ * network open to everyone except the blocked devices */
+static void devices_ui_nets(http_req *req)
+{
+    extern void wlan_apply_runtime(void);
+    char *nets = WEB_query(req,"ALLOW_NETS"), err[160], txt[16];
+    struct dev_ent *e;
+    unsigned char me[6];
+    unsigned int bits;
+    int n, me_net;
+
+    if (!nets || acl_nets_check(nets)) { WEB_printf(req,"ERROR: ALLOW_NETS must be empty or networks 1-%d separated by commas, each once", ACL_NETS); return; }
+    bits = acl_nets_parse(nets);
+    e = malloc(DEV_MAX * sizeof(*e));
+    if (!e) { WEB_printf(req,"ERROR: insufficient memory"); return; }
+    n = dev_load(e);
+    me_net = wifi_ui_requester(req, me);
+    if (acl_lockout(bits, e, n, me_net, me, err, sizeof(err))) { free(e); WEB_printf(req,"ERROR: %s", err); return; }
+    free(e);
+    acl_nets_format(bits, txt);
+    if (CFG_set_str(CFG_SYS_WIFI_ALLOWNET, txt) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+    wlan_apply_runtime();
+    diag_printf("Wi-Fi networks only for the allowed devices: %s (from the page)\n", txt[0] ? txt : "none");
+    WEB_printf(req,"OK");
+}
+
 void CGI_system_apply(http_req *req)
 {
     char *action = WEB_query(req,"ACTION");
@@ -7955,14 +8079,14 @@ void CGI_system_apply(http_req *req)
             char *ip = WEB_query(req,"IP"), *mask = WEB_query(req,"MASK"), *gw = WEB_query(req,"GW"), *dns = WEB_query(req,"DNS");
             struct in_addr a_ip, a_mask, a_gw, a_dns;
             unsigned long m, inv;
-            if (!ip || !inet_aton(ip, &a_ip) || !a_ip.s_addr) { WEB_printf(req,"ERROR: IP must be an IPv4 address"); return; }
-            if (!mask || !inet_aton(mask, &a_mask)) { WEB_printf(req,"ERROR: MASK must be a netmask such as 255.255.255.0"); return; }
+            if (!ip || !ipv4_aton_strict(ip, &a_ip) || !a_ip.s_addr) { WEB_printf(req,"ERROR: IP must be an IPv4 address"); return; }
+            if (!mask || !ipv4_aton_strict(mask, &a_mask)) { WEB_printf(req,"ERROR: MASK must be a netmask such as 255.255.255.0"); return; }
             m = ntohl(a_mask.s_addr); inv = ~m;
             if (!m || (inv & (inv + 1))) { WEB_printf(req,"ERROR: MASK must be a netmask such as 255.255.255.0"); return; }
             if ((ntohl(a_ip.s_addr) & inv) == 0 || (ntohl(a_ip.s_addr) & inv) == inv) { WEB_printf(req,"ERROR: IP is the network or broadcast address of that netmask"); return; }
-            if (!gw || !inet_aton(gw, &a_gw) || !a_gw.s_addr || (a_gw.s_addr & a_mask.s_addr) != (a_ip.s_addr & a_mask.s_addr) || a_gw.s_addr == a_ip.s_addr) { WEB_printf(req,"ERROR: GW must be the main router address, in the same network as IP"); return; }
+            if (!gw || !ipv4_aton_strict(gw, &a_gw) || !a_gw.s_addr || (a_gw.s_addr & a_mask.s_addr) != (a_ip.s_addr & a_mask.s_addr) || a_gw.s_addr == a_ip.s_addr) { WEB_printf(req,"ERROR: GW must be the main router address, in the same network as IP"); return; }
             if (!dns || !*dns) dns = gw;
-            if (!inet_aton(dns, &a_dns) || !a_dns.s_addr) { WEB_printf(req,"ERROR: DNS must be an IPv4 address, or empty to use the gateway"); return; }
+            if (!ipv4_aton_strict(dns, &a_dns) || !a_dns.s_addr) { WEB_printf(req,"ERROR: DNS must be an IPv4 address, or empty to use the gateway"); return; }
             if (CFG_set_str(CFG_LAN_IP, ip) < 0 || CFG_set_str(CFG_LAN_MSK, mask) < 0 || CFG_set_str(CFG_LAN_GW, gw) < 0 ||
                 CFG_set_str(CFG_DNS_SVR + 1, dns) < 0 || CFG_set_str(CFG_DNS_FIX, "1") < 0 || CFG_set_str(CFG_SYS_LAN_STATIC, "1") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
         } else { WEB_printf(req,"ERROR: MODE must be auto or static"); return; }
@@ -8093,54 +8217,6 @@ void CGI_system_apply(http_req *req)
             WEB_printf(req, "OK\n%s\n%ld * - 0\n", dsts, ttl);
         else
             WEB_printf(req, "OK\n%s\n%ld %s %d %d\n", dsts, ttl, inet_ntoa(a), rtt, r == 1 || from == dst);
-    } else if (action && !strcmp(action,"dhcpres")) {
-        /* DHCP reservations of this device's DHCP servers: LIST = "aa:bb:cc:dd:ee:ff=a.b.c.d"
-         * entries separated by ';' (up to 16; empty = none). Applied at once. */
-        extern void DHCPD_reservations_reload(void);
-        char *list = WEB_query(req,"LIST"), buf[1024], *p, *e, *eq, o1[CFG_STR_MAX_SZ + 1], o2[CFG_STR_MAX_SZ + 1];
-        unsigned char macs[16][6];
-        unsigned long ips[16];
-        int cnt = 0, j, k;
-        if (!list || strlen(list) >= sizeof(buf)) { WEB_printf(req,"ERROR: LIST must be aa:bb:cc:dd:ee:ff=a.b.c.d entries separated by ';'"); return; }
-        strcpy(buf, list);
-        o1[0] = o2[0] = 0;
-        for (p = buf; *p; p = e + 1) {
-            unsigned int b[6];
-            struct in_addr ia;
-            unsigned long h;
-            char item[40];
-            e = strchr(p, ';');
-            if (e) *e = 0;
-            if (*p) {
-                eq = strchr(p, '=');
-                if (cnt >= 16) { WEB_printf(req,"ERROR: at most 16 reservations"); return; }
-                if (!eq || eq - p != 17 || sscanf(p, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6 ||
-                    p[2] != ':' || p[5] != ':' || p[8] != ':' || p[11] != ':' || p[14] != ':') { WEB_printf(req,"ERROR: %s: MAC must be aa:bb:cc:dd:ee:ff", p); return; }
-                if (b[0] & 1) { WEB_printf(req,"ERROR: %.17s: not a device address (multicast)", p); return; }
-                if (!inet_aton(eq + 1, &ia) || strlen(eq + 1) > 15) { WEB_printf(req,"ERROR: %s: address must be a.b.c.d", eq + 1); return; }
-                h = ntohl(ia.s_addr);
-                if ((h >> 24) == 0 || (h >> 24) == 127 || (h >> 24) >= 224) { WEB_printf(req,"ERROR: %s: not a usable device address", eq + 1); return; }
-                for (j = 0; j < 6; j++) macs[cnt][j] = (unsigned char)b[j];
-                ips[cnt] = ia.s_addr;
-                for (k = 0; k < cnt; k++) {
-                    if (!memcmp(macs[k], macs[cnt], 6)) { WEB_printf(req,"ERROR: %.17s is listed twice", p); return; }
-                    if (ips[k] == ips[cnt]) { WEB_printf(req,"ERROR: %s is listed twice", eq + 1); return; }
-                }
-                snprintf(item, sizeof(item), "%02x%02x%02x%02x%02x%02x=%s", b[0], b[1], b[2], b[3], b[4], b[5], inet_ntoa(ia));
-                {
-                    char *o = cnt < 8 ? o1 : o2;
-                    if (o[0]) strcat(o, ";");
-                    strcat(o, item);	/* 8 x 29 characters fit in one key */
-                }
-                cnt++;
-            }
-            if (!e) break;
-        }
-        if (CFG_set_str(CFG_SYS_DHCP_RES1, o1) < 0 || CFG_set_str(CFG_SYS_DHCP_RES2, o2) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
-        DHCPD_reservations_reload();
-        diag_printf("DHCP reservations: %d\n", cnt);
-        WEB_printf(req,"OK");
     } else if (action && !strcmp(action,"rescue")) {
         /* rescue address in bridged mode: "a.b.c.d/prefix" (8-30), empty = 192.168.11.1/24 */
         extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
@@ -8216,85 +8292,14 @@ void CGI_system_apply(http_req *req)
         wlan_apply_runtime();
         WEB_printf(req,"OK");
     } else if (action && !strcmp(action,"client")) {
-        /* OP=disconnect|block|allow|remove&MAC=aa:bb:cc:dd:ee:ff[&NAME=...]: disconnect a Wi-Fi
-         * client (it may reconnect), put a device in the blocked or in the allowed devices (a
-         * device is in one list at most; NAME absent keeps the saved name), or remove it from
-         * both (init/wifi_acl.c). Saved and applied at once. Refused if it would shut out the
-         * device the page is used from, or leave nobody allowed while a network is open only
-         * to the allowed devices. */
-        extern void wlan_apply_runtime(void);
-        extern int wlan_drv_set(const char *ifn, const char *cmd);
-        char *op = WEB_query(req,"OP"), *mac = WEB_query(req,"MAC"), *name = WEB_query(req,"NAME");
-        char ms[18], cmd[40], ifn[8], err[160], keep[ACL_NAME_MAX + 1];
-        struct acl_ent *acl;
-        unsigned char m[6], me[6];
-        int i, l, n[2], dst, me_net;
-        if (!op || (strcmp(op,"disconnect") && strcmp(op,"block") && strcmp(op,"allow") && strcmp(op,"remove"))) { WEB_printf(req,"ERROR: OP must be disconnect, block, allow or remove"); return; }
-        if (acl_mac_parse(mac, m)) { WEB_printf(req,"ERROR: MAC must be aa:bb:cc:dd:ee:ff"); return; }
-        if (name && acl_name_check(name)) { WEB_printf(req,"ERROR: NAME must be up to %d bytes, without control characters, ';' or '='", ACL_NAME_MAX); return; }
-        acl_mac_format(m, ms);
-        if (!strcmp(op,"disconnect")) {
-            for (i = 0; i < NET_MAX; i++) {
-                snprintf(ifn, sizeof(ifn), "ra%d", i);
-                snprintf(cmd, sizeof(cmd), "DisConnectSta=%s", ms);
-                wlan_drv_set(ifn, cmd);
-            }
-            diag_printf("Wi-Fi client %s disconnected from the page\n", ms);
-            WEB_printf(req,"OK");
-            return;
-        }
-        acl = malloc(2 * ACL_MAX * sizeof(*acl));	/* blocked at acl[0..], allowed at acl[ACL_MAX..] */
-        if (!acl) { WEB_printf(req,"ERROR: insufficient memory"); return; }
-        keep[0] = 0;
-        for (l = 0; l < 2; l++) {
-            n[l] = acl_load(l, acl + l * ACL_MAX);
-            i = acl_find(acl + l * ACL_MAX, n[l], m);
-            if (i >= 0 && !keep[0])
-                strcpy(keep, acl[l * ACL_MAX + i].name);
-            n[l] = acl_remove(acl + l * ACL_MAX, n[l], m);
-        }
-        dst = !strcmp(op,"block") ? ACL_BLOCKED : !strcmp(op,"allow") ? ACL_ALLOWED : -1;
-        if (dst >= 0) {
-            struct acl_ent *e = &acl[dst * ACL_MAX + n[dst]];
-            if (n[dst] >= ACL_MAX) { free(acl); WEB_printf(req,"ERROR: the list of %s devices is full (%d)", dst == ACL_BLOCKED ? "blocked" : "allowed", ACL_MAX); return; }
-            memcpy(e->mac, m, 6);
-            strcpy(e->name, name ? name : keep);
-            n[dst]++;
-        }
-        me_net = wifi_ui_requester(req, me);
-        if (dst == ACL_BLOCKED && me_net >= 0 && !memcmp(me, m, 6)) { free(acl); WEB_printf(req,"ERROR: this is the device you are using this page from"); return; }
-        if (acl_lockout(acl_allow_nets(), acl + ACL_MAX, n[ACL_ALLOWED], me_net, me, err, sizeof(err))) { free(acl); WEB_printf(req,"ERROR: %s", err); return; }
-        i = acl_save(ACL_BLOCKED, acl, n[ACL_BLOCKED]) || acl_save(ACL_ALLOWED, acl + ACL_MAX, n[ACL_ALLOWED]);
-        free(acl);
-        if (i) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
-        wlan_apply_runtime();
-        diag_printf("Wi-Fi client %s %s from the page\n", ms, dst == ACL_BLOCKED ? "blocked" : dst == ACL_ALLOWED ? "allowed" : "removed from the access lists");
-        WEB_printf(req,"OK");
+        /* one device: disconnect, or a change merged into its entry of the devices list */
+        devices_ui_client(req);
+    } else if (action && !strcmp(action,"devices")) {
+        /* the whole devices list (names, fixed addresses, access) */
+        devices_ui_list(req);
     } else if (action && !strcmp(action,"wifiaccess")) {
-        /* ALLOW_NETS="2,3": the networks open only to the allowed devices; empty: every network
-         * open to everyone except the blocked devices (init/wifi_acl.c). Refused if nobody is
-         * allowed, or if the device the page is used from would be shut out. Applied at once. */
-        extern void wlan_apply_runtime(void);
-        char *nets = WEB_query(req,"ALLOW_NETS"), err[160], txt[16];
-        struct acl_ent *allowed;
-        unsigned char me[6];
-        unsigned int bits;
-        int n, me_net;
-        if (!nets || acl_nets_check(nets)) { WEB_printf(req,"ERROR: ALLOW_NETS must be empty or networks 1-%d separated by commas, each once", ACL_NETS); return; }
-        bits = acl_nets_parse(nets);
-        allowed = malloc(ACL_MAX * sizeof(*allowed));
-        if (!allowed) { WEB_printf(req,"ERROR: insufficient memory"); return; }
-        n = acl_load(ACL_ALLOWED, allowed);
-        me_net = wifi_ui_requester(req, me);
-        if (acl_lockout(bits, allowed, n, me_net, me, err, sizeof(err))) { free(allowed); WEB_printf(req,"ERROR: %s", err); return; }
-        free(allowed);
-        acl_nets_format(bits, txt);
-        if (CFG_set_str(CFG_SYS_WIFI_ALLOWNET, txt) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
-        wlan_apply_runtime();
-        diag_printf("Wi-Fi networks only for the allowed devices: %s (from the page)\n", txt[0] ? txt : "none");
-        WEB_printf(req,"OK");
+        /* the networks open only to the allowed devices */
+        devices_ui_nets(req);
     } else if (action && !strcmp(action,"reboot_at")) {
         /* scheduled restart every day at HH:MM (local time); empty = off */
         extern int sched_hhmm(const char *s);
@@ -8384,7 +8389,7 @@ void CGI_system_apply(http_req *req)
         btn_reload();
         WEB_printf(req,"OK");
     } else
-        WEB_printf(req,"ERROR: ACTION must be reboot, factory, name, time, log, logging, telnet, region, address, rescue, uplink_wd, diag, trace, dhcpres, netoff, counters, radio, clientlimits, client, wifiaccess, reboot_at, led or button");
+        WEB_printf(req,"ERROR: ACTION must be reboot, factory, name, time, log, logging, telnet, region, address, rescue, uplink_wd, diag, trace, devices, netoff, counters, radio, clientlimits, client, wifiaccess, reboot_at, led or button");
 }
 
 /* GET /device_state.html: CPU load, memory and interface counters (JSON) */
@@ -9188,8 +9193,8 @@ void CGI_group_apply(http_req *req)
             if (strlen(v) != 64 || strlen(cur) != 32) { WEB_printf(req,"ERROR: KEY must be the group passphrase, 12-63 printable ASCII characters"); return; }
         }
     }
-    if (set && !strcmp(role, "controller") && group_set_parse(set, &g)) { WEB_printf(req,"ERROR: SET must be categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, dhcp, maint, or none"); return; }
-    if (accept && !strcmp(role, "member") && group_accept_parse(accept, &acc)) { WEB_printf(req,"ERROR: ACCEPT must be empty (the default: everything but admin and maint), none, or categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, dhcp, maint"); return; }
+    if (set && !strcmp(role, "controller") && group_set_parse(set, &g)) { WEB_printf(req,"ERROR: SET must be categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, maint, or none"); return; }
+    if (accept && !strcmp(role, "member") && group_accept_parse(accept, &acc)) { WEB_printf(req,"ERROR: ACCEPT must be empty (the default: everything but admin and maint), none, or categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, maint"); return; }
     old[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_ROLE, old, sizeof old);
     if (strcmp(old[0] ? old : "off", role)) {
         if (group_undo_set(undo, &nundo, CFG_SYS_GROUP_ROLE, role) < 0) goto fail;

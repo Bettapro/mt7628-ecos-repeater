@@ -16,6 +16,7 @@
 #include <cfg_id.h>
 #endif
 #include "cmd_boot.h"
+#include "cmd_cfg_secret.h"
 
 extern int CFG_get_str(int id, char *val);
 
@@ -100,6 +101,9 @@ void CLI_boot_run(stCLI_cmd *root)
 		CFG_get_str(CLI_boot_ids[n], line);
 		strncpy(shown, line, sizeof shown - 1);
 		shown[sizeof shown - 1] = 0;
+		/* the console log is readable from the page and goes to syslog: no keys in it */
+		if (cfg_line_has_secret(shown))
+			snprintf(shown, sizeof shown, "<line with a key or password, not shown>");
 		rc = CLI_exec_line(root, line);
 		describe(results[n], sizeof results[n], rc);
 		if (rc != CLI_EXEC_EMPTY) diag_printf("startup %d: %s -> %s\n", n + 1, shown, results[n]);

@@ -218,8 +218,8 @@ VOID APMlmePeriodicExec(
 	RTMP_AP_UPDATE_CAPABILITY_AND_ERPIE(pAd);
 
 #ifdef APCLI_SUPPORT
-	if (pAd->Mlme.OneSecPeriodicRound % 2 == 0)
-		ApCliIfMonitor(pAd);
+	/* every second, so that the 4 s beacon timeout is detected within 5 s at most */
+	ApCliIfMonitor(pAd);
 
 	if (pAd->Mlme.OneSecPeriodicRound % 2 == 1
 #ifdef APCLI_AUTO_CONNECT_SUPPORT

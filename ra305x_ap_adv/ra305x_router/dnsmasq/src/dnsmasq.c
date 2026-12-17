@@ -54,7 +54,6 @@ void DNS_daemon(cyg_addrword_t data)
                 fd_set rset;
                 DNSHEADER *header;
    		
-   		cyg_thread_delay(10);
    		if ((cmd = (int )cyg_mbox_tryget(dns_mbox_id)) != 0)
                 {
     	switch(cmd)
@@ -116,15 +115,19 @@ void DNS_daemon(cyg_addrword_t data)
 				}
 			}
 
-			ready = select(maxfd+1, &rset, NULL, NULL, &tv); /* NONBLOCKING */
+			/* blocks until a socket is readable or 100 ms have passed (the mailbox above is polled at
+			 * that rate): a query is served at once, with no sleep between loops */
+			tv.tv_sec = 0;
+			tv.tv_usec = 100000;
+			ready = select(maxfd+1, &rset, NULL, NULL, &tv);
 			if(ready <= 0)
 			{
-			        if (DNSDebugLevel > DNS_DEBUG_OFF) {
-                                        DNS_DBGPRINT(DNS_DEBUG_ERROR, "%s(): select() return %d\n", __FUNCTION__, ready);
-        				cyg_thread_delay(100);
-                                } else
-        				cyg_thread_delay(2);
-                                
+				if (ready < 0)
+				{
+					/* an error returns at once: do not spin */
+					DNS_DBGPRINT(DNS_DEBUG_ERROR, "%s(): select() return %d\n", __FUNCTION__, ready);
+					cyg_thread_delay(10);
+				}
 				continue;
 			}  
 		}

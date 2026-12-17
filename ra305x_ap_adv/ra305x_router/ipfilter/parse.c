@@ -40,6 +40,13 @@
 #include "ipf.h"
 #include "facpri.h"
 
+/* printf is diag_printf here (sys/param.h) but putchar writes to the buffered stdout, which is
+ * not flushed: the separators printed with putchar (space after the interface name, the newline
+ * at the end of a rule) were lost or came out late ("on ra1from", rules on one line). The same
+ * output path for both. */
+#undef putchar
+#define putchar(c)	diag_printf("%c", (c))
+
 extern	struct	ipopt_names	ionames[], secclass[];
 extern	int	opts;
 extern	int	use_inet6;

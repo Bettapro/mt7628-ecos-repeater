@@ -114,7 +114,7 @@ static void controller(struct store *c)
 	st_put(c, "SYS_NET3_IP", "10.0.3.1/24");
 	st_put(c, "SYS_NET3_SCHED", "08:00-20:00");
 	st_put(c, "SYS_NET_OFF", "");
-	st_put(c, "SYS_WIFI_BLOCK", "aa:bb:cc:dd:ee:ff=tv");
+	st_put(c, "SYS_DEV1", "aabbccddeeff|tv|10.0.0.9|B|");
 	st_put(c, "SYS_RSSI_MIN", "-80");
 	st_put(c, "SYS_FWRULE1", "on;web;tcp;net3;;;wan;;80;reject;;");
 	st_put(c, "SYS_TZ_OFFSET", "EU:60");
@@ -128,7 +128,6 @@ static void controller(struct store *c)
 	st_put(c, "SYS_NET3_VLAN", "30");
 	st_put(c, "SYS_LED1", "37;low;uplink");
 	st_put(c, "SYS_BTN1", "");
-	st_put(c, "SYS_DHCP_RES1", "001122334455=10.0.0.9");
 	st_put(c, "SYS_LOG_SERVER", "10.0.0.2");
 	st_put(c, "SYS_REBOOT_AT", "04:00");
 }
@@ -177,16 +176,23 @@ static void test_set(void)
 	assert(group_set_parse("clients;;", &g) == 0 && g.cats == GROUP_C_CLIENTS);
 	assert(grp_in_numlist("1,3", 3) && grp_in_numlist("1,3", 1) && !grp_in_numlist("1,3", 2) && !grp_in_numlist("", 1));
 	/* 3.6.7 categories */
-	assert(group_set_parse("maint;dhcp;time", &g) == 0 && g.cats == (GROUP_C_TIME | GROUP_C_DHCP | GROUP_C_MAINT));
+	assert(group_set_parse("maint;clients;time", &g) == 0 && g.cats == (GROUP_C_TIME | GROUP_C_CLIENTS | GROUP_C_MAINT));
 	group_set_format(&g, out, sizeof out);
-	assert(!strcmp(out, "time;dhcp;maint"));
-	group_set_parse("wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint", &g);
+	assert(!strcmp(out, "clients;time;maint"));
+	/* 3.6.17: the DHCP reservations are part of "clients" (the devices list): no "dhcp" category, its bit is not used */
+	assert(group_set_parse("dhcp", &g) == -1 && group_set_parse("clients;dhcp;maint", &g) == -1);
+	assert(!(GROUP_C_ALL & 0x20) && GROUP_C_ALL == (GROUP_C_WIFI | GROUP_C_CLIENTS | GROUP_C_FW | GROUP_C_TIME | GROUP_C_ADMIN | GROUP_C_MAINT));
+	g.cats = GROUP_C_ALL | 0x20;
+	g.nets = 1;
+	group_set_format(&g, out, sizeof out);
+	assert(!strcmp(out, "wifi:1;clients;fw;time;admin;maint"));
+	group_set_parse("wifi:1,2,3,4,5,6,7;clients;fw;time;admin;maint", &g);
 	assert(g.cats == GROUP_C_ALL && g.nets == 0x7f);
 	/* what a member accepts: empty is every network and category but admin and maint (opted
 	 * in by naming them), "none" nothing */
 	assert(group_accept_parse("", &g) == 0 && g.cats == GROUP_C_DEFAULT_ACCEPT && g.nets == 0x7f);
-	assert(!(g.cats & (GROUP_C_ADMIN | GROUP_C_MAINT)) && (g.cats & GROUP_C_WIFI) && (g.cats & GROUP_C_DHCP));
-	assert(group_accept_parse("wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint", &g) == 0 && g.cats == GROUP_C_ALL);
+	assert(!(g.cats & (GROUP_C_ADMIN | GROUP_C_MAINT)) && (g.cats & GROUP_C_WIFI) && (g.cats & GROUP_C_CLIENTS));
+	assert(group_accept_parse("wifi:1,2,3,4,5,6,7;clients;fw;time;admin;maint", &g) == 0 && g.cats == GROUP_C_ALL);
 	assert(group_accept_parse("none", &g) == 0 && g.cats == 0);
 	assert(group_accept_parse("bogus", &g) == -1);
 	printf("set ok\n");
@@ -241,9 +247,11 @@ static void test_build(void)
 	/* VLAN of networks 2-7 with the Wi-Fi networks (never network 1); LEDs and buttons with the time */
 	assert(strstr(blob, "\nSYS_NET3_VLAN=30\n") && strstr(blob, "\nSYS_NET7_VLAN=\n"));
 	assert(strstr(blob, "\nSYS_LED1=37;low;uplink\n") && strstr(blob, "\nSYS_BTN_RST=\n") && strstr(blob, "\nSYS_BTN2=\n"));
-	n = build(&c, "dhcp;maint", blob);
+	/* "clients" carries the devices list (8 keys, with the names, fixed addresses and access), the networks only for the allowed devices and the client limits */
+	n = build(&c, "clients;maint", blob);
 	blob[n] = 0;
-	assert(!strcmp(blob, "#GROUP_SET=dhcp;maint\nSYS_DHCP_RES1=001122334455=10.0.0.9\nSYS_DHCP_RES2=\n"
+	assert(!strcmp(blob, "#GROUP_SET=clients;maint\nSYS_DEV1=aabbccddeeff|tv|10.0.0.9|B|\nSYS_DEV2=\nSYS_DEV3=\nSYS_DEV4=\nSYS_DEV5=\nSYS_DEV6=\nSYS_DEV7=\nSYS_DEV8=\n"
+			     "SYS_WIFI_ALLOWNET=\nSYS_RSSI_MIN=-80\nSYS_RATE_DOWN=\nSYS_RATE_UP=\n"
 			     "SYS_LOG_SERVER=10.0.0.2\nSYS_UPLINK_WD=\nSYS_TELNET_OFF=\nSYS_REBOOT_AT=04:00\n"));
 	/* a line break inside a value cannot add a line */
 	st_put(&c, "SYS_LED", "x\nSYS_NAME=evil");
@@ -1206,7 +1214,7 @@ static void test_key_cat(void)
 		"WLN_AuthMode#", "WLN_AuthMode#1x", "WLN_AuthMode", "NET_ON#1x", "NET_ONX#1", "NET_OF#1",
 		"#1", "FOO", "", "SYS_LED6", "SYS_USERS2", "WLN_HideSSID#7", "NET_OFF#7", "SYS_NET7_VLAN" };
 	static const struct group_set sets[] = { { GROUP_C_ALL, 0x7f }, { GROUP_C_WIFI, 0x05 },
-		{ GROUP_C_CLIENTS | GROUP_C_FW, 0 }, { GROUP_C_TIME | GROUP_C_ADMIN | GROUP_C_DHCP | GROUP_C_MAINT, 0 },
+		{ GROUP_C_CLIENTS | GROUP_C_FW, 0 }, { GROUP_C_TIME | GROUP_C_ADMIN | GROUP_C_MAINT, 0 },
 		{ 0, 0 }, { GROUP_C_WIFI | GROUP_C_FW, 0x40 } };
 	static const struct group_set all = { GROUP_C_ALL, 0x7f };
 	unsigned i, j;

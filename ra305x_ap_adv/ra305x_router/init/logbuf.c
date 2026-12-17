@@ -23,6 +23,7 @@
 #define HAL_RESTORE_INTERRUPTS(s) ((void)(s))
 #endif
 #include "logbuf.h"
+#include <ipv4_strict.h>
 
 /* power of two; 32 KB: at 8 KB the boot messages alone filled it */
 #define LOG_SIZE 32768
@@ -88,7 +89,7 @@ int logbuf_parse_server(const char *s, unsigned long *ip, unsigned short *port)
 	if (!l || l >= sizeof a) return -1;
 	memcpy(a, s, l);
 	a[l] = 0;
-	if (!inet_aton(a, &in) || !in.s_addr) return -1;
+	if (!ipv4_aton_strict(a, &in) || !in.s_addr) return -1;
 	if (c) {
 		char *end;
 		p = strtol(c + 1, &end, 10);

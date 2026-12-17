@@ -8,6 +8,9 @@ import tempfile
 
 repo = Path(__file__).resolve().parents[1]
 web = repo / 'ra305x_ap_adv/ra305x_router/websrc/web'
+# every page the server sends must stay below LVWR_ZWEB_PAGE_MAX (192 KB): over it the server answers 500 and tools/build.sh stops
+for page_file in sorted(p for p in web.rglob('*') if p.is_file()):
+    assert page_file.stat().st_size < 196608, f'{page_file.name} is {page_file.stat().st_size} bytes: must stay below LVWR_ZWEB_PAGE_MAX (196608)'
 source = (repo / 'ra305x_ap_adv/ra305x_router/websrc/cgi/cgi_v2/cgi_api.c').read_bytes().decode('latin1')
 start = source.index('/* English AP/repeater UI.')
 end = source.index('\nstatic int wifi_ui_restart(void)\n{', start)
@@ -20,6 +23,10 @@ lines_end = source.index('/* ---------------- port forwarding', lines_start)
 routes_start = source.index('static int rt_apply_line(')
 routes_end = source.index('/* ---------------- group of nodes', routes_start)
 implementation += '\n' + source[lines_start:lines_end] + '\n' + source[routes_start:routes_end]
+# the devices handlers (ACTION=devices, client, wifiaccess): their own functions, tested through the harness
+dev_start = source.index('/* Devices list (init/wifi_acl.c), saved and applied at once')
+dev_end = source.index('void CGI_system_apply(http_req *req)\n{', dev_start)
+implementation += '\n' + source[dev_start:dev_end]
 constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed', 'CFG_del'})
 defines = '#define CFG_NO_EVENT 999\n' + ''.join(f'#define {name} {i+1}\n' for i, name in enumerate(constants))
 harness = (repo / 'tools/wifi_ui_test.c').read_text()
@@ -150,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-mdns-tests-') as temp:
 # Console log ring and syslog server parsing (init/logbuf.c)
 with tempfile.TemporaryDirectory(prefix='tomada-log-tests-') as temp:
     binary = Path(temp) / 'logbuf_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DLOGBUF_HOST_TEST', f'-I{router}/init', '-o', str(binary), str(repo / 'tools/logbuf_test.c')], check=True)
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DLOGBUF_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/logbuf_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
 
 # Reason for the last restart (init/restart_reason.c)
@@ -219,28 +226,52 @@ cgi_src = (router / 'websrc/cgi/cgi_v2/cgi_api.c').read_text(errors='replace')
 assert '!strcmp(action,"button")' in cgi_src and '\\"btn_pins\\"' in cgi_src and 'btn_reload();' in cgi_src
 print('PASS: buttons (parsing, pins, timing, 5 s factory reset, keys, card, console test, docs)')
 
-# Wi-Fi access lists (init/wifi_acl.c): parsing, keys, lockout checks; keys, card, CGI, apply, docs
+# Devices list (init/wifi_acl.c): parsing, keys, per-network ACLs, lockout checks; keys, CGI, apply, DHCP servers, group
 with tempfile.TemporaryDirectory(prefix='tomada-acl-tests-') as temp:
     binary = Path(temp) / 'wifi_acl_test'
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DWIFI_ACL_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/wifi_acl_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
-acl_keys = ['WIFI_BLOCK2', 'WIFI_BLOCK3', 'WIFI_BLOCK4', 'WIFI_BLOCK5', 'WIFI_ALLOW1', 'WIFI_ALLOW2', 'WIFI_ALLOW3', 'WIFI_ALLOW4', 'WIFI_ALLOW5', 'WIFI_ALLOWNET']
-for idx, key in enumerate(acl_keys, 200):
+cfg_data_txt = (router / 'cfg/cfg_data.c').read_text()
+profile_txt = (router / 'config/ap_router/outline/profile.txt').read_text()
+for idx, key in [(i + 217, f'DEV{i + 1}') for i in range(8)] + [(209, 'WIFI_ALLOWNET')]:
     assert re.search(rf'#define CFG_SYS_{key}\s+CFG_SYS_\({idx},CFG_TYPE_STR\)', cfg_id), f'CFG_SYS_{key}'
-    assert f'CFG_STR_ENTRY_( SYS_{key} )' in (router / 'cfg/cfg_data.c').read_text()
-    assert re.search(rf'^SYS_{key}=$', (router / 'config/ap_router/outline/profile.txt').read_text(), re.M)
+    assert len(re.findall(rf'CFG_SYS_\({idx},', cfg_id)) == 1, f'index {idx} used once'
+    assert f'CFG_STR_ENTRY_( SYS_{key} )' in cfg_data_txt
+    assert re.search(rf'^SYS_{key}=$', profile_txt, re.M)
+# the older keys keep their ids (never reused) and are no longer read or written by any code
+old_keys = {'WIFI_BLOCK': 136, 'WIFI_BLOCK2': 200, 'WIFI_BLOCK3': 201, 'WIFI_BLOCK4': 202, 'WIFI_BLOCK5': 203, 'WIFI_ALLOW1': 204, 'WIFI_ALLOW2': 205, 'WIFI_ALLOW3': 206, 'WIFI_ALLOW4': 207, 'WIFI_ALLOW5': 208, 'DHCP_RES1': 142, 'DHCP_RES2': 143}
+for key, idx in old_keys.items():
+    assert re.search(rf'#define CFG_SYS_{key}\s+CFG_SYS_\({idx},CFG_TYPE_STR\)', cfg_id), f'CFG_SYS_{key} keeps its id'
+for rel in ('init/wifi_acl.c', 'init/lan_start.c', 'init/group.c', 'dhcpd/src/dhcps_net.c', 'dhcpd/src/dhcpd.c', 'websrc/cgi/cgi_v2/cgi_api.c', 'include/wifi_acl.h'):
+    text = (router / rel).read_text(errors='replace')
+    assert not re.search(r'CFG_SYS_(WIFI_BLOCK|WIFI_ALLOW[1-5]|DHCP_RES)', text) and not re.search(r'"SYS_(WIFI_BLOCK|WIFI_ALLOW[1-5]|DHCP_RES)', text), f'{rel} does not use the old list keys'
 assert 'wifi_acl.o' in (router / 'init/Makefile').read_text()
-acl_card = page[page.index('id="h-clacc"'):page.index('id="tab-vpn"')]
-assert all(f'id="{i}"' in acl_card for i in ('acl-nets', 'acl-save', 'allowed-list', 'blocked-list', 'acl-mac', 'acl-name', 'acl-allow', 'acl-block', 'acl-add-msg'))
-assert 'private Wi-Fi address' in acl_card and 'not someone determined' in acl_card
 lan = (router / 'init/lan_start.c').read_text(errors='replace')
 apply_acl = lan[lan.index('void wlan_apply_runtime(void)'):lan.index('extern void sched_net_reset(void);')]
-assert apply_acl.index('"AccessPolicy=0"') < apply_acl.index('"ACLClearAll=1"') < apply_acl.index('"ACLAddEntry=%s"'), 'policy off while the list is rebuilt'
-assert 'acl_allow_nets()' in apply_acl and 'CFG_SYS_WIFI_BLOCK' not in apply_acl
+assert apply_acl.index('"AccessPolicy=0"') < apply_acl.index('"ACLClearAll=1"') < apply_acl.index('"ACLAddEntry=%s"') < apply_acl.index('"AccessPolicy=%d"'), 'policy off while the list is rebuilt'
+assert 'acl_allow_nets()' in apply_acl and 'dev_load(dev)' in apply_acl and 'dev_acl_build(dev, ndev, n + 1, nets, macs, &policy)' in apply_acl
+assert apply_acl.index('wlan_net_off(1)') < apply_acl.index('dev_acl_build('), 'network 1 off: hidden with an empty allow list, before the devices'
+assert apply_acl.index('"AccessPolicy=1"') < apply_acl.index('continue;') < apply_acl.index('dev_acl_build('), 'network 1 off: allow policy with no entry'
+assert 'Wi-Fi clients: %d devices listed, networks only for the allowed devices: %s' in apply_acl
 assert '!strcmp(action,"wifiaccess")' in cgi_src and 'acl_lockout(' in cgi_src and 'wifi_ui_requester(req, me)' in cgi_src
-assert '"ERROR: OP must be disconnect, block, allow or remove"' in cgi_src and 'unblock' not in cgi_src[cgi_src.index('!strcmp(action,"client")'):cgi_src.index('!strcmp(action,"wifiaccess")')]
-assert '### Wi-Fi access lists' in llms_txt and 'ALLOW_NETS' in llms_txt and 'OP=<disconnect|block|allow|remove>' in llms_txt and '"mac;mac"' not in llms_txt
-print('PASS: Wi-Fi access lists (parsing, keys, lockout checks, card, CGI, apply order, docs)')
+sys_apply = cgi_src[cgi_src.index('void CGI_system_apply(http_req *req)'):]
+assert 'devices_ui_client(req);' in sys_apply and 'devices_ui_list(req);' in sys_apply and 'devices_ui_nets(req);' in sys_apply
+assert '!strcmp(action,"devices")' in sys_apply and '!strcmp(action,"client")' in sys_apply and '"dhcpres"' not in cgi_src, 'ACTION=devices added, ACTION=dhcpres removed'
+save_dev = cgi_src[cgi_src.index('static int devices_ui_save('):cgi_src.index('static void devices_ui_list(')]
+assert save_dev.index('acl_lockout(') < save_dev.index('dev_save(') < save_dev.index('cfg_commit_save()') < save_dev.index('wlan_apply_runtime();') < save_dev.index('DHCPD_reservations_reload();'), 'one validation, one save, then the Wi-Fi apply and the DHCP reload'
+# the DHCP servers read the fixed addresses of the devices list
+dhcps_src = (router / 'dhcpd/src/dhcps_net.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+assert 'dev_fix_load(t->f, DEV_MAX)' in dhcps_src and 'dev_fix_find(t->f, t->n, mac, n, m, a)' in dhcps_src and 'dev_fix_other(t->f, t->n, a, mac)' in dhcps_src
+assert 'dhcp_res_get(k, rmac, &rip)' in (router / 'dhcpd/src/dhcpd.c').read_bytes().decode('latin1')
+assert '#define RES_MAX' not in dhcps_src and 'struct res_tab { int n; struct dev_fix f[DEV_MAX]; };' in dhcps_src
+# group: "clients" carries the devices list; no "dhcp" category
+grp_c = (router / 'init/group.c').read_text()
+grp_h = (router / 'include/group.h').read_text()
+assert '"dhcp"' not in grp_c and 'GROUP_C_DHCP' not in grp_c + grp_h and 'grp_dhcp' not in grp_c
+assert re.search(r'grp_clients\[\] = \{ "SYS_DEV1", "SYS_DEV2", "SYS_DEV3", "SYS_DEV4",\s+"SYS_DEV5", "SYS_DEV6", "SYS_DEV7", "SYS_DEV8", "SYS_WIFI_ALLOWNET",\s+"SYS_RSSI_MIN", "SYS_RATE_DOWN", "SYS_RATE_UP", NULL \};', grp_c)
+assert re.search(r'if \(r\.changed & GROUP_C_CLIENTS\) \{\s+wlan_apply_runtime\(\);\s+DHCPD_reservations_reload\(\);', grp_c), 'a member applies the Wi-Fi access and reloads the fixed addresses'
+assert '#define GROUP_C_ALL\t\t0x5f' in grp_h, 'bit 0x20 (old DHCP category) unused'
+print('PASS: devices list (parsing, keys, per-network ACL, lockout checks, CGI, apply order, DHCP servers, group category)')
 
 # ping reply: show_icmp gets the destination sockaddr, not the IP address as a pointer (crash on any reply)
 ping_src = (router / 'lib/ping.c').read_text(errors='replace')
@@ -622,7 +653,7 @@ assert 'grp_write_by(s, (unsigned char *)buf, n, cyg_current_time() + 500)' in s
 assert 'g_peers[k].ip == ip' in c_function(grp_b, 'static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)'), 'a command goes only to the address its member announces from'
 assert 'ioctl(s, FIONBIO, &on);' in c_function(grp_b, 'static int grp_write_by(int s, const unsigned char *b, int n, cyg_tick_count_t deadline)')
 gjs = (web / 'group.js').read_text(encoding='utf-8')
-assert "var DEFAULT_ACCEPT = 'wifi:1,2,3,4,5,6,7;clients;fw;time;dhcp';" in gjs and "if (accept === DEFAULT_ACCEPT) accept = '';" in gjs
+assert "var DEFAULT_ACCEPT = 'wifi:1,2,3,4,5,6,7;clients;fw;time';" in gjs and "if (accept === DEFAULT_ACCEPT) accept = '';" in gjs
 assert 'empty for the default (every category but admin and maint' in (web / 'llms.txt').read_text(encoding='utf-8')
 print('PASS: 3.6.11 group: admin and maint opted in, admin credentials reloaded, failed saves retried, reply deadline, commands only to their member; login limiter lets the right password in; credentials swapped in one step; scan, ping and traceroute without the settings lock; Wi-Fi worker save under the lock; legacy CMD refused; multipart bounds; traceroute DNS once')
 
@@ -812,7 +843,7 @@ spi_prog = c_function(spi_src, 'static int mx25lxxx_program(')
 assert spi_prog.count('if (raspi_wait_ready(') == 4 and spi_prog.count('return CYG_FLASH_ERR_PROGRAM;') == 3 and re.search(r'\n\traspi_wait_ready\(', spi_prog) is None, 'a page write that never finishes is an error, not ignored'
 pf_src = source_of('init/port_fwd.c')
 assert 'else if (lo == 1)' in pf_src and '"port <= %d"' in pf_src, 'a range starting at 1 is "port <= hi", not "port 0 >< hi+1"'
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.16"', source_of('include/version.h'))
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.\d+\.\d+"', source_of('include/version.h')), 'version.h: a well-formed "3.N.N" version string (no edit needed at each release)'
 print('PASS: 3.6.13 group command copied under the lock, load without memory, 2 s idle deadline and backlog 4, peer default accept; dead code removed, lan_start and net_rt declarations, SPI program errors, port range from 1, version 3.6.15')
 
 # 3.6.13: critical review fixes (incomplete install blocks restarts, failed saves keep the change count, factory reset saves, firewall reload under splimp, SPI wait by time and BP3 bit, login after a password change, 2 s group idle deadline, SNTP era 1 check, 32 timeouts)
@@ -1032,7 +1063,7 @@ assert 'k >= j->size - j->n - 1' in c_function(g15, 'static void grp_jstep(') an
 assert int(re.search(r'#define GROUP_JSON_MAX\s+(\d+)', gh15).group(1)) >= 6144
 cgs15 = c_function(api15, 'void CGI_group_state(http_req *req)')
 assert 'malloc(GROUP_JSON_MAX)' in cgs15 and 'group_state_json(buf, GROUP_JSON_MAX)' in cgs15 and '4608' not in cgs15, 'heap buffer, sized for 8 devices'
-ref15 = c_function(g15, 'static int grp_refresh(char *buf)')
+ref15 = c_function(g15, 'static int grp_refresh2(char *buf, int save)')
 assert ref15.count('group_cfg_lock();') == 1 and ref15.count('group_cfg_unlock();') == 4
 assert ref15.index('group_cfg_lock();') < ref15.index('n = grp_package(buf);') < ref15.index('group_hash(buf, n, h);') < ref15.index('CFG_set_str(CFG_SYS_GROUP_GEN, v);') < ref15.rindex('group_cfg_unlock();'), 'the package is made under the settings lock'
 # the log lines of the group are not hidden as noise by the page
@@ -1119,3 +1150,90 @@ assert 'if (pool_ready) {' in pool16 and pool16.index('blake2s_update(&x, pool_k
 rb16 = routes_fn[routes_fn.index('if (rc) {'):routes_fn.index('free(olds);')]
 assert 'for (i = RT_ROUTES_MAX - 1; i >= 0; i--)' in rb16 and 'for (i = 0; i < RT_ROUTES_MAX; i++)' not in rb16, 'routes rollback: descending'
 print('PASS: 3.6.15 group review (flood during the search, TCP only for announced addresses and once in 2 s, replay, undo after a failed save, passphrase cleared from the request, error shown, key wiped, join result, nonce pool, routes rollback)')
+
+# ---- 3.6.17 phase 2 firmware fixes (uplink monitor, client left, one save per change, boot wait, dnsmasq, wlan_apply lock, fw rule print, secrets, strict IPv4) ----
+# 1. uplink monitor every second: the beacon timeout is tested at that rate, the null frame keep-alive stays at 2 s
+drv_ap = repo / 'ra305x_drivers/Jedi_7628/embedded/ap'
+mlme_src = (drv_ap / 'ap_mlme.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+assert re.search(r'\n\tApCliIfMonitor\(pAd\);\n', mlme_src) and not re.search(r'OneSecPeriodicRound % 2 == 0\)\n\t\tApCliIfMonitor', mlme_src), 'ApCliIfMonitor runs every second'
+apcli_src = (drv_ap / 'ap_apcli.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+monitor = c_function(apcli_src, 'VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)')
+assert '(4 * OS_HZ)' in monitor and '((pAd->Mlme.OneSecPeriodicRound % 2) == 0)' in monitor.split('ApCliRTMPSendNullFrame')[0][-300:], 'beacon threshold stays 4 s, null frame every 2 s'
+
+# 2. "Client left" also for a client that was removed and joined again between two rounds (driver flush after an uplink drop)
+health_src = source_of('init/health.c')
+with tempfile.TemporaryDirectory(prefix='tomada-health-client-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/health_client_test.c').read_text().replace('/* IMPLEMENTATION */', c_function(health_src, 'static int health_client_rejoined(')))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+hc = c_function(health_src, 'static void health_clients(void *dev)')
+assert 'health_client_rejoined(cur[i].connected, up - prev_up)' in hc and hc.index('health_client_event("left", now[i], 0);') < hc.index('health_client_event("joined", now[i], cur[i].rssi);', hc.index('health_client_rejoined')), 'left then joined for a re-association'
+assert 'prev_up = up;' in hc
+
+# 3. one flash save per change: the controller's new generation goes into the save of the change
+grp_src = source_of('init/group.c')
+assert 'static int grp_refresh2(char *buf, int save)' in grp_src and 'if (save && grp_save())' in grp_src
+pre = c_function(grp_src, 'void group_cfg_precommit(void)')
+assert 'grp_refresh2(buf, 0);' in pre and 'CFG_save' not in pre and 'grp_save' not in pre and 'g_role != GROUP_ROLE_CONTROLLER' in pre and 'free(buf);' in pre
+api_src = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+ccs = c_function(api_src, 'static int cfg_commit_save(void)')
+assert ccs.index('group_cfg_lock();') < ccs.index('group_cfg_precommit();') < ccs.index('CFG_commit(CFG_NO_EVENT)') < ccs.index('CFG_save_user()'), 'generation set under the lock before the commit'
+worker = c_function(api_src, 'static void wifi_ui_worker(cyg_addrword_t arg)')
+assert worker.index('group_cfg_lock();') < worker.index('group_cfg_precommit();') < worker.index('CFG_save_user()')
+
+# 4. boot: wait for ra0 / apcli0 by polling (10 ticks, at most 200) instead of a fixed 2 s
+main_src = source_of('init/main.c')
+assert 'cyg_thread_delay(200);' not in main_src and 'wait_wifi_interfaces();\n    bdginit();' in main_src
+wait = c_function(main_src, 'static void wait_wifi_interfaces(void)')
+assert 'ifunit("ra0")' in wait and 'ifunit("apcli0")' in wait and 'cyg_thread_delay(10);' in wait and 'waited >= 200' in wait and 'ticks' in wait
+
+# 5. dnsmasq: blocking select of 100 ms, no sleeps in the loop
+dns_src = source_of('dnsmasq/src/dnsmasq.c')
+assert 'cyg_thread_delay(2);' not in dns_src and dns_src.count('cyg_thread_delay(10);') == 1 and 'tv.tv_usec = 100000;' in dns_src
+dloop = dns_src[dns_src.index('while (dns_running)'):dns_src.index('now = time(NULL);')]
+assert 'cyg_thread_delay(10);' in dloop and dloop.index('if (ready < 0)') < dloop.index('cyg_thread_delay(10);'), 'a sleep only after a select error'
+
+# 6. wlan_apply_runtime: one run at a time
+lan_src = source_of('init/lan_start.c')
+wlan = c_function(lan_src, 'void wlan_apply_runtime(void)')
+assert 'cyg_mutex_init(&wlan_apply_mx);' in wlan and wlan.index('cyg_mutex_lock(&wlan_apply_mx);') < wlan.index('wlan_apply_runtime_locked();') < wlan.index('cyg_mutex_unlock(&wlan_apply_mx);')
+locked = c_function(lan_src, 'static void wlan_apply_runtime_locked(void)'+chr(10)+'{')
+assert 'group_cfg_lock' not in locked and 'fw_reload_lock' not in locked and 'cyg_mutex_lock' not in locked, 'the mutex is a leaf'
+assert 'Lock order' in lan_src
+
+# 7. fw rule: separators go through the same output as printf (putchar is the buffered stdout)
+parse_src = source_of('ipfilter/parse.c')
+assert '#undef putchar\n#define putchar(c)\tdiag_printf("%c", (c))' in parse_src
+
+# 8. secrets in the CLI: exact mask, boot script lines with a key are not logged (names: tools/cfg_secret_test.c)
+sec_src = source_of('cli/cmd_cfg_secret.h')
+for plain in ('WLN_WEP_KEYMODE', 'WLN_WEP_KEYSET', 'LAN_DHCPD_PASS_WDN', 'POE_PASSWDALG'):
+    assert f'"{plain}"' in sec_src, plain
+boot_src = source_of('cli/cmd_boot.c')
+assert '#include "cmd_cfg_secret.h"' in boot_src and 'if (cfg_line_has_secret(shown))' in boot_src
+assert boot_src.index('if (cfg_line_has_secret(shown))') < boot_src.index('CLI_exec_line(root, line)') < boot_src.index('diag_printf("startup %d: %s -> %s\\n"')
+
+# 9. strict dotted quad (no leading zero) in the address parsers and the CGI validators
+with tempfile.TemporaryDirectory(prefix='tomada-ipv4-strict-') as temp:
+    binary = Path(temp) / 'ipv4_strict_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/ipv4_strict_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+for rel in ('init/fw_rules.c', 'init/port_fwd.c', 'init/static_rt.c', 'init/logbuf.c', 'init/net_extra.c'):
+    text = source_of(rel)
+    assert '#include <ipv4_strict.h>' in text and 'ipv4_aton_strict(' in text and 'inet_aton(' not in text, rel
+for field in ('dns, &a)', 'ip, &a_ip)', 'mask, &a_mask)', 'gw, &a_gw)', 'dns, &a_dns)'):
+    assert f'ipv4_aton_strict({field}' in api_src, field
+print('PASS: 3.6.17 phase 2 firmware (uplink monitor 1 s, client left after a flush, one save per change, boot wait, dnsmasq select, wlan_apply lock, fw rule print, CLI secrets, strict IPv4)')
+
+# review fixes: one save in the Wi-Fi apply path, devices list restored after a failure, ACTION list, strict address in the devices list
+api_r = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+wa = c_function(api_r, 'void CGI_wifi_apply(http_req *req)')
+assert wa.index('group_cfg_precommit();') < wa.index('if (routed || was_routed) {'), 'precommit also before the worker save'
+ds = c_function(api_r, 'static int devices_ui_save(http_req *req, struct dev_ent *e, int n)')
+assert ds.index('dev_keys_get(') < ds.index('dev_save(e, n)') < ds.index('if (cfg_commit_save()) {') < ds.index('dev_keys_set(') < ds.index('CFG_commit(CFG_NO_EVENT);'), 'old keys back after a failed save'
+assert 'dhcpres' not in api_r and 'trace, devices, netoff' in api_r
+acl_r = source_of('init/wifi_acl.c')
+assert 'ipv4_quad_ok(s, strlen(s))' in c_function(acl_r, 'int dev_ip_parse(const char *s, unsigned char ip[4])') and 'dev_keys_set(old);' in c_function(acl_r, 'int dev_save(const struct dev_ent *e, int n)')
+print('PASS: 3.6.17 review fixes (one save in the Wi-Fi apply, devices list restored, strict device address)')

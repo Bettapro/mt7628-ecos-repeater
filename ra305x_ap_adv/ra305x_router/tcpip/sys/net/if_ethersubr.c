@@ -1066,8 +1066,6 @@ else if (ether_type == ETHERTYPE_ARP)
 			 * it dropped (m_free'd) the packet itself.
 			 */
 			if (m == NULL) {
-			    if (bif == BDG_BCAST || bif == BDG_MCAST)
-				printf("bdg_forward drop MULTICAST PKT\n");
 			    ifp->if_ibytes += rx_len;
 			    return;
 			}

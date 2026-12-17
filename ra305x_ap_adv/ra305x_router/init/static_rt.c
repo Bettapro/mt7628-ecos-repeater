@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <static_rt.h>
+#include <ipv4_strict.h>
 
 /* ---------------- parsing and checking ---------------- */
 
@@ -53,7 +54,8 @@ static int rt_addr(const char *s, size_t len, unsigned long *ip)
 		return -1;
 	memcpy(a, s, len);
 	a[len] = 0;
-	if (!inet_aton(a, &in))
+	/* no leading zero in an octet: inet_aton would read it as octal */
+	if (!ipv4_aton_strict(a, &in))
 		return -1;
 	*ip = in.s_addr;
 	return 0;

@@ -2215,7 +2215,8 @@ int CFG_commit(int id)
 	int rc=0;
 	int update_cnt = 0;
 	
-	diag_printf("CFG_commit: %d update!\n", cfg_update_cnt);
+	if (cfg_update_cnt)
+		diag_printf("CFG_commit: %d update!\n", cfg_update_cnt);
 	if (cfg_verify_flag)
 		cfg_verify_chk();
 

@@ -97,10 +97,12 @@
 <div class="tile"><span class="t-label">Stack headroom</span><span class="t-value" id="dev-stk-v">–</span><meter id="dev-stk" min="0" max="100" low="70" high="85" optimum="0" value="0"></meter><span class="t-sub" id="dev-stk-txt">–</span></div>
 <div class="tile"><span class="t-label">Firmware space</span><span class="t-value" id="dev-fw-v">–</span><meter id="dev-fw" min="0" max="100" low="80" high="95" optimum="0" value="0"></meter><span class="t-sub" id="dev-fw-txt">–</span></div>
 </div>
+<div class="scroll">
 <table id="dev-table">
 <thead><tr><th>Interface</th><th>Receiving</th><th>Sending</th><th>Received</th><th>Sent</th></tr></thead>
 <tbody id="dev-ifs"><tr><td colspan="5">–</td></tr></tbody>
 </table>
+</div>
 <small>Seen from this device: on the uplink, received is what comes from the main router; on the Wi-Fi AP, what comes from the clients. Totals since the last restart or counter reset (Maintenance tab).</small>
 <details class="more" id="th-if-box"><summary>Traffic history (last hour)</summary>
 <div class="hist">
@@ -127,7 +129,7 @@
 <details class="pane" aria-labelledby="h-clients"><summary><h2 id="h-clients">Wi-Fi clients</h2></summary>
 <div class="scroll">
 <table id="cl-table">
-<thead><tr><th>Network</th><th>Device</th><th>Signal</th><th>Rate ↓ / ↑</th><th>Activity</th><th>Connected</th><th class="right">Actions</th></tr></thead>
+<thead><tr><th>Network</th><th>Device</th><th>Signal</th><th>Speed now ↓ / ↑</th><th>Traffic total</th><th>Connected</th><th class="right">Actions</th></tr></thead>
 <tbody id="cl-list"><tr><td colspan="7">–</td></tr></tbody>
 </table>
 </div>
@@ -305,19 +307,31 @@
 <p id="rescue-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 
-<details class="pane" aria-labelledby="h-dhcpres" id="dhcpres"><summary><h2 id="h-dhcpres">DHCP reservations</h2></summary>
-<p class="banner" id="grp-m-dhcp" hidden></p>
-<p class="lead">Always the same address for a device, from this device's DHCP server. Applied at once.</p>
-<ul id="res-list" class="plain"><li>None.</li></ul>
-<div class="grid2">
-<div><label for="res-mac">Device MAC</label>
-<input id="res-mac" maxlength="17" autocomplete="off" spellcheck="false" placeholder="aa:bb:cc:dd:ee:ff"></div>
-<div><label for="res-ip">Address</label>
-<input id="res-ip" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.1.50"></div>
+<details class="pane" aria-labelledby="h-devices" id="devices"><summary><h2 id="h-devices">Devices</h2></summary>
+<p class="banner" id="grp-m-devices" hidden></p>
+<p class="lead">A name, a fixed address and an access for the devices you know. Applied at once.</p>
+<div class="scroll">
+<table id="dv-table">
+<thead><tr><th>Name</th><th>MAC</th><th>Fixed address</th><th>Access</th><th title="None ticked: all the networks">Networks</th><th class="right">Actions</th></tr></thead>
+<tbody id="dv-list"><tr><td colspan="6">No devices.</td></tr></tbody>
+</table>
 </div>
-<div class="row actions"><button type="button" id="res-add" class="secondary">Add</button><button type="button" id="res-save">Save</button></div>
-<small id="res-hint">Used in router and gateway modes and in NAT networks, where this device hands out addresses; the address must be in that network. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Up to 16.</small>
-<p id="res-msg" class="msg" role="status" aria-live="polite"></p>
+<h3>Add a device</h3>
+<div class="grid2">
+<div><label for="dv-mac">Device MAC</label>
+<input id="dv-mac" maxlength="17" autocomplete="off" spellcheck="false" placeholder="aa:bb:cc:dd:ee:ff"></div>
+<div><label for="dv-name">Name (optional)</label>
+<input id="dv-name" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Living room TV"></div>
+<div><label for="dv-ip">Fixed address (optional)</label>
+<input id="dv-ip" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.1.50"></div>
+<div><label for="dv-access">Access</label>
+<select id="dv-access"><option value="default">Default</option><option value="allow">Allow</option><option value="block">Block</option></select></div>
+</div>
+<span id="dv-nets-lab" class="fl">Networks</span>
+<div id="dv-nets" class="checks" role="group" aria-labelledby="dv-nets-lab">All</div>
+<div class="row actions"><button type="button" id="dv-add" class="secondary">Add</button><button type="button" id="dv-save">Save</button></div>
+<small>Fixed address: used only where this device hands out addresses (router and gateway modes, NAT networks); the address must be in that network. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Block: refused on the networks open to everyone. Allow: used only by the networks open only to the allowed devices. Networks: none ticked means all. Also from the client list in the Status tab. Up to 48.</small>
+<p id="dv-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 
 <!-- its code is loaded by index.js on the first opening of the pane -->
@@ -435,24 +449,6 @@
 <div class="row actions"><button type="button" id="acl-save">Save</button></div>
 <small><strong>Everyone except the blocked devices</strong> is the usual choice. <strong>Only the allowed devices</strong> refuses any other device, even with the right password, and disconnects it: allow the devices first. Phones use a private Wi-Fi address for each network: allow the address the phone shows for this network, or turn its private address off. A filter by address keeps out casual guests, not someone determined: the password protects the network.</small>
 <p id="acl-msg" class="msg" role="status" aria-live="polite"></p>
-<h3>Allowed devices</h3>
-<ul id="allowed-list" class="plain"><li>None.</li></ul>
-<small>Used only by the networks open only to the allowed devices.</small>
-<p id="allowed-msg" class="msg" role="status" aria-live="polite"></p>
-<h3>Blocked devices</h3>
-<ul id="blocked-list" class="plain"><li>None.</li></ul>
-<small>Refused on the networks open to everyone. A phone with a private Wi-Fi address may get a new one and connect again.</small>
-<p id="blocked-msg" class="msg" role="status" aria-live="polite"></p>
-<h3>Add a device</h3>
-<div class="grid2">
-<div><label for="acl-mac">Device MAC</label>
-<input id="acl-mac" maxlength="17" autocomplete="off" spellcheck="false" placeholder="aa:bb:cc:dd:ee:ff"></div>
-<div><label for="acl-name">Name (optional)</label>
-<input id="acl-name" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Living room TV"></div>
-</div>
-<div class="row actions"><button type="button" id="acl-allow" class="secondary">Allow</button><button type="button" id="acl-block" class="secondary">Block</button></div>
-<small>Also from the client list in the Status tab (Allow, Block). A device is in one list at most: allowing it unblocks it, blocking it removes it from the allowed devices. Up to 32 in each list.</small>
-<p id="acl-add-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 </div>
 
@@ -547,22 +543,20 @@
 <label class="check"><input type="checkbox" id="grp-c-wifi"> Wi-Fi networks</label>
 <div class="checks" id="grp-nets"></div>
 <small>Name, security, password, hidden, client isolation, on/off; for networks 2–7 also address, schedule, access to other networks and VLAN (used only with a cable uplink and the network bridged). The members' other networks stay theirs.</small>
-<label class="check"><input type="checkbox" id="grp-c-clients"> Client access (blocked and allowed devices, minimum signal, speed limits)</label>
+<label class="check"><input type="checkbox" id="grp-c-clients"> Devices (names, fixed addresses, access) and client limits</label>
 <label class="check"><input type="checkbox" id="grp-c-fw"> Traffic rules</label>
 <label class="check"><input type="checkbox" id="grp-c-time"> Time, LEDs and buttons (time zone, LED mode and functions, button actions)</label>
 <label class="check"><input type="checkbox" id="grp-c-admin"> Admin user name and password</label>
-<label class="check"><input type="checkbox" id="grp-c-dhcp"> DHCP reservations</label>
 <label class="check"><input type="checkbox" id="grp-c-maint"> Maintenance and logging (remote syslog, restart without the main router, Telnet on/off, daily restart: each member a few minutes later)</label>
 <small>Never shared: Internet connection (uplink), address, name, Wi-Fi channel and radio, WireGuard, port forwarding, routes, startup script.</small>
 </fieldset>
 <fieldset id="grp-accept" hidden><legend>Accepted from the controller</legend>
 <label class="check"><input type="checkbox" id="grp-a-wifi"> Wi-Fi networks</label>
 <div class="checks" id="grp-a-nets"></div>
-<label class="check"><input type="checkbox" id="grp-a-clients"> Client access</label>
+<label class="check"><input type="checkbox" id="grp-a-clients"> Devices and client limits</label>
 <label class="check"><input type="checkbox" id="grp-a-fw"> Traffic rules</label>
 <label class="check"><input type="checkbox" id="grp-a-time"> Time, LEDs and buttons</label>
 <label class="check"><input type="checkbox" id="grp-a-admin"> Admin user name and password</label>
-<label class="check"><input type="checkbox" id="grp-a-dhcp"> DHCP reservations</label>
 <label class="check"><input type="checkbox" id="grp-a-maint"> Maintenance and logging</label>
 <small>This device applies only what the controller shares and is ticked here; the rest stays its own. Nothing ticked pauses the group on this device. Ticking a category again replaces those settings with the controller's. Admin user name and password, and maintenance and logging, are taken only when ticked here.</small>
 </fieldset>
@@ -629,7 +623,7 @@
 <div class="row"><button type="button" id="backup" class="secondary">Download settings</button></div>
 <label for="restore-file">Restore from a file</label>
 <input id="restore-file" type="file" accept=".txt,text/plain">
-<div class="row"><button type="button" id="restore" class="danger">Restore &amp; restart</button></div>
+<div class="row"><button type="button" id="restore" class="secondary">Restore from file</button></div>
 <p id="backup-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 
@@ -639,8 +633,8 @@
 <input id="fw-file" type="file" accept=".img,.bin">
 <div class="row actions">
 <button type="button" id="fw-check" class="secondary">Check</button>
-<button type="button" id="fw-test" class="secondary">Test in RAM</button>
-<button type="button" id="fw-install" class="danger">Install</button>
+<button type="button" id="fw-test" class="secondary" title="Temporary: a restart returns to the installed firmware">Test in RAM</button>
+<button type="button" id="fw-install">Install</button>
 </div>
 <p id="fw-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
@@ -657,7 +651,7 @@
 <h3 id="h-log">Log</h3>
 <div class="row log-bar"><button type="button" id="log-refresh" class="secondary">Show log</button><button type="button" id="log-download" class="secondary" hidden>Download log</button>
 <span class="log-opts"><label class="radio"><input type="checkbox" id="log-quiet" checked> Hide repetitive DHCP and 802.1X messages</label>
-<label class="radio"><input type="checkbox" id="log-auto"> Refresh every 5 seconds</label></span></div>
+<label class="radio"><input type="checkbox" id="log-auto"> Auto-refresh (5 s)</label></span></div>
 <div id="log-tools" hidden>
 <label for="log-filter">Filter</label>
 <input id="log-filter" autocomplete="off" spellcheck="false" placeholder="for example wg, DHCP, uplink">

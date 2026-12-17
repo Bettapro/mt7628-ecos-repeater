@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fw_rules.h>
+#include <ipv4_strict.h>
 
 /* ---------------- parsing and checking ---------------- */
 
@@ -61,7 +62,8 @@ static int fw_parse_addr(const char *s, unsigned long *ip, unsigned long *mask)
 		return -1;
 	memcpy(a, s, l);
 	a[l] = 0;
-	if (!inet_aton(a, &in))
+	/* no leading zero in an octet: inet_aton would read it as octal ("010.0.0.1" = 8.0.0.1) */
+	if (!ipv4_aton_strict(a, &in))
 		return -1;
 	if (slash) {
 		char *end;

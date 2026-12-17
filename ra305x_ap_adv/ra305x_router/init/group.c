@@ -79,7 +79,8 @@ int ioctl(int, unsigned long, ...);
 static const unsigned char grp_magic[4] = { 'L', 'V', 'G', '3' };
 static const unsigned char grp_magic_v2[4] = { 'L', 'V', 'G', '2' };
 
-static const char *const grp_cat_names[] = { "wifi", "clients", "fw", "time", "admin", "dhcp", "maint" };
+/* by bit; bit 5 (0x20) is unused since the DHCP reservations joined "clients" */
+static const char *const grp_cat_names[] = { "wifi", "clients", "fw", "time", "admin", "", "maint" };
 #define GRP_CATS	7
 
 /* per-network items of ';' lists, and the value of a missing item */
@@ -157,7 +158,7 @@ void group_set_format(const struct group_set *g, char *out, int size)
 			strcat(buf, "1");
 	}
 	for (i = 1; i < GRP_CATS; i++)
-		if (g->cats & (1u << i))
+		if ((g->cats & (1u << i)) && grp_cat_names[i][0])
 			sprintf(buf + strlen(buf), "%s%s", buf[0] ? ";" : "", grp_cat_names[i]);
 	snprintf(out, size, "%s", buf[0] ? buf : "none");
 }
@@ -187,15 +188,13 @@ void group_set_and(const struct group_set *a, const struct group_set *b, struct 
 typedef int (*grp_key_cb)(void *ctx, const char *name, unsigned cat);
 
 /* the settings of a category without networks; NULL-terminated */
-static const char *const grp_clients[] = { "SYS_WIFI_BLOCK", "SYS_WIFI_BLOCK2", "SYS_WIFI_BLOCK3",
-	"SYS_WIFI_BLOCK4", "SYS_WIFI_BLOCK5", "SYS_WIFI_ALLOW1", "SYS_WIFI_ALLOW2",
-	"SYS_WIFI_ALLOW3", "SYS_WIFI_ALLOW4", "SYS_WIFI_ALLOW5", "SYS_WIFI_ALLOWNET",
+static const char *const grp_clients[] = { "SYS_DEV1", "SYS_DEV2", "SYS_DEV3", "SYS_DEV4",
+	"SYS_DEV5", "SYS_DEV6", "SYS_DEV7", "SYS_DEV8", "SYS_WIFI_ALLOWNET",
 	"SYS_RSSI_MIN", "SYS_RATE_DOWN", "SYS_RATE_UP", NULL };
 /* LED and button pins: every node of a group is the same board */
 static const char *const grp_time[] = { "SYS_TZ_OFFSET", "SYS_LED", "SYS_LED1", "SYS_LED2", "SYS_LED3",
 	"SYS_LED4", "SYS_LED5", "SYS_BTN_RST", "SYS_BTN1", "SYS_BTN2", NULL };
 static const char *const grp_admin[] = { "SYS_USERS", "SYS_ADMPASS", NULL };
-static const char *const grp_dhcp[] = { "SYS_DHCP_RES1", "SYS_DHCP_RES2", NULL };
 /* a member restarts some minutes after SYS_REBOOT_AT (group_reboot_offset) */
 static const char *const grp_maint[] = { "SYS_LOG_SERVER", "SYS_UPLINK_WD", "SYS_TELNET_OFF", "SYS_REBOOT_AT", NULL };
 
@@ -247,8 +246,6 @@ static int grp_keys(const struct group_set *g, grp_key_cb cb, void *ctx)
 	if ((g->cats & GROUP_C_TIME) && grp_list_keys(grp_time, GROUP_C_TIME, cb, ctx))
 		return 1;
 	if ((g->cats & GROUP_C_ADMIN) && grp_list_keys(grp_admin, GROUP_C_ADMIN, cb, ctx))
-		return 1;
-	if ((g->cats & GROUP_C_DHCP) && grp_list_keys(grp_dhcp, GROUP_C_DHCP, cb, ctx))
 		return 1;
 	if ((g->cats & GROUP_C_MAINT) && grp_list_keys(grp_maint, GROUP_C_MAINT, cb, ctx))
 		return 1;
@@ -336,8 +333,6 @@ static unsigned grp_key_cat(const struct group_set *g, const char *name)
 		cat = GROUP_C_TIME;
 	else if (grp_in_list(grp_admin, name))
 		cat = GROUP_C_ADMIN;
-	else if (grp_in_list(grp_dhcp, name))
-		cat = GROUP_C_DHCP;
 	else if (grp_in_list(grp_maint, name))
 		cat = GROUP_C_MAINT;
 	if (!(g->cats & cat))
@@ -1474,8 +1469,9 @@ static int grp_package(char *buf)
 
 /* controller: a new generation when the package changed; member: the hash of its accepted part */
 /* the package in buf (its length; -1 when none is built) and its hash; a controller
- * publishes a new generation when the package changed */
-static int grp_refresh(char *buf)
+ * publishes a new generation when the package changed. save 0: the new generation is only
+ * set (CFG_set), the caller saves it together with its own change (group_cfg_precommit) */
+static int grp_refresh2(char *buf, int save)
 {
 	unsigned char h[16], stored[16];
 	unsigned long gen;
@@ -1513,12 +1509,36 @@ static int grp_refresh(char *buf)
 	g_gen = gen + 1;
 	group_gen_format(g_gen, h, NULL, v, sizeof v);
 	CFG_set_str(CFG_SYS_GROUP_GEN, v);
-	if (grp_save())
+	if (save && grp_save())
 		diag_printf("group: saving the generation failed\n");
 	group_cfg_unlock();
 	snprintf(g_last, sizeof g_last, "generation %lu published", g_gen);
 	diag_printf("group: generation %lu published\n", g_gen);
 	return n;
+}
+
+static int grp_refresh(char *buf)
+{
+	return grp_refresh2(buf, 1);
+}
+
+/* Controller, called by the code that is about to save a settings change (web server POSTs, the
+ * Wi-Fi worker), with the settings lock held: the new generation of the package is set now, so
+ * the change and its generation go to the flash in one save. Without this the group thread
+ * published the generation later with a second save (two erases of the settings sector for one
+ * change). Nothing else is done here: no flash write, no network. If the package cannot be built
+ * (no memory) the group thread publishes the generation later, as before. */
+void group_cfg_precommit(void)
+{
+	char *buf;
+
+	if (!g_started || g_role != GROUP_ROLE_CONTROLLER || !g_have_key)
+		return;
+	buf = malloc(GROUP_BLOB_MAX);
+	if (!buf)
+		return;
+	grp_refresh2(buf, 0);
+	free(buf);
 }
 
 static int grp_local_changed(void)
@@ -2201,13 +2221,15 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		extern int HTTPD_reconf;
 		HTTPD_reconf = 1;
 	}
-	if (r.changed & GROUP_C_CLIENTS) wlan_apply_runtime();
+	if (r.changed & GROUP_C_CLIENTS) {
+		wlan_apply_runtime();
+		DHCPD_reservations_reload();	/* the fixed addresses are in the devices list */
+	}
 	if (r.changed & GROUP_C_FW) fw_rules_reload();
 	if (r.changed & GROUP_C_TIME) {
 		sched_led_apply();
 		btn_reload();
 	}
-	if (r.changed & GROUP_C_DHCP) DHCPD_reservations_reload();
 	if ((r.changed & GROUP_C_NETOFF) && !(r.changed & GROUP_C_WIFI)) {
 		wlan_apply_runtime();
 		sched_net_apply();

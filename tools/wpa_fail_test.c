@@ -52,6 +52,19 @@ int main(void)
 		assert(!wpa_fail_take(mac, &bss));
 	}
 
+	/* wpa_fail_report() tells the driver whether the report was accepted (ticks = 100 per second) */
+	{
+		unsigned char m[6] = { 8, 0, 0, 0, 0, 1 };
+		while (wpa_fail_take(mac, &bss)) ;
+		wf_host_ticks = 100ULL * 9000;
+		assert(wpa_fail_report(m, 1) == 1);
+		wf_host_ticks += 100ULL * 30;
+		assert(wpa_fail_report(m, 1) == 0); /* same client within 60 s */
+		wf_host_ticks += 100ULL * 31;
+		assert(wpa_fail_report(m, 1) == 1); /* 61 s later */
+		assert(wpa_fail_take(mac, &bss) && !memcmp(mac, m, 6) && bss == 1);
+	}
+
 	puts("PASS: wrong Wi-Fi password reports (per client and global rate limit, queue)");
 	return 0;
 }
