@@ -20,10 +20,15 @@
 #include "net_extra.h"
 
 extern int CFG_get_str(int id, char *val);
+extern void fw_rules_load(void (*set)(char *));
+/* port forwarding (init/port_fwd.c): the targets accept the forwarded connections */
+extern void pf_fw_load(void (*set)(char *));
 extern cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp);
 extern int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns);
 extern int DHCPS_net_add_port(const char *ifname, const char *port);
 extern void FW_setrule(char *cmdbuf);
+/* rescue address in use (init/lan_start.c, SYS_RESCUE_IP, 192.168.11.1 by default) */
+extern unsigned long lan_rescue_ip(void);
 
 static const int ip_ids[NET_EXTRA_MAX] = { CFG_SYS_NET1_IP, CFG_SYS_NET2_IP, CFG_SYS_NET3_IP, CFG_SYS_NET4_IP, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP };
 static const int reach_ids[NET_EXTRA_MAX] = { CFG_SYS_NET1_REACH, CFG_SYS_NET2_REACH, CFG_SYS_NET3_REACH, CFG_SYS_NET4_REACH, CFG_SYS_NET5_REACH, CFG_SYS_NET6_REACH, CFG_SYS_NET7_REACH };
@@ -36,7 +41,7 @@ int net_extra_via_wg(int n)
 	char val[16];
 	if (n < 1 || n > NET_EXTRA_MAX) return 0;
 	val[0] = 0;
-	CFG_get_str(via_ids[n - 1], val);
+	CFG_get_strn(via_ids[n - 1], val, sizeof val);
 	return !strcmp(val, "wg");
 }
 
@@ -64,7 +69,7 @@ int net_extra_bridge_base(void)
 {
 	char val[8];
 	val[0] = 0;
-	CFG_get_str(CFG_SYS_OPMODE, val);
+	CFG_get_strn(CFG_SYS_OPMODE, val, sizeof val);
 	return atoi(val) == 3;
 }
 
@@ -76,12 +81,12 @@ int net_extra_eth_net(void)
 	char val[8];
 	int n, op, apcli, bss;
 	val[0] = 0;
-	CFG_get_str(CFG_SYS_ETH_NET, val);
+	CFG_get_strn(CFG_SYS_ETH_NET, val, sizeof val);
 	n = atoi(val);
 	if (n < 2 || n > NET_EXTRA_MAX) return 0;
-	val[0] = 0; CFG_get_str(CFG_SYS_OPMODE, val); op = atoi(val);
-	val[0] = 0; CFG_get_str(CFG_WLN_ApCliEnable, val); apcli = atoi(val);
-	val[0] = 0; CFG_get_str(CFG_WLN_BssidNum, val); bss = atoi(val);
+	val[0] = 0; CFG_get_strn(CFG_SYS_OPMODE, val, sizeof val); op = atoi(val);
+	val[0] = 0; CFG_get_strn(CFG_WLN_ApCliEnable, val, sizeof val); apcli = atoi(val);
+	val[0] = 0; CFG_get_strn(CFG_WLN_BssidNum, val, sizeof val); bss = atoi(val);
 	if ((op != 2 && op != 3) || !apcli || n > bss) return 0;
 	return net_extra_routed(n, 0, 0) ? n : 0;
 }
@@ -95,12 +100,40 @@ int net_extra_routed(int n, unsigned long *ip, unsigned long *mask)
 	if (n < 1 || n > NET_EXTRA_MAX) return 0;
 	if (n == 1 && !net_extra_bridge_base()) return 0;
 	val[0] = 0;
-	CFG_get_str(ip_ids[n - 1], val);
+	CFG_get_strn(ip_ids[n - 1], val, sizeof val);
 	if (!val[0] || net_extra_parse(val, &i, &m)) return 0;
 	if (ip) *ip = i;
 	if (mask) *mask = m;
 	return 1;
 }
+
+#ifndef NET_EXTRA_HOST_TEST
+/* 802.1Q VLAN of network n (2..7) on the Ethernet port, 0 for none (SYS_NETn_VLAN):
+ * a bridged (not routed) active network with the cable as uplink (bridged layouts are
+ * opmode 3; with the cable the port is the uplink). Its SSID is then bridged with the
+ * interface vlanN (eth_ra305x), tagged with the VID on the port, and the main router
+ * handles that network. Used by the Ethernet driver at boot, so read from the settings
+ * each time. */
+int net_vlan_id(int n)
+{
+	static const int ids[NET_EXTRA_MAX - 1] = { CFG_SYS_NET2_VLAN, CFG_SYS_NET3_VLAN, CFG_SYS_NET4_VLAN,
+		CFG_SYS_NET5_VLAN, CFG_SYS_NET6_VLAN, CFG_SYS_NET7_VLAN };
+	char val[8], *e;
+	long vid;
+	if (n < 2 || n > NET_EXTRA_MAX) return 0;
+	val[0] = 0; CFG_get_strn(ids[n - 2], val, sizeof val);
+	if (!val[0]) return 0;
+	vid = strtol(val, &e, 10);
+	if (*e || vid < 3 || vid > 4094) return 0;
+	val[0] = 0; CFG_get_strn(CFG_SYS_OPMODE, val, sizeof val);
+	if (atoi(val) != 3) return 0;
+	val[0] = 0; CFG_get_strn(CFG_WLN_ApCliEnable, val, sizeof val);
+	if (atoi(val)) return 0;
+	val[0] = 0; CFG_get_strn(CFG_WLN_BssidNum, val, sizeof val);
+	if (n > atoi(val) || net_extra_routed(n, 0, 0)) return 0;
+	return (int)vid;
+}
+#endif
 
 /* Interface names of the routed networks among the active SSIDs. */
 int net_extra_ifnames(char names[][8], int max)
@@ -108,7 +141,7 @@ int net_extra_ifnames(char names[][8], int max)
 	char val[16];
 	int bss, n, count = 0;
 	val[0] = 0;
-	CFG_get_str(CFG_WLN_BssidNum, val);
+	CFG_get_strn(CFG_WLN_BssidNum, val, sizeof val);
 	bss = atoi(val);
 	for (n = 1; n <= bss && n <= NET_EXTRA_MAX && count < max; n++)
 		if (net_extra_routed(n, 0, 0)) {
@@ -146,7 +179,7 @@ static void policy_setup(char names[][8], int count)
 	unsigned long ip, mask, nh;
 	int i, any = 0;
 	val[0] = 0;
-	CFG_get_str(CFG_SYS_WG_ADDR, val);
+	CFG_get_strn(CFG_SYS_WG_ADDR, val, sizeof val);
 	if (net_extra_parse(val, &ip, &mask)) return;
 	/* the server: first host of the tunnel subnet, or the second if that is us */
 	nh = (ip & mask) | htonl(1);
@@ -159,6 +192,16 @@ static void policy_setup(char names[][8], int count)
 		int e = net_extra_eth_net();
 		wg_src_eth = e && net_extra_via_wg(e) ? ifunit(NET_EXTRA_ETH) : 0;
 		if (wg_src_eth) any = 1;
+	}
+	/* their NAT sessions stay out of the fast path (ipfilter/ip_fastnat.c):
+	 * it would send them by the route cached in the session */
+	{
+		extern void *ip_fastpath_noif[];
+		int k = 0;
+		memset(ip_fastpath_noif, 0, (NET_EXTRA_MAX + 1) * sizeof(void *));
+		for (i = 0; i < NET_EXTRA_MAX; i++)
+			if (wg_src_ifp[i]) ip_fastpath_noif[k++] = wg_src_ifp[i];
+		if (wg_src_eth) ip_fastpath_noif[k++] = wg_src_eth;
 	}
 	wg_nexthop = nh;
 	if (any) ip_policy_nexthop = policy_nexthop;
@@ -203,7 +246,7 @@ static unsigned long wg_dns(void)
 	char val[20];
 	unsigned long a;
 	val[0] = 0;
-	CFG_get_str(CFG_SYS_WG_DNS, val);
+	CFG_get_strn(CFG_SYS_WG_DNS, val, sizeof val);
 	a = inet_addr(val);
 	return val[0] && a != 0xffffffffUL && a ? a : inet_addr("1.1.1.1");
 }
@@ -212,9 +255,15 @@ void net_extra_apply(void)
 {
 #ifndef NET_EXTRA_HOST_TEST
 	{
-		/* frames from the port keep it as their receiving interface (if_ethersubr.c) */
-		extern struct ifnet *net_extra_port;
-		net_extra_port = net_extra_eth_net() ? ifunit(NET_EXTRA_ETH) : 0;
+		/* frames from the port and from the Wi-Fi interface bridged with it keep
+		 * their receiving interface (if_ethersubr.c): the network's rules, DHCP and
+		 * routing through WireGuard match on it */
+		extern struct ifnet *net_extra_port, *net_extra_port_ra;
+		int en = net_extra_eth_net();
+		char ra[8];
+		snprintf(ra, sizeof ra, "ra%d", en - 1);
+		net_extra_port = en ? ifunit(NET_EXTRA_ETH) : 0;
+		net_extra_port_ra = en ? ifunit(ra) : 0;
 	}
 #endif
 	char names[NET_EXTRA_MAX][8];
@@ -238,10 +287,34 @@ void net_extra_apply(void)
 	 * firewall already has them); later firewall reloads add them again. */
 #ifndef NET_EXTRA_HOST_TEST
 	policy_setup(names, count);
-	if (count && net_extra_bridge_base()) nat_to_bridge(names, count);
+	if (count && net_extra_bridge_base()) {
+		/* the NAT fast path (main.c leaves it off in this mode): for the
+		 * sessions of these networks on the LAN bridge, not those of wg0 */
+		extern void *ip_fastpath_lan;
+		extern void ip_fastpath_init(void);
+		nat_to_bridge(names, count);
+		{
+			/* port forwarding from the LAN bridge to the routed networks */
+			extern void pf_nat_sync(void);
+			pf_nat_sync();
+		}
+		ip_fastpath_lan = ifunit(SYS_lan_if);
+		ip_fastpath_init();
+	}
 #endif
 	net_extra_fw_ready();
-	if (count) net_extra_fw_rules(FW_setrule);
+	/* also without routed networks: the traffic rules may filter network 1 */
+	net_extra_fw_rules(FW_setrule);
+#ifndef NET_EXTRA_HOST_TEST
+	{
+		/* sessions already in the fast path skip the filter: back through the
+		 * rules just added */
+		extern void flush_fcache(void);
+		int s = splimp();
+		flush_fcache();
+		splx(s);
+	}
+#endif
 }
 
 /* Isolation rules are loaded once per firewall generation and only after the
@@ -258,11 +331,20 @@ void net_extra_lan_changed(void)
 {
 	extern void FW_flush(void);
 	extern void FW_init(void);
+	extern void fw_reload_lock(void);
+	extern void fw_reload_unlock(void);
 	char names[NET_EXTRA_MAX][8];
 	if (!wifi_ready || !net_extra_ifnames(names, NET_EXTRA_MAX)) return;
 	diag_printf("net: LAN address changed, reloading isolation rules\n");
+	fw_reload_lock();	/* fw_rules.c: one firewall reload at a time */
 	FW_flush();
 	FW_init();
+	fw_reload_unlock();
+	{
+		/* the forwarded connections arrive at the new address */
+		extern void pf_nat_sync(void);
+		pf_nat_sync();
+	}
 }
 #endif
 void net_extra_fw_flushed(void) { fw_applied = 0; }
@@ -277,6 +359,16 @@ static int has(const char *list, const char *item)
 		p += n;
 	}
 	return 0;
+}
+
+/* 1 if routed network n (1..7) lists item in its REACH (e.g. "device") */
+int net_extra_reaches(int n, const char *item)
+{
+	char reach[96];	/* the longest list, "device,lan,net1,...,net7,wg", is 45 characters */
+	if (n < 1 || n > NET_EXTRA_MAX) return 0;
+	reach[0] = 0;
+	CFG_get_strn(reach_ids[n - 1], reach, sizeof reach);
+	return has(reach, item);
 }
 
 static int prefix(unsigned long mask)
@@ -308,22 +400,28 @@ void net_extra_fw_rules(void (*set)(char *))
 	unsigned long ip[NET_EXTRA_MAX], mask[NET_EXTRA_MAX], wg_ip = 0, wg_mask = 0;
 	int internet[NET_EXTRA_MAX], num[NET_EXTRA_MAX], via_wg[NET_EXTRA_MAX];
 	int i, j, count;
-	const unsigned long rescue = inet_addr("192.168.11.1");
+	const unsigned long rescue = lan_rescue_ip();
 
 	if (!wifi_ready || fw_applied) return;
 	fw_applied = 1;
+	/* port forwarding first: a forwarded connection opens a light state entry
+	 * towards its target, so its replies pass whatever the rules below say */
+	pf_fw_load(set);
+	/* traffic rules of the page (init/fw_rules.c) next: they may allow or
+	 * block before the isolation below */
+	fw_rules_load(set);
 	count = net_extra_ifnames(names, NET_EXTRA_MAX);
 
 	val[0] = 0;
-	CFG_get_str(CFG_SYS_WG_ADDR, val);
+	CFG_get_strn(CFG_SYS_WG_ADDR, val, sizeof val);
 	if (val[0]) net_extra_parse(val, &wg_ip, &wg_mask);
 	for (i = 0; i < count; i++) {
 		num[i] = names[i][2] - '0' + 1;
 		net_extra_routed(num[i], &ip[i], &mask[i]);
 		reach[i][0] = 0;
-		CFG_get_str(reach_ids[num[i] - 1], reach[i]);
+		CFG_get_strn(reach_ids[num[i] - 1], reach[i], sizeof reach[i]);
 		val[0] = 0;
-		CFG_get_str(internet_ids[num[i] - 1], val);
+		CFG_get_strn(internet_ids[num[i] - 1], val, sizeof val);
 		internet[i] = strcmp(val, "0") != 0;
 		via_wg[i] = net_extra_via_wg(num[i]);
 	}

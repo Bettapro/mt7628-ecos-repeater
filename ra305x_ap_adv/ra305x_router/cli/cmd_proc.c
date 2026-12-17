@@ -194,6 +194,9 @@ void my_memset(void * dst, int v, int len)
 }
 
 #ifdef CMD_HISTORY
+/* wrong telnet passwords since the last successful login: growing pause before the next try */
+static int telnet_fails;
+
 static void get_cmd(char *buf, char *promt)
 {
 	unsigned char c;
@@ -252,6 +255,8 @@ static void get_cmd(char *buf, char *promt)
             readlen = read( ser0, &c, 1);
             if (readlen < 1)
                 continue;
+            /* serial line in use: show the console messages again (quiet console option) */
+            { extern void logbuf_serial_wake(void); logbuf_serial_wake(); }
         }
 
 #ifdef MODULE_TELNET
@@ -389,11 +394,16 @@ goto_continue:
     					if (CFG_telnet_allowed() && !strcmp(buf, get_sys_adm_pass())) 
     					{
     						haveAuth = TELNET_PASS_AUTH;                            
+    						telnet_fails = 0;
     						buf[0] = '\0';
     						return;
     					}
     					else
     					{
+    						/* attempt limit: growing pause before the next try */
+    						telnet_fails++;
+    						diag_printf("telnet: wrong password (%d)\n", telnet_fails);
+    						cyg_thread_delay(200 * (telnet_fails < 5 ? telnet_fails : 5));
     						write(fd_client, passwordError, strlen(passwordError));
     						write(fd_client, password, strlen(password));
     						size = 0;
@@ -628,7 +638,10 @@ static int telnet_listener_start(void)
     err = bind(fd_telnet, (struct sockaddr *) &sa_telnet, sizeof(sa_telnet));
     if ( err < 0 )
 	{
-        diag_printf("telnet bind failed: fd=%d errno=%d (%s)\n", fd_telnet, errno, strerror(errno));
+        /* until the LAN has an address the bind fails every second: print only 1 time in 30 */
+        static int bind_fail_count = 0;
+        if ((bind_fail_count++ % 30) == 0)
+            diag_printf("telnet bind failed: fd=%d errno=%d (%s), tentativo %d\n", fd_telnet, errno, strerror(errno), bind_fail_count);
         goto telnet_unavailable;
 	}
 

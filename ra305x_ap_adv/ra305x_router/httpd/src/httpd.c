@@ -36,6 +36,7 @@
 #include <auth_check.h>
 #include <cfg_def.h>
 #include <eventlog.h>
+#include <health.h>
 
 #if 0
 #define LEA_DBG(_fmt, _args...) \
@@ -77,6 +78,7 @@ static cyg_thread thread_obj[2];
 //==============================================================================
 void HTTPD_daemon(cyg_addrword_t data);
 void HTTPD_process(cyg_addrword_t data);
+static volatile unsigned long httpd_daemon_beat;	/* last round of the accept loop */
 static void handle_request(struct httpmsg *msg);
 static void de_dotdot( char *file );
 static void do_file( http_req *req );
@@ -101,8 +103,11 @@ static int hexit( char c );
 static int match( const char *pattern, const char *string );
 static int match_one( const char *pattern, int patternlen,
 		      const char *string );
-static void add_to_buf( char **bufP, int *bufsizeP, int *buflenP,
+static int add_to_buf( char **bufP, int *bufsizeP, int *buflenP,
 			char *str, int len );
+static webpage_entry *file_lookup( char *filename, int quiet );
+static webpage_entry *file_gzip_twin( webpage_entry *entry );
+static void send_err_code( http_req *req, int err_code );
 //void process_multipart(http_req *req);
 
 
@@ -116,7 +121,8 @@ extern int zweb_location;
 
 extern int add_to_content( http_upload_content **content, char *str,
 			   int len );
-extern int content_length_toobig(int length);
+extern int content_alloc( http_upload_content **content, int len );
+extern int uncompress(char *dst, unsigned int *dlen, char *src, int size);
 extern void process_multipart(http_req *req);
 
 
@@ -249,7 +255,14 @@ void http_config(void)
 
 	ssl_enabled = 0;
 
-	diag_printf("zweb_location:%x\n", zweb_location);
+	{
+		/* printed only when the server first starts, not on every network restart */
+		static int zweb_logged = 0;
+		if (!zweb_logged) {
+			diag_printf("zweb_location:%x\n", zweb_location);
+			zweb_logged = 1;
+		}
+	}
 
 	/* LAN: always rebind; a network restart leaves the old socket on a deleted netif */
 	{
@@ -266,8 +279,12 @@ void http_config(void)
 			listener[0].port = DEFAULT_HTTP_PORT;
 
 		/* Any address: DHCP lease, rescue alias, and before the lease arrives */
-		if ((listener[0].s = get_sock(NULL, listener[0].port)) < 0)
-			diag_printf("[HTTPD]: create LAN socket error\n");
+		if ((listener[0].s = get_sock(NULL, listener[0].port)) < 0) {
+			/* repeats until the LAN has an address: print only 1 time in 30 */
+			static int lan_sock_fail_count = 0;
+			if ((lan_sock_fail_count++ % 30) == 0)
+				diag_printf("[HTTPD]: create LAN socket error (tentativo %d)\n", lan_sock_fail_count);
+		}
 
 		listener[0].ip = SYS_lan_ip;
 		listener[0].access = 0;
@@ -327,24 +344,73 @@ void http_config(void)
 //
 //
 //------------------------------------------------------------------------------
+/* Connections accepted but not readable yet. They go to HTTPD_process (the only worker)
+ * when the request arrives (or the client closes), not at accept: a spare connection a
+ * browser opens in advance at every refresh used to hold the worker up to 5 s in
+ * httpd_read, longer than the 4 s the page gives a refresh. A connection silent for
+ * HTTPD_PEND_TICKS is closed here; with the table full the oldest one goes to the
+ * worker as before (it waits there for its request with the read timeout). */
+#define HTTPD_PEND_MAX		8
+#define HTTPD_PEND_TICKS	1000	/* 10 s */
+#define HTTPD_RETRY_TICKS	500	/* 5 s between attempts to open the missing LAN listener */
+
+static struct httpd_pend {
+	int fd;			/* -1: free slot */
+	unsigned int ip;	/* client address, host order (httpmsg.ip) */
+	int lif;		/* listener index */
+	cyg_tick_count_t since;	/* accept time */
+} httpd_pend[HTTPD_PEND_MAX];
+
+/* hands a pending connection to HTTPD_process (or closes it) and frees the slot */
+static void httpd_pend_hand(struct httpd_pend *p)
+{
+	struct httpmsg *msg;
+
+	msg = (struct httpmsg *)malloc(sizeof(struct httpmsg));
+
+	if (msg == 0) {
+		diag_printf("No memory of httpmsg\n");
+		close(p->fd);
+		p->fd = -1;
+		return;
+	}
+
+	/* Send message to listen socket */
+	msg->ip = p->ip;
+	msg->fd = p->fd;
+	msg->ls = &listener[p->lif];
+	msg->lif = p->lif;
+
+	if (!cyg_mbox_tryput(httpd_conn_mbox_hdl, (void *)msg)) {
+		/* fail to put message */
+		diag_printf("[HTTPD]: cyg_mbox_tryput error!!\n");
+		close(p->fd);
+		free(msg);
+	}
+
+	p->fd = -1;
+}
+
 void HTTPD_daemon(cyg_addrword_t data)
 {
 	struct sockaddr_in client_address;
 	int conn_fd, maxfd;
 	int sz;
-	int i, n;
-	struct httpmsg *msg;
+	int i, n, k, slot;
 	fd_set  fds;
 	struct  timeval tv;
-	int retry = 0;
+	cyg_tick_count_t now, last_retry = 0;
 
-	tv.tv_sec = 1;
-	tv.tv_usec = 0;
+	for (k = 0; k < HTTPD_PEND_MAX; k++)
+		httpd_pend[k].fd = -1;
 
 	while(1) {
-		/* Retry every ~5 s while the LAN listener is missing */
-		if (listener[0].s < 0 && ++retry >= 5) {
-			retry = 0;
+		now = cyg_current_time();
+		httpd_daemon_beat = (unsigned long)now;	/* HTTPD_process feeds the watchdog */
+		/* Retry every ~5 s while the LAN listener is missing (by time: the loop
+		 * now also wakes up for the pending connections) */
+		if (listener[0].s < 0 && now - last_retry >= HTTPD_RETRY_TICKS) {
+			last_retry = now;
 			HTTPD_reconf = 1;
 		}
 
@@ -364,9 +430,46 @@ void HTTPD_daemon(cyg_addrword_t data)
 				maxfd = listener[i].s;
 		}
 
+		for (k = 0; k < HTTPD_PEND_MAX; k++) {
+			if (httpd_pend[k].fd < 0)
+				continue;
+
+			/* nothing in 10 s: an unused spare connection (or a client that never sends) */
+			if (now - httpd_pend[k].since >= HTTPD_PEND_TICKS) {
+				close(httpd_pend[k].fd);
+				httpd_pend[k].fd = -1;
+				continue;
+			}
+
+			FD_SET(httpd_pend[k].fd, &fds);
+
+			if (httpd_pend[k].fd > maxfd)
+				maxfd = httpd_pend[k].fd;
+		}
+
+		/* set every round: select may leave the remaining time in it */
+		tv.tv_sec = 1;
+		tv.tv_usec = 0;
+
 		n = select(maxfd + 1, &fds, (fd_set *)NULL, (fd_set *)NULL, &tv);
 
 		if( n > 0 ) {
+			/* readable (request data, or EOF/error: the worker closes it): to the
+			 * worker in accept order */
+			for (;;) {
+				slot = -1;
+
+				for (k = 0; k < HTTPD_PEND_MAX; k++)
+					if (httpd_pend[k].fd >= 0 && FD_ISSET(httpd_pend[k].fd, &fds)
+					    && (slot < 0 || httpd_pend[k].since < httpd_pend[slot].since))
+						slot = k;
+
+				if (slot < 0)
+					break;
+
+				httpd_pend_hand(&httpd_pend[slot]);
+			}
+
 			for(i = 0; i < LISTEN_SOCK_MAX; i++) {
 				if (listener[i].s == -1 || !FD_ISSET(listener[i].s, &fds))
 					continue;
@@ -394,26 +497,26 @@ void HTTPD_daemon(cyg_addrword_t data)
 					continue;
 				}
 
-				msg = (struct httpmsg *)malloc(sizeof(struct httpmsg));
+				/* a free slot, or the oldest pending connection goes to the worker now */
+				slot = -1;
 
-				if (msg == 0) {
-					diag_printf("No memory of httpmsg\n");
-					close(conn_fd);
-					continue;
+				for (k = 0; k < HTTPD_PEND_MAX; k++) {
+					if (httpd_pend[k].fd < 0) {
+						slot = k;
+						break;
+					}
+
+					if (slot < 0 || httpd_pend[k].since < httpd_pend[slot].since)
+						slot = k;
 				}
 
-				/* Send message to listen socket */
-				msg->ip = ntohl(((struct sockaddr_in *)&client_address)->sin_addr.s_addr);
-				msg->fd = conn_fd;
-				msg->ls = &listener[i];
-				msg->lif = i;
+				if (httpd_pend[slot].fd >= 0)
+					httpd_pend_hand(&httpd_pend[slot]);
 
-				if (!cyg_mbox_tryput(httpd_conn_mbox_hdl, (void *)msg)) {
-					/* fail to put message */
-					diag_printf("[HTTPD]: cyg_mbox_tryput error!!\n");
-					close(conn_fd);
-					free(msg);
-				}
+				httpd_pend[slot].fd = conn_fd;
+				httpd_pend[slot].ip = ntohl(((struct sockaddr_in *)&client_address)->sin_addr.s_addr);
+				httpd_pend[slot].lif = i;
+				httpd_pend[slot].since = cyg_current_time();
 			}
 		}
 	}
@@ -438,7 +541,14 @@ void HTTPD_process(cyg_addrword_t data)
 	struct httpmsg *msg;
 
 	while(1) {
-		msg = (struct httpmsg *)cyg_mbox_get(httpd_conn_mbox_hdl);
+		/* watchdog: fed here, where the requests run (a request stuck in DNS, a
+		 * driver call or a lock leaves the web page dead while the accept loop goes
+		 * on), and only while the accept loop is alive too (beat within 60 s) */
+		if ((long)((unsigned long)cyg_current_time() - httpd_daemon_beat) < 6000)
+			wd_alive(WD_HTTPD);
+		msg = (struct httpmsg *)cyg_mbox_timed_get(httpd_conn_mbox_hdl, cyg_current_time() + 100);
+		if (msg == NULL)
+			continue;
 		handle_request(msg);
 
 		free(msg);
@@ -460,7 +570,8 @@ void HTTPD_process(cyg_addrword_t data)
 //
 //
 //------------------------------------------------------------------------------
-int	httpd_read(http_req *req, char *buf, int len)
+/* as httpd_read, but never waiting past deadline (cyg_current_time ticks; 0: none) */
+static int httpd_read_by(http_req *req, char *buf, int len, cyg_tick_count_t deadline)
 {
 	{
 		int fd = req->conn_fd;
@@ -470,12 +581,30 @@ int	httpd_read(http_req *req, char *buf, int len)
 		timeout.tv_sec = 5;     /*  no.  of seconds  */
 		timeout.tv_usec = 0;    /*  no. of micro seconds  */
 
+		if (deadline) {
+			cyg_tick_count_t now = cyg_current_time();
+
+			if (now >= deadline)
+				return -1;
+
+			if (deadline - now < 500) {
+				timeout.tv_sec = (deadline - now) / 100;
+				timeout.tv_usec = ((deadline - now) % 100) * 10000;
+			}
+		}
+
 		FD_ZERO(&rfd);
 		FD_SET(fd, &rfd);
 
-		if (select(fd + 1, &rfd, 0, 0, &timeout) <= 0) {
-			diag_printf("[HTTPD]: select error\n");
-			return -1;
+		{
+			int sr = select(fd + 1, &rfd, 0, 0, &timeout);
+			if (sr <= 0) {
+				/* 0: the client sent nothing for 5 s (or until the deadline):
+				 * not an error, not logged */
+				if (sr < 0)
+					diag_printf("[HTTPD]: select error\n");
+				return -1;
+			}
 		}
 
 		if (FD_ISSET(fd, &rfd))
@@ -483,6 +612,11 @@ int	httpd_read(http_req *req, char *buf, int len)
 		else
 			return -1;
 	}
+}
+
+int	httpd_read(http_req *req, char *buf, int len)
+{
+	return httpd_read_by(req, buf, len, 0);
 }
 
 
@@ -500,15 +634,54 @@ int	httpd_read(http_req *req, char *buf, int len)
 //
 //
 //------------------------------------------------------------------------------
+/* Output is collected in the connection's stdio buffer (HTTPD_OUT_BUF, set after fdopen) and
+ * sent when it is full and at fclose: one send per 1460 bytes instead of one per WEB_printf
+ * (the Wi-Fi state alone makes ~250 calls). httpd_flush_each: legacy requests that send a
+ * page and then do slow work in this thread (CMD_PAGE) keep sending at every call. */
+static int httpd_flush_each;
+
 int httpd_write(http_req *req, char *buf, int len)
 {
 	if (len <= 0)
 		return 0;
 
 	fwrite(buf, 1, len, req->conn_fp);
-	fflush(req->conn_fp );
+	if (httpd_flush_each)
+		fflush(req->conn_fp);
 	return len;
 }
+
+/* Sends what is buffered now: for a CGI that must let the answer out before slow work
+ * in this thread (extern int httpd_flush(http_req *req);) */
+int httpd_flush(http_req *req)
+{
+	return req->conn_fp ? fflush(req->conn_fp) : 0;
+}
+
+/* host[:port] of a "scheme://host[:port]/..." URL compared with the Host header */
+static int http_url_host_is(const char *url, const char *host)
+{
+	const char *p = strstr(url, "://");
+	size_t n;
+
+	if (!p)
+		return 0;
+	p += 3;
+	n = strcspn(p, "/?#");
+	return host && strlen(host) == n && !strncasecmp(p, host, n);
+}
+
+/* 1 if the request comes from a page of this device (or from a client without
+ * Origin and Referer, for example curl); 0 if it comes from another site */
+static int http_same_origin(http_req *req)
+{
+	if (req->origin && req->origin[0])
+		return http_url_host_is(req->origin, req->host);
+	if (req->referer && req->referer[0])
+		return http_url_host_is(req->referer, req->host);
+	return 1;
+}
+
 
 //------------------------------------------------------------------------------
 // FUNCTION
@@ -526,13 +699,129 @@ int httpd_write(http_req *req, char *buf, int len)
 //------------------------------------------------------------------------------
 //int IsUpgrade =0;
 
-extern unsigned int flsh_cfg_fwm_off;
-
-int ImageSegmentLen = 0;
+/* Used only by CFG_write_image (cfg/cfg_prof.c), the flash writer of the old streaming
+ * upgrade (multipart CMD=SYS_UPG) that ran here before the authentication and before
+ * do_file: removed, the UI uploads firmware to firmware_apply.html. Kept so it links. */
 int FirstImageSegment = 0;
 unsigned int write_flsh_cfg_fwm_off = 0;
 
-#define ImageSegmentMax (4*1024) //
+#define HTTPD_OUT_BUF	1460	/* output buffer of a connection: one Ethernet TCP segment */
+#define HTTPD_HEADER_MAX	8192	/* request line and headers */
+#define HTTPD_HEADER_TICKS	1000	/* 10 s to receive them, whatever the pace */
+#define HTTPD_DRAIN_TICKS	200	/* body dropped after an early error reply: at most 2 s */
+/* Request body limits (Content-Length) by target, checked before reading the body */
+#define HTTPD_BODY_MAX		(16*1024)
+#define HTTPD_BODY_RULES_MAX	(32*1024)	/* fw_apply.html: up to 24 rules, URL-encoded */
+#define HTTPD_BODY_CONFIG_MAX	(24*1024)	/* config_restore.html: a file up to 16000 bytes, multipart */
+/* firmware_apply.html: the largest image ramboot accepts (RB_MAX_PAYLOAD, 1 MiB, plus
+ * the 64-byte uImage header: cli/ramboot.c), plus the multipart framing */
+#define HTTPD_BODY_FW_MAX	(1024*1024 + 64 + 4096)
+
+/* Authentication already passed for this request (checked before reading a POST body):
+ * do_file does not repeat it. One request at a time (HTTPD_process). */
+static int httpd_req_authed;
+
+static int httpd_auth(http_req *req)
+{
+	if (httpd_req_authed)
+		return 0;
+
+	return auth_check(req);
+}
+
+/* The page a request names, as do_file looks it up ("" or ".../": default page) */
+static char *httpd_target(http_req *req, char *idx, int size)
+{
+	extern char *config_default_page(void);
+	int l = strlen(req->file);
+
+	if (l == 0 || req->file[l - 1] == '/') {
+		(void) snprintf(idx, size, "%s%s", req->file, config_default_page());
+		return idx;
+	}
+
+	return req->file;
+}
+
+/* POST: what does not need the body is checked before reading it, so a client without
+ * the password cannot make the device receive and hold a large body. The answers are
+ * the ones do_file gives (400 for a NO_AUTH page, 401/403 from auth_check), then the
+ * limit of the target (413). 0: the body can be read. */
+static int httpd_post_check(http_req *req)
+{
+	char idx[255];
+	char *file;
+	webpage_entry *fileptr;
+	int err_code, limit;
+
+	file = httpd_target(req, idx, sizeof(idx));
+	fileptr = file_lookup(file, 1);
+
+	if (fileptr && (fileptr->flag & NO_AUTH))
+		return HTTP_BAD_REQUEST;
+
+	err_code = auth_check(req);
+
+	if (err_code != 0)
+		return err_code;
+
+	httpd_req_authed = 1;
+
+	if (!strcmp(file, "firmware_apply.html"))
+		limit = HTTPD_BODY_FW_MAX;
+	else if (!strcmp(file, "config_restore.html"))
+		limit = HTTPD_BODY_CONFIG_MAX;
+	else if (!strcmp(file, "fw_apply.html"))
+		limit = HTTPD_BODY_RULES_MAX;
+	else
+		limit = HTTPD_BODY_MAX;
+
+	if (req->content_length > limit) {
+		diag_printf("[HTTPD]: %s: request body of %ld bytes refused (limit %d)\n",
+			    file, req->content_length, limit);
+		return HTTP_TOO_LARGE;
+	}
+
+	return 0;
+}
+
+/* 1 if an Accept-Encoding value allows gzip ("gzip" or "x-gzip", not with q=0) */
+static int http_accepts_gzip(const char *v)
+{
+	const char *p = v, *e, *q;
+	size_t n;
+
+	while (*p) {
+		p += strspn(p, " \t,");
+		n = strcspn(p, " \t;,");
+		e = p + strcspn(p, ",");
+
+		if ((n == 4 && !strncasecmp(p, "gzip", 4)) ||
+		    (n == 6 && !strncasecmp(p, "x-gzip", 6))) {
+			for (q = p + n; q < e; q++) {
+				if ((*q == 'q' || *q == 'Q') && q[1] == '=') {
+					q += 2;
+
+					if (*q == '0') {
+						q += strspn(q, "0.");
+
+						if (q >= e || *q == ' ' || *q == '\t' || *q == ';')
+							return 0;	/* q=0: not acceptable */
+					}
+
+					break;
+				}
+			}
+
+			return 1;
+		}
+
+		p = e;
+	}
+
+	return 0;
+}
+
 static void handle_request(struct httpmsg *msg)
 {
 	char *method_str;
@@ -542,12 +831,7 @@ static void handle_request(struct httpmsg *msg)
 
 	char buf[2048];//old value[1024]
 	int r;
-	//added for web UI upgrade.
-	int IsUpgrade = 0;
-	char *cmd = NULL;
-	char *image_segment_buf = NULL;
-	char *image_segment_buf_offset = NULL;
-	int  process_multipart_done = 0;
+	cyg_tick_count_t deadline;
 
 	LEA_DBG("New http request...\n");
 	/* Initialize the request variables. */
@@ -557,6 +841,8 @@ static void handle_request(struct httpmsg *msg)
 	req->conn_fd = msg->fd;
 	req->listenif = msg->lif;
 	req->is_ssl = msg->ls->is_ssl;
+	httpd_flush_each = 0;
+	httpd_req_authed = 0;
 
 	if (req->is_ssl == 0) {
 		req->conn_fp = fdopen( req->conn_fd, "r+");
@@ -564,22 +850,36 @@ static void handle_request(struct httpmsg *msg)
 
 		if (req->conn_fp == NULL) {
 			diag_printf("%s:%d fdopen fail\n", __FUNCTION__, __LINE__);
+			close(req->conn_fd);
 			return ;
 		}
+		/* full buffering, one TCP segment (the request is read with read(), not stdio).
+		 * The libc mallocs it (CYGSEM_LIBC_STDIO_SETVBUF_MALLOC) in place of the default
+		 * 256-byte buffer fdopen allocated; fclose frees it. If the malloc fails the 256-byte
+		 * buffer stays: still correct, only more sends. */
+		setvbuf(req->conn_fp, NULL, _IOFBF, HTTPD_OUT_BUF);
 	}
 
 	request_init(req);
 
+	/* request line and headers: read before any check, so bounded in size and in time
+	 * (HTTPD_daemon hands the connection over only when data has arrived) */
+	deadline = cyg_current_time() + HTTPD_HEADER_TICKS;
+
 	for (;;) {
-		r = httpd_read(req, buf, sizeof(buf));
+		if (req->request_len >= HTTPD_HEADER_MAX) {
+			send_error( req, HTTP_HDR_TOO_LARGE, "Request Header Fields Too Large", (char *) 0,
+				    "Request headers too large." );
+			goto err;
+		}
+
+		r = httpd_read_by(req, buf, sizeof(buf), deadline);
 
 		if (r <= 0)
 			goto err;
 
-		add_to_buf( &(req->request), &(req->request_size), &(req->request_len),
-			    buf, r);
-
-		if (req->request == (char *) 0)
+		if (add_to_buf( &(req->request), &(req->request_size), &(req->request_len),
+				buf, r) < 0)
 			goto err;
 
 		if ( strstr( req->request, "\r\n\r\n" ) != (char *) 0 ||
@@ -657,6 +957,14 @@ static void handle_request(struct httpmsg *msg)
 			cp = &line[8];
 			cp += strspn(cp, " \t");
 			req->referer = cp;
+		} else if (strncasecmp(line, "Origin:", 7) == 0) {
+			cp = &line[7];
+			cp += strspn(cp, " \t");
+			req->origin = cp;
+		} else if (strncasecmp(line, "X-Requested-With:", 17) == 0) {
+			req->xhr = 1;
+		} else if (strncasecmp(line, "Accept-Encoding:", 16) == 0) {
+			req->accept_gzip = http_accepts_gzip(&line[16]);
 		} else if (strncasecmp(line, "User-Agent:", 11) == 0) {
 			cp = &line[11];
 			cp += strspn(cp, " \t");
@@ -678,6 +986,23 @@ static void handle_request(struct httpmsg *msg)
 		send_error( req, HTTP_NOT_IMPLEMENT, "Not Implemented", (char *) 0,
 			    "That method is not implemented." );
 		goto err;
+	}
+
+	/* CSRF: a POST whose Origin or Referer names another site is refused (Basic
+	 * credentials stay in the browser, so any page could otherwise change the settings
+	 * or install firmware). Without both headers (non-browser clients) it passes. */
+	if (req->method == METHOD_POST && !http_same_origin(req)) {
+		/* the headers come from an unauthenticated client: cut short and at most
+		 * one line every 10 s, so they cannot flush the log ring */
+		static time_t last_xs;
+		time_t now_s = time(0);
+		if (!last_xs || now_s - last_xs >= 10 || now_s < last_xs) {
+			last_xs = now_s ? now_s : 1;
+			diag_printf("[HTTPD]: cross-site POST refused (Origin \"%.48s\", Referer \"%.48s\")\n",
+				req->origin ? req->origin : "", req->referer ? req->referer : "");
+		}
+		send_error(req, HTTP_FORBIDDEN, "Forbidden", (char *) 0, "Cross-site request refused.");
+		goto drain;
 	}
 
 	strdecode( req->path, req->path );
@@ -711,11 +1036,29 @@ static void handle_request(struct httpmsg *msg)
 
 	/* process POST */
 	if (req->method == METHOD_POST) {
-		int c;
-		int total_len;
-		//read again.
-		total_len = req->content_length;
+		int c, err_code;
+		long total_len = req->content_length;
+
+		/* authentication and size limit before the body */
+		err_code = httpd_post_check(req);
+
+		if (err_code != 0) {
+			send_err_code(req, err_code);
+			goto drain;
+		}
+
+		/* body bytes that arrived with the headers */
 		c = req->request_len - req->request_idx;
+
+		if (total_len >= 0 && c > total_len)
+			c = total_len;
+
+		/* the whole body in one block (Content-Length): no realloc while it arrives */
+		if (total_len > 0 && content_alloc(&(req->content), total_len) < 0) {
+			diag_printf("[HTTPD]: no memory for a request body of %ld bytes\n", total_len);
+			send_err_code(req, HTTP_ERROR);
+			goto drain;
+		}
 
 		if (c > 0 && (add_to_content(&(req->content),
 					     &(req->request[req->request_idx]), c) < 0)) {
@@ -723,168 +1066,21 @@ static void handle_request(struct httpmsg *msg)
 			goto err;
 		}
 
-		if(total_len > c) {
-			r = httpd_read(req, buf, MIN(sizeof(buf), total_len - c));
-
-			if (r <= 0) {
-				diag_printf("process METHOD_POST error	! r = %d\n", r);
-				goto err;
-			}
-
-			if (add_to_content(&(req->content), buf, r) < 0) {
-				diag_printf("%s:%d goto err\n", __FUNCTION__, __LINE__);
-				goto err;
-			}
-
-			//	add_to_buf( &(req->request), &(req->request_size), &(req->request_len), buf, r);
-			if (req->request == (char *) 0)
-				goto err;
-
-			c = req->request_len - req->request_idx + r;
-		}
-
-		if ( c > 0 ) {
-			//add_to_buf(&(req->content), &(req->content_size), &(req->content_len), &(req->request[req->request_idx]), c);
-			// if (add_to_content(&(req->content), &(req->request[req->request_idx]), c) < 0)
-			//   goto err;
-			//webUI upgrade, content will free in free_request() in the end.
-			if ((strstr(req->content_type, "multipart/form-data") != NULL)
-			    && (strstr(req->content->buf, "SYS_UPG") != NULL)) {
-				process_multipart_for_upgrade(
-					req);//??? should check first segment end is ok???
-				process_multipart_done = 1;
-
-				cmd = WEB_query(req, "CMD");
-
-				if((cmd) && (!(strcmp(cmd, "SYS_UPG")))) { //webUI upgrade case.
-
-					IsUpgrade = 1;
-					FirstImageSegment = 1;
-					ImageSegmentLen = 0;
-					write_flsh_cfg_fwm_off = flsh_cfg_fwm_off;
-					image_segment_buf = malloc(ImageSegmentMax + 2048);
-					image_segment_buf_offset = image_segment_buf;
-
-					if(image_segment_buf) {
-						char *file;
-						int len;
-						//find files content(image)
-						file = WEB_check_upload_image_first(req, "files", &len);
-
-						if(!file) {
-							diag_printf("Can't find files!\n");
-							goto err;
-						}
-
-						memcpy(image_segment_buf_offset, file, len);
-
-						image_segment_buf_offset += len;
-						ImageSegmentLen += len;
-					} else {
-						diag_printf("Can't alloc memory for firmware upgrade!\n");
-						goto err;
-					}
-				}
-
-
-			}
-
-			//webUI upgrade
-
-		}
-
-		/* we only read 1024 bytes of content to parse command while content length exceed maximum */
-		/*if (content_length_toobig(req->content_length))
-		  {
-		  diag_printf("content length over maximum limit\n");
-		  total_len = 2048; //old value 1024
-		  }
-		  else*/
-		//total_len = req->content_length;
-
 		while (c < total_len) {
-			r = httpd_read(req, buf, MIN(MIN(sizeof(buf), total_len - c),
-						     ImageSegmentMax - ImageSegmentLen));
+			r = httpd_read(req, buf, MIN(sizeof(buf), total_len - c));
 
 			if (r <= 0) {
 				diag_printf("process METHOD_POST error	! r =%d\n", r);
 				goto err;
 			}
 
-			//webUI upgrade
-			if(IsUpgrade == 1) {
-				int actualLen = 0;
-				//parse the end boundary for the last segment
-				actualLen = WEB_check_upload_image_last(req, buf,
-									r); //here we direct parse the temp buf
-				memcpy(image_segment_buf_offset, buf, actualLen);
-
-				ImageSegmentLen += actualLen;
-				image_segment_buf_offset += actualLen;
-
-				if(ImageSegmentLen >= ImageSegmentMax) {
-					int result = 0;
-					//write flash by segment.
-					//diag_printf("write addr: [%x]\n",write_flsh_cfg_fwm_off);
-					result = CFG_write_image(image_segment_buf, ImageSegmentLen, total_len);
-
-					if(result)
-						diag_printf("***Write segment error!***\n");
-
-					write_flsh_cfg_fwm_off += ImageSegmentLen;
-
-					ImageSegmentLen = 0;
-					image_segment_buf_offset = image_segment_buf;
-
-					if(FirstImageSegment)
-						FirstImageSegment = 0;
-				}
-			}//webUI upgrade
-			else {	//other case.
-				//add_to_buf(&(req->content), &(req->content_size), &(req->content_len), buf, r);
-				if (add_to_content(&(req->content), buf, r) < 0)
-					goto err;
-
-			}
+			if (add_to_content(&(req->content), buf, r) < 0)
+				goto err;
 
 			c += r;
 		}
 
-		//write the last segment
-		if((IsUpgrade == 1) && (ImageSegmentLen > 0)) {
-			int result = 0;
-
-			diag_printf("***check sum total image size:[%d]***\n",
-				    write_flsh_cfg_fwm_off + ImageSegmentLen - flsh_cfg_fwm_off);
-			result = CFG_write_image(image_segment_buf, ImageSegmentLen, total_len);
-
-			if(result)
-				diag_printf("***Write last segment error!***\n");
-
-			IsUpgrade = 0;
-			ImageSegmentLen = 0;
-			write_flsh_cfg_fwm_off = flsh_cfg_fwm_off;
-		}
-
-		//last free temp buf image_segment_buf.
-		if(image_segment_buf) {
-			free(image_segment_buf);
-			image_segment_buf = NULL;
-		}
-
-		/* read remaining content to let client close socket smoothly */
-		if (total_len != req->content_length) {
-			while ( c < req->content_length) {
-				r = httpd_read(req, buf, MIN(sizeof(buf), req->content_length - c));
-
-				if (r <= 0)
-					break;
-
-				c += r;
-			}
-		}
-
-		if (process_multipart_done == 0
+		if (req->content && req->content_type
 		    && (strstr(req->content_type, "multipart/form-data") != NULL)) {
 			process_multipart(req);
 		} else {
@@ -902,13 +1098,22 @@ static void handle_request(struct httpmsg *msg)
 	}
 
 	do_file(req);
+	goto err;
+
+drain:
+	/* early error reply, body not read: what the client is still sending is read and
+	 * dropped for a moment (never stored), so the close does not reset the connection
+	 * before the client has read the reply */
+	fflush(req->conn_fp);
+	{
+		long left = req->content_length - (req->request_len - req->request_idx);
+		cyg_tick_count_t until = cyg_current_time() + HTTPD_DRAIN_TICKS;
+
+		while (left > 0 && (r = httpd_read_by(req, buf, MIN(sizeof(buf), left), until)) > 0)
+			left -= r;
+	}
 
 err:
-
-	if(image_segment_buf) {
-		free(image_segment_buf);
-		image_segment_buf = NULL;
-	}
 
 	free_request(req);
 	fclose(req->conn_fp);
@@ -951,6 +1156,9 @@ static void request_init(http_req *req)
 	req->if_modified_since = (time_t) - 1;
 	req->referer = "";
 	req->useragent = "";
+	req->origin = "";
+	req->xhr = 0;
+	req->accept_gzip = 0;
 
 	req->content = NULL;
 	//req->content_size = 0;
@@ -1032,27 +1240,21 @@ static void do_file(http_req *req)
 {
 	char idx[255];
 	char fixed_type[255];
-	char header[255];
+	char extra[100];
 	char *type;
-	webpage_entry *fileptr;
+	webpage_entry *fileptr, *gz;
 	int last_mod = time_pages_created;
 	char *new_file = NULL;
 	int	err_code = HTTP_REQUEST_OK;
-	int result = 0;
 	char *cmd;
 	char *old_file = NULL;
 
-	extern char *basic_realm;
-	extern char *config_default_page(void);
-
 	LEA_DBG("%s %s\n",
-		req->method == METHOD_POST ? "POST" : (req->method == METHOD_GET ? "GET" : 
+		req->method == METHOD_POST ? "POST" : (req->method == METHOD_GET ? "GET" :
 		(req->method == METHOD_HEAD ? "HEAD" : "UNKOWN")), req->file);
-		
+
 	/* if no page was specified, redirect to default page */
-	if( req->file[strlen(req->file) - 1] == '/' ) {
-		(void) snprintf( idx, sizeof(idx), "%s%s", req->file,
-				 config_default_page());
+	if (httpd_target(req, idx, sizeof(idx)) == idx) {
 		old_file = req->file;
 		req->file = idx;
 	}
@@ -1064,13 +1266,13 @@ static void do_file(http_req *req)
 	}
 
 	/* Get handle */
-	fileptr = (webpage_entry *)get_file_handle(req->file);
+	fileptr = file_lookup(req->file, 0);
 
 	if (fileptr) {
 		switch (req->method) {
 			case METHOD_GET:
 				if (!(fileptr->flag & NO_AUTH)) {
-					err_code = auth_check(req);
+					err_code = httpd_auth(req);
 
 					if (err_code != 0)
 						goto err_out;
@@ -1078,8 +1280,13 @@ static void do_file(http_req *req)
 
 				cmd = WEB_query(req, "CMD");
 
+				/* CSRF: CMD changes the settings and is accepted only with POST (which has
+				 * the Origin/Referer check). A GET can come from an <img> on any site with the
+				 * cached Basic credentials and without both headers; the page never uses it. */
 				if (cmd) {
-					result = CGI_do_cmd(req);
+					diag_printf("[HTTPD]: CMD with GET refused (%s)\n", req->file);
+					err_code = HTTP_METHOD_NA;
+					goto err_out;
 				}
 
 				break;
@@ -1090,7 +1297,8 @@ static void do_file(http_req *req)
 					goto err_out;
 				}
 
-				err_code = auth_check(req);
+				/* normally already passed in handle_request, before the body */
+				err_code = httpd_auth(req);
 
 				if(err_code != 0)
 					goto err_out;
@@ -1127,14 +1335,32 @@ static void do_file(http_req *req)
 		// Send file out
 		type = get_mime_type(req->file );
 		(void) snprintf( fixed_type, sizeof(fixed_type), type, CHARSET );
+		/* the log and the settings file are text written by others (headers of
+		 * unauthenticated requests, names of clients): never interpreted as HTML */
+		if (!strcmp(req->file, "log.html") || !strcmp(req->file, "config_backup.html"))
+			snprintf(fixed_type, sizeof(fixed_type), "text/plain; charset=utf-8");
+
+		/* GZIP (web.cfg): a gzip copy of the page is stored right after it; the
+		 * answer depends on Accept-Encoding, so every answer for it says so (Vary) */
+		gz = file_gzip_twin(fileptr);
+		snprintf(extra, sizeof(extra), "%s%s%s",
+			 (fileptr->flag & CACHE) ? "Cache-Control: no-cache" : "",
+			 ((fileptr->flag & CACHE) && gz) ? "\r\n" : "",
+			 gz ? "Vary: Accept-Encoding" : "");
 
 #if 1
 
+		/* CACHE (web.cfg): the browser keeps the page but asks every time
+		 * ("Cache-Control: no-cache" = revalidate before each use). Last-Modified is the build
+		 * time of the pages; If-Modified-Since equal to it gets 304 without reading the page.
+		 * Equal, not "at least": after installing or testing in RAM an older build the copy
+		 * of a newer one must not be kept. */
 		if (fileptr->flag & CACHE) {
 //			diag_printf("http: cache %x, %x\n", req->if_modified_since, time_pages_created);
+			last_mod = time_pages_created;
 			if ((req->if_modified_since != (time_t) - 1)
-			    && (req->if_modified_since >= time_pages_created) ) {
-				add_headers(req, 304, "Not Modified", (char *) 0, fixed_type, -1,
+			    && (req->if_modified_since == time_pages_created) ) {
+				add_headers(req, 304, "Not Modified", extra, fixed_type, -1,
 					    time_pages_created, 0);
 				send_response(req);
 				close_file(fileptr);
@@ -1149,6 +1375,25 @@ static void do_file(http_req *req)
 
 #endif
 
+		/* the gzip copy goes out as it is stored: no malloc of the whole page and no
+		 * LZMA (index.js alone is ~105 KB decompressed). Clients without gzip get the
+		 * LZMA copy as before. */
+		if (gz && zweb_location && req->accept_gzip && req->method == METHOD_GET) {
+			char gzextra[140];
+
+			snprintf(gzextra, sizeof(gzextra), "%s%sContent-Encoding: gzip",
+				 extra, extra[0] ? "\r\n" : "");
+			add_headers( req, HTTP_REQUEST_OK, "Ok", gzextra, fixed_type, gz->size,
+				     last_mod, !(fileptr->flag & CACHE));
+			send_response(req);
+			httpd_write(req, (char *)(zweb_location + gz->offset), gz->size);
+
+			if (old_file != NULL)
+				req->file = old_file;
+
+			return;
+		}
+
 		// Now read the file
 		if (!read_file(fileptr)) {
 			// Read file fail
@@ -1156,13 +1401,14 @@ static void do_file(http_req *req)
 			err_code = HTTP_ERROR;
 			goto err_out;
 		}
-		
+
 		{
 			cmd = WEB_query(req, "CMD");
 			/* Wireless SiteSurvey result will be returned manually */
 			if (!(cmd && !strcmp(cmd, "WIRELESS_SITESURVEY"))) {
-				add_headers( req, HTTP_REQUEST_OK, "Ok", (char *) 0, fixed_type, -1,
-					     last_mod, !(fileptr->flag & CACHE));
+				add_headers( req, HTTP_REQUEST_OK, "Ok",
+					     extra[0] ? extra : (char *) 0,
+					     fixed_type, -1, last_mod, !(fileptr->flag & CACHE));
 				send_response(req);
 				(*fileptr->fileFunc)(req, fileptr->param);	
 			}
@@ -1171,7 +1417,7 @@ static void do_file(http_req *req)
 		
 		return;
 	} else {
-		err_code = auth_check(req);
+		err_code = httpd_auth(req);
 
 		if (err_code != 0)
 			goto err_out;
@@ -1186,18 +1432,58 @@ static void do_file(http_req *req)
 				WEB_printf(req, RESTART_MSG_PAGE);
 			}
 		else*/
-		if (cgiFileMiss(req) != 0)
-			err_code = HTTP_NOT_FOUND;
+		/* CMD_PAGE (cgiFileMiss) sends the restart page and then runs the command here,
+		 * restarting LAN/Wi-Fi: the page must leave first, as before the output buffering */
+		/* CSRF: CMD_PAGE changes the settings, so as the compiled pages it is
+		 * accepted only with POST (Origin/Referer checked above); a GET from an
+		 * <img> on any site carries the cached credentials and neither header */
+		if (!strcmp(req->file, CMD_PAGE) && req->method != METHOD_POST) {
+			diag_printf("[HTTPD]: %s with GET refused\n", req->file);
+			err_code = HTTP_METHOD_NA;
+		} else {
+			if (!strcmp(req->file, CMD_PAGE))
+				httpd_flush_each = 1;
+			if (cgiFileMiss(req) != 0)
+				err_code = HTTP_NOT_FOUND;
+		}
 	}
 
 err_out:
 
+	send_err_code(req, err_code);
+
+	if (old_file !=
+	    NULL)//if old_file !=NULL, req->file is a local variable address
+		req->file = old_file;//klocwork fix warning,
+
+	return;
+}
+
+/* The error reply for err_code (HTTP_REQUEST_OK or unknown: nothing): do_file, and
+ * handle_request when a POST is refused before its body is read */
+static void send_err_code(http_req *req, int err_code)
+{
+	char header[255];
+	extern char *basic_realm;
+
 	switch (err_code) {
 		case HTTP_UNAUTHORIZED:
+			/* requests from the page (automatic refresh): no WWW-Authenticate,
+			 * so the browser does not open its login dialog on every refresh; the page
+			 * stops and asks to reload, and only then the login prompt appears */
+			if (req->xhr) {
+				send_error(req, HTTP_UNAUTHORIZED, "Unauthorized", (char *) 0, "Authorization required.");
+				break;
+			}
 			snprintf(header, sizeof(header), "WWW-Authenticate: Basic realm=\"%s\"",
 				 basic_realm);
 			send_error(req, HTTP_UNAUTHORIZED, "Unauthorized", header,
 				   "Authorization required." );
+			break;
+
+		case HTTP_TOO_LARGE:
+			send_error( req, HTTP_TOO_LARGE, "Payload Too Large", (char *) 0,
+				    "Request body too large." );
 			break;
 
 		case HTTP_FORBIDDEN:
@@ -1224,15 +1510,14 @@ err_out:
 				    "Internal server error.");
 			break;
 
+		case HTTP_HDR_TOO_LARGE:
+			send_error( req, HTTP_HDR_TOO_LARGE, "Request Header Fields Too Large", (char *) 0,
+				    "Request headers too large." );
+			break;
+
 		default:
 			break;
 	}
-
-	if (old_file !=
-	    NULL)//if old_file !=NULL, req->file is a local variable address
-		req->file = old_file;//klocwork fix warning,
-
-	return;
 }
 
 //------------------------------------------------------------------------------
@@ -1250,6 +1535,13 @@ err_out:
 //
 //------------------------------------------------------------------------------
 int get_file_handle(char *filename)
+{
+	return (int)file_lookup(filename, 0);
+}
+
+/* the entry of a page (its offset in the web data set), or NULL; quiet: no "not found"
+ * line (lookup made before the body of a POST, do_file looks it up again) */
+static webpage_entry *file_lookup(char *filename, int quiet)
 {
 	webpage_entry *entry;
 	char *p;
@@ -1276,14 +1568,28 @@ int get_file_handle(char *filename)
 			return 0;
 
 		entry->offset = offset;
-		return (int)entry;
+		return entry;
 	}
 
-	if (strcmp(filename, "favicon.ico") !=
+	if (!quiet && strcmp(filename, "favicon.ico") !=
 	    0) //favicon.ico icons, that get displayed in the address bar of every browser.
 		diag_printf("[http]: file \"%s\" not found\n", filename);
 
 	return 0;
+}
+
+/* the WEBP_GZIP copy webcomp stores right after entry (GZIP list in web.cfg), with
+ * its offset set, or NULL. entry comes from file_lookup (its offset is set). */
+static webpage_entry *file_gzip_twin(webpage_entry *entry)
+{
+	webpage_entry *next = entry + 1;
+
+	if ((entry->flag & WEBP_GZIP) || next->path == 0 || !(next->flag & WEBP_GZIP) ||
+	    strcmp(next->path, entry->path) != 0)
+		return 0;
+
+	next->offset = entry->offset + entry->size;
+	return next;
 }
 
 //------------------------------------------------------------------------------
@@ -1336,18 +1642,22 @@ int read_file(webpage_entry *entry)
 			if (dataptr) {
 				int try_counter = 0;
 				int error = 0;
+				unsigned int outlen;
 try_again:
 				try_counter++;
-				error = uncompress(dataptr, &datalen, zweb_location + entry->offset,
+				/* in: room in dataptr; out: bytes decoded. Set on every try (uncompress
+				 * changes it), and the page must come out whole */
+				outlen = datalen;
+				error = uncompress(dataptr, &outlen, (char *)(zweb_location + entry->offset),
 						   entry->size);
 
 				//if (decompress(dataptr, &datalen, zweb_location+entry->offset, entry->size) < 0)
-				if (error != 0 && error != 6) {
-					diag_printf("\nunzip %s, offset=%d, size=%d, datalen=%d, error![%d]\n",
+				if ((error != 0 && error != 6) || outlen != datalen) {
+					diag_printf("\nunzip %s, offset=%d, size=%d, datalen=%d/%d, error![%d]\n",
 						    entry->path,
 						    entry->offset,
 						    entry->size,
-						    datalen, error);
+						    outlen, datalen, error);
 
 					if(try_counter < 2)
 						goto try_again;
@@ -1692,6 +2002,11 @@ void add_headers( http_req *req, int s, char *title, char *extra_header,
 		add_to_response( req, buf, buflen );
 	}
 
+	/* the declared type only (no sniffing of text as HTML), and no page of the
+	 * device inside another site's frame (clickjacking) */
+	buflen = snprintf( buf, sizeof(buf), "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n" );
+	add_to_response( req, buf, buflen );
+
 	if(nocache) {
 		buflen = snprintf( buf, sizeof(buf),
 				   "Pragma: no-cache\r\nCache-Control: no-cache\r\n");
@@ -1831,28 +2146,45 @@ void send_response(http_req *req)
 //
 //
 //------------------------------------------------------------------------------
-static void add_to_buf( char **bufP, int *bufsizeP, int *buflenP,
+/* 0, or -1 without memory: then nothing is added and the buffer stays as it was
+ * (still owned by the request, freed by free_request) */
+static int add_to_buf( char **bufP, int *bufsizeP, int *buflenP,
 			char *str, int len )
 {
+	char *nbuf;
+	int nsize;
+
 	if ( *bufP == 0 ) {
-		if(*bufsizeP == 0)
+		/* also after a failed malloc, whose size may be too small for len */
+		if(*bufsizeP <= len)
 			*bufsizeP = len + 2000;
 
-		*buflenP = 0;
-		*bufP = (char *) malloc( *bufsizeP );
-	} else if ( *buflenP + len >= *bufsizeP ) {
-		*bufsizeP = *buflenP + len + 2000;
-		*bufP = (char *) realloc( (void *) *bufP, *bufsizeP );
-	}
+		nbuf = (char *) malloc( *bufsizeP );
 
-	if ( *bufP == (char *) 0 ) {
-		printf("add_to_buf: out of memory\n");
-		return; /* 15/09/03 Roger,  fix me*/
+		if ( nbuf == (char *) 0 ) {
+			printf("add_to_buf: out of memory\n");
+			return -1;
+		}
+
+		*bufP = nbuf;
+		*buflenP = 0;
+	} else if ( *buflenP + len >= *bufsizeP ) {
+		nsize = *buflenP + len + 2000;
+		nbuf = (char *) realloc( (void *) *bufP, nsize );
+
+		if ( nbuf == (char *) 0 ) {
+			printf("add_to_buf: out of memory\n");
+			return -1;
+		}
+
+		*bufP = nbuf;
+		*bufsizeP = nsize;
 	}
 
 	(void) memcpy( &((*bufP)[*buflenP]), str, len );
 	*buflenP += len;
 	(*bufP)[*buflenP] = '\0';
+	return 0;
 }
 
 //------------------------------------------------------------------------------

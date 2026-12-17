@@ -11,6 +11,9 @@ enum { CFG_SYS_NET2_IP = 1, CFG_SYS_NET3_IP, CFG_SYS_NET4_IP, CFG_SYS_NET2_REACH
        CFG_SYS_NET2_INTERNET, CFG_SYS_NET3_INTERNET, CFG_SYS_NET4_INTERNET, CFG_SYS_NET2_VIA, CFG_SYS_NET3_VIA, CFG_SYS_NET4_VIA, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP, CFG_SYS_NET5_REACH, CFG_SYS_NET6_REACH, CFG_SYS_NET7_REACH, CFG_SYS_NET5_INTERNET, CFG_SYS_NET6_INTERNET, CFG_SYS_NET7_INTERNET, CFG_SYS_NET5_VIA, CFG_SYS_NET6_VIA, CFG_SYS_NET7_VIA, CFG_SYS_NET1_IP, CFG_SYS_NET1_REACH, CFG_SYS_NET1_INTERNET, CFG_SYS_NET1_VIA, CFG_SYS_OPMODE, CFG_SYS_WG_DNS, CFG_SYS_ETH_NET, CFG_WLN_ApCliEnable, CFG_WLN_BssidNum, CFG_SYS_WG_ADDR, CFG_MAX };
 static char cfg[CFG_MAX][64];
 static int CFG_get_str(int id, char *val) { strcpy(val, cfg[id]); return 0; }
+static int CFG_get_strn(int id, char *val, int sz) { snprintf(val, sz, "%s", cfg[id]); return 0; }
+static void fw_rules_load(void (*set)(char *)) { (void)set; } /* init/fw_rules.c, tested by fw_rules_test.c */
+static void pf_fw_load(void (*set)(char *)) { (void)set; } /* init/port_fwd.c, tested by port_fwd_test.c */
 struct ip_set { unsigned long ip, netmask; };
 static struct ip_set primary_lan_ip_set;
 #define SYS_lan_ip   (primary_lan_ip_set.ip)
@@ -21,6 +24,7 @@ static int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long m
 static int DHCPS_net_add_port(const char *ifname, const char *port) { (void)ifname; (void)port; return 0; }
 static unsigned long DNS_group_get(int i) { (void)i; return 0; }
 static void FW_setrule(char *r) { (void)r; }
+static unsigned long lan_rescue_ip(void) { return inet_addr("192.168.11.1"); }
 #define extern static /* the file's extern declarations refer to the stubs above */
 #include "net_extra.c"
 #undef extern

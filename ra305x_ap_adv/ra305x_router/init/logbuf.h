@@ -7,5 +7,12 @@ int logbuf_read(char *out, int size);
 int logbuf_parse_server(const char *s, unsigned long *ip, unsigned short *port);
 void logbuf_capture(void);
 void logbuf_start(void);
+unsigned long logbuf_head(void);
+void logbuf_copy(unsigned long pos, char *out, int n);
+int logbuf_size(void);
+void logbuf_serial_quiet(int on);
+int logbuf_serial_quiet_get(void);
+void logbuf_serial_wake(void);
+int logbuf_serial_sleeping(void);
 
 #endif

@@ -326,17 +326,6 @@ int DHCPD_PktCheck(struct ifnet *ifp, char *head, struct mbuf *m, struct eth_inp
     struct udphdr *udp;
     struct ip *ip;
 
-    /* The Ethernet port in a routed network (init/net_extra.c) belongs to
-     * that network's DHCP (dhcps_net.c), not to the LAN server: leave its
-     * requests to the next hook. The routed network's own hook also calls
-     * this function, so only the LAN server's entry is skipped. */
-    {
-        extern int net_extra_eth_net(void);
-        extern struct ifnet *ifunit(const char *name);
-        if (hn && hn->func == DHCPD_PktCheck && net_extra_eth_net() && (ifp == ifunit("eth1") || m->m_pkthdr.rcvif == ifunit("eth1")))
-            return 0;
-    }
-
     if(m->m_pkthdr.len < 40)
         return 0;
 
@@ -350,6 +339,19 @@ int DHCPD_PktCheck(struct ifnet *ifp, char *head, struct mbuf *m, struct eth_inp
     udp =  (struct udphdr *) ((char *)ip + (ip->ip_hl << 2));
     if(ntohs(udp->uh_dport) != SERVER_PORT)
         return 0;
+
+    /* The Ethernet port in a routed network (init/net_extra.c) belongs to
+     * that network's DHCP (dhcps_net.c), not to the LAN server: leave its
+     * requests to the next hook. The routed network's own hook also calls
+     * this function, so only the LAN server's entry is skipped.
+     * net_extra_port is set by net_extra_apply() (0 when the port is not in
+     * a routed network): checked only for DHCP requests, after the cheap
+     * filters, with no configuration lookups on the packet path. */
+    {
+        extern struct ifnet *net_extra_port;
+        if (hn && hn->func == DHCPD_PktCheck && net_extra_port && (ifp == net_extra_port || m->m_pkthdr.rcvif == net_extra_port))
+            return 0;
+    }
 
     if(LIB_pktsocket_enQ(ifp, head, m, hn) < 0)
         return 1;

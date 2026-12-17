@@ -386,7 +386,12 @@ void do_dhcpc(dhcpc_if *difp)
             case DHCPSTATE_INIT:
                 no_lease(difp);
 
-                DHCPC_DBG("DHCPSTATE_INIT sending");
+                {
+                    /* without a DHCP server this repeats every few seconds: print only 1 time in 10 */
+                    static int init_count = 0;
+                    if ((init_count++ % 10) == 0)
+                        DHCPC_DBG("DHCPSTATE_INIT sending");
+                }
                 send_discover(difp);
 
                 difp->state = DHCPSTATE_SELECTING;

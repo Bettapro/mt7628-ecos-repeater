@@ -127,18 +127,19 @@ static cyg_handle_t mdns_handle;
 static cyg_thread mdns_obj;
 static char mdns_stack[6144];
 
-static void mdns_thread(cyg_addrword_t arg)
+/* seconds between reads of SYS_MDNS_NAME (also the receive timeout) */
+#define MDNS_CFG_PERIOD 30
+
+/* the responder's socket, bound and in the mDNS group (-1: failed, mdns_state says why) */
+static int mdns_open(void)
 {
-	static unsigned char in[512], out[512];
-	struct sockaddr_in me, from, to;
-	struct timeval tv = { 5, 0 };
-	char name[64];
+	struct sockaddr_in me;
+	struct timeval tv = { MDNS_CFG_PERIOD, 0 };
+	unsigned char ttl = 255;
 	int s, one = 1;
-	long last_join = -1000;
-	(void)arg;
 
 	s = socket(AF_INET, SOCK_DGRAM, 0);
-	if (s < 0) { mdns_state = "no socket"; diag_printf("mdns: no socket\n"); return; }
+	if (s < 0) { mdns_state = "no socket"; diag_printf("mdns: no socket\n"); return -1; }
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 	setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
 	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -146,24 +147,52 @@ static void mdns_thread(cyg_addrword_t arg)
 	me.sin_len = sizeof me;
 	me.sin_family = AF_INET;
 	me.sin_port = htons(MDNS_PORT);
-	if (bind(s, (struct sockaddr *)&me, sizeof me) < 0) { mdns_state = "bind failed"; diag_printf("mdns: bind failed\n"); close(s); return; }
+	if (bind(s, (struct sockaddr *)&me, sizeof me) < 0) { mdns_state = "bind failed"; diag_printf("mdns: bind failed\n"); close(s); return -1; }
+	setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
 	mdns_state = "listening";
-	{
-		unsigned char ttl = 255;
-		setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
-	}
+	return s;
+}
+
+/*
+ * With no name (SYS_MDNS_NAME empty, the default) the responder is off: no socket and
+ * no group membership, so the LAN's mDNS traffic (several packets a second from phones
+ * and printers) is not received at all; the name is checked every MDNS_CFG_PERIOD
+ * seconds. While on, the name is read again at the same period, not for every packet.
+ */
+static void mdns_thread(cyg_addrword_t arg)
+{
+	static unsigned char in[512], out[512];
+	struct sockaddr_in from, to;
+	char name[64];
+	int s = -1;
+	long last_join = -1000, last_cfg = -1000;
+	(void)arg;
+
 	for (;;) {
 		int fl = sizeof from;
 		long now = (long)(cyg_current_time() / 100);
 		int n, off, qd, k;
+		if (now - last_cfg >= MDNS_CFG_PERIOD) {
+			last_cfg = now;
+			name[0] = 0;
+			CFG_get_strn(CFG_SYS_MDNS_NAME, name, sizeof name);
+		}
+		if (!name[0]) {
+			/* off: leave the group by closing the socket */
+			if (s >= 0) { close(s); s = -1; }
+			mdns_state = "off";
+			cyg_thread_delay(MDNS_CFG_PERIOD * 100);
+			continue;
+		}
+		if (s < 0) {
+			if ((s = mdns_open()) < 0) { cyg_thread_delay(MDNS_CFG_PERIOD * 100); continue; }
+			last_join = -1000;
+		}
 		if (now - last_join >= 60) { join_all(s); last_join = now; }
 		n = recvfrom(s, in, sizeof in, 0, (struct sockaddr *)&from, &fl);
 		if (n < 12) continue;
 		mdns_queries++;
 		if (in[2] & 0x80) continue;                      /* a response, not a question */
-		name[0] = 0;
-		CFG_get_str(CFG_SYS_MDNS_NAME, name);
-		if (!name[0]) continue;                          /* off */
 		qd = in[4] << 8 | in[5];
 		off = 12;
 		for (k = 0; k < qd && off < n; k++) {

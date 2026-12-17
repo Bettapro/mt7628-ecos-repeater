@@ -28,6 +28,8 @@
 //
 #include <net_extra.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <pkgconf/system.h>
 #include <pkgconf/net.h>
 #include <network.h>
@@ -134,25 +136,77 @@ extern void buid_ip_set(struct ip_set *setp,
 
 static int lan_rescue;	/* rescue address is the primary one (DHCP failed) */
 
-static void lan_rescue_set(struct ip_set *setp)
+/* for the status page: 1 if the primary address is the rescue address */
+int lan_rescue_active(void)
 {
-	buid_ip_set(setp, LAN_NAME, inet_addr(LAN_RESCUE_IP), inet_addr(LAN_RESCUE_MASK),
-		0, 0, 0, 0, STATICMODE, NULL, NULL);
+	return lan_rescue;
 }
 
-/* Add 192.168.11.1/24 next to the primary address, unless it is already that subnet. */
+/* Rescue address: SYS_RESCUE_IP "a.b.c.d/prefix" chosen on the page,
+ * empty or invalid = LAN_RESCUE_IP/LAN_RESCUE_MASK (192.168.11.1/24). */
+static void lan_rescue_addr(unsigned long *ip, unsigned long *mask)
+{
+	extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
+	char v[CFG_STR_MAX_SZ + 1];
+
+	v[0] = '\0';
+	CFG_get_str(CFG_SYS_RESCUE_IP, v);
+	if (!v[0] || net_extra_parse(v, ip, mask)) {
+		*ip = inet_addr(LAN_RESCUE_IP);
+		*mask = inet_addr(LAN_RESCUE_MASK);
+	}
+}
+
+/* for the status page and the firewall: rescue address in use (network order) */
+unsigned long lan_rescue_ip(void)
+{
+	unsigned long ip, mask;
+
+	lan_rescue_addr(&ip, &mask);
+	return ip;
+}
+
+static void lan_rescue_set(struct ip_set *setp)
+{
+	unsigned long ip, mask;
+
+	lan_rescue_addr(&ip, &mask);
+	buid_ip_set(setp, LAN_NAME, ip, mask, 0, 0, 0, 0, STATICMODE, NULL, NULL);
+}
+
+/* Add the rescue address next to the primary address, unless it is already that subnet. */
 static void lan_rescue_alias(void)
 {
 	struct ip_set rescue;
-	unsigned int mask = inet_addr(LAN_RESCUE_MASK);
+	struct in_addr a;
+	unsigned long ip, mask;
 
-	if ((primary_lan_ip_set.ip & mask) == (inet_addr(LAN_RESCUE_IP) & mask))
+	lan_rescue_addr(&ip, &mask);
+	if ((primary_lan_ip_set.ip & mask) == (ip & mask))
 		return;
 	lan_rescue_set(&rescue);
+	a.s_addr = ip;
 	if (netif_alias_cfg(LAN_NAME, &rescue))
-		diag_printf("LAN: rescue address %s added\n", LAN_RESCUE_IP);
+		diag_printf("LAN: rescue address %s added\n", inet_ntoa(a));
 	else
-		diag_printf("LAN: rescue address %s failed\n", LAN_RESCUE_IP);
+		diag_printf("LAN: rescue address %s failed\n", inet_ntoa(a));
+}
+
+/* Seconds without a DHCP lease before the rescue address becomes the device's address
+ * (SYS_RESCUE_WAIT): 0 = at once (default), 30 or 120, -1 = never. */
+static int lan_rescue_wait(void)
+{
+	char v[CFG_STR_MAX_SZ + 1];
+
+	v[0] = '\0';
+	CFG_get_str(CFG_SYS_RESCUE_WAIT, v);
+	if (!strcmp(v, "off"))
+		return -1;
+	if (!strcmp(v, "30"))
+		return 30;
+	if (!strcmp(v, "120"))
+		return 120;
+	return 0;
 }
 
 #ifdef	CONFIG_DHCPC
@@ -174,6 +228,24 @@ static int lan_ip_mode(int ipmode)
 }
 
 /*
+ * Effective LAN address: like lan_ip_mode(), but in bridged mode
+ * (repeater/AP) it uses the fixed address when explicitly chosen on the page
+ * (SYS_LAN_STATIC=1). A leftover LAN_IP_MODE=1 is still ignored.
+ */
+static int lan_effective_mode(int ipmode)
+{
+	/* CFG_get_str copies without a limit: the buffer must hold the longest allowed value
+	 * (a restored settings file may contain any string) */
+	char v[CFG_STR_MAX_SZ + 1];
+
+	if (lan_ip_mode(1) != 0)
+		return lan_ip_mode(ipmode);
+	v[0] = '\0';
+	CFG_get_str(CFG_SYS_LAN_STATIC, v);
+	return !strcmp(v, "1") ? 1 : 0;
+}
+
+/*
  * O 1o pedido de DHCP sai no boot antes da bridge/switch estarem prontos e
  * o cliente desiste (DHCPSTATE_FREE).  Renova a cada 10 s ate pegar IP.
  * Roda na thread do monitor (MON_CMD_LAN_DHCPC): chamado direto de um
@@ -182,6 +254,7 @@ static int lan_ip_mode(int ipmode)
 void LAN_dhcp_retry(void)
 {
 	static int n;
+	int wait;
 
 	if (DHCPC_state(LAN_NAME) == DHCPSTATE_BOUND) {
 		n = 0;
@@ -192,17 +265,24 @@ void LAN_dhcp_retry(void)
 		}
 		return;
 	}
-	if (++n == LAN_DHCP_FAST_TRIES && !lan_up) {
+	/* one call every 10 s at first: the rescue address after the chosen wait */
+	n++;
+	wait = lan_rescue_wait();
+	if (!lan_up && wait >= 0 && n * 10 >= wait) {
 		/* No lease: keep the device reachable on the rescue address, keep asking. */
 		lan_rescue_set(&primary_lan_ip_set);
 		primary_lan_ip_set.up = CONNECTED;
 		if (netif_cfg(LAN_NAME, &primary_lan_ip_set)) {
 			lan_up = true;
 			lan_rescue = 1;
-			diag_printf("LAN: no DHCP lease, using %s\n", LAN_RESCUE_IP);
+			struct in_addr a;
+			a.s_addr = lan_rescue_ip();
+			diag_printf("LAN: no DHCP lease, using %s\n", inet_ntoa(a));
 		}
 	}
-	diag_printf("LAN: DHCP de novo (%d)\n", n);
+	/* without a DHCP server this repeats forever: first 3 tries, then 1 in 10 */
+	if (n <= 3 || (n % 10) == 0)
+		diag_printf("LAN: DHCP de novo (%d)\n", n);
 	DHCPC_renew(LAN_NAME);
 	timeout((timeout_fun *)mon_snd_cmd, (void *)MON_CMD_LAN_DHCPC,
 		(n < LAN_DHCP_FAST_TRIES ? 10 : 60) * 100);
@@ -267,7 +347,7 @@ int lan_set_ip(void)
     int ipmode;
     
     CFG_get( CFG_LAN_IP_MODE, &ipmode);
-    ipmode = lan_ip_mode(ipmode);
+    ipmode = lan_effective_mode(ipmode);
 	
     if (ipmode == 0) //use_dhcp
     {
@@ -284,6 +364,15 @@ int lan_set_ip(void)
             
             lan_up = false;
 	    primary_lan_ip_set.up = DISCONNECTED;
+	    /* rescue address at once (the default): reachable with a cable from the start;
+	     * the lease replaces it when it arrives (LAN_dhcp_retry) */
+	    if (lan_rescue_wait() == 0) {
+		lan_rescue_set(&primary_lan_ip_set);
+		primary_lan_ip_set.up = CONNECTED;
+		lan_up = true;
+		lan_rescue = 1;
+		diag_printf("LAN: no DHCP lease yet, using the rescue address meanwhile\n");
+	    }
         }
         else
 		{
@@ -298,9 +387,9 @@ int lan_set_ip(void)
     {
 		lan_up = true;
 	
-		CFG_get_str( CFG_LAN_IP, ipa);
-		CFG_get_str( CFG_LAN_MSK, mask);
-		CFG_get_str( CFG_LAN_GW, gw);
+		CFG_get_strn(CFG_LAN_IP, ipa, sizeof ipa);
+		CFG_get_strn(CFG_LAN_MSK, mask, sizeof mask);
+		CFG_get_strn(CFG_LAN_GW, gw, sizeof gw);
 	
 		buid_ip_set(&primary_lan_ip_set, LAN_NAME, inet_addr(ipa), inet_addr(mask)
 			, 0, inet_addr(gw) , 0, 0, STATICMODE, NULL, NULL );
@@ -309,8 +398,8 @@ int lan_set_ip(void)
 			char ipa_v6[40];
 			char mask_v6[40];
 
-			CFG_get_str( CFG_LAN_IP_v6, ipa_v6);
-			CFG_get_str( CFG_LAN_MSK_v6, mask_v6);
+			CFG_get_strn(CFG_LAN_IP_v6, ipa_v6, sizeof ipa_v6);
+			CFG_get_strn(CFG_LAN_MSK_v6, mask_v6, sizeof mask_v6);
 
 			diag_printf("LAN AF_INET6, %s\n", ipa_v6);
 			inet_pton(AF_INET6, &ipa_v6[0], &primary_lan_ip_set.ip_v6);
@@ -318,6 +407,13 @@ int lan_set_ip(void)
 		}
 #endif
 		primary_lan_ip_set.up = CONNECTED;
+		if (lan_ip_mode(1) == 0) {
+			/* fixed address in bridged mode: without a DHCP lease nobody loads the DNS
+			 * (main.c calls DNS_config only outside bridged mode); use the fixed ones saved
+			 * on the page (DNS_FIX/DNS_SVR1), otherwise the device resolves no names */
+			extern void DNS_config(void);
+			DNS_config();
+		}
 	
     } // not use dhcp
 
@@ -367,7 +463,7 @@ int lan_del_ip(void)
 	int ipmode;
 	
 	CFG_get( CFG_LAN_IP_MODE, &ipmode);
-	ipmode = lan_ip_mode(ipmode);
+	ipmode = lan_effective_mode(ipmode);
     
     if (ipmode!=0) //use_dhcp
     	DHCPC_free(LAN_NAME); // if no dhcpc mode, free dhcpc data
@@ -442,7 +538,7 @@ int Wireless_down()
 	cyg_bool_t result;
 
 	//Apcli
-	CFG_get_str(CFG_WLN_ApCliEnable, str);
+	CFG_get_strn(CFG_WLN_ApCliEnable, str, sizeof str);
 	value = strtol(str, &pEnd, 10);
 	if (value)
 	{
@@ -451,7 +547,7 @@ int Wireless_down()
 	}
 
 	//Wds
-	CFG_get_str(CFG_WLN_WdsEnable, str);
+	CFG_get_strn(CFG_WLN_WdsEnable, str, sizeof str);
 	value = strtol(str, &pEnd, 10);
 	if (value)
 	{
@@ -463,7 +559,7 @@ int Wireless_down()
 	}
 
 	//Multiple BSS    
-	CFG_get_str(CFG_WLN_BssidNum, str);
+	CFG_get_strn(CFG_WLN_BssidNum, str, sizeof str);
 	value = strtol(str, &pEnd, 10);
 	if(value > 16) return;
 	for (i = 1; i < 4; i++)//make sure all mbss can be down
@@ -477,6 +573,123 @@ int Wireless_down()
 		return -1;
 	
 	return 0;
+}
+
+/* "Command=value" to the Wi-Fi driver for one interface (ra0..ra6), like "iwpriv raN set";
+ * 0 if the interface exists */
+int wlan_drv_set(const char *ifn, const char *cmd)
+{
+	char buf[160];
+	struct iwreq param;
+	cyg_netdevtab_entry_t *t;
+	struct eth_drv_sc *sc;
+
+	if (strlen(cmd) >= sizeof(buf))
+		return -1;
+	strcpy(buf, cmd);
+	memset(&param, 0, sizeof(param));
+	param.u.data.pointer = buf;
+	param.u.data.length = strlen(buf);
+	for (t = &__NETDEVTAB__[0]; t != &__NETDEVTAB_END__; t++) {
+		sc = (struct eth_drv_sc *)t->device_instance;
+		if (sc && sc->dev_name && strcmp(sc->dev_name, ifn) == 0) {
+#ifdef CONFIG_AP_SUPPORT
+			rt28xx_ap_ioctl(sc, RTPRIV_IOCTL_SET, (caddr_t)&param);
+#endif
+			return 0;
+		}
+	}
+	return -1;
+}
+
+/*
+ * Settings for the clients of the device's Wi-Fi networks, applied with driver commands
+ * after every Wi-Fi start and when they are saved on the page (no restart):
+ * - blocked devices (SYS_WIFI_BLOCK): access list "deny" on every network, which also
+ *   disconnects them;
+ * - minimum client signal (SYS_RSSI_MIN): new connections refused below it, connected
+ *   clients disconnected 5 dB below it (hysteresis, so a client at the edge does not flap);
+ * - speed limit per client (SYS_RATE_DOWN / SYS_RATE_UP, in the bridge).
+ */
+/* 1 if Wi-Fi network n (1-7) is switched off on the page (SYS_NET_OFF, e.g. "1,3") */
+int wlan_net_off(int n)
+{
+	char v[CFG_STR_MAX_SZ + 1];
+
+	if (n < 1 || n > 7)
+		return 0;
+	v[0] = 0;
+	CFG_get_str(CFG_SYS_NET_OFF, v);
+	return strchr(v, '0' + n) != NULL;
+}
+
+void wlan_apply_runtime(void)
+{
+	extern void bdg_ratelimit_set(unsigned int down_mbps, unsigned int up_mbps);
+	char v[CFG_STR_MAX_SZ + 1], list[CFG_STR_MAX_SZ + 1], ifn[8], cmd[48];
+	int n, count, rssi;
+	unsigned int down, up;
+
+	v[0] = 0;
+	CFG_get_str(CFG_WLN_BssidNum, v);
+	count = atoi(v);
+	if (count < 1 || count > 7)
+		count = 1;
+	list[0] = 0;
+	CFG_get_str(CFG_SYS_WIFI_BLOCK, list);
+	v[0] = 0;
+	CFG_get_str(CFG_SYS_RSSI_MIN, v);
+	rssi = atoi(v);
+	if (rssi < -95 || rssi > -50)
+		rssi = 0;
+	for (n = 0; n < count; n++) {
+		char *p = list;
+		snprintf(ifn, sizeof(ifn), "ra%d", n);
+		wlan_drv_set(ifn, "ACLClearAll=1");
+		if (n == 0) {
+			/* network 1 switched off: ra0 must stay up for the Wi-Fi uplink (apcli0),
+			 * so it becomes a hidden network with an empty "allow" list: nobody can
+			 * join, connected clients are dropped. The beacon is rebuilt at every
+			 * interval, so the hidden name applies at once. Networks 2-7 are taken
+			 * down instead (sched_net_apply). */
+			char h[CFG_STR_MAX_SZ + 1];
+			if (wlan_net_off(1)) {
+				wlan_drv_set(ifn, "HideSSID=1");
+				wlan_drv_set(ifn, "AccessPolicy=1");
+				continue;
+			}
+			h[0] = 0;
+			CFG_get_str(CFG_WLN_HideSSID, h);	/* "0;0;..." first = network 1 */
+			wlan_drv_set(ifn, h[0] == '1' ? "HideSSID=1" : "HideSSID=0");
+		}
+		while (*p) {
+			char mac[18];
+			int l = strcspn(p, ";");
+			if (l == 17) {
+				memcpy(mac, p, 17);
+				mac[17] = 0;
+				snprintf(cmd, sizeof(cmd), "ACLAddEntry=%s", mac);
+				wlan_drv_set(ifn, cmd);
+			}
+			p += l;
+			if (*p == ';')
+				p++;
+		}
+		wlan_drv_set(ifn, list[0] ? "AccessPolicy=2" : "AccessPolicy=0");
+		snprintf(cmd, sizeof(cmd), "AssocReqRssiThres=%d", rssi);
+		wlan_drv_set(ifn, cmd);
+		snprintf(cmd, sizeof(cmd), "KickStaRssiLow=%d", rssi ? rssi - 5 : 0);
+		wlan_drv_set(ifn, cmd);
+	}
+	v[0] = 0;
+	CFG_get_str(CFG_SYS_RATE_DOWN, v);
+	down = (unsigned int)atoi(v);
+	v[0] = 0;
+	CFG_get_str(CFG_SYS_RATE_UP, v);
+	up = (unsigned int)atoi(v);
+	bdg_ratelimit_set(down <= 1000 ? down : 0, up <= 1000 ? up : 0);
+	diag_printf("Wi-Fi clients: %s blocked, minimum signal %d dBm (0 = off), speed limit %u/%u Mbps (0 = none)\n",
+		list[0] ? "some" : "none", rssi, down, up);
 }
 
 extern int opmode;
@@ -493,8 +706,10 @@ int Wireless_start()
     struct iwreq param;
     int debugMode = 0;    
 #ifdef CONFIG_BRIDGE
-	char temp_cfg[128];
-	extern char bridge_cfg[128];
+	char temp_cfg[256];
+	extern char bridge_cfg[256];
+	extern int net_vlan_id(int n);
+	extern void net_l2only_add(const char *ifname);
 #endif
     
 	result = netif_up("ra0");
@@ -510,7 +725,7 @@ int Wireless_start()
 #endif
 
     //Multiple BSS    
-    CFG_get_str(CFG_WLN_BssidNum, str);
+    CFG_get_strn(CFG_WLN_BssidNum, str, sizeof str);
     value = strtol(str, &pEnd, 10);
 	if(value > 16) return -1;
     for (i = 1; i < value; i++)
@@ -520,7 +735,23 @@ int Wireless_start()
 #ifdef CONFIG_BRIDGE
 	/* routed extra networks (net_extra.c) stay out of the LAN bridge; the
 	 * one the Ethernet port belongs to forms its own cluster with the port */
-	if (result && !net_extra_routed(i + 1, 0, 0)) {
+	if (result && net_vlan_id(i + 1)) {
+		/* 802.1Q VLAN on the Ethernet port (eth_ra305x vlanN): the SSID and the
+		 * tagged interface form a cluster of their own (10 + network, apart from
+		 * the routed ones), plain layer 2 towards the main router: the device
+		 * keeps no address there and takes no frame for itself from it */
+		char vif[8];
+		snprintf(vif, sizeof vif, "vlan%d", i + 1);
+		if (netif_up(vif)) {
+			snprintf(temp_cfg, sizeof temp_cfg, "%s, ra%d:%d, %s:%d", bridge_cfg, i, 10 + i + 1, vif, 10 + i + 1);
+			snprintf(bridge_cfg, sizeof bridge_cfg, "%s", temp_cfg);
+			snprintf(ifName, sizeof ifName, "ra%d", i);
+			net_l2only_add(ifName);
+			net_l2only_add(vif);
+			diag_printf("net: network %d bridged with %s (VLAN %d)\n", i + 1, vif, net_vlan_id(i + 1));
+		} else
+			diag_printf("net: network %d: %s missing, VLAN %d not applied\n", i + 1, vif, net_vlan_id(i + 1));
+	} else if (result && !net_extra_routed(i + 1, 0, 0)) {
 		sprintf(temp_cfg, "%s, ra%d", bridge_cfg, i);
 		sprintf(bridge_cfg, "%s", temp_cfg);
 	} else if (result && net_extra_eth_net() == i + 1) {
@@ -531,7 +762,7 @@ int Wireless_start()
     }
 
     //Apcli
-    CFG_get_str(CFG_WLN_ApCliEnable, str);
+    CFG_get_strn(CFG_WLN_ApCliEnable, str, sizeof str);
     value = strtol(str, &pEnd, 10);
     if (value)
     {
@@ -545,7 +776,7 @@ int Wireless_start()
             char bssid[40], arg[64];
             char *av[3];
             bssid[0] = 0;
-            CFG_get_str(CFG_WLN_ApCliBssid, bssid);
+            CFG_get_strn(CFG_WLN_ApCliBssid, bssid, sizeof bssid);
             if (strlen(bssid) == 17) {
                 snprintf(arg, sizeof arg, "ApCliBssid=%s", bssid);
                 av[0] = "apcli0"; av[1] = "set"; av[2] = arg;
@@ -561,7 +792,7 @@ int Wireless_start()
     }
 
     //Wds
-    CFG_get_str(CFG_WLN_WdsEnable, str);
+    CFG_get_strn(CFG_WLN_WdsEnable, str, sizeof str);
     value = strtol(str, &pEnd, 10);
     if (value)
     {
@@ -579,12 +810,21 @@ int Wireless_start()
     }
 
     //Debug Mode
-    CFG_get_str(CFG_LOG_MODE, str);
+    CFG_get_strn(CFG_LOG_MODE, str, sizeof str);
     value = strtol(str, &pEnd, 10);
     if  (value & 0x02)
         debugMode = 3;
     else
         debugMode = 1;
+    /* level chosen on the page (SYS_DRV_LOG "0".."4") takes precedence and stays
+     * until changed there: also kept when the Wi-Fi restarts */
+    {
+        char lv[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
+        lv[0] = 0;
+        CFG_get_str(CFG_SYS_DRV_LOG, lv);
+        if (lv[0] >= '0' && lv[0] <= '4' && !lv[1])
+            debugMode = lv[0] - '0';
+    }
 
     sprintf(ifName, "Debug=%d", debugMode);
 	param.u.data.pointer = ifName;
@@ -604,6 +844,7 @@ int Wireless_start()
         }
 	}
 
+	wlan_apply_runtime(); /* blocked devices, minimum signal, speed limit */
 	net_extra_apply(); /* addresses and DHCP of routed extra networks */
 	return 0;
 }
