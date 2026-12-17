@@ -488,5 +488,133 @@ extern struct ip_set primary_lan_ip_set;
     close(sock);
 }
 
+/* Counters of an interface for the web status page. Returns -1 if it does not exist. */
+int netif_counters(const char *name, unsigned long *rx_bytes, unsigned long *tx_bytes,
+		unsigned long *rx_pkts, unsigned long *tx_pkts, unsigned long *errors, int *up)
+{
+	struct ifnet *ifp = ifunit(name);
+	if (!ifp)
+		return -1;
+	*rx_bytes = ifp->if_ibytes;
+	*tx_bytes = ifp->if_obytes;
+	*rx_pkts = ifp->if_ipackets;
+	*tx_pkts = ifp->if_opackets;
+	*errors = ifp->if_ierrors + ifp->if_oerrors;
+	*up = (ifp->if_flags & IFF_UP) != 0;
+	return 0;
+}
 
+/* LED activity (init/led_func.c): the interface, looked up in thread context (NULL if it does
+ * not exist yet; interfaces are never freed), and its bytes in both directions; netif_bytes
+ * only reads two counters, so the LED alarm can call it in DSR context */
+void *netif_lookup(const char *name)
+{
+	return ifunit(name);
+}
 
+unsigned long netif_bytes(void *ifp)
+{
+	struct ifnet *p = (struct ifnet *)ifp;
+	return p->if_ibytes + p->if_obytes;
+}
+
+/* LV-WR01M: 64-bit totals of the interfaces shown on the page. The stack's byte counters
+ * are 32-bit and wrap at 4 GB; adding the difference every 30 s (health_tick) and at every
+ * page request gives totals that do not wrap (at most ~20 MB/s here: a wrap needs over
+ * 3 minutes). Zeroed from the page (netif_totals_reset); a restart zeroes them too. */
+#define NETIF64_MAX	6
+static struct netif64 {
+	char name[8];
+	unsigned long rx, tx;		/* stack counters at the last fold */
+	unsigned long long rx64, tx64;
+} netif64[NETIF64_MAX];
+
+static void netif64_fold(struct netif64 *e, struct ifnet *ifp)
+{
+	unsigned long rx = ifp->if_ibytes, tx = ifp->if_obytes;
+
+	e->rx64 += (unsigned long)(rx - e->rx);	/* modulo 2^32: right across a wrap */
+	e->tx64 += (unsigned long)(tx - e->tx);
+	e->rx = rx;
+	e->tx = tx;
+}
+
+static struct netif64 *netif64_entry(const char *name)
+{
+	int i;
+
+	for (i = 0; i < NETIF64_MAX; i++)
+		if (netif64[i].name[0] && !strcmp(netif64[i].name, name))
+			return &netif64[i];
+	for (i = 0; i < NETIF64_MAX; i++)
+		if (!netif64[i].name[0]) {
+			strncpy(netif64[i].name, name, sizeof(netif64[i].name) - 1);
+			return &netif64[i];	/* counted from 0: the stack counters start at the boot */
+		}
+	return NULL;
+}
+
+/* totals of interface name, as two 32-bit halves (no 64-bit printf here); -1 if unknown */
+int netif_totals(const char *name, unsigned long *rx_hi, unsigned long *rx_lo,
+		unsigned long *tx_hi, unsigned long *tx_lo)
+{
+	struct ifnet *ifp = ifunit(name);
+	struct netif64 *e;
+
+	if (!ifp)
+		return -1;
+	cyg_scheduler_lock();
+	e = netif64_entry(name);
+	if (e)
+		netif64_fold(e, ifp);
+	cyg_scheduler_unlock();
+	if (!e)
+		return -1;
+	*rx_hi = (unsigned long)(e->rx64 >> 32);
+	*rx_lo = (unsigned long)e->rx64;
+	*tx_hi = (unsigned long)(e->tx64 >> 32);
+	*tx_lo = (unsigned long)e->tx64;
+	return 0;
+}
+
+/* every 30 s: fold the counters of the page's interfaces before a 32-bit wrap */
+void netif_totals_update(void)
+{
+	static const char *names[] = { "eth0", "eth1", "ra0", "apcli0" };
+	unsigned long a, b, c, d;
+	int i;
+
+	for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++)
+		netif_totals(names[i], &a, &b, &c, &d);
+}
+
+/* "Reset traffic counters" on the page */
+void netif_totals_reset(void)
+{
+	int i;
+
+	netif_totals_update();
+	cyg_scheduler_lock();
+	for (i = 0; i < NETIF64_MAX; i++)
+		netif64[i].rx64 = netif64[i].tx64 = 0;
+	cyg_scheduler_unlock();
+}
+
+/* MAC of an Ethernet/Wi-Fi interface for the status page. Returns -1 if it does not exist. */
+int netif_mac(const char *name, unsigned char *mac)
+{
+	struct ifnet *ifp = ifunit(name);
+	struct ifaddr *ifa;
+
+	if (!ifp)
+		return -1;
+	/* the link-level address (AF_LINK) holds the MAC, as in check_localaddr() */
+	for (ifa = TAILQ_FIRST(&ifp->if_addrlist); ifa; ifa = ifa->ifa_list.tqe_next) {
+		struct sockaddr_dl *sdl = (struct sockaddr_dl *)ifa->ifa_addr;
+		if (sdl && sdl->sdl_family == AF_LINK && sdl->sdl_alen == 6) {
+			bcopy(LLADDR(sdl), mac, 6);
+			return 0;
+		}
+	}
+	return -1;
+}

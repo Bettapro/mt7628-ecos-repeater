@@ -76,6 +76,9 @@ struct dhcpOfferedAddr *leases;
 struct server_config_t server_config;
 static int dhcpd_running = 0;
 static int dhcpd_cmd = 0;
+/* wakes the server thread while it has no socket (after SHUTDOWN): it used to poll
+ * every 100 ms forever; now it waits here until DHCPD_init / DHCPD_down */
+static cyg_sem_t dhcpd_wake;
 
 #ifdef CONFIG_SUPERDMZ
 static unsigned char dmz_enable = 0;
@@ -182,9 +185,48 @@ void DHCPD_LoadStaticLeases(void)
         DHCPD_FindAndSetLease(mac, sa, flag);
     }
 
+    /* LV-WR01M: reservations from the page (SYS_DHCP_RES1/2) inside this network,
+     * as static leases; the others belong to the extra networks (dhcps_net.c) */
+    {
+        extern int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip);
+        unsigned char rmac[6];
+        unsigned long rip;
+        int k;
+
+        for (k = 0; dhcp_res_get(k, rmac, &rip) == 0; k++)
+        {
+            in_addr_t h = ntohl(rip);
+
+            if ((h & lan_mask) != lan_net || h == lan_ip || h == lan_net || h == (lan_net | ~lan_mask))
+                continue;
+            sa.s_addr = rip;
+            if ((lease = DHCPD_FindLeaseByYiaddr(sa)) != NULL)
+            {
+                if (lease->flag & STATICL)
+                    continue;
+                DHCPD_FlushLeaseEntry(lease);
+            }
+            if (DHCPD_AddLease(rmac, sa, 0, NULL, 1) == NULL)
+                break;
+            DHCPD_FindAndSetLease(rmac, sa, STATICL);
+        }
+    }
+
     CFG_commit(CFG_NO_EVENT);
 
     return;
+}
+
+/* LV-WR01M: reservations changed on the page: reload the static entries. Done by the
+ * DHCP server thread (within auto_time, its receive timeout): the lease table is not
+ * locked, and from the httpd thread the reload could overlap a request (double free
+ * of a lease's host name). */
+static volatile int dhcpd_reload_static;
+void DHCPD_reservations_reload(void)
+{
+    if (!server_config.server.s_addr)
+        return;	/* not started */
+    dhcpd_reload_static = 1;
 }
 
 //------------------------------------------------------------------------------
@@ -876,6 +918,12 @@ void DHCPD_daemon(void)
 
     while (1)
     {
+        if (dhcpd_reload_static && listen_socket)
+        {
+            dhcpd_reload_static = 0;
+            DHCPD_FlushStaticLeases();
+            DHCPD_LoadStaticLeases();
+        }
         switch (dhcpd_cmd)
         {
             case SHUTDOWN:
@@ -909,7 +957,7 @@ void DHCPD_daemon(void)
 
         if (listen_socket == 0)
         {
-            cyg_thread_delay(10);
+            cyg_semaphore_timed_wait(&dhcpd_wake, cyg_current_time() + 500);
             continue;
         }
 
@@ -1001,6 +1049,7 @@ void DHCPD_init(void)
 
     if (dhcpd_running == 0)
     {
+        cyg_semaphore_init(&dhcpd_wake, 0);
         cyg_thread_create
         (
             8,                                  /* scheduling info (eg pri) */
@@ -1016,6 +1065,8 @@ void DHCPD_init(void)
         cyg_thread_resume(dhcpd_thread_h);
         dhcpd_running = 1;
     }
+    else
+        cyg_semaphore_post(&dhcpd_wake);
 }
 
 void DHCPD_down(void)
@@ -1026,6 +1077,8 @@ void DHCPD_down(void)
         return;
 
     dhcpd_cmd = SHUTDOWN;
+    if (dhcpd_running)
+        cyg_semaphore_post(&dhcpd_wake);
 }
 
 #ifdef CONFIG_SUPERDMZ

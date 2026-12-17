@@ -72,6 +72,8 @@
 #include <netinet/in_var.h>
 #include <netinet/if_ether.h>
 #endif
+#include <netinet/in_systm.h>	/* struct ip: traffic rules of bridged networks */
+#include <netinet/ip.h>
 #ifdef INET6
 #include <netinet6/nd6.h>
 #endif
@@ -464,6 +466,494 @@ extern int sniffer_debug_level;
  */
 /* set by init/net_extra.c: the Ethernet port while it is in a routed network */
 struct ifnet *net_extra_port;
+/* the Wi-Fi interface of that network (bridged with the port in its own cluster) */
+struct ifnet *net_extra_port_ra;
+
+/*
+ * Traffic rules for networks bridged into the LAN (router modes, init/fw_rules.c):
+ * frames for the device itself (to it, or routed by it to the Internet or another
+ * network) get the first interface as receiving interface below, so a rule "on raN"
+ * would never see them. For the raN listed here (bridged networks with an active rule)
+ * the IP packet goes through the IP filter first with its real interface, inbound.
+ * Frames between ports of the bridge never come here: as on OpenWrt, traffic inside a
+ * bridge is not filtered. The IP layer filters the packet again with the LAN interface
+ * (the network 1 rules, as before).
+ */
+struct ifnet *fw_bridged_if[8];		/* by network 1..7, 0: not filtered */
+
+/* Interfaces of the VLAN networks (init/lan_start.c): their bridge cluster is plain
+ * layer 2 between the SSID and the tagged port, the device takes no frame from it (no
+ * address there: its LAN address would answer ARP from any cluster otherwise). */
+static struct ifnet *net_l2only_if[16];
+void net_l2only_add(const char *ifname)
+{
+	extern struct ifnet *ifunit(const char *name);
+	struct ifnet *ifp = ifunit(ifname);
+	int i;
+	if (ifp == NULL)
+		return;
+	for (i = 0; i < 16; i++)
+		if (net_l2only_if[i] == ifp || net_l2only_if[i] == NULL) {
+			net_l2only_if[i] = ifp;
+			return;
+		}
+}
+static __inline int net_l2only(struct ifnet *ifp)
+{
+	int i;
+	for (i = 0; i < 16 && net_l2only_if[i]; i++)
+		if (net_l2only_if[i] == ifp)
+			return 1;
+	return 0;
+}
+extern int (*fr_checkp)(struct ip *, int, struct ifnet *, int, struct mbuf **);
+
+static __inline int
+fw_bridged_if_listed(struct ifnet *ifp)
+{
+	int i;
+	for (i = 1; i < 8; i++)
+		if (fw_bridged_if[i] == ifp)
+			return 1;
+	return 0;
+}
+
+static __inline int
+ether_type_ip(const struct ether_header *eh)
+{
+	return eh->ether_type == htons(ETHERTYPE_IP);
+}
+
+/* 1: the packet was dropped by a rule (or lost), *mp is gone; 0: go on with *mp */
+static int
+fw_bridged_check(struct ifnet *ifp, struct mbuf **mp)
+{
+	struct mbuf *m = *mp;
+	struct ip *ip;
+	int i, hl, len;
+
+	for (i = 1; i < 8 && fw_bridged_if[i] != ifp; i++)
+		;
+	if (i == 8 || fr_checkp == NULL || !(m->m_flags & M_PKTHDR) ||
+	    m->m_pkthdr.len < (int)sizeof(struct ip))
+		return 0;
+	if (m->m_len < (int)sizeof(struct ip) && (m = m_pullup(m, sizeof(struct ip))) == NULL) {
+		*mp = NULL;
+		return 1;
+	}
+	ip = mtod(m, struct ip *);
+	hl = ip->ip_hl << 2;
+	len = ntohs(ip->ip_len);
+	/* malformed: left to ip_input, which drops it */
+	if (ip->ip_v != IPVERSION || hl < (int)sizeof(struct ip) || len < hl || len > m->m_pkthdr.len) {
+		*mp = m;
+		return 0;
+	}
+	if (m->m_len < hl && (m = m_pullup(m, hl)) == NULL) {
+		*mp = NULL;
+		return 1;
+	}
+	ip = mtod(m, struct ip *);
+	/* as ip_input before the filter: length and offset in host order */
+	ip->ip_len = ntohs(ip->ip_len);
+	ip->ip_off = ntohs(ip->ip_off);
+	if ((*fr_checkp)(ip, hl, ifp, 0, &m) || m == NULL) {
+		*mp = NULL;
+		return 1;
+	}
+	ip = mtod(m, struct ip *);
+	ip->ip_len = htons(ip->ip_len);
+	ip->ip_off = htons(ip->ip_off);
+	*mp = m;
+	return 0;
+}
+
+/*
+ * Passive reading for the client list of the web UI (wifi_clients.h).
+ * In repeater mode the main router assigns the addresses: here the IP address
+ * and name of the clients are noted per MAC from the packets passing through:
+ * - DHCP (ports 67/68, any interface): assigned IP and name (option 12);
+ * - ARP (only from the raN Wi-Fi networks): sender IP, also with a fixed address;
+ * - mDNS (port 5353) and NetBIOS (port 137), only from the raN Wi-Fi networks: the name
+ *   the device announces itself, useful for fixed addresses.
+ * Packets are neither modified nor held.
+ */
+#include <wifi_clients.h>
+#define DHCP_SNOOP_MAX	64
+/* name source, in order of reliability: a source does not replace a better one */
+#define SNOOP_NAME_NETBIOS	1
+#define SNOOP_NAME_MDNS		2
+#define SNOOP_NAME_DHCP		3
+static struct dhcp_snoop_entry {
+	unsigned char mac[6];
+	unsigned char name_src;	/* SNOOP_NAME_*, 0 if no name */
+	unsigned int ip;		/* network order, 0 if unknown */
+	char name[33];
+	unsigned int seen;	/* snoop_clock at the last update: the least recent is replaced */
+} dhcp_snoop_tab[DHCP_SNOOP_MAX];
+static unsigned int snoop_clock;
+/* copy of the UDP payload. ether_input runs in more than one thread (Ethernet deliver,
+ * Wi-Fi driver task): the parsing and the table are used under the scheduler lock */
+static unsigned char snoop_buf[548];
+extern void cyg_scheduler_lock(void);
+extern void cyg_scheduler_unlock(void);
+
+/* entry of the MAC; if missing and create is set, replaces the least recently updated one
+ * (only packets from the device's Wi-Fi networks create entries: DHCP from the main
+ * router's network would otherwise push the real clients out) */
+static struct dhcp_snoop_entry *
+snoop_entry(const unsigned char *mac, int create)
+{
+	struct dhcp_snoop_entry *e;
+	int i, old = 0;
+
+	for (i = 0; i < DHCP_SNOOP_MAX; i++) {
+		if (!bcmp(dhcp_snoop_tab[i].mac, mac, 6)) {
+			dhcp_snoop_tab[i].seen = ++snoop_clock;
+			return &dhcp_snoop_tab[i];
+		}
+		if ((int)(dhcp_snoop_tab[i].seen - dhcp_snoop_tab[old].seen) < 0)
+			old = i;
+	}
+	if (!create)
+		return NULL;
+	e = &dhcp_snoop_tab[old];
+	bzero(e, sizeof(*e));
+	bcopy(mac, e->mac, 6);
+	e->seen = ++snoop_clock;
+	return e;
+}
+
+/* printable name (without " and \ for JSON); ignored if empty or from a worse source */
+static void
+snoop_set_name(struct dhcp_snoop_entry *e, const unsigned char *name, int nlen, int src)
+{
+	char t[sizeof(e->name)];
+	int i, j;
+
+	if (name == NULL || nlen <= 0 || src < e->name_src)
+		return;
+	for (i = j = 0; i < nlen && j < (int)sizeof(t) - 1; i++)
+		if (name[i] >= 0x20 && name[i] < 0x7f && name[i] != '"' && name[i] != '\\')
+			t[j++] = name[i];
+	if (j == 0)
+		return;
+	t[j] = 0;
+	bcopy(t, e->name, j + 1);
+	e->name_src = src;
+}
+
+static void
+dhcp_snoop_store(const unsigned char *mac, int create, unsigned int ip, int set_ip, const unsigned char *name, int nlen)
+{
+	struct dhcp_snoop_entry *e = snoop_entry(mac, create);
+
+	if (e == NULL)
+		return;
+	if (set_ip)
+		e->ip = ip;
+	snoop_set_name(e, name, nlen, SNOOP_NAME_DHCP);
+}
+
+/* interface of a Wi-Fi network of the device (ra0..ra6, not apcli0 or eth) */
+static int
+snoop_is_wifi(struct ifnet *ifp)
+{
+	const char *n = ifp->if_name;
+	return n != NULL && n[0] == 'r' && n[1] == 'a' && (n[2] == 0 || (n[2] >= '0' && n[2] <= '9'));
+}
+
+/* DHCP: UDP payload starting at off0, n bytes long */
+static void
+dhcp_snoop(int create, struct mbuf *m, int off0, int n)
+{
+	unsigned char *b = snoop_buf;
+	const unsigned char *name = NULL;
+	int off, nlen = 0, type = 0;
+	unsigned int req = 0, ciaddr, yiaddr;
+
+	if (n < 240)
+		return;
+	if (n > (int)sizeof(snoop_buf))
+		n = sizeof(snoop_buf);
+	m_copydata(m, off0, n, (caddr_t)b);
+	/* Ethernet BOOTP with the DHCP magic cookie */
+	if (b[1] != 1 || b[2] != 6 || b[236] != 99 || b[237] != 130 || b[238] != 83 || b[239] != 99)
+		return;
+	bcopy(b + 12, &ciaddr, 4);
+	bcopy(b + 16, &yiaddr, 4);
+	for (off = 240; off < n; ) {
+		int code = b[off], ol;
+		if (code == 255)
+			break;
+		if (code == 0) { off++; continue; }
+		if (off + 2 > n)
+			break;
+		ol = b[off + 1];
+		if (off + 2 + ol > n)
+			break;
+		if (code == 53 && ol == 1)
+			type = b[off + 2];
+		else if (code == 12 && ol > 0) {
+			name = b + off + 2;
+			nlen = ol;
+		} else if (code == 50 && ol == 4)
+			bcopy(b + off + 2, &req, 4);
+		off += 2 + ol;
+	}
+	switch (type) {
+	case 5:		/* ACK: address confirmed by the server */
+		dhcp_snoop_store(b + 28, create, yiaddr, yiaddr != 0, name, nlen);
+		break;
+	case 3:		/* REQUEST: name and address in use or requested */
+		dhcp_snoop_store(b + 28, create, ciaddr ? ciaddr : req, (ciaddr | req) != 0, name, nlen);
+		break;
+	case 1:		/* DISCOVER: name only */
+	case 8:		/* INFORM */
+		dhcp_snoop_store(b + 28, create, ciaddr, ciaddr != 0, name, nlen);
+		break;
+	case 7:		/* RELEASE: the address is no longer in use */
+		dhcp_snoop_store(b + 28, 0, 0, 1, NULL, 0);
+		break;
+	}
+}
+
+/*
+ * DNS name (possibly compressed) starting at off: copies the first label into label
+ * and tells whether the last one is "local". Returns the offset after the name, -1 if invalid.
+ */
+static int
+dns_name(const unsigned char *b, int n, int off, char *label, int lmax, int *local)
+{
+	int hops = 0, end = -1, first = 1, l, k;
+
+	label[0] = 0;
+	*local = 0;
+	for (;;) {
+		if (off >= n)
+			return -1;
+		l = b[off];
+		if ((l & 0xc0) == 0xc0) {
+			if (off + 1 >= n || ++hops > 8)
+				return -1;
+			if (end < 0)
+				end = off + 2;
+			off = ((l & 0x3f) << 8) | b[off + 1];
+			continue;
+		}
+		if (l & 0xc0)
+			return -1;
+		if (l == 0)
+			return end < 0 ? off + 1 : end;
+		if (off + 1 + l > n)
+			return -1;
+		if (first) {
+			for (k = 0; k < l && k < lmax - 1; k++)
+				label[k] = b[off + 1 + k];
+			label[k] = 0;
+			first = 0;
+		}
+		*local = l == 5 && (b[off + 1] | 0x20) == 'l' && (b[off + 2] | 0x20) == 'o' &&
+			(b[off + 3] | 0x20) == 'c' && (b[off + 4] | 0x20) == 'a' && (b[off + 5] | 0x20) == 'l';
+		off += 1 + l;
+	}
+}
+
+/* mDNS: response or announcement with an A record "<name>.local" pointing at the sender itself */
+static void
+mdns_snoop(const unsigned char *mac, const unsigned char *src_ip, struct mbuf *m, int off0, int n)
+{
+	unsigned char *b = snoop_buf;
+	char label[33];
+	int off, i, local, qd, rr;
+
+	if (n < 12)
+		return;
+	if (n > (int)sizeof(snoop_buf))
+		n = sizeof(snoop_buf);
+	m_copydata(m, off0, n, (caddr_t)b);
+	if (!(b[2] & 0x80))	/* responses only */
+		return;
+	qd = b[4] << 8 | b[5];
+	rr = (b[6] << 8 | b[7]) + (b[8] << 8 | b[9]) + (b[10] << 8 | b[11]);
+	off = 12;
+	for (i = 0; i < qd && i < 16; i++) {
+		off = dns_name(b, n, off, label, sizeof(label), &local);
+		if (off < 0)
+			return;
+		off += 4;
+	}
+	for (i = 0; i < rr && i < 32; i++) {
+		int type, cls, rdlen;
+		unsigned long ttl;
+		off = dns_name(b, n, off, label, sizeof(label), &local);
+		if (off < 0 || off + 10 > n)
+			return;
+		type = b[off] << 8 | b[off + 1];
+		cls = (b[off + 2] << 8 | b[off + 3]) & 0x7fff;
+		ttl = (unsigned long)b[off + 4] << 24 | (unsigned long)b[off + 5] << 16 | b[off + 6] << 8 | b[off + 7];
+		rdlen = b[off + 8] << 8 | b[off + 9];
+		off += 10;
+		if (off + rdlen > n)
+			return;
+		if (type == 1 && cls == 1 && rdlen == 4 && ttl != 0 && local && label[0] && !bcmp(b + off, src_ip, 4)) {
+			struct dhcp_snoop_entry *e = snoop_entry(mac, 1);
+			bcopy(src_ip, &e->ip, 4);
+			snoop_set_name(e, (const unsigned char *)label, strlen(label), SNOOP_NAME_MDNS);
+			return;
+		}
+		off += rdlen;
+	}
+}
+
+/* NetBIOS: registration or refresh of the computer name (suffix 0x00, not a group name) */
+static void
+nbns_snoop(const unsigned char *mac, const unsigned char *src_ip, struct mbuf *m, int off0, int n)
+{
+	unsigned char *b = snoop_buf, name[16];
+	int i, op, len;
+
+	if (n < 68)
+		return;
+	if (n > (int)sizeof(snoop_buf))
+		n = sizeof(snoop_buf);
+	m_copydata(m, off0, n, (caddr_t)b);
+	op = (b[2] >> 3) & 15;
+	/* request (R bit 0) for registration (5) or refresh (8, 9), one question, 32-byte name */
+	if ((b[2] & 0x80) || (op != 5 && op != 8 && op != 9) || b[4] || b[5] != 1 || b[12] != 32)
+		return;
+	for (i = 0; i < 16; i++) {
+		int hi = b[13 + 2 * i] - 'A', lo = b[14 + 2 * i] - 'A';
+		if (hi < 0 || hi > 15 || lo < 0 || lo > 15)
+			return;
+		name[i] = (unsigned char)(hi << 4 | lo);
+	}
+	/* additional record: pointer 0xc00c, type NB, class IN, TTL, length 6, flags (G = group) and IP */
+	if (name[15] != 0 || b[45] != 0 || b[50] != 0xc0 || b[51] != 0x0c || (b[62] & 0x80) || bcmp(b + 64, src_ip, 4))
+		return;
+	for (len = 15; len > 0 && name[len - 1] == ' '; len--)
+		;
+	if (len > 0) {
+		struct dhcp_snoop_entry *e = snoop_entry(mac, 1);
+		bcopy(src_ip, &e->ip, 4);
+		snoop_set_name(e, name, len, SNOOP_NAME_NETBIOS);
+	}
+}
+
+/* IPv4: dispatches DHCP, mDNS and NetBIOS; returns at once for everything else (TCP, fragments, ...) */
+static void
+ip_snoop(struct ifnet *ifp, struct ether_header *eh, struct mbuf *m)
+{
+	unsigned char hb[28], u[4];
+	const unsigned char *h;
+	int len, hl, sport, dport;
+
+	if (!(m->m_flags & M_PKTHDR))
+		return;
+	len = m->m_pkthdr.len;
+	if (len < 28)
+		return;
+	/* the IP total length, not the frame length: no Ethernet padding parsed as payload */
+	{
+		const unsigned char *t = m->m_len >= 4 ? mtod(m, const unsigned char *) : NULL;
+		unsigned char tb[4];
+		int iplen;
+		if (t == NULL) {
+			m_copydata(m, 0, 4, (caddr_t)tb);
+			t = tb;
+		}
+		iplen = t[2] << 8 | t[3];
+		if (iplen < len)
+			len = iplen;
+		if (len < 28)
+			return;
+	}
+	/* the header is usually contiguous: no copy */
+	if (m->m_len >= 28)
+		h = mtod(m, const unsigned char *);
+	else {
+		m_copydata(m, 0, 28, (caddr_t)hb);
+		h = hb;
+	}
+	/* IPv4, UDP, not fragmented */
+	if ((h[0] >> 4) != 4 || h[9] != 17 || ((h[6] & 0x3f) | h[7]) != 0)
+		return;
+	hl = (h[0] & 15) * 4;
+	if (hl < 20 || len < hl + 8)
+		return;
+	if (hl + 4 <= 28)
+		bcopy(h + hl, u, 4);
+	else
+		m_copydata(m, hl, 4, (caddr_t)u);
+	sport = u[0] << 8 | u[1];
+	dport = u[2] << 8 | u[3];
+	/* only these touch the shared table and snoop_buf: the lock is taken here, so
+	 * TCP and forwarded traffic never takes it */
+	if ((sport == 68 && dport == 67) || (sport == 67 && dport == 68)) {
+		cyg_scheduler_lock();
+		dhcp_snoop(snoop_is_wifi(ifp), m, hl + 8, len - hl - 8);
+		cyg_scheduler_unlock();
+	} else if (snoop_is_wifi(ifp) && (dport == 5353 || (sport == 137 && dport == 137))) {
+		unsigned char src[4];
+		bcopy(h + 12, src, 4);
+		cyg_scheduler_lock();
+		if (dport == 5353)
+			mdns_snoop(eh->ether_shost, src, m, hl + 8, len - hl - 8);
+		else
+			nbns_snoop(eh->ether_shost, src, m, hl + 8, len - hl - 8);
+		cyg_scheduler_unlock();
+	}
+}
+
+/* ARP from a Wi-Fi network: sender IP, also for clients with a fixed address */
+static void
+arp_snoop(struct ifnet *ifp, struct ether_header *eh, struct mbuf *m)
+{
+	unsigned char ab[28];
+	const unsigned char *a;
+	struct dhcp_snoop_entry *e;
+
+	if (!snoop_is_wifi(ifp) || !(m->m_flags & M_PKTHDR) || m->m_pkthdr.len < 28)
+		return;
+	if (m->m_len >= 28)
+		a = mtod(m, const unsigned char *);
+	else {
+		m_copydata(m, 0, 28, (caddr_t)ab);
+		a = ab;
+	}
+	/* Ethernet/IPv4, request or reply, sender with an address (not a probe) and
+	 * with the same MAC as the frame (not an ARP on behalf of others) */
+	if (a[0] != 0 || a[1] != 1 || a[2] != 8 || a[3] != 0 || a[4] != 6 || a[5] != 4 ||
+	    a[6] != 0 || (a[7] != 1 && a[7] != 2) || (a[14] | a[15] | a[16] | a[17]) == 0 ||
+	    bcmp(a + 8, eh->ether_shost, 6))
+		return;
+	cyg_scheduler_lock();
+	e = snoop_entry(a + 8, 1);
+	bcopy(a + 14, &e->ip, 4);
+	cyg_scheduler_unlock();
+}
+
+/* For the CGI: IP (network order) and name seen for a MAC. Returns 0 if found. */
+int
+dhcp_snoop_lookup(const unsigned char *mac, unsigned int *ip, char *name, int name_len)
+{
+	int i, found = -1;
+
+	cyg_scheduler_lock();
+	for (i = 0; i < DHCP_SNOOP_MAX; i++) {
+		if (!bcmp(dhcp_snoop_tab[i].mac, mac, 6)) {
+			*ip = dhcp_snoop_tab[i].ip;
+			if (name != NULL && name_len > 0) {
+				strncpy(name, dhcp_snoop_tab[i].name, name_len - 1);
+				name[name_len - 1] = 0;
+			}
+			found = 0;
+			break;
+		}
+	}
+	cyg_scheduler_unlock();
+	return found;
+}
 
 void
 ether_input(ifp, eh, m)
@@ -492,6 +982,15 @@ if(!strcmp(ifp->if_name,"mon"))
 #endif
 
 ether_type = ntohs(eh->ether_type);
+
+/* web UI: note client IP and name (DHCP, ARP, mDNS, NetBIOS) */
+#if WIFI_UI_DHCP_SNOOP
+/* the snoop functions filter first and lock only to update the table */
+if (ether_type == ETHERTYPE_IP)
+	ip_snoop(ifp, eh, m);
+else if (ether_type == ETHERTYPE_ARP)
+	arp_snoop(ifp, eh, m);
+#endif
 
 
 #ifdef BPF
@@ -522,13 +1021,31 @@ ether_type = ntohs(eh->ether_type);
 	if (do_bridge && BDG_USED(ifp) ) {
 		struct ifnet *bif;
 
+		/* LV-WR01M: frames the bridge forwards or drops never reach the count in
+		 * cyg_ether_demux(), so "received" on the Wi-Fi AP and the uplink showed
+		 * only traffic for the device itself (the bridge counts the sending side
+		 * in bdg_forward). Count them where they leave this branch. */
+		u_long rx_len = m->m_pkthdr.len + sizeof (*eh);
+
 		/* Check with bridging code */
 		if ((bif = bridge_in(ifp, eh)) == BDG_DROP) {
+			ifp->if_ibytes += rx_len;
 			m_freem(m);
 			return;
 		}
 
 		if (bif == BDG_LOCAL) { /* Add by Eddy */
+			/* traffic rules of a bridged network: before the interface is replaced */
+			if (ether_type_ip(eh) && fw_bridged_if_listed(ifp)) {
+				struct mbuf *oldm = m;
+				save_eh = *eh;	/* the header may live in the mbuf m_pullup frees */
+				if (fw_bridged_check(ifp, &m)) {
+					ifp->if_ibytes += rx_len;
+					return;
+				}
+				if (m != oldm)
+					eh = &save_eh;
+			}
 			m->m_pkthdr.rcvif = TAILQ_FIRST(&ifnet) ;
 		}
 
@@ -545,18 +1062,29 @@ ether_type = ntohs(eh->ether_type);
 			if (m == NULL) {
 			    if (bif == BDG_BCAST || bif == BDG_MCAST)
 				printf("bdg_forward drop MULTICAST PKT\n");
+			    ifp->if_ibytes += rx_len;
 			    return;
 			}
 			if (m != oldm) /* m changed! */
 			    eh = &save_eh ;
 		}
                 
+		if ((bif == BDG_LOCAL
+		    || bif == BDG_BCAST
+		    || bif == BDG_MCAST) && net_l2only_if[0] && net_l2only(ifp)) {
+			/* VLAN network: forwarded only, never for the device */
+			ifp->if_ibytes += rx_len;
+			if (m != NULL)
+				m_freem(m);
+			return;
+		}
 		if (bif == BDG_LOCAL
 		    || bif == BDG_BCAST
 		    || bif == BDG_MCAST)
 			goto recvLocal;			/* receive locally */
 
 		/* If not local and not multicast, just drop it */
+		ifp->if_ibytes += rx_len;
 		if (m != NULL)
 			m_freem(m);
 		return;
@@ -568,7 +1096,7 @@ recvLocal:
 	 * VLANs) and local bridge frames get the first interface; when the port
 	 * (eth1) belongs to a routed network, keep it as the receiving interface
 	 * so that network's DHCP, firewall rules and NAT see the frame. */
-	if (net_extra_port && ifp == net_extra_port)
+	if (net_extra_port && (ifp == net_extra_port || ifp == net_extra_port_ra))
 		m->m_pkthdr.rcvif = ifp;
 	/* Continue with upper layer processing */
 	ether_demux(ifp, eh, m);

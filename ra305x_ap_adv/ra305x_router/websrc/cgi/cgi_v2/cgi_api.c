@@ -46,6 +46,8 @@
 #include <http_conf.h>
 #include <cfg_net.h>
 #include <sys_status.h>
+#include <wifi_clients.h>
+#include <led_func.h>
 #include <net/route.h>
 #include <net/if.h>
 #include <stdlib.h>
@@ -301,15 +303,30 @@ static int wifi_ui_key(const char *s)
 /* JSON escaping also prevents an SSID from closing the enclosing script. */
 static void wifi_ui_json(http_req *req, const char *s)
 {
+    /* escaped into a buffer and sent in pieces: every WEB_printf is a send (fflush),
+     * one call per character meant hundreds of small packets for the client list */
     const unsigned char *p = (const unsigned char *)s;
-    WEB_printf(req, "\"");
+    char out[160];
+    int n = 0;
+
+    out[n++] = '"';
     for (; *p; p++) {
-        if (*p == '"' || *p == '\\') WEB_printf(req, "\\%c", *p);
-        else if (*p < 32 || *p == '<' || *p == '>' || *p == '&')
-            WEB_printf(req, "\\u%04x", *p);
-        else WEB_printf(req, "%c", *p);
+        if (n > (int)sizeof(out) - 8) {
+            out[n] = 0;
+            WEB_printf(req, "%s", out);
+            n = 0;
+        }
+        if (*p == '"' || *p == '\\') {
+            out[n++] = '\\';
+            out[n++] = *p;
+        } else if (*p < 32 || *p == '<' || *p == '>' || *p == '&')
+            n += sprintf(out + n, "\\u%04x", *p);
+        else
+            out[n++] = *p;
     }
-    WEB_printf(req, "\"");
+    out[n++] = '"';
+    out[n] = 0;
+    WEB_printf(req, "%s", out);
 }
 
 void CGI_wifi_state(http_req *req)
@@ -330,6 +347,107 @@ void CGI_wifi_state(http_req *req)
     WEB_printf(req, ",\"admin_user\":"); wifi_ui_json(req,val);
     CFG_get_str(CFG_SYS_ADMPASS, val);
     WEB_printf(req, ",\"admin_password_set\":%d,\"telnet\":%d", val[0] != '\0', CFG_telnet_allowed());
+    val[0] = '\0'; CFG_get_str(CFG_SYS_TELNET_OFF, val);
+    WEB_printf(req, ",\"telnet_off\":%d", !strcmp(val, "1"));
+    {
+        /* logging: quiet serial console (init/logbuf.c) and Wi-Fi driver message level */
+        extern int logbuf_serial_quiet_get(void);
+        extern int logbuf_serial_sleeping(void);
+        extern unsigned long RTDebugLevel;
+        WEB_printf(req, ",\"serial_quiet\":%d,\"serial_sleeping\":%d,\"drv_log\":%lu",
+            logbuf_serial_quiet_get(), logbuf_serial_sleeping(), RTDebugLevel);
+    }
+    /* device address in bridged mode: DHCP or fixed (saved values) */
+    {
+        /* radio and scheduled restart (saved values) */
+        char r[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
+        r[0] = '\0'; CFG_get_str(CFG_WLN_TxPower, r);
+        WEB_printf(req, ",\"tx_power\":%d", r[0] ? atoi(r) : 100);
+        r[0] = '\0'; CFG_get_str(CFG_WLN_HT_BW, r);
+        WEB_printf(req, ",\"ht_bw\":%d", atoi(r));
+        r[0] = '\0'; CFG_get_str(CFG_SYS_REBOOT_AT, r);
+        WEB_printf(req, ",\"reboot_at\":"); wifi_ui_json(req, r);
+        {
+            /* LEDs: saved setting (empty = on) and whether they are off now (init/sched.c) */
+            extern int sched_led_off_now(void);
+            r[0] = '\0'; CFG_get_str(CFG_SYS_LED, r);
+            WEB_printf(req, ",\"led\":"); wifi_ui_json(req, r);
+            WEB_printf(req, ",\"led_off\":%d", sched_led_off_now());
+        }
+        {
+            /* LED functions SYS_LED1..3 (init/led_func.c; pin null: unused) and the pins
+             * usable now (GPIO39..44 and plain GPIOs that are free) */
+            static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3 };
+            unsigned long g1 = led_gpio1_mode();
+            struct led_entry le;
+            int i, n = 0;
+            WEB_printf(req, ",\"leds\":[");
+            for (i = 0; i < LED_ENTRIES; i++) {
+                r[0] = '\0'; CFG_get_str(led_ids[i], r);
+                led_entry_parse(r, &le);	/* invalid: unused */
+                if (le.pin < 0)
+                    WEB_printf(req, "%s{\"pin\":null,\"level\":\"high\",\"function\":\"hardware\"}", i ? "," : "");
+                else
+                    WEB_printf(req, "%s{\"pin\":%d,\"level\":\"%s\",\"function\":\"%s\"}", i ? "," : "",
+                        le.pin, le.high ? "high" : "low", led_func_names[le.func]);
+            }
+            WEB_printf(req, "],\"led_pins\":[");
+            for (i = 0; i <= LED_PIN_MAX; i++)
+                if (!led_pin_reject(i, g1))
+                    WEB_printf(req, "%s%d", n++ ? "," : "", i);
+            WEB_printf(req, "]");
+        }
+        /* radio mode (9 b/g/n, 7 g/n, 6 n only), protection (0 auto, 1 on, 2 off),
+         * short guard interval (1 on, 0 off) */
+        r[0] = '\0'; CFG_get_str(CFG_WLN_WirelessMode, r);
+        WEB_printf(req, ",\"radio_mode\":%d", r[0] ? atoi(r) : 9);
+        r[0] = '\0'; CFG_get_str(CFG_WLN_BGProtection, r);
+        WEB_printf(req, ",\"bg_protection\":%d", atoi(r));
+        r[0] = '\0'; CFG_get_str(CFG_WLN_HT_GI, r);
+        WEB_printf(req, ",\"ht_gi\":%d", r[0] ? atoi(r) : 1);
+        /* clients of the device's networks: minimum signal, speed limit, blocked devices */
+        r[0] = '\0'; CFG_get_str(CFG_SYS_RSSI_MIN, r);
+        WEB_printf(req, ",\"rssi_min\":%d", atoi(r));
+        r[0] = '\0'; CFG_get_str(CFG_SYS_RATE_DOWN, r);
+        WEB_printf(req, ",\"rate_down\":%d", atoi(r));
+        r[0] = '\0'; CFG_get_str(CFG_SYS_RATE_UP, r);
+        WEB_printf(req, ",\"rate_up\":%d", atoi(r));
+        r[0] = '\0'; CFG_get_str(CFG_SYS_WIFI_BLOCK, r);
+        WEB_printf(req, ",\"blocked\":"); wifi_ui_json(req, r);
+    }
+    val[0] = '\0'; CFG_get_str(CFG_SYS_LAN_STATIC, val);
+    WEB_printf(req, ",\"lan_static\":%d,\"lan_ip\":", !strcmp(val, "1"));
+    val[0] = '\0'; CFG_get_str(CFG_LAN_IP, val); wifi_ui_json(req, val);
+    WEB_printf(req, ",\"lan_mask\":");
+    val[0] = '\0'; CFG_get_str(CFG_LAN_MSK, val); wifi_ui_json(req, val);
+    WEB_printf(req, ",\"lan_gw\":");
+    val[0] = '\0'; CFG_get_str(CFG_LAN_GW, val); wifi_ui_json(req, val);
+    WEB_printf(req, ",\"lan_dns\":");
+    val[0] = '\0'; CFG_get_str(CFG_DNS_SVR + 1, val); wifi_ui_json(req, val);
+    WEB_printf(req, ",\"rescue_address\":");
+    val[0] = '\0'; CFG_get_str(CFG_SYS_RESCUE_IP, val); wifi_ui_json(req, val);
+    WEB_printf(req, ",\"rescue_wait\":");
+    val[0] = '\0'; CFG_get_str(CFG_SYS_RESCUE_WAIT, val); wifi_ui_json(req, val);
+    {
+        /* DHCP reservations of this device's DHCP servers */
+        extern int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip);
+        unsigned char rm[6];
+        unsigned long rip;
+        struct in_addr ra;
+        int k;
+        WEB_printf(req, ",\"dhcp_res\":[");
+        for (k = 0; dhcp_res_get(k, rm, &rip) == 0; k++) {
+            ra.s_addr = rip;
+            WEB_printf(req, "%s{\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"ip\":\"%s\"}", k ? "," : "",
+                rm[0], rm[1], rm[2], rm[3], rm[4], rm[5], inet_ntoa(ra));
+        }
+        WEB_printf(req, "]");
+    }
+    WEB_printf(req, ",\"uplink_wd\":");
+    val[0] = '\0'; CFG_get_str(CFG_SYS_UPLINK_WD, val); wifi_ui_json(req, val);
+    val[0] = '\0'; CFG_get_str(CFG_WLN_CountryRegion, val);
+    WEB_printf(req, ",\"country_region\":%d,\"country_code\":", atoi(val));
+    val[0] = '\0'; CFG_get_str(CFG_WLN_CountryCode, val); wifi_ui_json(req, val);
     WEB_printf(req, ",\"chip\":\"MT7628KN\",\"version\":"); wifi_ui_json(req,sys_cust_ver);
     WEB_printf(req, ",\"build\":%u,\"uptime\":%u", sys_build_time, (unsigned int)(cyg_current_time()/100));
     CFG_get_str(CFG_WLN_ApCliEnable, val);
@@ -355,7 +473,7 @@ void CGI_wifi_state(http_req *req)
         {
             extern int wg_ecos_watchdog_minutes(void);
             char wd[8];
-            wd[0] = '\0'; CFG_get_str(CFG_SYS_WG_WATCHDOG, wd);
+            wd[0] = '\0'; CFG_get_strn(CFG_SYS_WG_WATCHDOG, wd, sizeof wd);
             WEB_printf(req, ",\"watchdog\":%d", atoi(wd));
         }
         WEB_printf(req, ",\"keepalive\":%d,\"dns\":", atoi(val));
@@ -408,6 +526,9 @@ void CGI_wifi_state(http_req *req)
         if (t) WEB_printf(req, ",\"time\":\"%02d:%02d\"", m / 60, m % 60);
         else WEB_printf(req, ",\"time\":\"\"");
         WEB_printf(req, ",\"tz_offset\":%d", sched_tz());
+        /* saved value: fixed minutes or "EU:<minutes>" with automatic summer time */
+        val[0] = '\0'; CFG_get_str(CFG_SYS_TZ_OFFSET, val);
+        WEB_printf(req, ",\"tz_setting\":"); wifi_ui_json(req, val);
     }
     val[0] = '\0'; CFG_get_str(CFG_SYS_LOG_SERVER, val);
     WEB_printf(req, ",\"log_server\":"); wifi_ui_json(req, val);
@@ -452,11 +573,22 @@ static int wifi_ui_mac(const char *s)
     return 1;
 }
 
+/* Wi-Fi uplink with bridged networks: 1 = one MAC address for every client (driver MAT),
+ * 0 = MAC repeater (one station per client towards the main router; default). With MAC
+ * repeater the MT7628 can fail the main router's group key rekey (reason 16). */
+static int wifi_uplink_mat(void)
+{
+    char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
+    v[0] = 0;
+    CFG_get_str(CFG_SYS_UPLINK_MAT, v);
+    return !strcmp(v, "1");
+}
+
 /* Gateway mode: opmode 1, Ethernet is the WAN, Wi-Fi the LAN behind NAT. */
 static int wifi_ui_is_gateway(void)
 {
     char v[16];
-    v[0] = 0; CFG_get_str(CFG_SYS_OPMODE, v);
+    v[0] = 0; CFG_get_strn(CFG_SYS_OPMODE, v, sizeof v);
     return atoi(v) == 1;
 }
 
@@ -568,12 +700,20 @@ void CGI_wifi_apply(http_req *req)
     WIFI_CHANGE(CFG_WLN_EncrypType,encl);
     WIFI_CHANGE(CFG_WLN_WPAPSK1,open_ap ? "" : key);
     WIFI_CHANGE(CFG_WLN_HideSSID,hidel);
-    WIFI_CHANGE(CFG_WLN_WirelessMode,"9");
-    WIFI_CHANGE(CFG_WLN_HT_BW,"0");
+    {
+        /* radio mode and channel width are chosen in the Wi-Fi radio section: kept here
+         * (they used to be reset to b/g/n and 20 MHz by every save of this form) */
+        static char rm[CFG_STR_MAX_SZ + 1], bwv[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
+        rm[0] = bwv[0] = '\0';
+        CFG_get_str(CFG_WLN_WirelessMode, rm);
+        CFG_get_str(CFG_WLN_HT_BW, bwv);
+        WIFI_CHANGE(CFG_WLN_WirelessMode, !strcmp(rm,"6") ? "6" : !strcmp(rm,"7") ? "7" : "9");
+        WIFI_CHANGE(CFG_WLN_HT_BW, !strcmp(bwv,"1") ? "1" : "0");
+    }
     WIFI_CHANGE(CFG_WLN_AutoChannelSelect,"0");
     WIFI_CHANGE(CFG_WLN_Channel,channel);
     WIFI_CHANGE(CFG_WLN_ApCliEnable,repeater || router ? "1" : "0");
-    WIFI_CHANGE(CFG_WLN_MACRepeaterEn,repeater ? "1" : "0");
+    WIFI_CHANGE(CFG_WLN_MACRepeaterEn,repeater && !wifi_uplink_mat() ? "1" : "0");
     if (repeater || router) {
         WIFI_CHANGE(CFG_WLN_ApCliSsid,uplink);
         WIFI_CHANGE(CFG_WLN_ApCliBssid,bssid ? bssid : "");
@@ -742,7 +882,12 @@ int CGI_do_cmd(http_req *req)
 				if((c = strpbrk(val, "\n\r")))
 					*c = '\0';
 			}
-			diag_printf("call CFG set %s=[%s]\n", CFG_id2str(id), val);
+			{
+				/* the log can be downloaded from the page: never print passwords and keys */
+				const char *nm = CFG_id2str(id);
+				int secret = nm && (strstr(nm, "PASS") || strstr(nm, "PSK") || strstr(nm, "Key") || strstr(nm, "KEY"));
+				diag_printf("call CFG set %s=[%s]\n", nm, secret ? "***" : val);
+			}
 
 			if (!strcmp(CFG_id2str(id), "WLN_BssidNum"))
 			{
@@ -765,7 +910,7 @@ int CGI_do_cmd(http_req *req)
 		opmode_value = strtol(line, &p, 10);	
 
 		if (opmode_value == 3) {
-			CFG_set_str(CFG_WLN_MACRepeaterEn, "1");
+			CFG_set_str(CFG_WLN_MACRepeaterEn, wifi_uplink_mat() ? "0" : "1");
 			CFG_set_str(CFG_WLN_ApCliEnable, "1");
 		} else if (opmode_value == 2) {
 			CFG_set_str(CFG_WLN_ApCliEnable, "1");		
@@ -810,7 +955,7 @@ ReadyToOut:
 		extern struct cfgobj_list_t cfg_list;
 #ifdef CONFIG_BRIDGE
 			extern int BRG_start(int cmd);
-			extern char bridge_cfg[128];
+			extern char bridge_cfg[256];
 #endif /* CONFIG_BRIDGE */
 #ifdef	CONFIG_UPNP
 	extern int ssdp_Delete_MulticastIP(void);
@@ -843,7 +988,7 @@ ReadyToOut:
 			CFG_parse_wlan(&cfg_list);
 
 #ifdef CONFIG_BRIDGE                
-			memset(&bridge_cfg[0], 0 , 128);
+			memset(&bridge_cfg[0], 0 , sizeof bridge_cfg);
 #endif /* CONFIG_BRIDGE */		
 			interface_config();
 			LAN_start(1);
@@ -2193,7 +2338,8 @@ char *cgiFunc(webpage_entry* fileptr, http_req *req)
 
 int	cgiFileMiss(http_req *req)
 {
-	if (!strncmp(req->file, CMD_PAGE, 3))
+	/* exact name and POST only (httpd.c refuses a GET): CGI_do_cmd sets any key */
+	if (!strcmp(req->file, CMD_PAGE) && req->method == METHOD_POST)
 	{
 		extern time_t time_pages_created;
 		
@@ -7184,6 +7330,21 @@ static int admin_ui_text(const char *s, int min, int max, int allow_colon)
     return n >= min && n <= max;
 }
 
+/* Commit and save the settings changed by a request. Nothing is written when no value
+ * changed (the same form saved again): no flash write or sector erase, the request
+ * ends at once. CFG_save clears the change count also when it fails, so after a
+ * failed save the next one is written even without changes. 0: saved or nothing to save. */
+static int cfg_save_failed;
+static int cfg_commit_save(void)
+{
+    int rc;
+    if (!CFG_commit(CFG_NO_EVENT) && !cfg_save_failed)
+        return 0;
+    rc = CFG_save_user();
+    cfg_save_failed = rc != 0;
+    return rc;
+}
+
 void CGI_admin_apply(http_req *req)
 {
     char cur[256], olduser[256], oldpass[256];
@@ -7206,8 +7367,7 @@ void CGI_admin_apply(http_req *req)
         CFG_commit(CFG_NO_EVENT);
         WEB_printf(req,"ERROR: settings could not be applied"); return;
     }
-    CFG_commit(CFG_NO_EVENT);
-    if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     {
         /* Reload HTTP credentials; telnet reads the configuration directly. */
         extern int HTTPD_reconf;
@@ -7311,8 +7471,7 @@ void CGI_wg_apply(http_req *req)
         (wd && CFG_set_str(CFG_SYS_WG_WATCHDOG, *wd ? wd : "0") < 0) ||
         (tr && CFG_set_str(CFG_SYS_WG_TRANSPORT,tr) < 0) || (wpath && CFG_set_str(CFG_SYS_WG_WSS_PATH,wpath) < 0) ||
         (wname && CFG_set_str(CFG_SYS_WG_WSS_NAME,wname) < 0) || (wkey && CFG_set_str(CFG_SYS_WG_WSS_KEY,wkey) < 0)) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-    CFG_commit(CFG_NO_EVENT);
-    if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
     mon_snd_cmd(MON_CMD_REBOOT);
 }
@@ -7321,19 +7480,22 @@ void CGI_wg_apply(http_req *req)
  * Saved without restarting; absent fields keep their stored line. */
 void CGI_startup_apply(http_req *req)
 {
-    static char lines[CLI_BOOT_LINES][204];
+    static char empty[1];
     char key[12], *v[CLI_BOOT_LINES], *script;
     int n, i;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     script = WEB_query(req, "SCRIPT");
     if (script) {
-        /* the whole script, one command per line (\n or \r\n); missing lines are cleared */
-        const char *p = script;
-        for (n = 0; n < CLI_BOOT_LINES; n++) { lines[n][0] = 0; v[n] = lines[n]; }
+        /* the whole script, one command per line (\n or \r\n); missing lines are cleared.
+         * The lines are cut in place in the request buffer: no copy */
+        char *p = script;
+        for (n = 0; n < CLI_BOOT_LINES; n++) v[n] = empty;
         for (n = 0; *p; n++) {
-            const char *e = p;
+            char *e = p;
             size_t len;
+            int last;
             while (*e && *e != '\n') e++;
+            last = !*e;
             len = e - p;
             if (len && p[len - 1] == '\r') len--;
             if (n >= CLI_BOOT_LINES) {
@@ -7341,10 +7503,10 @@ void CGI_startup_apply(http_req *req)
                 if (len) { WEB_printf(req,"ERROR: the script has more than %d lines", CLI_BOOT_LINES); return; }
             } else {
                 if (len > 200) { WEB_printf(req,"ERROR: line %d is longer than 200 characters", n + 1); return; }
-                memcpy(lines[n], p, len);
-                lines[n][len] = 0;
+                p[len] = 0;
+                v[n] = p;
             }
-            p = *e ? e + 1 : e;
+            p = last ? e : e + 1;
         }
     } else {
         for (n = 0; n < CLI_BOOT_LINES; n++) {
@@ -7360,8 +7522,7 @@ void CGI_startup_apply(http_req *req)
     }
     for (n = 0; n < CLI_BOOT_LINES; n++)
         if (v[n] && CFG_set_str(CLI_boot_ids[n], v[n]) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-    CFG_commit(CFG_NO_EVENT);
-    if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
 }
 
@@ -7376,6 +7537,20 @@ static const int net_reach_ids[NET_MAX - 1] = { CFG_SYS_NET2_REACH, CFG_SYS_NET3
 static const int net_inet_ids[NET_MAX - 1] = { CFG_SYS_NET2_INTERNET, CFG_SYS_NET3_INTERNET, CFG_SYS_NET4_INTERNET, CFG_SYS_NET5_INTERNET, CFG_SYS_NET6_INTERNET, CFG_SYS_NET7_INTERNET };
 static const int net_via_ids[NET_MAX - 1] = { CFG_SYS_NET2_VIA, CFG_SYS_NET3_VIA, CFG_SYS_NET4_VIA, CFG_SYS_NET5_VIA, CFG_SYS_NET6_VIA, CFG_SYS_NET7_VIA };
 static const int net_sched_ids[NET_MAX - 1] = { CFG_SYS_NET2_SCHED, CFG_SYS_NET3_SCHED, CFG_SYS_NET4_SCHED, CFG_SYS_NET5_SCHED, CFG_SYS_NET6_SCHED, CFG_SYS_NET7_SCHED };
+static const int net_vlan_ids[NET_MAX - 1] = { CFG_SYS_NET2_VLAN, CFG_SYS_NET3_VLAN, CFG_SYS_NET4_VLAN, CFG_SYS_NET5_VLAN, CFG_SYS_NET6_VLAN, CFG_SYS_NET7_VLAN };
+
+/* 802.1Q VLAN ID of a bridged network: 3-4094, digits without a leading zero
+ * (1 and 2 are the Ethernet driver's own VLANs) */
+static int net_vlan_ok(const char *s)
+{
+    int i, v = 0;
+    if (!s || s[0] < '1' || s[0] > '9') return 0;
+    for (i = 0; s[i]; i++) {
+        if (i >= 4 || s[i] < '0' || s[i] > '9') return 0;
+        v = v * 10 + s[i] - '0';
+    }
+    return v >= 3 && v <= 4094;
+}
 
 /* item idx of a ';' list into out ("" when missing) */
 static void net_list_get(char *out, const char *list, int idx)
@@ -7447,19 +7622,19 @@ static void net_state(http_req *req)
             int e = net_extra_eth_net();
             char en[8];
             sprintf(en, "net%d", e);
-            WEB_printf(req, ",\"uplink_type\":\"%s\",\"ethernet\":\"%s\"", atoi(val) ? "wifi" : "cable",
-                       op == 1 ? "wan" : e ? en : op == 2 ? "net1" : "internet");
+            WEB_printf(req, ",\"uplink_type\":\"%s\",\"ethernet\":\"%s\",\"uplink_mat\":%d", atoi(val) ? "wifi" : "cable",
+                       op == 1 ? "wan" : e ? en : op == 2 ? "net1" : "internet", wifi_uplink_mat());
         }
     }
     {
         /* layout: nat (every active network NAT), bridge (all bridged) or mixed */
         int nat = 0, br = 0, op;
         char v2[64];
-        v2[0] = 0; CFG_get_str(CFG_SYS_OPMODE, v2); op = atoi(v2);
+        v2[0] = 0; CFG_get_strn(CFG_SYS_OPMODE, v2, sizeof v2); op = atoi(v2);
         for (n = 0; n < count && n < NET_MAX; n++) {
             v2[0] = 0;
-            if (n == 0) { if (op == 1 || op == 2) v2[0] = 'x'; else CFG_get_str(CFG_SYS_NET1_IP, v2); }
-            else CFG_get_str(net_ip_ids[n - 1], v2);
+            if (n == 0) { if (op == 1 || op == 2) v2[0] = 'x'; else CFG_get_strn(CFG_SYS_NET1_IP, v2, sizeof v2); }
+            else CFG_get_strn(net_ip_ids[n - 1], v2, sizeof v2);
             if (v2[0]) nat++; else br++;
         }
         WEB_printf(req, ",\"layout\":\"%s\"", !br ? "nat" : !nat ? "bridge" : "mixed");
@@ -7485,11 +7660,11 @@ static void net_state(http_req *req)
                 char ip[20], mask[20];
                 unsigned long mm;
                 int bits = 0;
-                CFG_get_str(CFG_LAN_IP, ip); CFG_get_str(CFG_LAN_MSK, mask);
+                CFG_get_strn(CFG_LAN_IP, ip, sizeof ip); CFG_get_strn(CFG_LAN_MSK, mask, sizeof mask);
                 mm = ntohl(inet_addr(mask));
                 while (mm & 0x80000000UL) { bits++; mm <<= 1; }
                 snprintf(a, sizeof a, "%s/%d", ip, bits);
-            } else CFG_get_str(CFG_SYS_NET1_IP, a);
+            } else CFG_get_strn(CFG_SYS_NET1_IP, a, sizeof a);
             WEB_printf(req, ",\"type\":\"%s\",\"address\":", a[0] ? "nat" : "bridge"); wifi_ui_json(req, a);
             val[0] = 0; CFG_get_str(CFG_SYS_NET1_REACH, val);
             WEB_printf(req, ",\"reach\":"); wifi_ui_json(req, val);
@@ -7511,8 +7686,18 @@ static void net_state(http_req *req)
                 extern int sched_is_off(int n);
                 val[0] = 0; CFG_get_str(net_sched_ids[n - 1], val);
                 WEB_printf(req, ",\"schedule\":"); wifi_ui_json(req, val);
-                WEB_printf(req, ",\"off_by_schedule\":%d", sched_is_off(n + 1));
+                extern int wlan_net_off(int n);
+                WEB_printf(req, ",\"off_by_schedule\":%d", sched_is_off(n + 1) && !wlan_net_off(n + 1));
             }
+        }
+        /* 802.1Q VLAN ID on the Ethernet port (bridged networks 2-7, cable uplink; "" = none) */
+        val[0] = 0;
+        if (n) CFG_get_str(net_vlan_ids[n - 1], val);
+        WEB_printf(req, ",\"vlan\":"); wifi_ui_json(req, val);
+        {
+            /* switched off on the page (network 1: hidden and closed; 2-7: down) */
+            extern int wlan_net_off(int n);
+            WEB_printf(req, ",\"off\":%d", wlan_net_off(n + 1));
         }
         WEB_printf(req, "}");
     }
@@ -7522,7 +7707,8 @@ static void net_state(http_req *req)
 /* POST /networks_apply.html: COUNT (1-7); ISOLATE1; for networks 2..COUNT:
  * SSIDn, SECURITYn (open|wpa2), PASSWORDn (empty keeps a stored WPA2 key),
  * ADDRESSn (IPv4/prefix to route it, router mode only; empty bridges it),
- * INTERNETn (1|0), REACHn (comma list), ISOLATEn (1|0). Saves and restarts. */
+ * INTERNETn (1|0), REACHn (comma list), ISOLATEn (1|0). Saves and restarts.
+ * The VLAN IDs (SYS_NETn_VLAN) are left as they are: setup_apply sets them. */
 void CGI_networks_apply(http_req *req)
 {
     extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
@@ -7604,8 +7790,7 @@ void CGI_networks_apply(http_req *req)
     sprintf(countstr, "%d", count);
     if (CFG_set_str(CFG_WLN_BssidNum, countstr) < 0 || CFG_set_str(CFG_WLN_AuthMode, auth) < 0 ||
         CFG_set_str(CFG_WLN_EncrypType, enc) < 0 || CFG_set_str(CFG_WLN_NoForwarding, nofw) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-    CFG_commit(CFG_NO_EVENT);
-    if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
     mon_snd_cmd(MON_CMD_REBOOT);
 }
@@ -7615,7 +7800,9 @@ void CGI_networks_apply(http_req *req)
  * optional UPLINK_BSSID); CHANNEL; ETHERNET net1|internet (Wi-Fi uplink);
  * COUNT 1-7; for each network n: SSIDn, SECURITYn, PASSWORDn, TYPEn
  * (nat|bridge), and for NAT networks ADDRESSn, INTERNETn, REACHn, VIAn;
- * ISOLATEn; DHCP1 (network 1 when it is the main LAN).
+ * ISOLATEn; DHCP1 (network 1 when it is the main LAN); SCHEDn and VLANn
+ * (networks 2-7, empty or absent = none). VLANn (3-4094, distinct) tags a
+ * bridged network on the Ethernet port, cable uplink only.
  * Without any bridged network the SDK's gateway (cable) or router (Wi-Fi)
  * mode runs with network 1 as its LAN; otherwise opmode 3 bridges the
  * uplink with the bridged networks and the NAT networks (network 1
@@ -7624,8 +7811,8 @@ void CGI_networks_apply(http_req *req)
 void CGI_setup_apply(http_req *req)
 {
     extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
-    char key[16], *v, *uplink, *upssid, *upsec, *upkey, *bssid, *channel, *eth, *dhcp1, *end;
-    char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *type[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *sched[NET_MAX];
+    char key[16], *v, *uplink, *upssid, *upsec, *upkey, *bssid, *channel, *eth, *dhcp1, *mat, *end;
+    char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *type[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *sched[NET_MAX], *vlan[NET_MAX];
     unsigned long ip[NET_MAX], mask[NET_MAX];
     char auth[256], enc[256], nofw[256], tmp[256], cur[256], curup[64], curupkey[80], countstr[4];
     char lanip[20], lanmask[20], dstart[20], dend[20];
@@ -7643,14 +7830,14 @@ void CGI_setup_apply(http_req *req)
     if (!channel || *end || ch < 1 || ch > 13) { WEB_printf(req,"ERROR: CHANNEL must be 1-13 (with a Wi-Fi uplink, the uplink's channel)"); return; }
     upssid = WEB_query(req,"UPLINK_SSID"); upsec = WEB_query(req,"UPLINK_SECURITY");
     upkey = WEB_query(req,"UPLINK_PASSWORD"); bssid = WEB_query(req,"UPLINK_BSSID");
-    eth = WEB_query(req,"ETHERNET"); dhcp1 = WEB_query(req,"DHCP1");
+    eth = WEB_query(req,"ETHERNET"); dhcp1 = WEB_query(req,"DHCP1"); mat = WEB_query(req,"UPLINK_MAT");
     if (wifi) {
         if (!wifi_ui_text(upssid,1,32)) { WEB_printf(req,"ERROR: UPLINK_SSID must be 1-32 bytes"); return; }
         if (!upsec || (strcmp(upsec,"open") && strcmp(upsec,"wpa2") && strcmp(upsec,"mixed"))) { WEB_printf(req,"ERROR: UPLINK_SECURITY must be wpa2, mixed or open"); return; }
         if (strcmp(upsec,"open") && (!upkey || !*upkey)) {
             curup[0] = curupkey[0] = 0;
-            CFG_get_str(CFG_WLN_ApCliSsid,curup);
-            CFG_get_str(CFG_WLN_ApCliWPAPSK,curupkey);
+            CFG_get_strn(CFG_WLN_ApCliSsid, curup, sizeof curup);
+            CFG_get_strn(CFG_WLN_ApCliWPAPSK, curupkey, sizeof curupkey);
             if (!strcmp(curup,upssid)) upkey = curupkey;
         }
         if (strcmp(upsec,"open") && !wifi_ui_key(upkey)) { WEB_printf(req,"ERROR: UPLINK_PASSWORD must be 8-63 ASCII characters"); return; }
@@ -7659,6 +7846,8 @@ void CGI_setup_apply(http_req *req)
         if (eth && !strcmp(eth,"internet")) bridged = 1;
     }
     if (dhcp1 && strcmp(dhcp1,"0") && strcmp(dhcp1,"1")) { WEB_printf(req,"ERROR: DHCP1 must be 0 or 1"); return; }
+    if (mat && *mat && strcmp(mat,"0") && strcmp(mat,"1")) { WEB_printf(req,"ERROR: UPLINK_MAT must be 0 (MAC repeater) or 1 (one MAC address)"); return; }
+    if (mat && !*mat) mat = NULL;
     v = WEB_query(req, "COUNT");
     if (!v || strlen(v) != 1 || *v < '1' || *v > '0' + NET_MAX) { WEB_printf(req,"ERROR: COUNT must be 1-7"); return; }
     count = *v - '0';
@@ -7680,6 +7869,12 @@ void CGI_setup_apply(http_req *req)
             if (!n) { WEB_printf(req,"ERROR: network 1 always stays on; SCHED is for networks 2-7"); return; }
             if (sched_parse(sched[n], &f, &t)) { WEB_printf(req,"ERROR: SCHED%d must be HH:MM-HH:MM (local time), or empty", n + 1); return; }
         }
+        sprintf(key, "VLAN%d", n + 1); vlan[n] = WEB_query(req, key);
+        if (vlan[n] && !*vlan[n]) vlan[n] = NULL;
+        if (vlan[n]) {
+            if (!n) { WEB_printf(req,"ERROR: network 1 has no VLAN (it stays untagged); VLAN is for networks 2-7"); return; }
+            if (!net_vlan_ok(vlan[n])) { WEB_printf(req,"ERROR: VLAN%d must be 3-4094 (1 and 2 are reserved), or empty", n + 1); return; }
+        }
         if (!wifi_ui_text(ssid[n],1,32)) { WEB_printf(req,"ERROR: SSID%d must be 1-32 bytes", n + 1); return; }
         if (!sec[n] || (strcmp(sec[n],"open") && strcmp(sec[n],"wpa2"))) { WEB_printf(req,"ERROR: SECURITY%d must be open or wpa2", n + 1); return; }
         if (!strcmp(sec[n],"wpa2") && (!pw[n] || !*pw[n])) {
@@ -7699,6 +7894,15 @@ void CGI_setup_apply(http_req *req)
             if (via[n] && strcmp(via[n],"wan") && strcmp(via[n],"wg")) { WEB_printf(req,"ERROR: VIA%d must be wan or wg", n + 1); return; }
         }
         if (iso[n] && strcmp(iso[n],"0") && strcmp(iso[n],"1")) { WEB_printf(req,"ERROR: ISOLATE%d must be 0 or 1", n + 1); return; }
+    }
+    /* VLANs: bridged networks with the cable uplink (the Ethernet port is then the
+     * uplink, never a routed network's port: ETHERNET applies only to a Wi-Fi uplink) */
+    for (n = 1; n < count; n++) {
+        if (!vlan[n]) continue;
+        if (wifi) { WEB_printf(req,"ERROR: VLAN%d needs UPLINK=cable (the VLAN is tagged on the Ethernet uplink)", n + 1); return; }
+        if (nat[n]) { WEB_printf(req,"ERROR: VLAN%d needs TYPE%d=bridge (the main router handles that network)", n + 1, n + 1); return; }
+        for (m = 1; m < n; m++)
+            if (vlan[m] && !strcmp(vlan[m], vlan[n])) { WEB_printf(req,"ERROR: VLAN%d repeats VLAN%d: each network needs its own VLAN ID", n + 1, m + 1); return; }
     }
     if (wifi && eth && !strcmp(eth,"net1") && bridged) { WEB_printf(req,"ERROR: ETHERNET=net1 needs network 1 as NAT and no bridged network; use ETHERNET=internet"); return; }
     /* the port in network 2..7: that network must be active and NAT */
@@ -7730,9 +7934,10 @@ void CGI_setup_apply(http_req *req)
         a.s_addr = htonl(base + 199 < ntohl(ip[0] | ~mask[0]) ? base + 199 : ntohl(ip[0] | ~mask[0]) - 1); strcpy(dend, inet_ntoa(a));
     }
     /* apply; on a failed set every changed item gets its old value back */
-    olds = calloc(64, sizeof(*olds));
+    /* up to about 80 items (7 networks with passwords and VLANs) */
+    olds = calloc(96, sizeof(*olds));
     if (!olds) { WEB_printf(req,"ERROR: insufficient memory"); return; }
-#define SET(k,val) do { if (nold >= 64) goto fail; olds[nold].id = (k); olds[nold].old[0] = 0; CFG_get_str((k), olds[nold].old); nold++; \
+#define SET(k,val) do { if (nold >= 96) goto fail; olds[nold].id = (k); olds[nold].old[0] = 0; CFG_get_str((k), olds[nold].old); nold++; \
                         if (CFG_set_str((k),(char *)(val)) < 0) goto fail; } while (0)
     if (!bridged) {
         SET(CFG_SYS_OPMODE, wifi ? "2" : "1");
@@ -7754,8 +7959,10 @@ void CGI_setup_apply(http_req *req)
     eth_str[0] = 0;
     if (eth_net) sprintf(eth_str, "%d", eth_net);
     SET(CFG_SYS_ETH_NET, eth_str);
-    /* bridged clients behind a Wi-Fi uplink need the driver's MAC repeater */
-    SET(CFG_WLN_MACRepeaterEn, wifi && bridged ? "1" : "0");
+    /* bridged clients behind a Wi-Fi uplink: the driver's MAC repeater (one station per
+     * client) or MAT (one MAC address for all, UPLINK_MAT=1) */
+    if (wifi && mat) SET(CFG_SYS_UPLINK_MAT, !strcmp(mat, "1") ? "1" : "");
+    SET(CFG_WLN_MACRepeaterEn, wifi && bridged && !wifi_uplink_mat() ? "1" : "0");
     if (wifi) {
         SET(CFG_WLN_ApCliSsid, upssid);
         SET(CFG_WLN_ApCliBssid, bssid ? bssid : "");
@@ -7765,8 +7972,17 @@ void CGI_setup_apply(http_req *req)
     }
     SET(CFG_WLN_EN, "1");
     SET(CFG_WLN_AutoSSID, "1");
-    SET(CFG_WLN_WirelessMode, "9");
-    SET(CFG_WLN_HT_BW, "0");
+    {
+        /* radio mode and channel width belong to the Wi-Fi radio section
+         * (ACTION=radio, which also sets the matching BasicRate): kept here,
+         * as in CGI_wifi_apply (they used to be reset to b/g/n and 20 MHz) */
+        char rm[4], bwv[4];
+        rm[0] = bwv[0] = '\0';
+        CFG_get_strn(CFG_WLN_WirelessMode, rm, sizeof rm);
+        CFG_get_strn(CFG_WLN_HT_BW, bwv, sizeof bwv);
+        SET(CFG_WLN_WirelessMode, !strcmp(rm,"6") ? "6" : !strcmp(rm,"7") ? "7" : "9");
+        SET(CFG_WLN_HT_BW, !strcmp(bwv,"1") ? "1" : "0");
+    }
     SET(CFG_WLN_AutoChannelSelect, "0");
     SET(CFG_WLN_Channel, channel);
     auth[0] = enc[0] = nofw[0] = 0;
@@ -7785,6 +8001,8 @@ void CGI_setup_apply(http_req *req)
         SET(n ? net_reach_ids[n - 1] : CFG_SYS_NET1_REACH, nat[n] && reach[n] ? reach[n] : (n ? "" : "device"));
         SET(n ? net_via_ids[n - 1] : CFG_SYS_NET1_VIA, nat[n] && via[n] ? via[n] : "wan");
     }
+    /* VLAN IDs: networks past COUNT get none */
+    for (n = 1; n < NET_MAX; n++) SET(net_vlan_ids[n - 1], n < count && vlan[n] ? vlan[n] : "");
     sprintf(countstr, "%d", count);
     SET(CFG_WLN_BssidNum, countstr);
     SET(CFG_WLN_AuthMode, auth);
@@ -7792,8 +8010,7 @@ void CGI_setup_apply(http_req *req)
     SET(CFG_WLN_NoForwarding, nofw);
 #undef SET
     free(olds);
-    CFG_commit(CFG_NO_EVENT);
-    if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
     mon_snd_cmd(MON_CMD_REBOOT);
     return;
@@ -7837,6 +8054,27 @@ void CGI_wifi_scan(http_req *req)
     free(text);
 }
 
+/* 2.4 GHz channels allowed by the saved Wi-Fi region (CountryRegion of the MediaTek driver).
+ * The maximum stays 13 as in the rest of the page, also for region 5 (Japan). */
+static void wifi_region_channels(int *first, int *last)
+{
+    static const unsigned char range[8][2] = {
+        { 1, 11 }, { 1, 13 }, { 10, 11 }, { 10, 13 }, { 14, 14 }, { 1, 14 }, { 3, 9 }, { 5, 13 },
+    };
+    char v[CFG_STR_MAX_SZ + 1];
+    int r;
+
+    v[0] = '\0';
+    CFG_get_str(CFG_WLN_CountryRegion, v);
+    r = v[0] ? atoi(v) : 1;
+    if (r < 0 || r > 7)
+        r = 1;
+    *first = range[r][0];
+    *last = range[r][1] > 13 ? 13 : range[r][1];
+    if (*first > *last)
+        *first = *last;
+}
+
 void CGI_system_apply(http_req *req)
 {
     char *action = WEB_query(req,"ACTION");
@@ -7856,17 +8094,17 @@ void CGI_system_apply(http_req *req)
         for (i = 0; i < n; i++)
             if (!isalnum((unsigned char)name[i]) && name[i] != '-') { WEB_printf(req,"ERROR: NAME must be 1-63 letters, digits or '-' (not at the ends), or empty"); return; }
         if (CFG_set_str(CFG_SYS_MDNS_NAME, name) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-        CFG_commit(CFG_NO_EVENT);
-        if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         WEB_printf(req,"OK");
     } else if (action && !strcmp(action,"time")) {
         /* local time offset from UTC in minutes, for the network schedule */
+        /* also accepts "EU:<minutes>" (0, 60, 120): automatic EU summer time */
         char *tz = WEB_query(req,"TZ"), *end;
-        long v = tz ? strtol(tz, &end, 10) : 0;
-        if (!tz || !*tz || *end || v < -720 || v > 840) { WEB_printf(req,"ERROR: TZ must be minutes from UTC, -720 to 840 (for example -180)"); return; }
+        int eu = tz && !strncmp(tz, "EU:", 3);
+        long v = tz ? strtol(eu ? tz + 3 : tz, &end, 10) : 0;
+        if (!tz || !*tz || (eu && !tz[3]) || *end || v < -720 || v > 840 || (eu && v != 0 && v != 60 && v != 120)) { WEB_printf(req,"ERROR: TZ must be minutes from UTC, -720 to 840 (for example -180), or EU:0, EU:60, EU:120"); return; }
         if (CFG_set_str(CFG_SYS_TZ_OFFSET, tz) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-        CFG_commit(CFG_NO_EVENT);
-        if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         WEB_printf(req,"OK");
     } else if (action && !strcmp(action,"log")) {
         /* remote syslog server for the console log; empty turns it off */
@@ -7876,25 +8114,685 @@ void CGI_system_apply(http_req *req)
         unsigned short port;
         if (!srv || (*srv && (strlen(srv) > 21 || logbuf_parse_server(srv, &ip, &port)))) { WEB_printf(req,"ERROR: SERVER must be an IPv4 address with an optional :port (default 514), or empty"); return; }
         if (CFG_set_str(CFG_SYS_LOG_SERVER, srv) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-        CFG_commit(CFG_NO_EVENT);
-        if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"telnet")) {
+        /* Telnet switch: "on" follows the usual rules (admin password and WPA2), "off" turns it off */
+        char *v = WEB_query(req,"TELNET");
+        if (!v || (strcmp(v,"on") && strcmp(v,"off"))) { WEB_printf(req,"ERROR: TELNET must be on or off"); return; }
+        if (CFG_set_str(CFG_SYS_TELNET_OFF, strcmp(v,"off") ? "" : "1") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"logging")) {
+        /* SERIAL=<minutes 0-120>: serial console active for that long after the start and
+         * after the last character received, then silent (init/logbuf.c); 0 = always active;
+         * DRIVER=0..4: Wi-Fi driver message level, applied now and kept (also after a restart) */
+        extern void logbuf_serial_quiet(int minutes);
+        extern unsigned long RTDebugLevel;
+        char *serial = WEB_query(req,"SERIAL"), *drv = WEB_query(req,"DRIVER");
+        char *end = NULL, mbuf[8];
+        long minutes = serial ? strtol(serial, &end, 10) : -1;
+        if (!serial || !serial[0] || *end || minutes < 0 || minutes > 120) { WEB_printf(req,"ERROR: SERIAL must be 0 to 120 minutes"); return; }
+        if (!drv || drv[0] < '0' || drv[0] > '4' || drv[1]) { WEB_printf(req,"ERROR: DRIVER must be 0 to 4"); return; }
+        snprintf(mbuf, sizeof(mbuf), "%ld", minutes);
+        if (CFG_set_str(CFG_SYS_SERIAL_QUIET, mbuf) < 0 ||
+            CFG_set_str(CFG_SYS_DRV_LOG, drv) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        logbuf_serial_quiet((int)minutes);
+        RTDebugLevel = (unsigned long)(drv[0] - '0');
+        diag_printf("logging: serial console quiet after %ld min (0 = always active), Wi-Fi driver level %c\n", minutes, drv[0]);
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"region")) {
+        /* 2.4 GHz Wi-Fi region (allowed channels) and country code; the driver reads it at start */
+        static const struct { const char *code; const char *region; } regions[] = {
+            { "IT", "1" }, { "DE", "1" }, { "FR", "1" }, { "ES", "1" }, { "GB", "1" },
+            { "BR", "1" }, { "CN", "1" }, { "US", "0" }, { "CA", "0" }, { "JP", "5" },
+        };
+        char *code = WEB_query(req,"COUNTRY");
+        int i, n = sizeof(regions) / sizeof(regions[0]);
+        for (i = 0; i < n; i++)
+            if (code && !strcmp(code, regions[i].code)) break;
+        if (i == n) { WEB_printf(req,"ERROR: COUNTRY must be one of IT DE FR ES GB BR CN US CA JP"); return; }
+        if (CFG_set_str(CFG_WLN_CountryRegion, (char *)regions[i].region) < 0 ||
+            CFG_set_str(CFG_WLN_CountryCode, (char *)regions[i].code) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        {
+            /* saved channel outside the new region (for example 13 when moving to US): first allowed channel */
+            char cv[CFG_STR_MAX_SZ + 1];
+            int first, last, c;
+            wifi_region_channels(&first, &last);
+            cv[0] = '\0'; CFG_get_str(CFG_WLN_Channel, cv);
+            c = atoi(cv);
+            if (c && (c < first || c > last)) {
+                sprintf(cv, "%d", first);
+                if (CFG_set_str(CFG_WLN_Channel, cv) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            }
+        }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        WEB_printf(req,"OK");
+        mon_snd_cmd(MON_CMD_REBOOT);
+    } else if (action && !strcmp(action,"address")) {
+        /* device address on the repeated network: MODE=auto (DHCP) or static (IP, MASK, GW, DNS) */
+        char *mode = WEB_query(req,"MODE");
+        if (mode && !strcmp(mode,"auto")) {
+            if (CFG_set_str(CFG_SYS_LAN_STATIC, "") < 0 || CFG_set_str(CFG_DNS_FIX, "0") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        } else if (mode && !strcmp(mode,"static")) {
+            char *ip = WEB_query(req,"IP"), *mask = WEB_query(req,"MASK"), *gw = WEB_query(req,"GW"), *dns = WEB_query(req,"DNS");
+            struct in_addr a_ip, a_mask, a_gw, a_dns;
+            unsigned long m, inv;
+            if (!ip || !inet_aton(ip, &a_ip) || !a_ip.s_addr) { WEB_printf(req,"ERROR: IP must be an IPv4 address"); return; }
+            if (!mask || !inet_aton(mask, &a_mask)) { WEB_printf(req,"ERROR: MASK must be a netmask such as 255.255.255.0"); return; }
+            m = ntohl(a_mask.s_addr); inv = ~m;
+            if (!m || (inv & (inv + 1))) { WEB_printf(req,"ERROR: MASK must be a netmask such as 255.255.255.0"); return; }
+            if ((ntohl(a_ip.s_addr) & inv) == 0 || (ntohl(a_ip.s_addr) & inv) == inv) { WEB_printf(req,"ERROR: IP is the network or broadcast address of that netmask"); return; }
+            if (!gw || !inet_aton(gw, &a_gw) || !a_gw.s_addr || (a_gw.s_addr & a_mask.s_addr) != (a_ip.s_addr & a_mask.s_addr) || a_gw.s_addr == a_ip.s_addr) { WEB_printf(req,"ERROR: GW must be the main router address, in the same network as IP"); return; }
+            if (!dns || !*dns) dns = gw;
+            if (!inet_aton(dns, &a_dns) || !a_dns.s_addr) { WEB_printf(req,"ERROR: DNS must be an IPv4 address, or empty to use the gateway"); return; }
+            if (CFG_set_str(CFG_LAN_IP, ip) < 0 || CFG_set_str(CFG_LAN_MSK, mask) < 0 || CFG_set_str(CFG_LAN_GW, gw) < 0 ||
+                CFG_set_str(CFG_DNS_SVR + 1, dns) < 0 || CFG_set_str(CFG_DNS_FIX, "1") < 0 || CFG_set_str(CFG_SYS_LAN_STATIC, "1") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        } else { WEB_printf(req,"ERROR: MODE must be auto or static"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        WEB_printf(req,"OK");
+        mon_snd_cmd(MON_CMD_REBOOT);
+    } else if (action && !strcmp(action,"uplink_wd")) {
+        /* minutes without the main router before a restart (0 = never) */
+        char *m = WEB_query(req,"MINUTES"), *end = NULL;
+        long v = m && *m ? strtol(m, &end, 10) : -1;
+        if (!m || !*m || *end || (v != 0 && (v < 2 || v > 120))) { WEB_printf(req,"ERROR: MINUTES must be 0 (off) or 2-120"); return; }
+        if (CFG_set_str(CFG_SYS_UPLINK_WD, m) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"diag")) {
+        /* diagnostics: name resolution (if not an address) and 3 pings; empty HOST = gateway */
+        extern int net_ping_test(unsigned int dst, int seq, int ping_time);
+        char *host = WEB_query(req,"HOST"), gw[16];
+        struct in_addr a;
+        unsigned int dst;
+        int i, ok = 0, n = host ? (int)strlen(host) : 0;
+        if (n > 63) { WEB_printf(req,"ERROR: HOST must be an address or a name up to 63 characters"); return; }
+        for (i = 0; i < n; i++)
+            if (!isalnum((unsigned char)host[i]) && host[i] != '.' && host[i] != '-') { WEB_printf(req,"ERROR: HOST must be an address or a name (letters, digits, '.' and '-')"); return; }
+        if (!n) {
+            if (!SYS_lan_gw) { WEB_printf(req,"ERROR: no gateway yet"); return; }
+            a.s_addr = SYS_lan_gw;
+            strcpy(gw, inet_ntoa(a));
+            host = gw;
+        }
+        dst = (unsigned int)nstr2ip(host);	/* implicitly declared earlier in this file */
+        if (!dst) { WEB_printf(req,"OK\n%s: name not resolved (DNS)\n", host); return; }
+        a.s_addr = dst;
+        WEB_printf(req, "OK\n%s%s%s\n", host, strcmp(host, inet_ntoa(a)) ? " = " : "", strcmp(host, inet_ntoa(a)) ? inet_ntoa(a) : "");
+        for (i = 0; i < 3; i++) {
+            int rtt = net_ping_test(dst, i, 1000);
+            if (rtt < 0)
+                WEB_printf(req, "ping %d: no reply\n", i + 1);
+            else {
+                WEB_printf(req, "ping %d: %d ms\n", i + 1, rtt * 10);
+                ok++;
+            }
+        }
+        WEB_printf(req, "%d of 3 replies\n", ok);
+    } else if (action && !strcmp(action,"netoff")) {
+        /* Wi-Fi networks switched off: OFF = their numbers, e.g. "1,3" (empty = all on).
+         * Network 1 becomes hidden and closed (the uplink needs it), 2-7 go down. At once. */
+        extern void wlan_apply_runtime(void);
+        extern void sched_net_apply(void);
+        char *off = WEB_query(req,"OFF"), out[16];
+        int k, n = 0, seen = 0;
+        if (!off || strlen(off) > 13) { WEB_printf(req,"ERROR: OFF must be network numbers 1-7 separated by ',' (empty: all on)"); return; }
+        out[0] = 0;
+        for (k = 0; off[k]; k++) {
+            if (off[k] == ',') continue;
+            if (off[k] < '1' || off[k] > '7' || (off[k + 1] && off[k + 1] != ',')) { WEB_printf(req,"ERROR: OFF must be network numbers 1-7 separated by ',' (empty: all on)"); return; }
+            if (seen & (1 << (off[k] - '0'))) continue;
+            seen |= 1 << (off[k] - '0');
+        }
+        for (k = 1; k <= 7; k++)
+            if (seen & (1 << k)) {
+                char d[2];
+                d[0] = (char)('0' + k); d[1] = 0;
+                if (n++) strcat(out, ",");
+                strcat(out, d);
+            }
+        if (CFG_set_str(CFG_SYS_NET_OFF, out) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        wlan_apply_runtime();	/* network 1 */
+        sched_net_apply();		/* networks 2-7 */
+        diag_printf("Wi-Fi networks switched off: %s\n", out[0] ? out : "none");
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"counters")) {
+        /* zero the interface traffic totals (the page also clears its own history) */
+        extern void netif_totals_reset(void);
+        netif_totals_reset();
+        diag_printf("traffic counters reset from the page\n");
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"trace")) {
+        /* one traceroute hop per request (the page asks TTL 1, 2, ... and shows each row):
+         * "OK\n<address of HOST>\n<ttl> <router or *> <ms or -> <1 when HOST answered>" */
+        extern int icmp_trace_hop(unsigned int dst, int ttl, int seq, int timeout, unsigned int *from, int *rtt);
+        char *host = WEB_query(req,"HOST"), *t = WEB_query(req,"TTL"), *end = NULL, gw[16], dsts[16];
+        struct in_addr a;
+        unsigned int dst, from = 0;
+        int i, r = -1, rtt = 0, n = host ? (int)strlen(host) : 0;
+        long ttl = t && *t ? strtol(t, &end, 10) : -1;
+        if (!t || !*t || *end || ttl < 1 || ttl > 30) { WEB_printf(req,"ERROR: TTL must be 1-30"); return; }
+        if (n > 63) { WEB_printf(req,"ERROR: HOST must be an address or a name up to 63 characters"); return; }
+        for (i = 0; i < n; i++)
+            if (!isalnum((unsigned char)host[i]) && host[i] != '.' && host[i] != '-') { WEB_printf(req,"ERROR: HOST must be an address or a name (letters, digits, '.' and '-')"); return; }
+        if (!n) {
+            if (!SYS_lan_gw) { WEB_printf(req,"ERROR: no gateway yet"); return; }
+            a.s_addr = SYS_lan_gw;
+            strcpy(gw, inet_ntoa(a));
+            host = gw;
+        }
+        dst = (unsigned int)nstr2ip(host);
+        if (!dst) { WEB_printf(req,"ERROR: %s: name not resolved (DNS)", host); return; }
+        a.s_addr = dst;
+        strcpy(dsts, inet_ntoa(a));
+        /* two probes, 1 s each: the second only when the first got no answer */
+        for (i = 0; i < 2 && r < 0; i++)
+            r = icmp_trace_hop(dst, (int)ttl, (int)ttl * 2 + i, 1000, &from, &rtt);
+        a.s_addr = from;
+        if (r < 0)
+            WEB_printf(req, "OK\n%s\n%ld * - 0\n", dsts, ttl);
+        else
+            WEB_printf(req, "OK\n%s\n%ld %s %d %d\n", dsts, ttl, inet_ntoa(a), rtt, r == 1 || from == dst);
+    } else if (action && !strcmp(action,"dhcpres")) {
+        /* DHCP reservations of this device's DHCP servers: LIST = "aa:bb:cc:dd:ee:ff=a.b.c.d"
+         * entries separated by ';' (up to 16; empty = none). Applied at once. */
+        extern void DHCPD_reservations_reload(void);
+        char *list = WEB_query(req,"LIST"), buf[1024], *p, *e, *eq, o1[CFG_STR_MAX_SZ + 1], o2[CFG_STR_MAX_SZ + 1];
+        unsigned char macs[16][6];
+        unsigned long ips[16];
+        int cnt = 0, j, k;
+        if (!list || strlen(list) >= sizeof(buf)) { WEB_printf(req,"ERROR: LIST must be aa:bb:cc:dd:ee:ff=a.b.c.d entries separated by ';'"); return; }
+        strcpy(buf, list);
+        o1[0] = o2[0] = 0;
+        for (p = buf; *p; p = e + 1) {
+            unsigned int b[6];
+            struct in_addr ia;
+            unsigned long h;
+            char item[40];
+            e = strchr(p, ';');
+            if (e) *e = 0;
+            if (*p) {
+                eq = strchr(p, '=');
+                if (cnt >= 16) { WEB_printf(req,"ERROR: at most 16 reservations"); return; }
+                if (!eq || eq - p != 17 || sscanf(p, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6 ||
+                    p[2] != ':' || p[5] != ':' || p[8] != ':' || p[11] != ':' || p[14] != ':') { WEB_printf(req,"ERROR: %s: MAC must be aa:bb:cc:dd:ee:ff", p); return; }
+                if (b[0] & 1) { WEB_printf(req,"ERROR: %.17s: not a device address (multicast)", p); return; }
+                if (!inet_aton(eq + 1, &ia) || strlen(eq + 1) > 15) { WEB_printf(req,"ERROR: %s: address must be a.b.c.d", eq + 1); return; }
+                h = ntohl(ia.s_addr);
+                if ((h >> 24) == 0 || (h >> 24) == 127 || (h >> 24) >= 224) { WEB_printf(req,"ERROR: %s: not a usable device address", eq + 1); return; }
+                for (j = 0; j < 6; j++) macs[cnt][j] = (unsigned char)b[j];
+                ips[cnt] = ia.s_addr;
+                for (k = 0; k < cnt; k++) {
+                    if (!memcmp(macs[k], macs[cnt], 6)) { WEB_printf(req,"ERROR: %.17s is listed twice", p); return; }
+                    if (ips[k] == ips[cnt]) { WEB_printf(req,"ERROR: %s is listed twice", eq + 1); return; }
+                }
+                snprintf(item, sizeof(item), "%02x%02x%02x%02x%02x%02x=%s", b[0], b[1], b[2], b[3], b[4], b[5], inet_ntoa(ia));
+                {
+                    char *o = cnt < 8 ? o1 : o2;
+                    if (o[0]) strcat(o, ";");
+                    strcat(o, item);	/* 8 x 29 characters fit in one key */
+                }
+                cnt++;
+            }
+            if (!e) break;
+        }
+        if (CFG_set_str(CFG_SYS_DHCP_RES1, o1) < 0 || CFG_set_str(CFG_SYS_DHCP_RES2, o2) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        DHCPD_reservations_reload();
+        diag_printf("DHCP reservations: %d\n", cnt);
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"rescue")) {
+        /* rescue address in bridged mode: "a.b.c.d/prefix" (8-30), empty = 192.168.11.1/24 */
+        extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
+        char *addr = WEB_query(req,"ADDRESS"), *wait = WEB_query(req,"WAIT");
+        unsigned long ip, mask, h;
+        if (!addr) { WEB_printf(req,"ERROR: ADDRESS must be a.b.c.d/prefix (8-30), or empty for 192.168.11.1/24"); return; }
+        /* optional: when the rescue address becomes the device's address without a DHCP lease */
+        if (wait && strcmp(wait,"now") && strcmp(wait,"30") && strcmp(wait,"120") && strcmp(wait,"off")) { WEB_printf(req,"ERROR: WAIT must be now, 30, 120 or off"); return; }
+        if (*addr) {
+            if (strlen(addr) > 18 || net_extra_parse(addr, &ip, &mask)) { WEB_printf(req,"ERROR: ADDRESS must be a.b.c.d/prefix (8-30), not the network or broadcast address"); return; }
+            h = ntohl(ip);
+            if ((h >> 24) == 0 || (h >> 24) == 127 || (h >> 24) >= 224 || (h >> 16) == 0xa9fe) { WEB_printf(req,"ERROR: ADDRESS must be a private or unicast address (not 0.x, 127.x, 169.254.x or multicast)"); return; }
+        }
+        if (CFG_set_str(CFG_SYS_RESCUE_IP, addr) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (wait && CFG_set_str(CFG_SYS_RESCUE_WAIT, strcmp(wait,"now") ? wait : "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        WEB_printf(req,"OK");
+        mon_snd_cmd(MON_CMD_REBOOT);
+    } else if (action && !strcmp(action,"radio")) {
+        /* transmit power (100/75/50/25 %) and channel width (0 = 20 MHz, 1 = 20/40 MHz) */
+        char *p = WEB_query(req,"TXPOWER"), *bw = WEB_query(req,"BW");
+        if (!p || (strcmp(p,"100") && strcmp(p,"75") && strcmp(p,"50") && strcmp(p,"25"))) { WEB_printf(req,"ERROR: TXPOWER must be 100, 75, 50 or 25"); return; }
+        if (!bw || (strcmp(bw,"0") && strcmp(bw,"1"))) { WEB_printf(req,"ERROR: BW must be 0 (20 MHz) or 1 (20/40 MHz)"); return; }
+        {
+            /* optional channel, among those of the saved Wi-Fi region: the page does not send it
+             * when the Wi-Fi uplink decides it */
+            char *ch = WEB_query(req,"CHANNEL"), *end = NULL;
+            if (ch && *ch) {
+                long c = strtol(ch, &end, 10);
+                int first, last;
+                wifi_region_channels(&first, &last);
+                if (*end || c < first || c > last) { WEB_printf(req,"ERROR: CHANNEL must be %d-%d (Wi-Fi region)", first, last); return; }
+                if (CFG_set_str(CFG_WLN_Channel, ch) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            }
+        }
+        {
+            /* optional: radio mode (9 b/g/n, 7 g/n, 6 n only) with the basic rates that go
+             * with it (1-11 Mbps with 802.11b, 6/12/24 Mbps without: beacons and management
+             * frames take far less air time), protection (0 auto, 1 on, 2 off) and short
+             * guard interval (1 on, 0 off) */
+            char *mode = WEB_query(req,"MODE"), *prot = WEB_query(req,"PROT"), *gi = WEB_query(req,"GI");
+            if (mode && *mode && strcmp(mode,"9") && strcmp(mode,"7") && strcmp(mode,"6")) { WEB_printf(req,"ERROR: MODE must be 9 (b/g/n), 7 (g/n) or 6 (n only)"); return; }
+            if (prot && *prot && strcmp(prot,"0") && strcmp(prot,"1") && strcmp(prot,"2")) { WEB_printf(req,"ERROR: PROT must be 0 (auto), 1 (on) or 2 (off)"); return; }
+            if (gi && *gi && strcmp(gi,"0") && strcmp(gi,"1")) { WEB_printf(req,"ERROR: GI must be 1 (short) or 0 (long)"); return; }
+            if (mode && *mode && (CFG_set_str(CFG_WLN_WirelessMode, mode) < 0 ||
+                CFG_set_str(CFG_WLN_BasicRate, !strcmp(mode,"9") ? "15" : "336") < 0)) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            if (prot && *prot && CFG_set_str(CFG_WLN_BGProtection, prot) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            if (gi && *gi && CFG_set_str(CFG_WLN_HT_GI, gi) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        }
+        if (CFG_set_str(CFG_WLN_TxPower, p) < 0 || CFG_set_str(CFG_WLN_HT_BW, bw) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        WEB_printf(req,"OK");
+        mon_snd_cmd(MON_CMD_REBOOT);
+    } else if (action && !strcmp(action,"clientlimits")) {
+        /* clients of the device's networks, applied at once (init/lan_start.c):
+         * RSSI=<0 off, or -90..-60 dBm> minimum signal; DOWN/UP=<0 off, or 1..200 Mbps> per client */
+        extern void wlan_apply_runtime(void);
+        char *rs = WEB_query(req,"RSSI"), *dn = WEB_query(req,"DOWN"), *upl = WEB_query(req,"UP"), *end = NULL;
+        long r, d, u;
+        char rb[8], db[8], ub[8];
+        r = rs && *rs ? strtol(rs, &end, 10) : -1;
+        if (!rs || !*rs || *end || (r != 0 && (r < -90 || r > -60))) { WEB_printf(req,"ERROR: RSSI must be 0 (off) or -90 to -60"); return; }
+        d = dn && *dn ? strtol(dn, &end, 10) : -1;
+        if (!dn || !*dn || *end || d < 0 || d > 200) { WEB_printf(req,"ERROR: DOWN must be 0 (no limit) to 200 Mbps"); return; }
+        u = upl && *upl ? strtol(upl, &end, 10) : -1;
+        if (!upl || !*upl || *end || u < 0 || u > 200) { WEB_printf(req,"ERROR: UP must be 0 (no limit) to 200 Mbps"); return; }
+        snprintf(rb, sizeof(rb), "%ld", r);
+        snprintf(db, sizeof(db), "%ld", d);
+        snprintf(ub, sizeof(ub), "%ld", u);
+        if (CFG_set_str(CFG_SYS_RSSI_MIN, r ? rb : "") < 0 || CFG_set_str(CFG_SYS_RATE_DOWN, d ? db : "") < 0 ||
+            CFG_set_str(CFG_SYS_RATE_UP, u ? ub : "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        wlan_apply_runtime();
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"client")) {
+        /* OP=disconnect|block|unblock&MAC=aa:bb:cc:dd:ee:ff: disconnect a Wi-Fi client
+         * (it may reconnect), or add it to / remove it from the blocked devices (saved) */
+        extern void wlan_apply_runtime(void);
+        extern int wlan_drv_set(const char *ifn, const char *cmd);
+        char *op = WEB_query(req,"OP"), *mac = WEB_query(req,"MAC");
+        char list[CFG_STR_MAX_SZ + 1], out[CFG_STR_MAX_SZ + 1], m[18], cmd[40], ifn[8], *p;
+        int i, found = 0;
+        if (!op || (strcmp(op,"disconnect") && strcmp(op,"block") && strcmp(op,"unblock"))) { WEB_printf(req,"ERROR: OP must be disconnect, block or unblock"); return; }
+        if (!mac || strlen(mac) != 17) { WEB_printf(req,"ERROR: MAC must be aa:bb:cc:dd:ee:ff"); return; }
+        for (i = 0; i < 17; i++) {
+            char c = mac[i];
+            if ((i % 3) == 2 ? c != ':' : !isxdigit((unsigned char)c)) { WEB_printf(req,"ERROR: MAC must be aa:bb:cc:dd:ee:ff"); return; }
+            m[i] = (char)tolower((unsigned char)c);
+        }
+        m[17] = 0;
+        if (!strcmp(op,"disconnect")) {
+            for (i = 0; i < NET_MAX; i++) {
+                snprintf(ifn, sizeof(ifn), "ra%d", i);
+                snprintf(cmd, sizeof(cmd), "DisConnectSta=%s", m);
+                wlan_drv_set(ifn, cmd);
+            }
+            diag_printf("Wi-Fi client %s disconnected from the page\n", m);
+            WEB_printf(req,"OK");
+            return;
+        }
+        /* rebuild the list without this address, then add it again for "block" */
+        list[0] = out[0] = 0;
+        CFG_get_str(CFG_SYS_WIFI_BLOCK, list);
+        for (p = list; *p; ) {
+            int l = strcspn(p, ";"), k = 0;
+            while (l == 17 && k < 17 && tolower((unsigned char)p[k]) == m[k])
+                k++;
+            if (k == 17)
+                found = 1;
+            else if (l == 17 && strlen(out) + 18 < sizeof(out)) {
+                if (out[0]) strcat(out, ";");
+                strncat(out, p, 17);
+            }
+            p += l;
+            if (*p == ';') p++;
+        }
+        if (!strcmp(op,"block")) {
+            if (strlen(out) + 18 >= sizeof(out)) { WEB_printf(req,"ERROR: the list of blocked devices is full"); return; }
+            if (out[0]) strcat(out, ";");
+            strcat(out, m);
+        } else if (!found) { WEB_printf(req,"OK"); return; }
+        if (CFG_set_str(CFG_SYS_WIFI_BLOCK, out) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        wlan_apply_runtime();
+        diag_printf("Wi-Fi client %s %s from the page\n", m, !strcmp(op,"block") ? "blocked" : "unblocked");
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"reboot_at")) {
+        /* scheduled restart every day at HH:MM (local time); empty = off */
+        extern int sched_hhmm(const char *s);
+        char *at = WEB_query(req,"AT");
+        if (!at || (*at && sched_hhmm(at) < 0)) { WEB_printf(req,"ERROR: AT must be HH:MM (00:00-23:59), or empty to turn it off"); return; }
+        if (CFG_set_str(CFG_SYS_REBOOT_AT, at) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"led")) {
+        /* LEDs: on, off, or off inside a daily window HH:MM-HH:MM (local time); LED functions
+         * LED1..LED3 = "<pin>;<high|low>;<function>" or empty (init/led_func.c). An absent
+         * field keeps its saved value; at least one is needed. Applied at once. */
+        extern int sched_led_parse(const char *s, int *mode, int *from, int *to);
+        extern void sched_led_apply(void);
+        static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3 };
+        struct led_entry le[LED_ENTRIES];
+        char *led = WEB_query(req,"LED"), *q[LED_ENTRIES], cur[CFG_STR_MAX_SZ + 1], key[8], err[96], val[24];
+        int mode = 0, from, to, i, any = 0;
+        for (i = 0; i < LED_ENTRIES; i++) {
+            sprintf(key, "LED%d", i + 1);
+            q[i] = WEB_query(req, key);
+            any |= q[i] != NULL;
+        }
+        if (led ? sched_led_parse(led, &mode, &from, &to) != 0 : !any) { WEB_printf(req,"ERROR: LED must be on, off or HH:MM-HH:MM (off inside that window, two different times)"); return; }
+        for (i = 0; i < LED_ENTRIES; i++) {
+            cur[0] = '\0';
+            if (!q[i]) CFG_get_str(led_ids[i], cur);	/* a saved entry that no longer reads is dropped */
+            if (led_entry_parse(q[i] ? q[i] : cur, &le[i]) && q[i]) { WEB_printf(req,"ERROR: LED%d must be empty or <pin 0-%d>;<high|low>;<hardware|off|on|uplink|signal|clients|activity>", i + 1, LED_PIN_MAX); return; }
+        }
+        if (led_entries_check(le, LED_ENTRIES, led_gpio1_mode(), err, sizeof(err))) { WEB_printf(req,"ERROR: %s", err); return; }
+        if (led && CFG_set_str(CFG_SYS_LED, mode == 0 ? "" : led) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        for (i = 0; i < LED_ENTRIES; i++) {
+            led_entry_format(&le[i], val, sizeof(val));
+            if (CFG_set_str(led_ids[i], val) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        sched_led_apply();
         WEB_printf(req,"OK");
     } else
-        WEB_printf(req,"ERROR: ACTION must be reboot, factory, name, time or log");
+        WEB_printf(req,"ERROR: ACTION must be reboot, factory, name, time, log, logging, telnet, region, address, rescue, uplink_wd, diag, trace, dhcpres, netoff, counters, radio, clientlimits, client, reboot_at or led");
 }
 
-/* GET /log.html: the last console messages (8 KB ring, oldest first) */
+/* GET /device_state.html: CPU load, memory and interface counters (JSON) */
+void CGI_device_state(http_req *req)
+{
+    extern int cpuload_web(unsigned int *load_1s, unsigned int *load_10s);
+    extern int netif_counters(const char *name, unsigned long *rx_bytes, unsigned long *tx_bytes,
+        unsigned long *rx_pkts, unsigned long *tx_pkts, unsigned long *errors, int *up);
+    static const char *ifs[][2] = {
+        { "eth0", "Ethernet / LAN" }, { "ra0", "Wi-Fi access point" },
+        { "apcli0", "Wi-Fi uplink" }, { "eth1", "WAN" },
+    };
+    struct mallinfo mi = mallinfo();
+    unsigned int l1, l10;
+    unsigned long rb, tb, rp, tp, er;
+    int i, up, first = 1, warm = cpuload_web(&l1, &l10);
+    WEB_printf(req, "{\"cpu_ready\":%d,\"cpu_1s\":%u,\"cpu_10s\":%u", warm == 0, l1, l10);
+    {
+        /* averages over 1, 5 and 15 minutes, tenths of a percent (cli/cmd_cpuload.c) */
+        extern void cpuload_averages(unsigned int *m1, unsigned int *m5, unsigned int *m15);
+        unsigned int m1, m5, m15;
+        cpuload_averages(&m1, &m5, &m15);
+        WEB_printf(req, ",\"cpu_1m\":%u,\"cpu_5m\":%u,\"cpu_15m\":%u", m1, m5, m15);
+    }
+    WEB_printf(req, ",\"mem_total\":%d,\"mem_free\":%d,\"mem_largest\":%d", mi.arena, mi.fordblks, mi.maxfree);
+    {
+        /* network buffers, open connections and firmware partition space */
+        extern void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
+            unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak, unsigned long *drops);
+        extern int fw_flash_usage(unsigned int *used, unsigned int *total);
+        unsigned int mbt, mbu, mbp, clt, clu, clp, fu, ft;
+        unsigned long drops;
+        net_buf_stats(&mbt, &mbu, &mbp, &clt, &clu, &clp, &drops);
+        /* *_free: free now; *_peak: most in use since start */
+        WEB_printf(req, ",\"net_mbuf_total\":%u,\"net_mbuf_free\":%u,\"net_mbuf_peak\":%u,\"net_cluster_total\":%u,\"net_cluster_free\":%u,\"net_cluster_peak\":%u,\"net_drops\":%lu",
+            mbt, mbt - mbu, mbp, clt, clt - clu, clp, drops);
+        WEB_printf(req, ",\"fds\":%d,\"fds_max\":%d", wifi_ui_open_fds(), CYGNUM_FILEIO_NFD);
+        if (fw_flash_usage(&fu, &ft)) fu = 0;
+        WEB_printf(req, ",\"fw_used\":%u,\"fw_total\":%u", fu, ft);
+    }
+    {
+        /* current LAN address: DHCP from the main router, fixed or rescue */
+        extern int lan_rescue_active(void);
+        extern unsigned long lan_rescue_ip(void);
+        struct in_addr a;
+        char ip[16], mask[16], gw[16], rescue[16];
+        a.s_addr = SYS_lan_ip; strcpy(ip, inet_ntoa(a));
+        a.s_addr = SYS_lan_mask; strcpy(mask, inet_ntoa(a));
+        a.s_addr = SYS_lan_gw; strcpy(gw, inet_ntoa(a));
+        a.s_addr = lan_rescue_ip(); strcpy(rescue, inet_ntoa(a));
+        WEB_printf(req, ",\"ip\":\"%s\",\"netmask\":\"%s\",\"gateway\":\"%s\",\"ip_source\":\"%s\",\"rescue_ip\":\"%s\"",
+            SYS_lan_ip ? ip : "", SYS_lan_ip ? mask : "", SYS_lan_gw ? gw : "",
+            lan_rescue_active() ? "rescue" : primary_lan_ip_set.mode == DHCPMODE ? "dhcp" : "static", rescue);
+    }
+    {
+        /* link to the main router, stack headroom,
+         * MACs and DNS */
+        extern int netif_mac(const char *name, unsigned char *mac);
+        static const char *mac_ifs[] = { "eth0", "ra0", "apcli0" };
+        struct wifi_ui_uplink ul;
+        cyg_netdevtab_entry_t *nt;
+        cyg_handle_t th = 0;
+        cyg_uint16 tid = 0;
+        int k, have = 0, worst_pct = -1;
+        char worst[24];
+        unsigned int worst_used = 0, worst_size = 0;
+        unsigned char m[6];
+        struct in_addr a;
+
+        for (nt = &__NETDEVTAB__[0]; nt != &__NETDEVTAB_END__; nt++) {
+            struct eth_drv_sc *sc = (struct eth_drv_sc *)nt->device_instance;
+            if (!strcmp(sc->dev_name, "ra0")) { have = wifi_ui_get_uplink(sc, &ul); break; }
+        }
+        if (have)
+            WEB_printf(req, ",\"uplink\":{\"bssid\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%d,\"channel\":%d,\"rate\":%u,\"connected\":%u,\"tx\":%u,\"rx\":%u}",
+                ul.bssid[0], ul.bssid[1], ul.bssid[2], ul.bssid[3], ul.bssid[4], ul.bssid[5],
+                ul.rssi, ul.channel, ul.rate_mbps, ul.connected, ul.tx_bytes, ul.rx_bytes);
+        else
+            WEB_printf(req, ",\"uplink\":null");
+        /* thread closest to running out of stack (excluding exited ones). Measuring
+         * scans every thread's stack under the scheduler lock: the result is kept for
+         * 60 s (stack use is a high-water mark, it only grows) instead of every poll */
+        worst[0] = '\0';
+        {
+            static char c_worst[24];
+            static int c_pct = -1;
+            static unsigned int c_used, c_size;
+            static unsigned long c_tick;
+            unsigned long tick = (unsigned long)cyg_current_time();
+            if (c_pct >= 0 && tick - c_tick < 6000) {
+                worst_pct = c_pct; worst_used = c_used; worst_size = c_size;
+                memcpy(worst, c_worst, sizeof worst);
+            } else {
+            /* like the "os thread" command: the last thread comes with more == false */
+            cyg_bool_t more;
+            do {
+                cyg_thread_info ti;
+                int pct;
+                more = cyg_thread_get_next(&th, &tid);
+                if (!th) break;
+                if (!cyg_thread_get_info(th, tid, &ti) || !ti.stack_size || (ti.state & 16)) continue;
+                pct = (int)(ti.stack_used * 100 / ti.stack_size);
+                if (pct > worst_pct) {
+                    worst_pct = pct; worst_used = ti.stack_used; worst_size = ti.stack_size;
+                    strncpy(worst, ti.name ? ti.name : "?", sizeof(worst) - 1); worst[sizeof(worst) - 1] = '\0';
+                }
+            } while (more);
+            c_pct = worst_pct; c_used = worst_used; c_size = worst_size; c_tick = tick;
+            memcpy(c_worst, worst, sizeof c_worst);
+            }
+        }
+        WEB_printf(req, ",\"stack_pct\":%d,\"stack_used\":%u,\"stack_size\":%u,\"stack_thread\":", worst_pct, worst_used, worst_size);
+        wifi_ui_json(req, worst);
+        WEB_printf(req, ",\"macs\":{");
+        for (k = 0; k < 3; k++) {
+            if (netif_mac(mac_ifs[k], m)) memset(m, 0, 6);
+            WEB_printf(req, "%s\"%s\":\"%02x:%02x:%02x:%02x:%02x:%02x\"", k ? "," : "", mac_ifs[k], m[0], m[1], m[2], m[3], m[4], m[5]);
+        }
+        WEB_printf(req, "},\"dns\":[");
+        for (k = 0; k < 2; k++) {
+            a.s_addr = DNS_group_get(k);
+            if (!a.s_addr) break;
+            WEB_printf(req, "%s\"%s\"", k ? "," : "", inet_ntoa(a));
+        }
+        WEB_printf(req, "]");
+    }
+    {
+        /* recent events and uplink history (init/health.c) */
+        extern int health_event_get(int i, unsigned long *up, long *when, char *text, int len);
+        extern int health_uplink_hist(int i, int *rssi, int *rate);
+        extern int sched_tz(void);
+        unsigned long now = (unsigned long)(cyg_current_time() / 100), eup;
+        long ewhen;
+        char etext[72];
+        int k, rssi, rate, tz = sched_tz();
+
+        WEB_printf(req, ",\"events\":[");
+        for (k = 0; health_event_get(k, &eup, &ewhen, etext, sizeof(etext)) == 0; k++) {
+            char t[8] = "";
+            if (ewhen) {
+                long m = ((ewhen / 60 + tz) % 1440 + 1440) % 1440;
+                snprintf(t, sizeof(t), "%02ld:%02ld", m / 60, m % 60);
+            }
+            WEB_printf(req, "%s{\"time\":\"%s\",\"ago\":%lu,\"text\":", k ? "," : "", t, now - eup);
+            wifi_ui_json(req, etext);
+            WEB_printf(req, "}");
+        }
+        WEB_printf(req, "]");
+        {
+            /* history only on request (?hist=1: box open on the page) */
+            char *hq = WEB_query(req, "hist");
+            if (hq && !strcmp(hq, "1")) {
+                WEB_printf(req, ",\"uplink_hist_step\":30,\"uplink_hist\":[");
+                for (k = 0; health_uplink_hist(k, &rssi, &rate) == 0; k++)
+                    WEB_printf(req, "%s[%d,%d]", k ? "," : "", rssi, rate);
+                WEB_printf(req, "]");
+            }
+        }
+    }
+    WEB_printf(req, ",\"uptime\":%u,\"interfaces\":[", (unsigned int)(cyg_current_time() / 100));
+    for (i = 0; i < (int)(sizeof(ifs) / sizeof(ifs[0])); i++) {
+        /* 64-bit totals since the start or the last reset, as [high, low] 32-bit halves */
+        extern int netif_totals(const char *name, unsigned long *rx_hi, unsigned long *rx_lo,
+                                unsigned long *tx_hi, unsigned long *tx_lo);
+        unsigned long rh = 0, rl = 0, th = 0, tl = 0;
+        if (netif_counters(ifs[i][0], &rb, &tb, &rp, &tp, &er, &up)) continue;
+        if (netif_totals(ifs[i][0], &rh, &rl, &th, &tl)) { rh = th = 0; rl = rb; tl = tb; }
+        WEB_printf(req, "%s{\"name\":\"%s\",\"label\":\"%s\",\"up\":%d,\"rx\":%lu,\"tx\":%lu,\"rx_total\":[%lu,%lu],\"tx_total\":[%lu,%lu],\"rx_pkts\":%lu,\"tx_pkts\":%lu,\"errors\":%lu}",
+            first ? "" : ",", ifs[i][0], ifs[i][1], up, rb, tb, rh, rl, th, tl, rp, tp, er);
+        first = 0;
+    }
+    WEB_printf(req, "]}");
+}
+
+/* GET /clients.html: associated Wi-Fi clients with network, signal, traffic and,
+ * when known, IP and name (from packets seen passing through or from the ARP table) */
+void CGI_wifi_clients(http_req *req)
+{
+    extern void netarp_get_one_by_mac(unsigned int *adr, char *buf);
+    cyg_netdevtab_entry_t *t;
+    struct wifi_ui_client *c;
+    int i, n = 0;
+
+    c = malloc(sizeof(*c) * WIFI_UI_MAX_CLIENTS);
+    if (!c) { WEB_printf(req, "{\"error\":\"insufficient memory\",\"clients\":[]}"); return; }
+    for (t = &__NETDEVTAB__[0]; t != &__NETDEVTAB_END__; t++) {
+        struct eth_drv_sc *sc = (struct eth_drv_sc *)t->device_instance;
+        if (!strcmp(sc->dev_name, "ra0")) { n = WIFI_UI_CLIENT_LIST ? wifi_ui_get_clients(sc, c, WIFI_UI_MAX_CLIENTS) : 0; break; }
+    }
+    WEB_printf(req, "{\"error\":\"\",\"clients\":[");
+    for (i = 0; i < n; i++) {
+        char ssid[CFG_STR_MAX_SZ + 1], name[33], ipbuf[16];	/* CFG_get_str copies without a limit */
+        unsigned int ip = 0;
+        struct in_addr a;
+        int net = c[i].apidx + 1;
+
+        ssid[0] = name[0] = ipbuf[0] = '\0';
+        if (net >= 1 && net <= NET_MAX) CFG_get_str(net_ssid_ids[net - 1], ssid);
+        if ((dhcp_snoop_lookup(c[i].mac, &ip, name, sizeof(name)) || !ip) && WIFI_UI_ARP_LOOKUP) {
+            /* fallback: the device's ARP table knows who talked to it */
+            unsigned int arp_ip = 0;
+            char mac[6];
+            memcpy(mac, c[i].mac, 6);
+            netarp_get_one_by_mac(&arp_ip, mac);
+            if (arp_ip) ip = arp_ip;
+        }
+        if (ip) { a.s_addr = ip; strcpy(ipbuf, inet_ntoa(a)); }
+        WEB_printf(req, "%s{\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"network\":%d,\"ssid\":", i ? "," : "",
+            c[i].mac[0], c[i].mac[1], c[i].mac[2], c[i].mac[3], c[i].mac[4], c[i].mac[5], net);
+        wifi_ui_json(req, ssid);
+        WEB_printf(req, ",\"ip\":\"%s\",\"name\":", ipbuf);
+        wifi_ui_json(req, name);
+        WEB_printf(req, ",\"rssi\":%d,\"rate\":%u,\"connected\":%u,\"idle\":%u,\"tx\":%u,\"rx\":%u,\"power_save\":%d",
+            c[i].rssi, c[i].rate_mbps, c[i].connected, c[i].idle, c[i].tx_bytes, c[i].rx_bytes, c[i].power_save);
+        {
+            /* frames dropped by the speed limit (tcpip/sys/net/bridge.c) */
+            extern int bdg_ratelimit_drops(const unsigned char *mac, unsigned long *down, unsigned long *up);
+            unsigned long dd = 0, du = 0;
+            bdg_ratelimit_drops(c[i].mac, &dd, &du);
+            WEB_printf(req, ",\"limit_drops_down\":%lu,\"limit_drops_up\":%lu", dd, du);
+        }
+        /* rate of the last frame from the client and PHY settings both ways (decoded by the page) */
+        WEB_printf(req, ",\"rx_rate\":%u,\"tx_phy\":%u,\"rx_phy\":%u}", c[i].rx_rate_mbps, c[i].tx_phy, c[i].rx_phy);
+    }
+    WEB_printf(req, "]}");
+    free(c);
+}
+
+/* GET /log.html: the last console messages (32 KB ring, oldest first).
+ * GET /log.html?FROM=<position>: for the page's automatic refresh, only what follows
+ * <position>. The first line is "<start> <end>": positions (characters ever written) of the
+ * text after it; end is the next FROM. Normally start = FROM - LOG_VIEW_OVERLAP: the page
+ * checks that those characters equal the end of its copy (they differ if the device restarted
+ * and wrote past FROM again). Otherwise the whole ring (start = oldest position kept): FROM
+ * older than the ring (overwritten), after the end (the device restarted) or not a number.
+ * Fewer characters than end - start: the oldest were overwritten while sending. */
+#define LOG_VIEW_OVERLAP 64
 void CGI_log_view(http_req *req)
 {
-    extern int logbuf_read(char *out, int size);
-    char *buf = malloc(8200);
+    /* read in 1000-byte pieces straight from the 32 KB ring: no copy as large as the ring;
+     * if new messages overwrite the oldest part while sending, the reading skips ahead */
+    extern unsigned long logbuf_head(void);
+    extern void logbuf_copy(unsigned long pos, char *out, int n);
+    extern int logbuf_size(void);
+    extern int httpd_write(http_req *req, char *buf, int len);
+    char buf[1000], *from = WEB_query(req, "FROM"), *stop = NULL;
+    unsigned long end = logbuf_head(), size = (unsigned long)logbuf_size();
+    unsigned long pos = end > size ? end - size : 0;
     int n, i;
-    if (!buf) { WEB_printf(req,"ERROR: insufficient memory"); return; }
-    n = logbuf_read(buf, 8200);
-    for (i = 0; i < n; i++) if (buf[i] == '\r' || (unsigned char)buf[i] < 9) buf[i] = ' ';
-    for (i = 0; i < n; i += 256)
-        WEB_printf(req, "%.*s", n - i < 256 ? n - i : 256, buf + i);
-    free(buf);
+    if (from) {
+        unsigned long f = *from ? strtoul(from, &stop, 10) : 0;
+        if (stop && !*stop && f >= pos + LOG_VIEW_OVERLAP && f <= end)
+            pos = f - LOG_VIEW_OVERLAP;
+        WEB_printf(req, "%lu %lu\n", pos, end);
+    }
+    while (pos < end) {
+        unsigned long oldest = logbuf_head() > size ? logbuf_head() - size : 0;
+        if (pos < oldest)	/* already overwritten: skip ahead, with a margin */
+            pos = oldest + 256 < end ? oldest + 256 : end;
+        n = end - pos < 1000 ? (int)(end - pos) : 1000;
+        if (n <= 0) break;
+        logbuf_copy(pos, buf, n);
+        /* memory corruption diagnostics (init/logbuf.c): the ring holds only printable
+         * characters, newlines and tabs; foreign bytes here tell whether they are in the
+         * ring (re-read now) or only in this copy on the stack */
+        for (i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)buf[i];
+            if (c != '\n' && c != '\t' && (c < 0x20 || c >= 0x7f)) {
+                char again;
+                logbuf_copy(pos + i, &again, 1);
+                diag_printf("memcheck: log page: foreign byte 0x%02x in the send copy at 0x%08lx, ring now 0x%02x at position %lu\n",
+                    c, (unsigned long)&buf[i], (unsigned char)again, pos + i);
+                for (; i < n; i++) {	/* rest of the run: one line per run */
+                    c = (unsigned char)buf[i];
+                    if (c == '\n' || c == '\t' || (c >= 0x20 && c < 0x7f)) break;
+                    buf[i] = '#';
+                }
+            }
+        }
+        pos += n;
+        for (i = 0; i < n; i++) if (buf[i] == '\r' || (unsigned char)buf[i] < 9) buf[i] = ' ';
+        httpd_write(req, buf, n);
+    }
 }
 
 /* GET /config_backup.html: all settings as text (NAME=value lines), except
@@ -7904,13 +8802,13 @@ void CGI_config_backup(http_req *req)
 {
     extern int CFG_backup_text(char *buf, int size);
     char *buf;
-    int n, i;
+    extern int httpd_write(http_req *req, char *buf, int len);
+    int n;
     buf = malloc(16384);
     if (!buf) { WEB_printf(req,"ERROR: insufficient memory"); return; }
     n = CFG_backup_text(buf, 16384);
     if (n < 0) { free(buf); WEB_printf(req,"ERROR: settings could not be read"); return; }
-    for (i = 0; i < n; i += 256)
-        WEB_printf(req, "%.*s", n - i < 256 ? n - i : 256, buf + i);
+    httpd_write(req, buf, n);	/* one write: no formatting pass per 256 bytes */
     free(buf);
 }
 
@@ -7924,7 +8822,7 @@ void CGI_config_restore(http_req *req)
     int len = 0;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     cur[0] = '\0';
-    CFG_get_str(CFG_SYS_ADMPASS, cur);
+    CFG_get_strn(CFG_SYS_ADMPASS, cur, sizeof cur);
     if (!cur[0]) { WEB_printf(req,"ERROR: set an admin password before restoring settings"); return; }
     file = WEB_upload_file(req, "config", &len);
     if (!file || len <= 0 || len > 16000) { WEB_printf(req,"ERROR: no settings file (multipart field \"config\", up to 16000 bytes)"); return; }
@@ -7934,8 +8832,7 @@ void CGI_config_restore(http_req *req)
     copy[len] = 0;
     if (CFG_restore_text(copy, len)) { free(copy); WEB_printf(req,"ERROR: this is not a settings file from this device's backup"); return; }
     free(copy);
-    CFG_commit(CFG_NO_EVENT);
-    if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
     mon_snd_cmd(MON_CMD_REBOOT);
 }
@@ -7993,4 +8890,286 @@ void CGI_firmware_apply(http_req *req)
         return;
     }
     WEB_printf(req,"OK");
+}
+
+/* ---------------- traffic rules (init/fw_rules.c, format in include/fw_rules.h) ---------------- */
+#include <fw_rules.h>
+#define FW_RULE_CFG(i)	CFG_ID_(CFG_ID_SYS, (145 + (i)), CFG_TYPE_STR, 0)	/* SYS_FWRULE1 ... 24 */
+
+/* GET /fw_rules.html: the rules, which networks can be a source, what is known now */
+void CGI_fw_rules(http_req *req)
+{
+    extern long wg_ecos_unix_time(int sync);
+    extern int sched_tz(void);
+    static const char *keys[12] = { "on", "name", "proto", "src", "src_ip", "src_port", "dest", "dest_ip", "dest_port", "action", "time", "days" };
+    char line[CFG_STR_MAX_SZ + 1], st[24], *f[12], *p;
+    long t = wg_ecos_unix_time(0);
+    int i, k, n, count, minute = 0, weekday = 1, wan = 0, wg = 0, first = 1;
+
+    if (t)
+        fw_local_time(t, sched_tz(), &minute, &weekday);
+    fw_rules_known(&wan, &wg);
+    WEB_printf(req, "{\"max\":%d,\"time_known\":%d,\"time\":\"", FW_RULES_MAX, t != 0);
+    if (t)
+        WEB_printf(req, "%02d:%02d", minute / 60, minute % 60);
+    WEB_printf(req, "\",\"weekday\":%d,\"wan\":%d,\"wg\":%d,\"networks\":[", weekday, wan, wg);
+    line[0] = 0;
+    CFG_get_strn(CFG_WLN_BssidNum, line, sizeof line);
+    count = atoi(line);
+    if (count < 1) count = 1;
+    if (count > NET_MAX) count = NET_MAX;
+    for (n = 1; n <= count; n++) {
+        line[0] = 0;
+        CFG_get_strn(net_ssid_ids[n - 1], line, sizeof line);
+        { int kind = fw_rules_net_kind(n);
+        /* nat: NAT network (source and destination); bridged: filtered as a source only */
+        WEB_printf(req, "%s{\"id\":%d,\"nat\":%d,\"bridged\":%d,\"ssid\":", n > 1 ? "," : "", n, kind == 1, kind == 2); }
+        wifi_ui_json(req, line);
+        WEB_printf(req, "}");
+    }
+    WEB_printf(req, "],\"rules\":[");
+    for (i = 0; i < FW_RULES_MAX; i++) {
+        if (fw_rules_get(i, line, sizeof line))
+            continue;
+        for (k = 0, p = line, f[k++] = p; *p && k < 12; p++)
+            if (*p == ';') { *p = 0; f[k++] = p + 1; }
+        if (k != 12)
+            continue;
+        WEB_printf(req, "%s{", first ? "" : ",");
+        first = 0;
+        for (k = 0; k < 12; k++) {
+            if (k == 0) { WEB_printf(req, "\"on\":%d", f[0][0] == '1'); continue; }
+            WEB_printf(req, ",\"%s\":", keys[k]);
+            wifi_ui_json(req, f[k]);
+        }
+        WEB_printf(req, ",\"active\":%d,\"status\":", fw_rules_status(i, st, sizeof st));
+        wifi_ui_json(req, st);
+        WEB_printf(req, "}");
+    }
+    WEB_printf(req, "]}");
+}
+
+/* POST /fw_apply.html RULES=<the whole list, one rule per line>: checks every
+ * rule, saves them in order and loads them at once (no restart). */
+void CGI_fw_apply(http_req *req)
+{
+    char (*out)[200] = NULL;	/* canonical lines, allocated only while saving */
+    char line[256], err[96], *rules, *p, *e;
+    struct fw_rule r;
+    int n = 0, i;
+    size_t l;
+
+    if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    rules = WEB_query(req, "RULES");
+    if (!rules) { WEB_printf(req,"ERROR: RULES missing (the whole list, one rule per line; empty for none)"); return; }
+    out = malloc(FW_RULES_MAX * sizeof *out);
+    if (!out) { WEB_printf(req,"ERROR: insufficient memory"); return; }
+    for (p = rules; *p; p = e + 1) {
+        e = strchr(p, '\n');
+        l = e ? (size_t)(e - p) : strlen(p);
+        if (l && p[l - 1] == '\r') l--;
+        if (l) {
+            if (n >= FW_RULES_MAX) { WEB_printf(req,"ERROR: at most %d rules", FW_RULES_MAX); goto done; }
+            if (l >= sizeof line) { WEB_printf(req,"ERROR: rule %d: too long", n + 1); goto done; }
+            memcpy(line, p, l);
+            line[l] = 0;
+            if (fw_rule_parse(line, &r, err, sizeof err)) { WEB_printf(req,"ERROR: rule %d: %s", n + 1, err); goto done; }
+            /* a source or destination network that is bridged or not active is kept
+             * (status "source not NAT" / "destination unknown"): it applies again when
+             * the network is a NAT network, and the other rules stay editable */
+            fw_rule_format(&r, out[n], sizeof out[n]);
+            n++;
+        }
+        if (!e) break;
+    }
+    for (i = 0; i < FW_RULES_MAX; i++)
+        if (CFG_set_str(FW_RULE_CFG(i), i < n ? out[i] : "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); goto done; }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); goto done; }
+    fw_rules_reload();
+    diag_printf("fw: %d traffic rule(s) saved\n", n);
+    WEB_printf(req,"OK");
+done:
+    free(out);
+}
+
+/* POST bodies with one item per line: calls each(line, n) for the non-empty lines
+ * (\n or \r\n), n counting from 0; stops at the first error (each() < 0). Returns
+ * the number of lines, or -1 after an error already reported. */
+static int cgi_lines(http_req *req, const char *text, int max, const char *what,
+    int (*each)(http_req *req, const char *line, int n, void *arg), void *arg)
+{
+    char line[256];
+    const char *p, *e;
+    size_t l;
+    int n = 0;
+
+    for (p = text; *p; p = e + 1) {
+        e = strchr(p, '\n');
+        l = e ? (size_t)(e - p) : strlen(p);
+        if (l && p[l - 1] == '\r') l--;
+        if (l) {
+            if (n >= max) { WEB_printf(req,"ERROR: at most %d %s", max, what); return -1; }
+            if (l >= sizeof line) { WEB_printf(req,"ERROR: %s %d: too long", what, n + 1); return -1; }
+            memcpy(line, p, l);
+            line[l] = 0;
+            if (each(req, line, n, arg) < 0) return -1;
+            n++;
+        }
+        if (!e) break;
+    }
+    return n;
+}
+
+/* ---------------- port forwarding (init/port_fwd.c, format in include/port_fwd.h) ---------------- */
+#include <port_fwd.h>
+#define PF_CFG(i)	CFG_ID_(CFG_ID_SYS, (176 + (i)), CFG_TYPE_STR, 0)	/* SYS_PFWD1 ... 16 */
+
+/* GET /port_fwd.html: the rules with their status, where the connections arrive */
+void CGI_port_fwd(http_req *req)
+{
+    static const char *keys[6] = { "on", "name", "proto", "ext", "ip", "int" };
+    char line[CFG_STR_MAX_SZ + 1], st[40], *f[6], *p;
+    unsigned long in_ip;
+    struct in_addr a;
+    int i, k, nets, first = 1, ok = pf_info(&in_ip, &nets);
+
+    a.s_addr = in_ip;
+    WEB_printf(req, "{\"max\":%d,\"available\":%d,\"address\":\"%s\",\"networks\":[", PFWD_MAX, ok, in_ip ? inet_ntoa(a) : "");
+    for (i = 1, k = 0; i <= 7; i++)
+        if (nets & (1 << i))
+            WEB_printf(req, "%s%d", k++ ? "," : "", i);
+    WEB_printf(req, "],\"rules\":[");
+    for (i = 0; i < PFWD_MAX; i++) {
+        if (pf_rules_get(i, line, sizeof line))
+            continue;
+        for (k = 0, p = line, f[k++] = p; *p && k < 6; p++)
+            if (*p == ';') { *p = 0; f[k++] = p + 1; }
+        if (k != 6)
+            continue;
+        WEB_printf(req, "%s{\"on\":%d", first ? "" : ",", f[0][0] == '1');
+        first = 0;
+        for (k = 1; k < 6; k++) {
+            WEB_printf(req, ",\"%s\":", keys[k]);
+            wifi_ui_json(req, f[k]);
+        }
+        WEB_printf(req, ",\"active\":%d,\"status\":", pf_rules_status(i, st, sizeof st));
+        wifi_ui_json(req, st);
+        WEB_printf(req, "}");
+    }
+    WEB_printf(req, "]}");
+}
+
+static int pf_apply_line(http_req *req, const char *line, int n, void *arg)
+{
+    struct pf_rule *r = (struct pf_rule *)arg;
+    char err[96];
+    int k;
+
+    if (pf_rule_parse(line, &r[n], err, sizeof err)) { WEB_printf(req,"ERROR: rule %d: %s", n + 1, err); return -1; }
+    for (k = 0; k < n; k++)
+        if (r[k].on && r[n].on && pf_rules_overlap(&r[k], &r[n])) {
+            WEB_printf(req,"ERROR: rule %d: its external port is already forwarded by rule %d", n + 1, k + 1);
+            return -1;
+        }
+    return 0;
+}
+
+/* POST /port_fwd_apply.html RULES=<the whole list, one rule per line>: checks every
+ * rule, saves them in order and applies them at once (no restart). A rule whose
+ * target is not in a NAT network now is kept and shown with its status. */
+void CGI_port_fwd_apply(http_req *req)
+{
+    struct pf_rule *r;
+    char line[160], *rules;
+    int n, i;
+
+    if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    rules = WEB_query(req, "RULES");
+    if (!rules) { WEB_printf(req,"ERROR: RULES missing (the whole list, one rule per line; empty for none)"); return; }
+    r = malloc(PFWD_MAX * sizeof *r);
+    if (!r) { WEB_printf(req,"ERROR: insufficient memory"); return; }
+    n = cgi_lines(req, rules, PFWD_MAX, "rules", pf_apply_line, r);
+    if (n < 0) goto done;
+    for (i = 0; i < PFWD_MAX; i++) {
+        line[0] = 0;
+        if (i < n) pf_rule_format(&r[i], line, sizeof line);
+        if (CFG_set_str(PF_CFG(i), line) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); goto done; }
+    }
+    if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); goto done; }
+    pf_reload();
+    diag_printf("pfwd: %d forwarding rule(s) saved\n", n);
+    WEB_printf(req,"OK");
+done:
+    free(r);
+}
+
+/* ---------------- static routes (init/static_rt.c, formats in include/static_rt.h) ---------------- */
+#include <static_rt.h>
+
+/* GET /routes.html: the routes with their status */
+void CGI_routes(http_req *req)
+{
+    struct rt_route r;
+    char line[64], *p;
+    int i, first = 1;
+
+    WEB_printf(req, "{\"max\":%d,\"routes\":[", RT_ROUTES_MAX);
+    for (i = 0; i < RT_ROUTES_MAX; i++) {
+        if (rt_routes_get(i, &r))
+            continue;
+        rt_route_format(&r, line, sizeof line);	/* on;dest/prefix;gateway */
+        p = strchr(line + 2, ';');
+        *p = 0;
+        WEB_printf(req, "%s{\"on\":%d,\"dest\":\"%s\",\"gateway\":\"%s\",\"status\":\"%s\"}", first ? "" : ",",
+            r.on, line + 2, p + 1, rt_routes_status(&r));
+        first = 0;
+    }
+    WEB_printf(req, "]}");
+}
+
+static int rt_apply_line(http_req *req, const char *line, int n, void *arg)
+{
+    struct rt_route *r = (struct rt_route *)arg;
+    char err[96];
+    int k;
+
+    if (rt_route_parse(line, &r[n], err, sizeof err)) { WEB_printf(req,"ERROR: route %d: %s", n + 1, err); return -1; }
+    for (k = 0; k < n; k++)
+        if (r[k].dst == r[n].dst && r[k].mask == r[n].mask) {
+            WEB_printf(req,"ERROR: route %d: the same destination as route %d", n + 1, k + 1);
+            return -1;
+        }
+    return 0;
+}
+
+/* POST /routes_apply.html ROUTES=<the whole list, one route per line: on;a.b.c.d/n;gateway>:
+ * saved in RT_ENTRY1..16 and applied at once (no restart) */
+void CGI_routes_apply(http_req *req)
+{
+    struct rt_route r[RT_ROUTES_MAX];
+    char line[64], old[CFG_STR_MAX_SZ + 1], *routes;
+    int n, i, rc = 0;
+
+    if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    routes = WEB_query(req, "ROUTES");
+    if (!routes) { WEB_printf(req,"ERROR: ROUTES missing (the whole list, one route per line; empty for none)"); return; }
+    n = cgi_lines(req, routes, RT_ROUTES_MAX, "routes", rt_apply_line, r);
+    if (n < 0) return;
+    rt_routes_remove();	/* the routes saved before leave the table; the new ones are added below */
+    for (i = 0; i < n && !rc; i++) {
+        rt_route_entry(&r[i], line, sizeof line);
+        rc = CFG_set_str(CFG_RT_ENTRY + i + 1, line) < 0;
+    }
+    for (i = RT_ROUTES_MAX; i > n && !rc; i--) {
+        old[0] = 0;
+        if (CFG_get_strn(CFG_RT_ENTRY + i, old, sizeof old) == 0 && old[0])
+            CFG_del(CFG_RT_ENTRY + i);	/* from the end: nothing after it moves */
+    }
+    if (rc) WEB_printf(req,"ERROR: settings could not be applied");
+    else if (cfg_commit_save()) WEB_printf(req,"ERROR: saving to flash failed");
+    else {
+        diag_printf("route: %d static route(s) saved\n", n);
+        WEB_printf(req,"OK");
+    }
+    rt_routes_apply();
 }

@@ -554,6 +554,37 @@ void cyg_kmem_print_stats( void )
     }    
 }
 
+/*
+ * For the web status page: network buffers (mbufs and clusters) in bytes.
+ * The BSD stack does not return freed mbufs and clusters to the pool but keeps them
+ * on its free lists (mmbfree, mclfree): the space taken from the pool is therefore the
+ * maximum reached since start (peak), which never goes down. Current use comes from
+ * the stack counters: taken from the pool minus those on the free lists.
+ * drops: how many times a buffer could not be obtained.
+ */
+void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
+                   unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak,
+                   unsigned long *drops)
+{
+    cyg_mempool_info info;
+    unsigned long mb, mbf, cl, clf;
+    int s;
+
+    s = splimp();
+    mb = mbstat.m_mbufs; mbf = mbtypes[MT_FREE];
+    cl = mbstat.m_clusters; clf = mbstat.m_clfree;
+    *drops = mbstat.m_drops;
+    splx(s);
+    cyg_mempool_fix_get_info( net_mbufs, &info );
+    *mb_total = info.totalmem;
+    *mb_peak = info.totalmem - info.freemem;
+    *mb_used = mb > mbf ? (mb - mbf) * MSIZE : 0;
+    cyg_mempool_fix_get_info( net_clusters, &info );
+    *cl_total = info.totalmem;
+    *cl_peak = info.totalmem - info.freemem;
+    *cl_used = cl > clf ? (cl - clf) * MCLBYTES : 0;
+}
+
 // This API is for our own automated network tests.  It's not in any header
 // files because it's not at all supported.
 int cyg_net_get_mem_stats( int which, cyg_mempool_info *p )

@@ -18,12 +18,15 @@ typedef int cyg_handle_t; typedef int cyg_thread; typedef int cyg_sem_t; typedef
 typedef struct { int method; } http_req;
 #define METHOD_POST 1
 static const char *names[32], *values[32];
-static char cfg[128][256], output[8192];
+static char cfg[256][256], output[8192];	/* 256: the constants are numbered 1..N (more than 100 since v29) */
 static int sets, fail_at=-1;
-static char *WEB_query(http_req *req,const char *key) { int i; for(i=0;i<32;i++)if(names[i]&&!strcmp(names[i],key))return (char *)values[i];return NULL; }
+/* a writable copy, as the server's decoded request buffer (CGI_startup_apply cuts its lines in place) */
+static char *qcopy[32];
+static char *WEB_query(http_req *req,const char *key) { int i; for(i=0;i<32;i++)if(names[i]&&!strcmp(names[i],key)){if(!values[i])return NULL;free(qcopy[i]);qcopy[i]=malloc(strlen(values[i])+1);strcpy(qcopy[i],values[i]);return qcopy[i];}return NULL; }
 static void WEB_printf(http_req *req,const char *fmt,...) { va_list ap;va_start(ap,fmt);vsnprintf(output+strlen(output),sizeof(output)-strlen(output),fmt,ap);va_end(ap); }
-static int slot(int id) { return id >= 9001 ? 100 + id - 9001 : id; } /* startup lines after all constants */
+static int slot(int id) { int k = id >= 9001 ? 200 + id - 9001 : id; assert(k < 256); return k; } /* constants 1..N (over 100 since v29), startup lines at 200..215 */
 static void CFG_get_str(int id,char *out) { strcpy(out,cfg[slot(id)]); }
+static int CFG_get_strn(int id,char *out,int sz) { snprintf(out,sz,"%s",cfg[slot(id)]); return 0; }
 static int CFG_set_str(int id,char *val) { sets++; if(sets==fail_at)return -1;strcpy(cfg[slot(id)],val);return 0; }
 static int CFG_commit(int flags) { assert(flags==CFG_NO_EVENT);return 1; }
 static void cyg_thread_delay(int n) {}
@@ -43,7 +46,14 @@ const char *wg_ecos_wss_error(void) { return ""; }
 void mdns_status(const char **s, unsigned *q, unsigned *a, unsigned *n) { *s = "listening"; *q = *a = *n = 0; }
 #define SCHED_HOST_TEST
 #include "sched.c"
+#define LED_FUNC_HOST_TEST
+#include "led_func.c"
+static unsigned long test_gpio1 = 1UL << 18; /* GPIO1_MODE: only REFCLK (GPIO37) in GPIO mode */
+unsigned long led_gpio1_mode(void) { return test_gpio1; }
 int sched_is_off(int n) { return 0; }
+int sched_led_off_now(void) { return 0; } /* LEDs on */
+int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip) { return -1; } /* no DHCP reservations */
+int wlan_net_off(int n) { return 0; } /* no network switched off */
 int sched_tz(void) { return -180; }
 long wg_ecos_unix_time(int sync) { return 0; }
 int net_extra_eth_net(void) { return 0; }
@@ -63,6 +73,11 @@ const char *CLI_boot_result(int n) { return n == 0 ? "ok" : "unknown command"; }
 const char *ramboot_web_state(void) { return "idle"; }
 const char *ramboot_web_error(void) { return "none"; }
 int ramboot_web_busy(void) { return 0; }
+/* logging options (init/logbuf.c, Wi-Fi driver level) */
+int logbuf_serial_quiet_get(void) { return 0; }
+int logbuf_serial_sleeping(void) { return 0; }
+void logbuf_serial_quiet(int minutes) { (void)minutes; }
+unsigned long RTDebugLevel = 1;
 /* IMPLEMENTATION */
 static int wifi_ui_restart(void) { return 0; }
 static int uplink_up=1;
@@ -72,7 +87,7 @@ static void setup(const char *mode) {
  int i; const char *n[]={"MODE","SSID","PASSWORD","CHANNEL","UPLINK_SSID","UPLINK_PASSWORD","UPLINK_SECURITY",NULL};
  const char *v[]={mode,"Test AP","test-pass-123","6","Test uplink","uplink-pass-123","wpa2",NULL};
  for(i=0;i<12;i++){names[i]=i<8?n[i]:NULL;values[i]=i<8?v[i]:NULL;}
- for(i=0;i<128;i++)strcpy(cfg[i],"original");
+ for(i=0;i<256;i++)strcpy(cfg[i],"original");
  sets=0;fail_at=-1;output[0]=0;wifi_ui_busy=0;save_fail=0;HTTPD_reconf=0;reboots=0;
 }
 static void rejected(void) { CGI_wifi_apply(&post);assert(!strncmp(output,"ERROR:",6));assert(sets==0); }
@@ -95,7 +110,7 @@ int main(void) {
  setup("repeater");CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliEnable],"1"));assert(!strcmp(cfg[CFG_WLN_MACRepeaterEn],"1"));assert(!strcmp(cfg[CFG_WLN_ApCliAuthMode],"WPA2PSK"));assert(!strcmp(cfg[CFG_WLN_ApCliWPAPSK],"uplink-pass-123"));
  setup("repeater");values[6]="open";values[5]=NULL;CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliEncrypType],"NONE"));assert(!strcmp(cfg[CFG_WLN_ApCliWPAPSK],""));
  setup("repeater");values[6]="mixed";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliAuthMode],"WPAPSKWPA2PSK"));
- setup("ap");fail_at=7;CGI_wifi_apply(&post);assert(strstr(output,"ERROR:"));for(i=0;i<128;i++)assert(!strcmp(cfg[i],"original"));
+ setup("ap");fail_at=7;CGI_wifi_apply(&post);assert(strstr(output,"ERROR:"));for(i=0;i<256;i++)assert(!strcmp(cfg[i],"original"));
  setup("ap");strcpy(cfg[CFG_WLN_SSID1],"</script>\"&");CGI_wifi_state(&post);assert(strstr(output,"\\u003c/script\\u003e"));assert(!strstr(output,"</script>"));assert(!strstr(output,"test-pass"));
  /* Device network security */
  setup("ap");names[8]="DEVICE_SECURITY";values[8]="open";values[2]="";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_AuthMode],"OPEN;OPEN;OPEN;OPEN"));assert(!strcmp(cfg[CFG_WLN_EncrypType],"NONE;NONE;NONE;NONE"));assert(!strcmp(cfg[CFG_WLN_WPAPSK1],""));
@@ -142,17 +157,17 @@ int main(void) {
  setup("ap");strcpy(cfg[CFG_SYS_WG_EN],"1");strcpy(cfg[CFG_SYS_WG_PSK],"secret-psk");CGI_wifi_state(&post);assert(strstr(output,"\"wireguard\":{\"enabled\":1"));assert(strstr(output,"\"state\":\"connected\""));assert(strstr(output,"\"preshared_key_set\":1"));assert(strstr(output,"\"handshake_age\":12"));assert(!strstr(output,"secret-psk"));
  /* Startup script */
 #define SU(a,b) do{setup("ap");for(i=0;i<32;i++)names[i]=NULL;names[0]="COMMAND1";values[0]=(a);names[1]="COMMAND3";values[1]=(b);}while(0)
- SU("net route add 10.9.0.0 255.255.0.0 192.168.1.2","");strcpy(cfg[101],"keep me");CGI_startup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[100],"net route add 10.9.0.0 255.255.0.0 192.168.1.2"));assert(!strcmp(cfg[102],""));assert(!strcmp(cfg[101],"keep me"));assert(reboots==0);
+ SU("net route add 10.9.0.0 255.255.0.0 192.168.1.2","");strcpy(cfg[201],"keep me");CGI_startup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[200],"net route add 10.9.0.0 255.255.0.0 192.168.1.2"));assert(!strcmp(cfg[202],""));assert(!strcmp(cfg[201],"keep me"));assert(reboots==0);
  SU("bad\nline","");CGI_startup_apply(&post);assert(strstr(output,"printable"));assert(sets==0);
  {static char longline[260];memset(longline,'a',201);longline[201]=0;SU(longline,"");CGI_startup_apply(&post);assert(strstr(output,"longer"));assert(sets==0);}
  SU("x","");CGI_startup_apply(&get);assert(strstr(output,"POST required"));assert(sets==0);
  SU("x","");save_fail=1;CGI_startup_apply(&post);assert(strstr(output,"saving"));
  /* SCRIPT: the whole script, one command per line; missing lines are cleared */
- setup("ap");for(i=0;i<32;i++)names[i]=NULL;strcpy(cfg[110],"old line 11");names[0]="SCRIPT";values[0]="net route add a b c\r\n\ncfg set SYS_NAME x\n";CGI_startup_apply(&post);assert(!strcmp(output,"OK"));
- assert(!strcmp(cfg[100],"net route add a b c"));assert(!strcmp(cfg[101],""));assert(!strcmp(cfg[102],"cfg set SYS_NAME x"));assert(!strcmp(cfg[110],""));
+ setup("ap");for(i=0;i<32;i++)names[i]=NULL;strcpy(cfg[210],"old line 11");names[0]="SCRIPT";values[0]="net route add a b c\r\n\ncfg set SYS_NAME x\n";CGI_startup_apply(&post);assert(!strcmp(output,"OK"));
+ assert(!strcmp(cfg[200],"net route add a b c"));assert(!strcmp(cfg[201],""));assert(!strcmp(cfg[202],"cfg set SYS_NAME x"));assert(!strcmp(cfg[210],""));
  {static char many[400];many[0]=0;for(i=0;i<17;i++)strcat(many,"x\n");setup("ap");for(i=0;i<32;i++)names[i]=NULL;names[0]="SCRIPT";values[0]=many;CGI_startup_apply(&post);assert(strstr(output,"more than 16"));assert(sets==0);}
  setup("ap");for(i=0;i<32;i++)names[i]=NULL;names[0]="SCRIPT";values[0]="ok\nbad\tline";CGI_startup_apply(&post);assert(strstr(output,"line 2"));assert(sets==0);
- setup("ap");strcpy(cfg[100],"net route add a b c");strcpy(cfg[101],"");CGI_wifi_state(&post);assert(strstr(output,"\"startup\":[{\"command\":\"net route add a b c\",\"result\":\"ok\"},{\"command\":\"\",\"result\":\"\"}"));
+ setup("ap");strcpy(cfg[200],"net route add a b c");strcpy(cfg[201],"");CGI_wifi_state(&post);assert(strstr(output,"\"startup\":[{\"command\":\"net route add a b c\",\"result\":\"ok\"},{\"command\":\"\",\"result\":\"\"}"));
  puts("PASS: startup script validation, keep/clear semantics, no restart and state");
  /* Ethernet router (gateway) mode: factory default, Ethernet WAN by DHCP, own LAN */
  setup("gateway");names[8]="DEVICE_SECURITY";values[8]="open";values[2]="";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(reboots==1);
@@ -223,10 +238,43 @@ int main(void) {
  S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");values[2]="2";Q("SSID2","guest");Q("SECURITY2","open");Q("TYPE2","nat");Q("ADDRESS2","10.0.2.1/24");Q("SCHED2","8-22");CGI_setup_apply(&post);assert(strstr(output,"SCHED2"));assert(sets==0);
  S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("SCHED1","08:00-22:00");CGI_setup_apply(&post);assert(strstr(output,"network 1"));assert(sets==0);
  S1("cable");Q("TYPE1","nat");Q("ADDRESS1","10.8.0.1/24");strcpy(cfg[CFG_SYS_WG_ADDR],"10.8.0.30/24");CGI_setup_apply(&post);assert(strstr(output,"WireGuard"));assert(sets==0);
+ /* VLAN per bridged network (cable uplink only) */
+#define V3(t2,t3) do{S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");values[2]="3";Q("SSID2","house");Q("SECURITY2","open");Q("TYPE2",t2);if(!strcmp(t2,"nat"))Q("ADDRESS2","10.0.2.1/24");Q("SSID3","iot");Q("SECURITY3","open");Q("TYPE3",t3);if(!strcmp(t3,"nat"))Q("ADDRESS3","10.0.3.1/24");}while(0)
+ V3("bridge","bridge");Q("VLAN2","10");Q("VLAN3","4094");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_OPMODE],"3"));
+ assert(!strcmp(cfg[CFG_SYS_NET2_VLAN],"10"));assert(!strcmp(cfg[CFG_SYS_NET3_VLAN],"4094"));
+ assert(!strcmp(cfg[CFG_SYS_NET4_VLAN],""));assert(!strcmp(cfg[CFG_SYS_NET5_VLAN],""));assert(!strcmp(cfg[CFG_SYS_NET6_VLAN],""));assert(!strcmp(cfg[CFG_SYS_NET7_VLAN],""));
+ V3("bridge","bridge");Q("VLAN3","3");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_VLAN],""));assert(!strcmp(cfg[CFG_SYS_NET3_VLAN],"3"));
+ V3("bridge","nat");Q("VLAN2","100");Q("VLAN3","");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_VLAN],"100"));assert(!strcmp(cfg[CFG_SYS_NET3_VLAN],""));
+ {static const char *bad[]={"1","2","0","4095","99999","abc","010","12a","-5"," 10",NULL};int k;
+  for(k=0;bad[k];k++){V3("bridge","bridge");Q("VLAN2",bad[k]);CGI_setup_apply(&post);assert(strstr(output,"ERROR: VLAN2 must be 3-4094"));assert(sets==0);}}
+ V3("bridge","bridge");Q("VLAN2","10");Q("VLAN3","10");CGI_setup_apply(&post);assert(strstr(output,"VLAN3 repeats VLAN2"));assert(sets==0);
+ V3("bridge","nat");Q("VLAN3","30");CGI_setup_apply(&post);assert(strstr(output,"VLAN3 needs TYPE3=bridge"));assert(sets==0);
+ V3("bridge","bridge");Q("VLAN1","10");CGI_setup_apply(&post);assert(strstr(output,"network 1 has no VLAN"));assert(sets==0);
+ S1("wifi");Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","wpa2");Q("UPLINK_PASSWORD","uplink-pass-1");Q("TYPE1","nat");Q("ADDRESS1","10.0.1.1/24");Q("ETHERNET","internet");
+ values[2]="2";Q("SSID2","house");Q("SECURITY2","open");Q("TYPE2","bridge");Q("VLAN2","10");CGI_setup_apply(&post);assert(strstr(output,"VLAN2 needs UPLINK=cable"));assert(sets==0);
+ /* past COUNT: ignored and cleared */
+ V3("bridge","bridge");values[2]="2";Q("VLAN2","10");Q("VLAN3","1");strcpy(cfg[CFG_SYS_NET3_VLAN],"30");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_VLAN],"10"));assert(!strcmp(cfg[CFG_SYS_NET3_VLAN],""));
+ /* seven networks with passwords and a VLAN: about 70 changed items, all in the rollback list
+  * (32 query fields at most here: one VLAN) */
+ {static char kv[8][4][12];int k;S1("cable");values[2]="7";Q("TYPE1","bridge");
+  for(k=2;k<=7;k++){sprintf(kv[k][0],"SSID%d",k);sprintf(kv[k][1],"SECURITY%d",k);sprintf(kv[k][2],"PASSWORD%d",k);sprintf(kv[k][3],"TYPE%d",k);
+   Q(kv[k][0],"n");Q(kv[k][1],"wpa2");Q(kv[k][2],"pass-word-1");Q(kv[k][3],"bridge");}
+  Q("VLAN7","70");assert(i==31);
+  CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET7_VLAN],"70"));assert(!strcmp(cfg[CFG_WLN_WPAPSK7],"pass-word-1"));}
+ /* state and the older networks_apply (keeps the VLAN IDs) */
+ NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"3");strcpy(cfg[CFG_WLN_ApCliEnable],"0");strcpy(cfg[CFG_WLN_BssidNum],"2");strcpy(cfg[CFG_SYS_NET2_IP],"");strcpy(cfg[CFG_SYS_NET2_VLAN],"10");strcpy(cfg[CFG_SYS_NET3_VLAN],"");
+ CGI_wifi_state(&post);assert(strstr(output,"\"via\":\"wan\",\"schedule\":\"original\",\"off_by_schedule\":0,\"vlan\":\"10\""));assert(strstr(output,"{\"id\":1,"));assert(strstr(output,"\"vlan\":\"\""));
+ NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"3");strcpy(cfg[CFG_SYS_NET2_VLAN],"10");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("VLAN2","20");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_VLAN],"10"));assert(!strcmp(cfg[CFG_SYS_NET3_VLAN],"original"));
+ puts("PASS: VLAN per bridged network (cable uplink, reserved 1/2, range, duplicates, NAT/Wi-Fi refused, past COUNT cleared, state, networks_apply keeps it)");
  fail_at=5;S1("cable");fail_at=5;Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");strcpy(cfg[CFG_SYS_OPMODE],"2");CGI_setup_apply(&post);assert(strstr(output,"could not"));assert(!strcmp(cfg[CFG_SYS_OPMODE],"2"));assert(reboots==0);
  puts("PASS: unified setup (cable/Wi-Fi uplink, NAT/bridge per network, Ethernet, validation, rollback)");
  puts("PASS: WireGuard validation, preshared key handling, admin requirement, save+restart and state");
  puts("PASS: admin credentials validation, current-password check and save");
  puts("PASS: server validation, AP/repeater mapping, open/mixed security, rollback and JSON escaping");
+ /* LED functions in the state: entries (invalid = unused) and the pins usable now */
+ setup("ap");strcpy(cfg[CFG_SYS_LED1],"44;low;activity");strcpy(cfg[CFG_SYS_LED2],"");strcpy(cfg[CFG_SYS_LED3],"37;high;uplink");CGI_wifi_state(&post);
+ assert(strstr(output,"\"leds\":[{\"pin\":44,\"level\":\"low\",\"function\":\"activity\"},{\"pin\":null,\"level\":\"high\",\"function\":\"hardware\"},{\"pin\":37,\"level\":\"high\",\"function\":\"uplink\"}],\"led_pins\":[37,39,40,41,42,43,44]"));
+ setup("ap");test_gpio1=0;CGI_wifi_state(&post);assert(strstr(output,"\"leds\":[{\"pin\":null,"));assert(strstr(output,"\"led_pins\":[39,40,41,42,43,44]"));test_gpio1=1UL<<18;
+ puts("PASS: LED functions in the state (entries, usable pins)");
  return 0;
 }

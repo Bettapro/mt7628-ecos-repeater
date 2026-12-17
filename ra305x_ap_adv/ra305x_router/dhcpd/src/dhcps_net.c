@@ -17,6 +17,7 @@
 #include <common_subr.h>
 #include <packet.h>
 #include <cfg_dns.h>
+#include <cfg_def.h>
 
 extern int LIB_etherpacket_send(struct ifnet *ifp, struct mbuf *m, unsigned char *dst_hwaddr, char *data, int len);
 extern struct ifnet *ifunit(const char *name);
@@ -41,13 +42,18 @@ struct net {
 	struct lease leases[LEASES];
 };
 
-static struct net nets[NETS];
+/* allocated by DHCPS_net_start: nothing is reserved while no routed network exists */
+static struct net *nets[NETS];
 static int n_nets;
 static cyg_mutex_t lock;
+/* posted once per request queued on any network (pkt_check): the thread
+ * waits on this alone, then polls every queue without blocking */
+static cyg_sem_t pkt_sem;
 static int started;
 static cyg_handle_t thread_handle;
 static cyg_thread thread_obj;
-static char thread_stack[8192];
+#define THREAD_STACK 8192
+static char *thread_stack;
 
 static long now(void) { return (long)(cyg_current_time() / 100); }
 
@@ -67,6 +73,80 @@ static struct lease *by_mac(struct net *n, const unsigned char *mac)
 	return 0;
 }
 
+/* ---------------- reservations ----------------
+ * SYS_DHCP_RES1/2, "aabbccddeeff=a.b.c.d;...", chosen on the page (Network > DHCP
+ * reservations). Used here and by the main dhcpd (DHCPD_LoadStaticLeases). */
+/* all reservations, read and parsed once (both keys hold at most ~18) */
+#define RES_MAX 24
+struct res_tab { int n; unsigned char mac[RES_MAX][6]; unsigned long ip[RES_MAX]; };
+
+static void res_load(struct res_tab *t)
+{
+	static const int keys[2] = { CFG_SYS_DHCP_RES1, CFG_SYS_DHCP_RES2 };
+	char v[CFG_STR_MAX_SZ + 1], *p, *e, *eq, hx[3];
+	int k, j;
+
+	t->n = 0;
+	for (k = 0; k < 2; k++) {
+		v[0] = 0;
+		CFG_get_strn(keys[k], v, sizeof v);
+		for (p = v; *p && t->n < RES_MAX; p = e + 1) {
+			e = strchr(p, ';');
+			if (e)
+				*e = 0;
+			eq = strchr(p, '=');
+			if (eq && eq - p == 12) {
+				for (j = 0; j < 6; j++) {
+					hx[0] = p[2 * j]; hx[1] = p[2 * j + 1]; hx[2] = 0;
+					t->mac[t->n][j] = (unsigned char)strtoul(hx, 0, 16);
+				}
+				t->ip[t->n++] = inet_addr(eq + 1);
+			}
+			if (!e)
+				break;
+		}
+	}
+}
+
+int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip)
+{
+	struct res_tab t;
+
+	res_load(&t);
+	if (i < 0 || i >= t.n)
+		return -1;
+	memcpy(mac, t.mac[i], 6);
+	*ip = t.ip[i];
+	return 0;
+}
+
+/* reserved address of mac inside the network net/mask (not its network or broadcast address) */
+static int res_find(const struct res_tab *t, const unsigned char *mac, unsigned long net, unsigned long mask, unsigned long *ip)
+{
+	int i;
+
+	for (i = 0; i < t->n; i++) {
+		unsigned long a = t->ip[i];
+		if (!memcmp(t->mac[i], mac, 6) && (a & mask) == (net & mask) && a != net &&
+		    (a & ~mask) && (a | mask) != 0xffffffff) {
+			*ip = a;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/* 1 if ip is reserved for a device other than mac */
+static int res_other(const struct res_tab *t, unsigned long ip, const unsigned char *mac)
+{
+	int i;
+
+	for (i = 0; i < t->n; i++)
+		if (t->ip[i] == ip && memcmp(t->mac[i], mac, 6))
+			return 1;
+	return 0;
+}
+
 static int ip_taken(struct net *n, unsigned long ip, const unsigned char *mac)
 {
 	int i;
@@ -79,18 +159,32 @@ static int ip_taken(struct net *n, unsigned long ip, const unsigned char *mac)
 static struct lease *assign(struct net *n, const unsigned char *mac, unsigned long want)
 {
 	struct lease *l = by_mac(n, mac), *slot = 0;
-	unsigned long h, base, end, ip;
+	unsigned long h, base, end, ip, rip;
+	struct res_tab res;	/* read once per request, not once per address tried */
 	int i;
+	res_load(&res);
+	/* a reserved address wins, also over a device that holds it now */
+	if (res_find(&res, mac, n->ip, n->mask, &rip)) {
+		for (i = 0; i < LEASES; i++)
+			if (n->leases[i].ip == rip && memcmp(n->leases[i].mac, mac, 6)) n->leases[i].ip = 0;
+		for (i = 0; !l && i < LEASES; i++)
+			if (!n->leases[i].ip || n->leases[i].expires <= now()) { l = &n->leases[i]; memcpy(l->mac, mac, 6); l->expires = now() + 60; }
+		if (!l) return 0;
+		l->ip = rip;
+		return l;
+	}
+	/* an address reserved meanwhile for another device: pick a new one */
+	if (l && res_other(&res, l->ip, mac)) { l->ip = 0; l = 0; }
 	if (l) return l;
 	for (i = 0; i < LEASES; i++)
 		if (!n->leases[i].ip || n->leases[i].expires <= now()) { slot = &n->leases[i]; break; }
 	if (!slot) return 0;
 	ip = 0;
-	if (want && in_pool(n, want) && !ip_taken(n, want, mac)) ip = want;
+	if (want && in_pool(n, want) && !ip_taken(n, want, mac) && !res_other(&res, want, mac)) ip = want;
 	base = ntohl(n->ip & n->mask);
 	end = base + POOL_LAST;
 	for (h = base + POOL_FIRST; !ip && h <= end; h++)
-		if (in_pool(n, htonl(h)) && !ip_taken(n, htonl(h), mac)) ip = htonl(h);
+		if (in_pool(n, htonl(h)) && !ip_taken(n, htonl(h), mac) && !res_other(&res, htonl(h), mac)) ip = htonl(h);
 	if (!ip) return 0;
 	memcpy(slot->mac, mac, 6);
 	slot->ip = ip;
@@ -191,11 +285,13 @@ static int pkt_check(struct ifnet *ifp, char *head, struct mbuf *m, struct eth_i
 	/* a request on the Ethernet port goes into its network's own queue; the
 	 * arrival interface travels with it and the reply goes out there */
 	for (i = 0; i < n_nets; i++)
-		if (nets[i].sock2 && nets[i].sock && ((struct pktsocket *)nets[i].sock2)->handler == hn) {
-			hn = ((struct pktsocket *)nets[i].sock)->handler;
+		if (nets[i]->sock2 && nets[i]->sock && ((struct pktsocket *)nets[i]->sock2)->handler == hn) {
+			hn = ((struct pktsocket *)nets[i]->sock)->handler;
 			break;
 		}
 	r = DHCPD_PktCheck(ifp, head, m, hn);
+	if (r == 2) /* queued: wake the server thread */
+		cyg_semaphore_post(&pkt_sem);
 	return r;
 }
 
@@ -203,38 +299,50 @@ static void server_thread(cyg_addrword_t arg)
 {
 	struct timeval tv;
 	struct dhcpInfo info;
-	int i, fd;
+	int i, k, fd, more = 0;
 	(void)arg;
 	for (;;) {
+		/* One wait for all networks, without the lock: a request on any of
+		 * them wakes the thread at once. The 1 s timeout still creates the
+		 * sockets that are missing (interface not up yet, port added later). */
+		if (!more)
+			cyg_semaphore_timed_wait(&pkt_sem, cyg_current_time() + 100);
+		more = 0;
 		cyg_mutex_lock(&lock);
 		for (i = 0; i < n_nets; i++) {
-			struct net *n = &nets[i];
+			struct net *n = nets[i];
 			if (!n->sock) {
 				n->sock = LIB_pktsocket_create(n->ifname, pkt_check);
 				diag_printf("dhcps %s: packet socket %s\n", n->ifname, n->sock ? "ready" : "FAILED");
-			}
-			if (!n->sock) continue;
-			/* LIB_pktsocket_deQ only honours tv_sec: 0 would never return a packet */
-			tv.tv_sec = 1;
-			tv.tv_usec = 0;
-			fd = DHCPD_rcv(n->sock, &tv, 0);
-			if (fd == -1) diag_printf("dhcps %s: dropped (checksum/length)\n", n->ifname);
-			/* fd is a pointer (0x80... on this SoC, negative as an int): only 0
-			 * (nothing) and -1 (dropped) mean no packet */
-			if (fd != 0 && fd != -1) {
-				/* reply on the interface the request came in on (raN or the port) */
-				if (DHCPD_ReadPacket(&info, fd) > 0)
-					handle(n, &info.payload, info.rcv_ifp ? (struct ifnet *)info.rcv_ifp : n->ifp);
-				LIB_rcvinfo_close(fd);
 			}
 			if (n->ifp2 && !n->sock2) {
 				/* only registers the port's hook; its packets land in n->sock */
 				n->sock2 = LIB_pktsocket_create(n->ifname2, pkt_check);
 				diag_printf("dhcps %s: hook on %s %s\n", n->ifname, n->ifname2, n->sock2 ? "ready" : "FAILED");
 			}
+			if (!n->sock) continue;
+			/* Drain the queue without blocking: this thread is its only reader,
+			 * so once peek sees a packet DHCPD_rcv returns it at once (the
+			 * timeout is never reached; LIB_pktsocket_deQ only honours tv_sec
+			 * and 0 would never return a packet). At most 8 per network per
+			 * pass, then the next pass starts without waiting. */
+			for (k = 0; cyg_mbox_peek(((struct pktsocket *)n->sock)->Qhandler) > 0; k++) {
+				if (k == 8) { more = 1; break; }
+				tv.tv_sec = 1;
+				tv.tv_usec = 0;
+				fd = DHCPD_rcv(n->sock, &tv, 0);
+				if (fd == -1) diag_printf("dhcps %s: dropped (checksum/length)\n", n->ifname);
+				/* fd is a pointer (0x80... on this SoC, negative as an int): only 0
+				 * (nothing) and -1 (dropped) mean no packet */
+				if (fd != 0 && fd != -1) {
+					/* reply on the interface the request came in on (raN or the port) */
+					if (DHCPD_ReadPacket(&info, fd) > 0)
+						handle(n, &info.payload, info.rcv_ifp ? (struct ifnet *)info.rcv_ifp : n->ifp);
+					LIB_rcvinfo_close(fd);
+				}
+			}
 		}
 		cyg_mutex_unlock(&lock);
-		if (!n_nets) cyg_thread_delay(100);
 	}
 }
 
@@ -245,14 +353,24 @@ int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, un
 	struct net *n = 0;
 	int i;
 	if (!started) {
+		thread_stack = malloc(THREAD_STACK);
+		if (!thread_stack) { diag_printf("dhcps %s: not started (memory)\n", ifname); return -1; }
 		cyg_mutex_init(&lock);
-		cyg_thread_create(13, server_thread, 0, "dhcps net", thread_stack, sizeof thread_stack, &thread_handle, &thread_obj);
+		cyg_semaphore_init(&pkt_sem, 0);
+		cyg_thread_create(13, server_thread, 0, "dhcps net", thread_stack, THREAD_STACK, &thread_handle, &thread_obj);
 		cyg_thread_resume(thread_handle);
 		started = 1;
 	}
 	cyg_mutex_lock(&lock);
-	for (i = 0; i < n_nets; i++) if (!strcmp(nets[i].ifname, ifname)) n = &nets[i];
-	if (!n && n_nets < NETS) { n = &nets[n_nets++]; memset(n, 0, sizeof *n); strncpy(n->ifname, ifname, sizeof n->ifname - 1); }
+	for (i = 0; i < n_nets; i++) if (!strcmp(nets[i]->ifname, ifname)) n = nets[i];
+	if (!n && n_nets < NETS && (n = calloc(1, sizeof *n)) != NULL) {
+		strncpy(n->ifname, ifname, sizeof n->ifname - 1);
+		/* pkt_check reads nets[] without the lock: the entry is stored before the
+		 * count that makes it visible (compiler barrier keeps the order) */
+		nets[n_nets] = n;
+		__asm__ __volatile__("" ::: "memory");
+		n_nets++;
+	}
 	if (n) {
 		n->ifp = ifunit(ifname);
 		if (n->ip != ip || n->mask != mask) memset(n->leases, 0, sizeof n->leases);
@@ -273,10 +391,10 @@ int DHCPS_net_add_port(const char *ifname, const char *port)
 	int i, rc = -1;
 	cyg_mutex_lock(&lock);
 	for (i = 0; i < n_nets; i++)
-		if (!strcmp(nets[i].ifname, ifname)) {
-			strncpy(nets[i].ifname2, port, sizeof nets[i].ifname2 - 1);
-			nets[i].ifp2 = ifunit(port);
-			rc = nets[i].ifp2 ? 0 : -1;
+		if (!strcmp(nets[i]->ifname, ifname)) {
+			strncpy(nets[i]->ifname2, port, sizeof nets[i]->ifname2 - 1);
+			nets[i]->ifp2 = ifunit(port);
+			rc = nets[i]->ifp2 ? 0 : -1;
 		}
 	cyg_mutex_unlock(&lock);
 	diag_printf("dhcps %s: %s %s\n", ifname, port, rc ? "not added" : "added");

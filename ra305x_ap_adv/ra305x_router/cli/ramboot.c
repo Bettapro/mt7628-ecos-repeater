@@ -31,7 +31,10 @@ extern void Watchdog_network_test(void);
 static cyg_thread rb_thread;
 static cyg_handle_t rb_handle;
 static cyg_sem_t rb_sem;
-static unsigned char rb_stack[8192];
+/* heap stack, taken when the worker is first needed (most boots never use it);
+ * the worker then stays (it waits on rb_sem) */
+#define RB_STACK_SIZE 8192
+static unsigned char *rb_stack;
 static volatile int rb_started, rb_busy;
 static const char * volatile rb_state = "idle";
 static const char * volatile rb_error = "none";
@@ -243,7 +246,7 @@ static int rb_flash_geometry(unsigned int size, int erase)
     cyg_flashaddr_t err;
     unsigned int pos, end = TF_FW_FIRST + size, last = 0;
     int i, j, covered = 0;
-    if (!tf_span(TF_FW_FIRST,size,TF_FW_FIRST,TF_FLASH_END) ||
+    if (!tf_span(TF_FW_FIRST,size,TF_FW_FIRST,TF_FW_END) ||
         cyg_flash_get_info(0,&info) || info.start != 0 || info.end != TF_FLASH_END-1) {
         rb_error = "unexpected flash geometry"; return -1;
     }
@@ -252,7 +255,7 @@ static int rb_flash_geometry(unsigned int size, int erase)
         for (j=0; j<info.block_info[i].blocks; j++) {
             unsigned int n = info.block_info[i].block_size;
             if (pos < end && pos+n > TF_FW_FIRST) {
-                if (!n || pos < TF_FW_FIRST || !tf_span(pos,n,TF_FW_FIRST,TF_FLASH_END)) {
+                if (!n || pos < TF_FW_FIRST || !tf_span(pos,n,TF_FW_FIRST,TF_FW_END)) {
                     rb_error = "erase would cross a protected boundary"; return -1;
                 }
                 if (!covered && pos != TF_FW_FIRST) { rb_error="unaligned firmware partition";return -1; }
@@ -309,6 +312,23 @@ static int rb_flash_install(const unsigned char *image, unsigned int size)
     if (cyg_flash_program(TF_FW_FIRST,image,64,&err) || rb_flash_verify(TF_FW_FIRST,image,size)) {
         rb_error="flash header/final readback failed";return -1;
     }
+    return 0;
+}
+
+/* For the web status page: bytes used by the image installed in flash
+ * (uImage header included) and size of the firmware partition. */
+int fw_flash_usage(unsigned int *used, unsigned int *total)
+{
+    unsigned char h[16];
+    cyg_flashaddr_t err;
+
+    *total = TF_FW_END - TF_FW_FIRST;
+    *used = 0;
+    /* big-endian uImage header: magic at +0, data length at +12 */
+    if (cyg_flash_read(TF_FW_FIRST, h, sizeof(h), &err) ||
+        ((unsigned int)h[0] << 24 | (unsigned int)h[1] << 16 | (unsigned int)h[2] << 8 | h[3]) != 0x27051956U)
+        return -1;
+    *used = ((unsigned int)h[12] << 24 | (unsigned int)h[13] << 16 | (unsigned int)h[14] << 8 | h[15]) + 64;
     return 0;
 }
 
@@ -401,15 +421,20 @@ static void rb_worker(cyg_addrword_t unused)
     }
 }
 
-static void rb_start_worker(void)
+/* Returns 0, or -1 (rb_error set) when there is no memory for the stack. */
+static int rb_start_worker(void)
 {
     if (!rb_started) {
+        if (!rb_stack && !(rb_stack = malloc(RB_STACK_SIZE))) {
+            rb_error = "no memory for the worker"; return -1;
+        }
         cyg_semaphore_init(&rb_sem, 0);
         cyg_thread_create(10, rb_worker, 0, "RAMBoot_thread", rb_stack,
-                          sizeof(rb_stack), &rb_handle, &rb_thread);
+                          RB_STACK_SIZE, &rb_handle, &rb_thread);
         rb_started = 1;
         cyg_thread_resume(rb_handle);
     }
+    return 0;
 }
 
 /* Same checks as rb_fetch applies to a downloaded image. */
@@ -439,13 +464,15 @@ int ramboot_web(unsigned char *image, unsigned int size, int mode,
         *err = rb_error; rb_state = "failed"; if (release) release(owner); return -1;
     }
     if (mode == 0) { rb_state = "checked"; *err = "none"; if (release) release(owner); return 0; }
+    if (rb_start_worker()) {
+        *err = rb_error; rb_state = "failed"; if (release) release(owner); return -1;
+    }
     rb_buf = image; rb_buf_size = size; rb_buf_owner = owner; rb_buf_release = release;
     rb_boot = mode == 1;
     rb_install = mode == 2;
     rb_install_check = 0;
     rb_reboot_after = mode == 2;
     rb_received = size; rb_busy = 1; rb_state = "queued";
-    rb_start_worker();
     cyg_semaphore_post(&rb_sem);
     *err = "none";
     return 0;
@@ -495,6 +522,7 @@ int cmd_ramboot(int argc, char **argv)
     }
     if (rb_busy) { diag_printf("ramboot: busy\n"); return -1; }
     if (strlen(argv[2]) == 0 || strlen(argv[2]) >= sizeof(rb_file)) return -1;
+    if (rb_start_worker()) { diag_printf("ramboot: %s\n", rb_error); return -1; }
     rb_server.s_addr = inet_addr(argv[1]);
     if (rb_server.s_addr == INADDR_NONE || rb_server.s_addr == 0) {
         diag_printf("ramboot: invalid TFTP IPv4 address\n"); return -1;
@@ -504,7 +532,6 @@ int cmd_ramboot(int argc, char **argv)
     rb_install=!strcmp(argv[0],"install");
     rb_install_check=!strcmp(argv[0],"install-check");
     rb_received = 0; rb_error = "none"; rb_busy = 1; rb_state = "queued";
-    rb_start_worker();
     cyg_semaphore_post(&rb_sem);
     diag_printf("ramboot: queued %s from %s (%s)\n", rb_file, argv[1], argv[0]);
     return 0;

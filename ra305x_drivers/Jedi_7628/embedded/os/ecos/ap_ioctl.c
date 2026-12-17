@@ -302,3 +302,103 @@ int rt28xx_apcli_connected(PNET_DEV net_dev)
 	return -1;
 #endif
 }
+
+/* Web UI: associated Wi-Fi clients (MAC, network, signal, traffic, idle time, rate).
+ * Reads the driver table like RTMPIoctlGetMacTable, without changing it. */
+#include <wifi_clients.h>
+int wifi_ui_get_clients(void *dev, struct wifi_ui_client *out, int max)
+{
+	RTMP_ADAPTER *pAd;
+	PNET_DEV net_dev = (PNET_DEV)dev;
+	int i, n = 0;
+
+	if (net_dev == NULL || out == NULL || max <= 0)
+		return 0;
+	pAd = RTMP_OS_NETDEV_GET_PRIV(net_dev);
+	if (pAd == NULL)
+		return 0;
+	/* same lock as the driver (scheduler lock): an entry cannot vanish during the copy */
+	NdisAcquireSpinLock(&pAd->MacTabLock);
+	for (i = 0; i < MAX_LEN_OF_MAC_TABLE && n < max; i++) {
+		MAC_TABLE_ENTRY *pEntry = &pAd->MacTab.Content[i];
+		struct wifi_ui_client *c;
+		CHAR r0, r1;
+
+		if (!IS_ENTRY_CLIENT(pEntry) || pEntry->Sst != SST_ASSOC)
+			continue;
+		c = &out[n++];
+		NdisZeroMemory(c, sizeof(*c));
+		NdisMoveMemory(c->mac, pEntry->Addr, 6);
+		c->apidx = (unsigned char)pEntry->func_tb_idx;
+		/* RSSI in dBm per antenna (0 = not measured): take the best */
+		r0 = pEntry->RssiSample.AvgRssi[0];
+		r1 = pEntry->RssiSample.AvgRssi[1];
+		c->rssi = (r0 != 0 && (r1 == 0 || r0 > r1)) ? r0 : r1;
+		c->connected = pEntry->StaConnectTime;
+		c->idle = (unsigned int)pEntry->NoDataIdleCount;
+		c->tx_bytes = (unsigned int)pEntry->TxBytes;
+		c->rx_bytes = (unsigned int)pEntry->RxBytes;
+		c->power_save = pEntry->PsMode ? 1 : 0;
+		c->tx_phy = pEntry->HTPhyMode.word;
+		/* last frame received from the client: same format as HTPhyMode */
+		c->rx_phy = (USHORT)pEntry->LastRxRate;
+	}
+	NdisReleaseSpinLock(&pAd->MacTabLock);
+	/* rates from the copied PHY words, outside the lock */
+	for (i = 0; i < n; i++) {
+		HTTRANSMIT_SETTING ph;
+		ULONG rate = 0;
+		ph.word = (USHORT)out[i].tx_phy;
+		getRate(ph, &rate);
+		out[i].rate_mbps = (unsigned int)rate;
+		rate = 0;
+		ph.word = (USHORT)out[i].rx_phy;
+		if (ph.word)
+			getRate(ph, &rate);
+		out[i].rx_rate_mbps = (unsigned int)rate;
+	}
+	return n;
+}
+
+/* Web UI: quality of the link to the main router (apcli0, first entry). */
+int wifi_ui_get_uplink(void *dev, struct wifi_ui_uplink *u)
+{
+#ifdef APCLI_SUPPORT
+	RTMP_ADAPTER *pAd;
+	PNET_DEV net_dev = (PNET_DEV)dev;
+	APCLI_STRUCT *ap;
+	MAC_TABLE_ENTRY *pEntry;
+	ULONG rate = 0;
+	CHAR r0, r1;
+	UCHAR wcid;
+
+	if (net_dev == NULL || u == NULL)
+		return 0;
+	NdisZeroMemory(u, sizeof(*u));
+	pAd = RTMP_OS_NETDEV_GET_PRIV(net_dev);
+	if (pAd == NULL)
+		return 0;
+	ap = &pAd->ApCfg.ApCliTab[0];
+	NdisAcquireSpinLock(&pAd->MacTabLock);
+	wcid = ap->MacTabWCID;
+	if (!ap->Valid || wcid == 0 || wcid >= MAX_LEN_OF_MAC_TABLE) {
+		NdisReleaseSpinLock(&pAd->MacTabLock);
+		return 0;
+	}
+	pEntry = &pAd->MacTab.Content[wcid];
+	NdisMoveMemory(u->bssid, pEntry->Addr, 6);
+	r0 = pEntry->RssiSample.AvgRssi[0];
+	r1 = pEntry->RssiSample.AvgRssi[1];
+	u->rssi = (r0 != 0 && (r1 == 0 || r0 > r1)) ? r0 : r1;
+	u->channel = pAd->CommonCfg.Channel;
+	getRate(pEntry->HTPhyMode, &rate);
+	u->rate_mbps = (unsigned int)rate;
+	u->connected = pEntry->StaConnectTime;
+	u->tx_bytes = (unsigned int)pEntry->TxBytes;
+	u->rx_bytes = (unsigned int)pEntry->RxBytes;
+	NdisReleaseSpinLock(&pAd->MacTabLock);
+	return 1;
+#else
+	return 0;
+#endif
+}

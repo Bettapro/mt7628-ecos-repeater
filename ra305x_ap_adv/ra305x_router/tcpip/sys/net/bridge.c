@@ -120,7 +120,7 @@ typedef uint16_t uintptr_t;
  * For each cluster, source MAC addresses are stored into a hash
  * table which locates the port they reside on.
  */
-#define HASH_SIZE 128//8192	/* Table size, must be a power of 2 */
+#define HASH_SIZE 512//8192	/* Table size, must be a power of 2 (12 bytes an entry, per cluster) */
 
 typedef struct hash_table {		/* each entry.		*/
     struct ifnet *	name;
@@ -129,12 +129,17 @@ typedef struct hash_table {		/* each entry.		*/
 } bdg_hash_table ;
 
 /*
- * The hash function applied to MAC addresses. Out of the 6 bytes,
- * the last ones tend to vary more. Since we are on a little endian machine,
- * we have to do some gimmick...
+ * The hash function applied to MAC addresses: all 6 bytes, the last ones
+ * (which vary more) in the low bits, mixed by a multiplication; the top bits
+ * of the product index the table. Byte accesses: no alignment assumption.
+ * An address has two possible slots, HASH_FN and HASH_FN ^ 1 (bridge_in).
  */
-#define HASH_FN(addr)   (	\
-    ntohs( ((u_int16_t *)addr)[1] ^ ((u_int16_t *)addr)[2] ) & (HASH_SIZE -1))
+#define HASH_BITS 9			/* log2(HASH_SIZE) */
+#define HASH_FN(addr)   (		\
+    (u_int32_t)(((u_int32_t)(addr)[2] << 24 | (u_int32_t)(addr)[3] << 16 |	\
+       (u_int32_t)(addr)[4] << 8 | (u_int32_t)(addr)[5]) ^		\
+      ((u_int32_t)(addr)[0] << 7 | (u_int32_t)(addr)[1] << 15)) *	\
+     (u_int32_t)0x9E3779B1U >> (32 - HASH_BITS))
 
 /*
  * This is the data structure where local addresses are stored.
@@ -408,7 +413,8 @@ reconfigure_bridge(void)
     }
 }
 
-char bridge_cfg[128]; /* in BSS so initialized to all NULs */
+/* 256: with VLAN networks (init/lan_start.c) the list can pass 128 characters */
+char bridge_cfg[256]; /* in BSS so initialized to all NULs */
 
 /*
  * parse the config string, set IFF_USED, name and cluster_id
@@ -602,23 +608,26 @@ bdg_timeout(void *dummy)
     if (do_bridge) {
 	static int age_index = 0 ; /* index of table position to age */
 	int l = age_index + HASH_SIZE/4 ;
-	int i;
+	int i, j;
 	/*
-	 * age entries in the forwarding table.
+	 * age entries in the forwarding table: the same quarter in every
+	 * cluster (age_index used to run to the end in the first one only,
+	 * so the others were never aged)
 	 */
 	if (l > HASH_SIZE)
 	    l = HASH_SIZE ;
 
 	for (i=0; i<n_clusters; i++) {
 	    bdg_hash_table *bdg_table = clusters[i].ht;
-	    for (; age_index < l ; age_index++)
-		if (bdg_table[age_index].used)
-		    bdg_table[age_index].used = 0 ;
-		else if (bdg_table[age_index].name) {
-		    /* printf("xx flushing stale entry %d\n", age_index); */
-		    bdg_table[age_index].name = NULL ;
+	    for (j = age_index; j < l ; j++)
+		if (bdg_table[j].used)
+		    bdg_table[j].used = 0 ;
+		else if (bdg_table[j].name) {
+		    /* printf("xx flushing stale entry %d\n", j); */
+		    bdg_table[j].name = NULL ;
 		}
 	}
+	age_index = l ;
 	if (age_index >= HASH_SIZE)
 	    age_index = 0 ;
 
@@ -664,15 +673,18 @@ bridge_dst_lookup(struct ether_header *eh, struct cluster_softc *c)
 	if (BDG_MATCH(p->etheraddr, eh->ether_dhost) )
 	    return BDG_LOCAL ;
     /*
-     * Look for a possible destination in table
+     * Look for a possible destination in table (both slots of the address)
      */
     index= HASH_FN( eh->ether_dhost );
     bt = &(c->ht[index]);
     dst = bt->name;
     if ( dst && BDG_MATCH( bt->etheraddr, eh->ether_dhost) )
 	return dst ;
-    else
-	return BDG_UNKNOWN ;
+    bt = &(c->ht[index ^ 1]);
+    dst = bt->name;
+    if ( dst && BDG_MATCH( bt->etheraddr, eh->ether_dhost) )
+	return dst ;
+    return BDG_UNKNOWN ;
 }
 
 /**
@@ -701,10 +713,18 @@ bridge_in(struct ifnet *ifp, struct ether_header *eh)
     int dropit = BDG_MUTED(ifp) ;
 
     /*
-     * hash the source address
+     * hash the source address: its entry is in one of its two slots; a new
+     * address takes a free slot, else one not used since the last aging
+     * pass, else the first one (collision: that address is learnt again)
      */
     index= HASH_FN(eh->ether_shost);
     bt = &(ifp2sc[ifp->if_index].cluster->ht[index]);
+    if (!(bt->name && BDG_MATCH( eh->ether_shost, bt->etheraddr))) {
+	bdg_hash_table *bt2 = &(ifp2sc[ifp->if_index].cluster->ht[index ^ 1]);
+	if ((bt2->name && BDG_MATCH( eh->ether_shost, bt2->etheraddr)) ||
+	    (bt->name && (!bt2->name || (bt->used && !bt2->used))))
+	    bt = bt2 ;
+    }
     bt->used = 1 ;
     old = bt->name ;
 
@@ -815,6 +835,140 @@ bridge_in(struct ifnet *ifp, struct ether_header *eh)
 int fw_one_pass = 0;
 #endif
 
+/*
+ * Speed limit per Wi-Fi client (SYS_RATE_DOWN / SYS_RATE_UP, page: Network > Wi-Fi clients).
+ * Token bucket per client MAC address: towards the client when the bridge forwards a
+ * unicast frame to a raN interface (destination address), from the client when the frame
+ * came from raN (source address). Over the limit the frame is dropped and TCP slows down
+ * by itself. Burst: 100 ms of traffic at the limit, at least 3 full frames. A rate of 0
+ * turns that direction off. The device's own traffic is not limited.
+ */
+#define RL_MAX	32
+extern unsigned long long cyg_current_time(void);
+extern void cyg_scheduler_lock(void);
+extern void cyg_scheduler_unlock(void);
+static struct rl_entry {
+	u_char mac[6];
+	u_char used;
+	u_long seen;		/* rl_clock at the last frame: the least recent entry is replaced */
+	u_long last[2];		/* tick (10 ms) of the last refill: 0 towards the client, 1 from it */
+	long tok[2];		/* bytes that can still pass */
+	u_long drops[2];	/* frames dropped */
+} rl_tab[RL_MAX];
+static u_long rl_clock;
+static int rl_hint;		/* entry of the last frame */
+static u_long rl_rate[2];	/* bytes per 10 ms tick, 0 = no limit */
+
+static long
+rl_burst(int dir)
+{
+	long b = (long)rl_rate[dir] * 10;
+	return b < 3 * 1518 ? 3 * 1518 : b;
+}
+
+/* limits in Mbps (0 = off); the counters start again */
+void
+bdg_ratelimit_set(u_int down_mbps, u_int up_mbps)
+{
+	cyg_scheduler_lock();
+	rl_rate[0] = (u_long)down_mbps * 1250;	/* 1 Mbps = 1250 bytes per 10 ms */
+	rl_rate[1] = (u_long)up_mbps * 1250;
+	bzero(rl_tab, sizeof(rl_tab));
+	cyg_scheduler_unlock();
+}
+
+/* frames dropped for a client towards it and from it; 0 if the client is known */
+int
+bdg_ratelimit_drops(const u_char *mac, u_long *down, u_long *up)
+{
+	int i, rc = -1;
+
+	*down = *up = 0;
+	cyg_scheduler_lock();
+	for (i = 0; i < RL_MAX; i++)
+		if (rl_tab[i].used && !bcmp(rl_tab[i].mac, mac, 6)) {
+			*down = rl_tab[i].drops[0];
+			*up = rl_tab[i].drops[1];
+			rc = 0;
+			break;
+		}
+	cyg_scheduler_unlock();
+	return rc;
+}
+
+/* interface of a Wi-Fi network of the device (ra0..ra6, not apcli0 or eth) */
+static int
+rl_is_wifi(struct ifnet *ifp)
+{
+	const char *n = ifp ? ifp->if_name : NULL;
+	return n != NULL && n[0] == 'r' && n[1] == 'a' && (n[2] == 0 || (n[2] >= '0' && n[2] <= '9'));
+}
+
+/* 1 if the frame goes over the client's limit and has to be dropped */
+static int
+bdg_ratelimit_drop(struct ifnet *src, struct ifnet *dst, struct ether_header *eh, int len)
+{
+	const u_char *mac;
+	struct rl_entry *e = NULL;
+	u_long now, elapsed;
+	int dir, i, pick = -1, drop = 0;
+
+	if (!(rl_rate[0] | rl_rate[1]))		/* no limit set (the default): nothing to do */
+		return 0;
+	if (rl_is_wifi(dst)) {
+		dir = 0;
+		mac = eh->ether_dhost;
+	} else if (rl_is_wifi(src)) {
+		dir = 1;
+		mac = eh->ether_shost;
+	} else
+		return 0;
+	if (!rl_rate[dir] || (mac[0] & 1))
+		return 0;
+	now = (u_long)cyg_current_time();
+	cyg_scheduler_lock();
+	/* frames come in bursts from the same client: try the last entry used first */
+	if (rl_tab[rl_hint].used && !bcmp(rl_tab[rl_hint].mac, mac, 6))
+		e = &rl_tab[rl_hint];
+	else
+		for (i = 0; i < RL_MAX; i++) {
+			if (rl_tab[i].used && !bcmp(rl_tab[i].mac, mac, 6)) {
+				e = &rl_tab[i];
+				break;
+			}
+			if (pick < 0 || !rl_tab[i].used ||
+			    (rl_tab[pick].used && (long)(rl_tab[i].seen - rl_tab[pick].seen) < 0))
+				pick = i;
+		}
+	if (e == NULL) {
+		e = &rl_tab[pick];
+		bzero(e, sizeof(*e));
+		bcopy(mac, e->mac, 6);
+		e->used = 1;
+		e->tok[0] = rl_burst(0);
+		e->tok[1] = rl_burst(1);
+		e->last[0] = e->last[1] = now;
+	}
+	elapsed = now - e->last[dir];
+	if (elapsed) {
+		if (elapsed > 100 || e->tok[dir] + (long)(elapsed * rl_rate[dir]) > rl_burst(dir))
+			e->tok[dir] = rl_burst(dir);
+		else
+			e->tok[dir] += (long)(elapsed * rl_rate[dir]);
+		e->last[dir] = now;
+	}
+	if (e->tok[dir] >= len)
+		e->tok[dir] -= len;
+	else {
+		drop = 1;
+		e->drops[dir]++;
+	}
+	e->seen = ++rl_clock;
+	rl_hint = e - rl_tab;
+	cyg_scheduler_unlock();
+	return drop;
+}
+
 struct mbuf *
 bdg_forward(struct mbuf *m0, struct ether_header *const eh, struct ifnet *dst)
 {
@@ -861,6 +1015,14 @@ bdg_forward(struct mbuf *m0, struct ether_header *const eh, struct ifnet *dst)
     }
     if ( (uintptr_t)(ifp) <= (u_int)BDG_FORWARD )
 	panic("bdg_forward: bad dst");
+
+    /* speed limit per Wi-Fi client: unicast frames between interfaces only */
+    if (once && src != NULL && bdg_ratelimit_drop(src, dst, &save_eh, m0->m_pkthdr.len)) {
+	if (shared)
+	    return m0 ;	/* the caller still owns the packet */
+	m_freem(m0);
+	return NULL ;
+    }
 
     /*
      * Do filtering in a very similar way to what is done in ip_output.

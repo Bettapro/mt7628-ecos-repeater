@@ -7,57 +7,13 @@
 <title>MT7628KN Wi-Fi Extender</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%231f5fbf'/><rect x='22' y='9' width='5' height='11' rx='2.5' fill='%23fff'/><rect x='37' y='9' width='5' height='11' rx='2.5' fill='%23fff'/><path d='M14 34a25 25 0 0 1 36 0M20.5 41a16 16 0 0 1 23 0M27 48a7 7 0 0 1 10 0' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round'/><circle cx='32' cy='54' r='3.2' fill='%23fff'/></svg>">
 <link rel="describedby" href="/llms.txt">
-<style>
-:root{--bg:#f4f5f7;--card:#fff;--fg:#1d2228;--muted:#5d6670;--line:#d9dde2;--accent:#1f5fbf;--accent-fg:#fff;--warn-bg:#fff4d6;--warn-line:#c99a1e;--bad:#b3261e;--good:#1e7a46;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:light}
-@media (prefers-color-scheme:dark){:root{--bg:#15181c;--card:#1e2227;--fg:#e6e8eb;--muted:#9aa3ad;--line:#343a42;--accent:#6ea2f5;--accent-fg:#0b1526;--warn-bg:#3a3016;--warn-line:#c99a1e;--bad:#f08b84;--good:#6fcf97;color-scheme:dark}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg)}
-main{max-width:640px;margin:0 auto;padding:20px 16px 40px}
-header{display:flex;gap:12px;align-items:center}.logo{width:44px;height:44px;flex:none}
-header h1{font-size:1.4rem;margin:0}
-header p{margin:2px 0 0;color:var(--muted);font-size:.9rem}
-section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:16px 0}
-h2{font-size:1.05rem;margin:0 0 12px}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
-dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
-label{display:block;font-weight:600;margin:12px 0 4px}
-input,select{font:inherit;width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
-input:focus,select:focus,button:focus{outline:2px solid var(--accent);outline-offset:1px}
-.radio{display:flex;gap:10px;align-items:flex-start;font-weight:400;margin:8px 0}
-.radio input{width:auto;margin-top:5px}
-small,.hint{display:block;color:var(--muted);font-size:.85rem;margin-top:4px}
-.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
-button{font:inherit;font-weight:600;padding:9px 16px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-fg);cursor:pointer}
-button.secondary{background:transparent;color:var(--accent)}
-button.danger{background:transparent;color:var(--bad);border-color:var(--bad)}
-button:disabled{opacity:.55;cursor:wait}
-.banner{background:var(--warn-bg);border-left:4px solid var(--warn-line);padding:10px 12px;border-radius:6px;font-size:.92rem}
-.msg{min-height:1.4em;margin:10px 0 0;font-size:.92rem}
-.msg.bad,.bad{color:var(--bad)}.msg.good,.ok{color:var(--good)}
-table{width:100%;border-collapse:collapse;font-size:.9rem;margin-top:10px}
-th,td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
-th{color:var(--muted);font-weight:600}
-tbody tr{cursor:pointer}tbody tr:hover,tbody tr:focus{background:var(--bg)}
-.bar{display:inline-block;width:44px;height:6px;border-radius:3px;background:var(--line);vertical-align:middle;margin-right:6px;overflow:hidden}
-.bar i{display:block;height:100%;background:var(--accent)}
-.key{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.85rem;overflow-wrap:anywhere;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:4px 0 0}
-.check{display:flex;gap:10px;align-items:center;font-weight:600;margin:12px 0}.check input{width:auto}
-footer{color:var(--muted);font-size:.85rem;text-align:center;margin-top:24px}
-a{color:var(--accent)}
-nav.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:16px 0 0;border-bottom:1px solid var(--line)}
-nav.tabs button{background:transparent;color:var(--muted);border:1px solid transparent;border-bottom:none;border-radius:6px 6px 0 0;padding:8px 14px;font-weight:600}
-nav.tabs button[aria-selected=true]{background:var(--card);color:var(--fg);border-color:var(--line);margin-bottom:-1px}
-fieldset{border:1px solid var(--line);border-radius:8px;padding:12px;margin:12px 0}
-legend{font-weight:600;padding:0 4px}
-.checks{display:flex;flex-wrap:wrap;gap:4px 16px}.checks .check{margin:4px 0;font-weight:400}
-[hidden]{display:none!important}
-</style>
+<link rel="stylesheet" href="/index.css">
 </head>
 <body>
 <main>
 <header>
 <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect width='64' height='64' rx='14' fill='#1f5fbf'/><rect x='22' y='9' width='5' height='11' rx='2.5' fill='#fff'/><rect x='37' y='9' width='5' height='11' rx='2.5' fill='#fff'/><path d='M14 34a25 25 0 0 1 36 0M20.5 41a16 16 0 0 1 23 0M27 48a7 7 0 0 1 10 0' fill='none' stroke='#fff' stroke-width='4.5' stroke-linecap='round'/><circle cx='32' cy='54' r='3.2' fill='#fff'/></svg>
-<div><h1>MT7628KN Wi-Fi Extender</h1>
+<div class="hdr-text"><h1>MT7628KN Wi-Fi Extender<span id="hdr-pill" class="pill" hidden>–</span></h1>
 <p id="subtitle">Firmware information unavailable</p></div>
 </header>
 
@@ -65,128 +21,457 @@ legend{font-weight:600;padding:0 4px}
 <button type="button" role="tab" data-tab="status">Status</button>
 <button type="button" role="tab" data-tab="network">Network</button>
 <button type="button" role="tab" data-tab="vpn">VPN</button>
+<button type="button" role="tab" data-tab="maintenance">Maintenance</button>
 <button type="button" role="tab" data-tab="system">System</button>
 </nav>
 
-<p id="admin-banner" class="banner" hidden>No admin password is set. Anyone connected to this device can change its settings. Set one under <a href="#admin">Administration</a>.</p>
+<p id="session-banner" class="banner" hidden><span id="session-text">You are signed out of this page.</span><button type="button" id="session-reload" class="secondary">Sign in again</button></p>
+<p id="admin-banner" class="banner" hidden>No admin password is set: anyone connected to this device can change its settings. <a href="#admin">Set one now</a>.</p>
 
+<!-- ============================== Status ============================== -->
 <div class="tab" id="tab-status" role="tabpanel">
-<section aria-labelledby="h-status">
-<h2 id="h-status">Status</h2>
+<div class="refresh-bar"><label for="refresh-every">Auto-refresh</label>
+<select id="refresh-every"><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="30">every 30 s</option><option value="60">every 60 s</option><option value="0">off</option></select>
+<button type="button" id="refresh-now" class="secondary">Refresh now</button></div>
+
+<section class="card" aria-labelledby="h-status">
+<h2 id="h-status">Overview</h2>
+<div class="cols2">
+<div><h3>Services</h3>
+<dl>
+<dt>Mode</dt><dd id="st-opmode">–</dd>
+<dt>Telnet</dt><dd id="st-telnet">–</dd>
+<dt>WireGuard</dt><dd id="st-wg">–</dd>
+<dt>Remote syslog</dt><dd id="st-syslog">–</dd>
+<dt>Auto restart</dt><dd id="st-restart">–</dd>
+</dl></div>
+<div><h3>Network</h3>
 <dl>
 <dt>Internet</dt><dd id="st-mode">–</dd>
 <dt>Network 1</dt><dd id="st-ssid">–</dd>
-<dt>Uplink</dt><dd id="st-uplink">–</dd>
-<dt>Channel</dt><dd id="st-channel">–</dd>
-<dt>Admin password</dt><dd id="st-admin">–</dd>
-<dt>Telnet</dt><dd id="st-telnet">–</dd>
-<dt>WireGuard</dt><dd id="st-wg">–</dd>
 <dt>Networks</dt><dd id="st-nets">–</dd>
+<dt>Uplink mode</dt><dd id="st-upmode">–</dd>
 <dt>Uptime</dt><dd id="st-uptime">–</dd>
-</dl>
+</dl></div>
+</div>
 <p id="st-apply" class="msg"></p>
 </section>
 
+<section class="card" aria-labelledby="h-uplink" id="uplink-card">
+<h2 id="h-uplink">Connection to the main router</h2>
+<div class="cols2 conn-cols">
+<div>
+<div class="hero" id="up-hero">
+<div class="sig" id="up-sig" aria-hidden="true"><i style="height:20%"></i><i style="height:40%"></i><i style="height:60%"></i><i style="height:80%"></i><i style="height:100%"></i></div>
+<div><div class="hero-main" id="up-main">–</div><div class="hero-sub" id="up-sub">–</div></div>
+</div>
+<p class="hint" id="up-hint"></p>
+</div>
+<dl class="conn">
+<dt>Uplink</dt><dd id="st-uplink">–</dd>
+<dt>IP address</dt><dd id="dev-ip">–</dd>
+<dt>Gateway</dt><dd id="dev-gw">–</dd>
+<dt>DNS servers</dt><dd id="det-dns">–</dd>
+<dt>Channel</dt><dd id="st-channel">–</dd>
+</dl>
+</div>
+<details class="more" id="up-hist-box" hidden><summary>Signal history (last hour)</summary>
+<div class="hist" id="up-hist">
+<div class="hist-plot">
+<div class="hist-y" aria-hidden="true"><span style="top:33.3%">-55</span><span style="top:50%">-65</span><span style="top:61.7%">-72</span><span style="top:75%">-80</span></div>
+<svg id="up-hist-svg" viewBox="0 0 240 60" preserveAspectRatio="none" role="img" aria-label="Signal of the main router over the last hour"></svg>
+</div>
+<div class="hist-x" aria-hidden="true"><span>60 min ago</span><span>30 min</span><span>now</span></div>
+<div class="hist-legend"><span><i></i>signal (dBm)</span><span><i class="lr"></i>link speed</span><span><i class="ld"></i>not connected</span></div>
+<small id="up-hist-txt">–</small>
+</div>
+</details>
+</section>
+
+<details class="pane" aria-labelledby="h-device"><summary><h2 id="h-device">Device</h2></summary>
+<div class="tiles">
+<div class="tile"><span class="t-label">CPU</span><span class="t-value" id="dev-cpu-v">–</span><meter id="dev-cpu" min="0" max="100" low="60" high="85" optimum="0" value="0"></meter><span class="t-sub" id="dev-cpu-txt">–</span></div>
+<div class="tile"><span class="t-label">Memory</span><span class="t-value" id="dev-mem-v">–</span><meter id="dev-mem" min="0" max="100" low="75" high="90" optimum="0" value="0"></meter><span class="t-sub" id="dev-mem-txt">–</span></div>
+<div class="tile"><span class="t-label">Network buffers</span><span class="t-value" id="dev-net-v">–</span><meter id="dev-net" min="0" max="100" low="70" high="90" optimum="0" value="0"></meter><span class="t-sub" id="dev-net-txt">–</span></div>
+<div class="tile"><span class="t-label">Connections</span><span class="t-value" id="dev-fds-v">–</span><meter id="dev-fds" min="0" max="100" low="70" high="90" optimum="0" value="0"></meter><span class="t-sub" id="dev-fds-txt">–</span></div>
+<div class="tile"><span class="t-label">Stack headroom</span><span class="t-value" id="dev-stk-v">–</span><meter id="dev-stk" min="0" max="100" low="70" high="85" optimum="0" value="0"></meter><span class="t-sub" id="dev-stk-txt">–</span></div>
+<div class="tile"><span class="t-label">Firmware space</span><span class="t-value" id="dev-fw-v">–</span><meter id="dev-fw" min="0" max="100" low="80" high="95" optimum="0" value="0"></meter><span class="t-sub" id="dev-fw-txt">–</span></div>
+</div>
+<table id="dev-table">
+<thead><tr><th>Interface</th><th>Receiving</th><th>Sending</th><th>Received</th><th>Sent</th></tr></thead>
+<tbody id="dev-ifs"><tr><td colspan="5">–</td></tr></tbody>
+</table>
+<small>Seen from this device: on the uplink, received is what comes from the main router; on the Wi-Fi AP, what comes from the clients. Totals since the last restart or counter reset (Maintenance tab).</small>
+<details class="more" id="th-if-box"><summary>Traffic history (last hour)</summary>
+<div class="hist">
+<div class="th-chips" id="th-if-dirs" role="group" aria-label="Direction"></div>
+<div class="hist-plot">
+<div class="hist-y" id="th-if-y" aria-hidden="true"></div>
+<svg id="th-if-svg" viewBox="0 0 240 60" preserveAspectRatio="none" role="img" aria-label="Traffic of the interfaces over the last hour"></svg>
+</div>
+<div class="hist-x" aria-hidden="true"><span>60 min ago</span><span>30 min</span><span>now</span></div>
+<div class="th-chips th-items" id="th-if-items" role="group" aria-label="Interfaces"></div>
+<div class="th-foot"><small id="th-if-txt">–</small><button type="button" class="mini secondary th-clear">Clear history</button></div>
+</div>
+</details>
+<details class="more"><summary>MAC addresses</summary>
+<dl>
+<dt>MAC (Ethernet)</dt><dd class="mono" id="det-mac-eth">–</dd>
+<dt>MAC (Wi-Fi)</dt><dd class="mono" id="det-mac-wifi">–</dd>
+<dt>MAC (uplink)</dt><dd class="mono" id="det-mac-up">–</dd>
+</dl>
+</details>
+<small id="dev-msg">Updated while the Status tab is open.</small>
+</details>
+
+<details class="pane" aria-labelledby="h-clients"><summary><h2 id="h-clients">Wi-Fi clients</h2></summary>
+<div class="scroll">
+<table id="cl-table">
+<thead><tr><th>Network</th><th>Device</th><th>Signal</th><th>Rate ↓ / ↑</th><th>Activity</th><th>Connected</th><th class="right">Actions</th></tr></thead>
+<tbody id="cl-list"><tr><td colspan="7">–</td></tr></tbody>
+</table>
+</div>
+<small id="cl-msg">Name and IP come from traffic seen by this device: DHCP (when a client joins or renews), ARP and, for devices with a fixed address, the name they announce (mDNS or NetBIOS). They may be missing for a while.</small>
+<details class="more" id="th-cl-box"><summary>Traffic history (last hour)</summary>
+<div class="hist">
+<div class="th-chips" id="th-cl-dirs" role="group" aria-label="Direction"></div>
+<div class="hist-plot">
+<div class="hist-y" id="th-cl-y" aria-hidden="true"></div>
+<svg id="th-cl-svg" viewBox="0 0 240 60" preserveAspectRatio="none" role="img" aria-label="Traffic of the Wi-Fi clients over the last hour"></svg>
+</div>
+<div class="hist-x" aria-hidden="true"><span>60 min ago</span><span>30 min</span><span>now</span></div>
+<div class="th-chips th-items" id="th-cl-items" role="group" aria-label="Wi-fi clients"></div>
+<div class="th-foot"><small id="th-cl-txt">–</small><button type="button" class="mini secondary th-clear">Clear history</button></div>
+</div>
+</details>
+</details>
+
+<details class="pane" aria-labelledby="h-events"><summary><h2 id="h-events">Recent events</h2></summary>
+<ul id="ev-list" class="events"><li>–</li></ul>
+<small>Since the last restart, newest first. The full console log is under Maintenance → Diagnostics and log.</small>
+</details>
 </div>
 
+<!-- ============================== Network ============================== -->
 <div class="tab" id="tab-network" role="tabpanel">
+<!-- Internet and Wi-Fi networks: one form, one save (setup_apply) at the end of the networks -->
 <form id="setup-form" novalidate>
-<section aria-labelledby="h-internet">
-<h2 id="h-internet">Internet</h2>
+<details class="pane" aria-labelledby="h-internet" id="internet"><summary><h2 id="h-internet">Internet</h2></summary>
+<p class="lead">Where this device gets its Internet from. Internet and Wi-Fi networks are saved together: <strong>Save &amp; restart</strong> is at the end of the next card.</p>
 <label class="radio"><input type="radio" name="UPLINK" value="cable"><span><strong>Ethernet cable</strong><small>The cable goes to your router or modem; this device takes an address there by DHCP.</small></span></label>
-<label class="radio"><input type="radio" name="UPLINK" value="wifi"><span><strong>Wi-Fi</strong><small>Connects to an existing 2.4 GHz network. All networks of this device then use that network's channel.</small></span></label>
+<label class="radio"><input type="radio" name="UPLINK" value="wifi"><span><strong>Wi-Fi</strong><small>Connects to an existing 2.4 GHz network. All networks of this device then use its channel.</small></span></label>
+<p id="mode-line" class="mode-line">Mode: –</p>
 <div id="uplink-fields" hidden>
 <div class="row"><button type="button" id="scan" class="secondary">Scan for networks</button></div>
+<small>Scanning pauses the traffic for a few seconds.</small>
 <p id="scan-msg" class="msg"></p>
 <table id="scan-table" hidden><thead><tr><th>Network</th><th>Signal</th><th>Ch</th><th>Security</th></tr></thead><tbody></tbody></table>
 <label for="uplink">Network name (SSID)</label>
 <input id="uplink" maxlength="32" autocomplete="off" spellcheck="false">
-<label for="uplink-security">Security</label>
-<select id="uplink-security"><option value="wpa2">WPA2-Personal (AES)</option><option value="mixed">WPA/WPA2-Personal (mixed)</option><option value="open">Open</option></select>
-<label for="uplink-password">Password</label>
-<input id="uplink-password" type="password" maxlength="63" autocomplete="new-password">
+<div class="grid2">
+<div><label for="uplink-security">Security</label>
+<select id="uplink-security"><option value="wpa2">WPA2-Personal (AES)</option><option value="mixed">WPA/WPA2-Personal (mixed)</option><option value="open">Open</option></select></div>
+<div><label for="uplink-password">Password</label>
+<input id="uplink-password" type="password" maxlength="63" autocomplete="new-password"></div>
+</div>
 <small id="uplink-password-hint">8–63 ASCII characters. Leave empty to keep the saved password for this network.</small>
+<details class="adv"><summary>Advanced</summary>
 <label for="uplink-bssid">Access point (BSSID, optional)</label>
 <input id="uplink-bssid" maxlength="17" autocomplete="off" spellcheck="false" placeholder="aa:bb:cc:dd:ee:ff">
 <small>Pins the uplink to one access point when several share the network name.</small>
+<label for="uplink-mat">Clients towards the main router</label>
+<select id="uplink-mat"><option value="0">MAC repeater: one MAC address per client</option><option value="1">MAC translation: one shared MAC address (like relayd)</option></select>
+<small>For bridged networks. With one MAC address the main router sees a single station: its periodic group key renewal no longer drops the uplink. Clients still get their own addresses from the main router's DHCP, but its MAC filters and parental controls cannot tell them apart.</small>
 <label for="ethernet">Ethernet port</label>
 <select id="ethernet"><option value="net1">Part of network 1</option><option value="net2">Part of network 2</option><option value="net3">Part of network 3</option><option value="net4">Part of network 4</option><option value="net5">Part of network 5</option><option value="net6">Part of network 6</option><option value="net7">Part of network 7</option><option value="internet">Bridged with the Internet side</option></select>
 <small>“Part of network 1” needs network 1 as NAT and no bridged network; networks 2–7 must be NAT. A device on the cable then gets that network's addresses.</small>
+</details>
 </div>
-<label for="channel">Channel</label>
-<select id="channel"></select>
-<small id="channel-hint">2.4 GHz channel for all networks.</small>
-</section>
-
-<section aria-labelledby="h-networks">
-<h2 id="h-networks">Wi-Fi networks</h2>
-<p class="hint">Every network is set up the same way. <strong>NAT</strong>: its own address range with DHCP, behind this device, with the access you allow. <strong>Bridge</strong>: clients join the Internet side's network and get their addresses from its router. Network 1 always exists; up to 7 networks share the radio.</p>
+</details>
+<details class="pane" aria-labelledby="h-networks" id="networks"><summary><h2 id="h-networks">Wi-Fi networks</h2></summary>
+<p class="lead">The networks this device offers. <strong>Bridge</strong>: clients get their addresses from the main router. <strong>NAT</strong>: its own address range behind this device, with the access you allow. Up to 7 networks share the radio.</p>
 <label for="net-count">Active networks</label>
-<select id="net-count"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select>
+<select id="net-count" class="short"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select>
 <div id="net-list"></div>
-<div class="row"><button type="submit" id="apply">Save &amp; restart</button></div>
-<small>Saving restarts the device (about one minute). Keep a way back: a NAT network's address, the rescue address 192.168.11.1, or WireGuard.</small>
+<div class="row actions"><button type="submit" id="apply">Save &amp; restart</button></div>
+<small>Saves the Internet settings above and the Wi-Fi networks, then restarts (about one minute). Keep a way back: a NAT network's address, the rescue address <span class="rescue-now">192.168.11.1</span>, or WireGuard.</small>
 <p id="setup-msg" class="msg" role="status" aria-live="polite"></p>
-</section>
-</form>
-</div>
-
-<div class="tab" id="tab-system" role="tabpanel">
-<form id="admin-form" novalidate>
-<section aria-labelledby="h-admin" id="admin">
-<h2 id="h-admin">Administration</h2>
-<p class="hint">These credentials protect this page and Telnet. Telnet is enabled only when an admin password is set and the device network uses WPA2.</p>
-<label for="admin-user">User name</label>
-<input id="admin-user" maxlength="31" autocomplete="username" spellcheck="false">
-<div id="current-field">
-<label for="admin-current">Current password</label>
-<input id="admin-current" type="password" maxlength="63" autocomplete="current-password">
-</div>
-<label for="admin-password">New password</label>
-<input id="admin-password" type="password" maxlength="63" autocomplete="new-password">
-<label for="admin-confirm">Confirm new password</label>
-<input id="admin-confirm" type="password" maxlength="63" autocomplete="new-password">
-<small>8–63 printable ASCII characters, no spaces. Leave both empty to remove the password.</small>
-<div class="row"><button type="submit">Save credentials</button></div>
-<p id="admin-msg" class="msg" role="status" aria-live="polite"></p>
-</section>
+<small>Filter traffic between the NAT networks: <a href="#firewall">Traffic rules</a> below.</small>
+</details>
 </form>
 
+<details class="pane" aria-labelledby="h-radio" id="radio"><summary><h2 id="h-radio">Wi-Fi radio</h2></summary>
+<div class="grid2">
+<div><label for="channel">Channel</label>
+<select id="channel"></select>
+<small id="channel-hint">2.4 GHz channel for all networks.</small></div>
+<div><label for="radio-power">Transmit power</label>
+<select id="radio-power">
+<option value="100">100% (maximum range)</option>
+<option value="75">75%</option>
+<option value="50">50%</option>
+<option value="25">25% (close to the main router)</option>
+</select></div>
+<div><label for="radio-bw">Channel width</label>
+<select id="radio-bw">
+<option value="0">20 MHz (more stable)</option>
+<option value="1">20/40 MHz (faster in clear air)</option>
+</select></div>
+<div><label for="radio-mode">Wi-Fi standards</label>
+<select id="radio-mode">
+<option value="9">802.11b/g/n (all devices)</option>
+<option value="7">802.11g/n (recommended)</option>
+<option value="6">802.11n only</option>
+</select></div>
+</div>
+<small>g/n sends beacons at 6 Mbps instead of 1 Mbps and saves air time; only very old 802.11b devices need b/g/n.</small>
+<details class="adv" id="radio-adv">
+<summary>Advanced</summary>
+<div class="grid2">
+<div><label for="radio-prot">Protection for older devices</label>
+<select id="radio-prot">
+<option value="0">Automatic</option>
+<option value="1">Always on</option>
+<option value="2">Off</option>
+</select></div>
+<div><label for="radio-gi">802.11n guard interval</label>
+<select id="radio-gi">
+<option value="1">Short (about 11% faster)</option>
+<option value="0">Long (more robust)</option>
+</select></div>
+</div>
+<small>Automatic protection turns on when an 802.11b device is nearby. A long guard interval can help where many walls cause reflections.</small>
+</details>
+<div class="row actions"><button type="button" id="radio-save">Save &amp; restart</button></div>
+<small>The channel is also saved with the Internet settings; with a Wi-Fi uplink the main router decides it.</small>
+<p id="radio-msg" class="msg" role="status" aria-live="polite"></p>
+<h3 id="h-chan">Channel occupancy</h3>
+<p class="hint">Networks nearby on each 2.4 GHz channel, from a scan (also the one in the Internet card).</p>
+<div class="row"><button type="button" id="chan-scan" class="secondary">Scan</button></div>
+<small>Scanning pauses the traffic for a few seconds.</small>
+<div id="chan-chart" class="chan-chart" aria-hidden="true" hidden></div>
+<p id="chan-legend" class="hint" hidden>Bar height: networks on the channel (a 40 MHz network counts on both its channels). Colour: strongest signal, <span class="good">weak</span>, <span class="warn">medium</span> or <span class="bad">strong</span>. <strong>▲</strong> current channel, <strong>★</strong> least used of 1, 6 and 11.</p>
+<p id="chan-summary" class="msg" role="status" aria-live="polite"></p>
+<p id="chan-detail" class="hint"></p>
+<h3 id="h-rssi">Minimum client signal</h3>
+<label for="cl-rssi">Refuse clients weaker than</label>
+<select id="cl-rssi">
+<option value="0">Off</option>
+<option value="-75">-75 dBm (strict)</option>
+<option value="-80">-80 dBm</option>
+<option value="-85">-85 dBm (only very weak clients)</option>
+</select>
+<small>Applied at once, without a restart. Below it new connections are refused; a connected client is disconnected 5 dB below it, so it can move to the main router.</small>
+<div class="row actions"><button type="button" id="rssi-save">Save</button></div>
+<p id="rssi-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-address" id="address"><summary><h2 id="h-address">Device address</h2></summary>
+<p class="lead">Fixed or automatic address of this device on the network it repeats, and the rescue address that always reaches it.</p>
+<label for="addr-mode">Address</label>
+<select id="addr-mode">
+<option value="auto">Automatic (DHCP from the main router)</option>
+<option value="static">Fixed</option>
+</select>
+<div id="addr-fixed" hidden>
+<div class="grid2">
+<div><label for="addr-ip">IP address</label>
+<input id="addr-ip" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.250"></div>
+<div><label for="addr-mask">Netmask</label>
+<input id="addr-mask" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="255.255.255.0"></div>
+<div><label for="addr-gw">Gateway (main router)</label>
+<input id="addr-gw" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.1"></div>
+<div><label for="addr-dns">DNS server</label>
+<input id="addr-dns" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="empty: the gateway"></div>
+</div>
+<small>Choose an address outside the main router's DHCP range, or reserve it there.</small>
+</div>
+<div class="row actions"><button type="button" id="addr-save">Save &amp; restart</button></div>
+<p id="addr-msg" class="msg" role="status" aria-live="polite"></p>
+<h3>Rescue address</h3>
+<label for="rescue-addr">Address/prefix</label>
+<input id="rescue-addr" maxlength="18" autocomplete="off" spellcheck="false" placeholder="192.168.11.1/24">
+<small>Always present next to the address above (currently <span class="rescue-now">192.168.11.1</span>): set a client to a fixed address in that range to reach the page. Empty: 192.168.11.1/24.</small>
+<label for="rescue-wait">Without a DHCP lease</label>
+<select id="rescue-wait">
+<option value="now">Use the rescue address at once</option>
+<option value="30">Use it after 30 seconds</option>
+<option value="120">Use it after 2 minutes</option>
+<option value="off">Never use it as the device's address</option>
+</select>
+<small>When the main router gives no address (for example a cable to a PC only). The device keeps asking, and switches to the router's address as soon as one arrives. With "Never" the rescue address is only added next to a DHCP address.</small>
+<div class="row actions"><button type="button" id="rescue-save">Save &amp; restart</button></div>
+<p id="rescue-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-dhcpres" id="dhcpres"><summary><h2 id="h-dhcpres">DHCP reservations</h2></summary>
+<p class="lead">Always the same address for a device, from this device's DHCP server. Applied at once.</p>
+<ul id="res-list" class="plain"><li>None.</li></ul>
+<div class="grid2">
+<div><label for="res-mac">Device MAC</label>
+<input id="res-mac" maxlength="17" autocomplete="off" spellcheck="false" placeholder="aa:bb:cc:dd:ee:ff"></div>
+<div><label for="res-ip">Address</label>
+<input id="res-ip" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.1.50"></div>
+</div>
+<div class="row actions"><button type="button" id="res-add" class="secondary">Add</button><button type="button" id="res-save">Save</button></div>
+<small id="res-hint">Used in router and gateway modes and in NAT networks, where this device hands out addresses; the address must be in that network. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Up to 16.</small>
+<p id="res-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<!-- its code is loaded by index.js on the first opening of the pane -->
+<details class="pane" aria-labelledby="h-fwr-rules" id="firewall"><summary><h2 id="h-fwr-rules">Traffic rules <small id="fwr-count" class="fwr-count"></small></h2></summary>
+<p class="lead">Accept, reject or drop traffic from the NAT networks of this device. Applied at once and saved, without a restart.</p>
+<ul class="fwr-notes">
+<li>The rules are checked in order: the first matching rule wins.</li>
+<li>They run before the networks' “May reach” settings: a rule can block what “May reach” allows, or allow what it blocks.</li>
+<li>Bridged networks are not filtered: their traffic does not pass this device's IP filter.</li>
+<li>This device's web page stays reachable from the networks allowed to reach the device, whatever the rules say.</li>
+</ul>
+<p id="fwr-clock" class="hint"></p>
+<div id="fwr-list"><p class="fwr-empty">Loading…</p></div>
+<div class="row"><button type="button" id="fwr-add" disabled>Add rule</button></div>
+<p id="fwr-msg" class="msg" role="status" aria-live="polite"></p>
+<div id="fwr-edit" hidden>
+<h3 id="h-fwr-edit">Rule</h3>
+<div id="fwr-form">
+<label for="fwr-name">Name</label>
+<input id="fwr-name" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Block_Guest_LAN">
+<small>1–32 characters, letters, digits and punctuation except “;”.</small>
+<div class="grid2">
+<div><label for="fwr-proto">Protocol</label>
+<select id="fwr-proto"><option value="any">Any</option><option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcpudp">TCP+UDP</option><option value="icmp">ICMP</option></select></div>
+<div><label for="fwr-action">Action</label>
+<select id="fwr-action"><option value="accept">Accept</option><option value="reject">Reject</option><option value="drop">Drop</option></select></div>
+</div>
+<small>Reject answers with a TCP reset (or “unreachable” for other traffic); drop discards silently.</small>
+<div class="grid2">
+<div><label for="fwr-src">Source network</label>
+<select id="fwr-src"></select>
+<small id="fwr-src-note" hidden></small></div>
+<div><label for="fwr-src-ip">Source address (optional)</label>
+<input id="fwr-src-ip" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.0.2.50 or 10.0.2.0/24"></div>
+</div>
+<div id="fwr-src-port-box"><label for="fwr-src-port">Source port (optional)</label>
+<input id="fwr-src-port" maxlength="11" autocomplete="off" inputmode="numeric" placeholder="1024-65535"></div>
+<div class="grid2">
+<div><label for="fwr-dest">Destination</label>
+<select id="fwr-dest"></select></div>
+<div id="fwr-dest-ip-box"><label for="fwr-dest-ip">Destination address (optional)</label>
+<input id="fwr-dest-ip" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.147.0.0/16"></div>
+</div>
+<div id="fwr-dest-port-box"><label for="fwr-dest-port">Destination port (optional)</label>
+<input id="fwr-dest-port" maxlength="11" autocomplete="off" inputmode="numeric" placeholder="80 or 8000-8080"></div>
+<small id="fwr-port-hint">Ports: one port (80) or a range (8000-8080), for TCP and UDP only.</small>
+<div class="grid2">
+<div><label for="fwr-from">Time from (optional)</label>
+<input id="fwr-from" type="time"></div>
+<div><label for="fwr-to">Time to</label>
+<input id="fwr-to" type="time"></div>
+</div>
+<small>Device local time; the range may cross midnight (22:00 to 06:00). Empty: always.</small>
+<p class="hint">Days (none ticked: every day)</p>
+<div class="checks">
+<label class="check"><input type="checkbox" id="fwr-day1">Mon</label><label class="check"><input type="checkbox" id="fwr-day2">Tue</label><label class="check"><input type="checkbox" id="fwr-day3">Wed</label><label class="check"><input type="checkbox" id="fwr-day4">Thu</label><label class="check"><input type="checkbox" id="fwr-day5">Fri</label><label class="check"><input type="checkbox" id="fwr-day6">Sat</label><label class="check"><input type="checkbox" id="fwr-day7">Sun</label>
+</div>
+<div class="row actions"><button type="button" id="fwr-save">Save rule</button><button type="button" id="fwr-cancel" class="secondary">Cancel</button></div>
+<p id="fwr-edit-msg" class="msg" role="status" aria-live="polite"></p>
+</div>
+</div>
+</details>
+
+<details class="pane" aria-labelledby="h-pfwd" id="portfwd"><summary><h2 id="h-pfwd">Port forwarding</h2></summary>
+<p class="lead">Connections from the Internet side to a port of this device go to a device in one of its NAT networks. Applied at once and saved, without a restart.</p>
+<p id="pf-where" class="hint"></p>
+<ul id="pf-list" class="plain"><li>Loading…</li></ul>
+<div class="grid2">
+<div><label for="pf-name">Name (optional)</label>
+<input id="pf-name" maxlength="32" autocomplete="off" spellcheck="false" placeholder="NAS"></div>
+<div><label for="pf-proto">Protocol</label>
+<select id="pf-proto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcpudp">TCP+UDP</option></select></div>
+<div><label for="pf-ext">External port</label>
+<input id="pf-ext" maxlength="11" autocomplete="off" inputmode="numeric" placeholder="8080 or 6000-6010"></div>
+<div><label for="pf-ip">Device address</label>
+<input id="pf-ip" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.1.50"></div>
+<div><label for="pf-int">Device port (optional)</label>
+<input id="pf-int" maxlength="5" autocomplete="off" inputmode="numeric" placeholder="the external port"></div>
+</div>
+<small>The device must be in a NAT network of this device: give it a fixed address with a DHCP reservation. A port range keeps its length (6000-6010 to port 7000 is 7000-7010). TCP 80 and 23 and UDP 67-68 stay with this device. Up to 16 rules.</small>
+<div class="row actions"><button type="button" id="pf-add" class="secondary">Add</button><button type="button" id="pf-save">Save</button></div>
+<p id="pf-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-routes" id="routes"><summary><h2 id="h-routes">Static routes</h2></summary>
+<p class="lead">Networks reached through another router on a network this device is connected to. Applied at once and saved, without a restart.</p>
+<ul id="rt-list" class="plain"><li>Loading…</li></ul>
+<div class="grid2">
+<div><label for="rt-dest">Destination network</label>
+<input id="rt-dest" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.9.0.0/16"></div>
+<div><label for="rt-gw">Gateway</label>
+<input id="rt-gw" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.2"></div>
+</div>
+<small>The gateway must be on a network this device is directly connected to; a route waits until it is reachable. Up to 16 routes.</small>
+<div class="row actions"><button type="button" id="rt-add" class="secondary">Add</button><button type="button" id="rt-save">Save</button></div>
+<p id="rt-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-clacc" id="clients"><summary><h2 id="h-clacc">Client access</h2></summary>
+<p class="lead">For the devices connected to the Wi-Fi networks of this device. Applied at once, without a restart.</p>
+<h3>Speed limit per client</h3>
+<div class="grid2">
+<div><label for="cl-down">Download ↓ (Mbps)</label>
+<input id="cl-down" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
+<div><label for="cl-up">Upload ↑ (Mbps)</label>
+<input id="cl-up" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
+</div>
+<small>0 = no limit. Each client has its own limit, so one big download no longer slows everyone down. Keep it well above video calls (1–4 Mbps).</small>
+<div class="row actions"><button type="button" id="climits-save">Save</button></div>
+<p id="climits-msg" class="msg" role="status" aria-live="polite"></p>
+<h3>Blocked devices</h3>
+<ul id="blocked-list" class="plain"><li>None.</li></ul>
+<small>Block a device from the client list in the Status tab. A phone with a random Wi-Fi address may get a new one and connect again.</small>
+<p id="blocked-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
 </div>
 
+<!-- ============================== VPN ============================== -->
 <div class="tab" id="tab-vpn" role="tabpanel">
 <form id="wg-form" novalidate>
-<section aria-labelledby="h-wg" id="wireguard">
-<h2 id="h-wg">WireGuard</h2>
-<p class="hint">Connects this device to a WireGuard server as a peer: the page and Telnet become reachable at the tunnel address. Requires an admin password. Saving restarts the device.</p>
-<label for="wg-public">This device's public key</label>
-<p id="wg-public" class="key">–</p>
-<div class="row"><button type="button" id="wg-copy" class="secondary">Copy public key</button></div>
-<small>Add this key as a peer on the server, with the tunnel address below as its allowed IP. The private key is generated on the device, replaced after a factory reset, and never leaves it.</small>
+<details class="pane" aria-labelledby="h-wg" id="wireguard"><summary><h2 id="h-wg">WireGuard</h2></summary>
+<p class="lead">Connects this device to a WireGuard server as a peer: the page and Telnet become reachable at the tunnel address. Requires an admin password. Saving restarts the device.</p>
 <label class="check"><input type="checkbox" id="wg-enabled"> Enable WireGuard</label>
+<label for="wg-public">This device's public key</label>
+<div class="inline">
+<p id="wg-public" class="key">–</p>
+<button type="button" id="wg-copy" class="secondary">Copy</button>
+</div>
+<small>Add this key as a peer on the server, with the tunnel address below as its allowed IP. The private key is generated on the device and never leaves it.</small>
 <label for="wg-address">Tunnel address</label>
 <input id="wg-address" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.8.0.30/24">
 <small>This device's address and prefix inside the tunnel; the whole prefix is routed through it.</small>
 <label for="wg-peer">Server public key</label>
 <input id="wg-peer" maxlength="44" autocomplete="off" spellcheck="false" placeholder="44 base64 characters">
-<label for="wg-endpoint">Server endpoint</label>
-<input id="wg-endpoint" maxlength="63" autocomplete="off" spellcheck="false" placeholder="host name or IPv4 address">
-<label for="wg-port">Server port</label>
-<input id="wg-port" inputmode="numeric" maxlength="5">
-<label for="wg-keepalive">Persistent keepalive (seconds)</label>
-<input id="wg-keepalive" inputmode="numeric" maxlength="4">
-<small>25 keeps the tunnel open through NAT; 0 disables.</small>
-<label for="wg-watchdog">Restart when the tunnel is down for (minutes)</label>
-<input id="wg-watchdog" inputmode="numeric" maxlength="4" placeholder="0">
-<small>0 turns this off. Otherwise 5–1440: without a WireGuard session for that long (since start-up or the last connected moment), the device restarts and tries again from scratch — useful when nobody is on site.</small>
+<div class="grid2 wide-first">
+<div><label for="wg-endpoint">Server endpoint</label>
+<input id="wg-endpoint" maxlength="63" autocomplete="off" spellcheck="false" placeholder="host name or IPv4 address"></div>
+<div><label for="wg-port">Port</label>
+<input id="wg-port" inputmode="numeric" maxlength="5"></div>
+</div>
+<details class="adv">
+<summary>Advanced</summary>
+<div class="grid2">
+<div><label for="wg-keepalive">Persistent keepalive (s)</label>
+<input id="wg-keepalive" inputmode="numeric" maxlength="4"></div>
+<div><label for="wg-watchdog">Restart when down for (min)</label>
+<input id="wg-watchdog" inputmode="numeric" maxlength="4" placeholder="0"></div>
+</div>
+<small>Keepalive 25 keeps the tunnel open through NAT (0 disables). Restart: 0 = off, otherwise 5–1440 minutes without a session, useful when nobody is on site.</small>
 <label for="wg-dns">DNS for networks sent through the tunnel</label>
 <input id="wg-dns" maxlength="15" autocomplete="off" spellcheck="false" placeholder="1.1.1.1">
-<small>Offered by DHCP to networks whose Internet goes through WireGuard (the upstream router's DNS is not reachable from there).</small>
 <label for="wg-psk">Preshared key (optional)</label>
 <input id="wg-psk" type="password" maxlength="44" autocomplete="off" spellcheck="false">
 <small id="wg-psk-hint">Leave empty for none.</small>
-<label class="check"><input type="checkbox" id="wg-wss"> Carry WireGuard over HTTPS (wstunnel WebSocket, TCP 443)</label>
-<small>For networks that block UDP. The server must run wstunnel and forward to the server port above on its own address.</small>
+<label class="check"><input type="checkbox" id="wg-wss"> Carry WireGuard over HTTPS (wstunnel, TCP 443)</label>
+<small>For networks that block UDP. The server must run wstunnel and forward to the server port above.</small>
 <div id="wg-wss-fields">
 <label for="wg-wss-path">WebSocket path</label>
 <input id="wg-wss-path" maxlength="95" autocomplete="off" spellcheck="false" placeholder="/wstunnel/events">
@@ -196,641 +481,275 @@ legend{font-weight:600;padding:0 4px}
 <input id="wg-wss-key" maxlength="64" autocomplete="off" spellcheck="false" placeholder="64 hex characters">
 <small>The connection is trusted only if the server's certificate carries this key.</small>
 </div>
-<div class="row"><button type="submit">Save &amp; restart</button></div>
+</details>
+<div class="row actions"><button type="submit">Save &amp; restart</button></div>
 <p id="wg-msg" class="msg" role="status" aria-live="polite"></p>
-</section>
+</details>
 </form>
-
 </div>
 
-<div class="tab" id="tab-system2" role="tabpanel">
-<form id="startup-form" novalidate>
-<section aria-labelledby="h-startup" id="startup">
-<h2 id="h-startup">Startup script</h2>
-<p class="hint">One console command per line (up to 16), run once at every boot, in order, about 20 seconds after start, exactly as typed at the Telnet prompt (for example <code>net route add 10.9.0.0 255.255.0.0 192.168.1.2</code>). Saved without restarting.</p>
-<label for="startup-script">Script</label>
-<textarea id="startup-script" rows="8" spellcheck="false" autocomplete="off" wrap="off"></textarea>
-<p class="hint" id="startup-results-title" hidden>Results of the last boot:</p>
-<ol id="startup-results"></ol>
-<div class="row"><button type="submit">Save script</button></div>
-<p id="startup-msg" class="msg" role="status" aria-live="polite"></p>
-</section>
-</form>
-
-<section aria-labelledby="h-name">
-<h2 id="h-name">Device name</h2>
-<label for="mdns-name">Name on the network (mDNS)</label>
-<input id="mdns-name" maxlength="63" autocomplete="off" spellcheck="false" placeholder="extender">
-<small id="mdns-hint">Reachable as http://&lt;name&gt;.local/ from computers and phones on its networks, without knowing its address. Letters, digits and “-”; empty turns it off.</small>
-<div class="row"><button type="button" id="mdns-save" class="secondary">Save name</button></div>
-<label for="tz-offset">Local time offset from UTC (minutes)</label>
-<input id="tz-offset" inputmode="numeric" maxlength="4" placeholder="-180">
-<small id="tz-hint">Used by network schedules. -180 is Brasília time.</small>
-<div class="row"><button type="button" id="tz-save" class="secondary">Save offset</button></div>
-<p id="mdns-msg" class="msg" role="status" aria-live="polite"></p>
-</section>
-
-<section aria-labelledby="h-backup">
-<h2 id="h-backup">Settings file</h2>
-<p class="hint">Download every setting as a text file and restore it later, for example after a factory reset. The file contains the Wi-Fi, uplink and admin passwords: keep it private. The WireGuard device key is never included; a restored device keeps its own key.</p>
+<!-- ============================== Maintenance ============================== -->
+<div class="tab" id="tab-maint" role="tabpanel">
+<details class="pane" aria-labelledby="h-system"><summary><h2 id="h-system">Maintenance</h2></summary>
+<div class="row">
+<button type="button" id="reboot" class="secondary">Restart</button>
+<button type="button" id="counters-reset" class="secondary">Reset traffic counters</button>
+<button type="button" id="factory" class="danger">Restore factory defaults</button>
+</div>
+<small>Factory defaults: open network “Extender-&lt;MAC&gt;”, no admin password, Telnet disabled. The reset button does the same when held for more than about 3 seconds; a short press restarts.</small>
+<p id="system-msg" class="msg" role="status" aria-live="polite"></p>
+<h3 id="h-reboot-at">Automatic restart</h3>
+<div class="grid2">
+<div><label for="reboot-mode">Every day</label>
+<select id="reboot-mode">
+<option value="off">Off</option>
+<option value="on">At a fixed time</option>
+</select></div>
+<div id="reboot-time-box" hidden><label for="reboot-time">Local time</label>
+<input id="reboot-time" type="time" value="04:00"></div>
+</div>
+<small>Needs the device to know the time (Internet).</small>
+<div class="row actions"><button type="button" id="reboot-save">Save</button></div>
+<p id="reboot-msg" class="msg" role="status" aria-live="polite"></p>
+<label for="uplink-wd">When the main router is unreachable for</label>
+<select id="uplink-wd">
+<option value="0">Never</option>
+<option value="5">5 minutes</option>
+<option value="10">10 minutes</option>
+<option value="20">20 minutes</option>
+<option value="30">30 minutes</option>
+<option value="60">60 minutes</option>
+</select>
+<small>Only with a Wi-Fi uplink; at most once an hour, never in the first hour after a restart.</small>
+<div class="row actions"><button type="button" id="uplink-wd-save">Save</button></div>
+<p id="uplink-wd-msg" class="msg" role="status" aria-live="polite"></p>
+<h3 id="h-backup">Settings file</h3>
+<p class="lead">Every setting as a text file, to restore later (for example after a factory reset). It contains the Wi-Fi, uplink and admin passwords: keep it private. The WireGuard device key is never included.</p>
 <div class="row"><button type="button" id="backup" class="secondary">Download settings</button></div>
 <label for="restore-file">Restore from a file</label>
 <input id="restore-file" type="file" accept=".txt,text/plain">
 <div class="row"><button type="button" id="restore" class="danger">Restore &amp; restart</button></div>
 <p id="backup-msg" class="msg" role="status" aria-live="polite"></p>
-</section>
+</details>
 
-<section aria-labelledby="h-log">
-<h2 id="h-log">Log</h2>
-<p class="hint">The last console messages (WireGuard, WSS, mDNS, networks). Optionally sent as syslog over UDP to a server, for example the WireGuard server, to follow the device without a serial cable.</p>
-<div class="row"><button type="button" id="log-refresh" class="secondary">Show log</button></div>
-<pre id="log-view" hidden></pre>
-<label for="log-server">Remote syslog server</label>
-<input id="log-server" maxlength="21" autocomplete="off" spellcheck="false" placeholder="10.8.0.1:514">
-<small>IPv4 address with an optional :port (default 514). Empty turns it off.</small>
-<div class="row"><button type="button" id="log-save" class="secondary">Save server</button></div>
-<p id="log-msg" class="msg" role="status" aria-live="polite"></p>
-</section>
-
-<section aria-labelledby="h-system">
-<h2 id="h-system">System</h2>
-<div class="row">
-<button type="button" id="reboot" class="secondary">Restart</button>
-<button type="button" id="factory" class="danger">Restore factory defaults</button>
-</div>
-<small>Factory defaults: open network “Extender-&lt;MAC&gt;”, no admin password, Telnet disabled. The reset button does the same when held for more than 4 seconds; a short press restarts.</small>
-</section>
-
-<section aria-labelledby="h-firmware">
-<h2 id="h-firmware">Firmware update</h2>
-<p class="hint">Upload a firmware image (zxrouter uImage, .img). It is checked first (header, checksums, target). <strong>Test in RAM</strong> runs it without writing flash: a restart returns to the installed firmware. <strong>Install</strong> writes only the firmware partition (boot loader, settings and Wi-Fi calibration are kept) and restarts. Do not unplug the device while installing. Requires an admin password.</p>
+<details class="pane" aria-labelledby="h-firmware"><summary><h2 id="h-firmware">Firmware update</h2></summary>
+<p class="lead">Upload a firmware image (.img). <strong>Check</strong> verifies it, <strong>Test in RAM</strong> runs it without writing flash (a restart returns to the installed firmware), <strong>Install</strong> writes it and restarts: boot loader, settings and Wi-Fi calibration are kept. Do not unplug the device while installing. Requires an admin password.</p>
 <label for="fw-file">Firmware image</label>
 <input id="fw-file" type="file" accept=".img,.bin">
-<div class="row">
+<div class="row actions">
 <button type="button" id="fw-check" class="secondary">Check</button>
 <button type="button" id="fw-test" class="secondary">Test in RAM</button>
 <button type="button" id="fw-install" class="danger">Install</button>
 </div>
 <p id="fw-msg" class="msg" role="status" aria-live="polite"></p>
-<p id="system-msg" class="msg" role="status" aria-live="polite"></p>
-</section>
+</details>
 
+<details class="pane" aria-labelledby="h-diag"><summary><h2 id="h-diag">Diagnostics and log</h2></summary>
+<label for="diag-host">Ping and DNS test</label>
+<div class="inline">
+<input id="diag-host" maxlength="63" autocomplete="off" spellcheck="false" placeholder="empty: the main router">
+<button type="button" id="diag-run" class="secondary">Test</button>
+<button type="button" id="trace-run" class="secondary">Traceroute</button>
+</div>
+<small>Test resolves the name and sends 3 pings: 8.8.8.8 tests the Internet, www.google.com also DNS. Traceroute shows each router on the way, one row at a time (up to 30, about 1 s per row; * = no answer from that router).</small>
+<pre id="diag-out" class="diag" hidden></pre>
+<h3 id="h-log">Log</h3>
+<div class="row log-bar"><button type="button" id="log-refresh" class="secondary">Show log</button><button type="button" id="log-download" class="secondary" hidden>Download log</button>
+<span class="log-opts"><label class="radio"><input type="checkbox" id="log-quiet" checked> Hide repetitive DHCP and 802.1X messages</label>
+<label class="radio"><input type="checkbox" id="log-auto"> Refresh every 5 seconds</label></span></div>
+<div id="log-tools" hidden>
+<label for="log-filter">Filter</label>
+<input id="log-filter" autocomplete="off" spellcheck="false" placeholder="for example wg, DHCP, uplink">
+<small id="log-count"></small>
+</div>
+<pre id="log-view" hidden></pre>
+
+<details class="adv">
+<summary>Advanced: logging and remote syslog</summary>
+<h3 id="h-logging">Logging</h3>
+<div class="grid2">
+<div><label for="serial-quiet">Serial quiet after (min)</label>
+<input id="serial-quiet" type="number" min="0" max="120" step="1" inputmode="numeric"></div>
+<div><label for="drv-log">Wi-Fi driver messages</label>
+<select id="drv-log">
+<option value="0">Minimal</option>
+<option value="1">Errors (default)</option>
+<option value="2">Warnings</option>
+<option value="3">Trace — prints Wi-Fi passwords</option>
+<option value="4">Info — very verbose, slow</option>
+</select></div>
+</div>
+<small>Serial: 0 = always on. Writing to the serial port keeps the CPU busy; when quiet, pressing Enter on it shows the messages again. The log above always has everything. <span id="serial-state"></span> The driver level is kept until changed here.</small>
+<div class="row actions"><button type="button" id="logging-save">Save</button></div>
+<p id="logging-msg" class="msg" role="status" aria-live="polite"></p>
+<h3>Remote syslog</h3>
+<label for="log-server">Server</label>
+<input id="log-server" maxlength="21" autocomplete="off" spellcheck="false" placeholder="10.8.0.1:514">
+<small>Sends the log lines over UDP, for example to the WireGuard server. IPv4 address with an optional :port (default 514); empty turns it off.</small>
+<div class="row actions"><button type="button" id="log-save">Save server</button></div>
+<p id="log-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+</details>
+</div>
+
+<!-- ============================== System ============================== -->
+<div class="tab" id="tab-system" role="tabpanel">
+<details class="pane" aria-labelledby="h-admin" id="admin"><summary><h2 id="h-admin">Access</h2></summary>
+<form id="admin-form" novalidate>
+<p class="lead">The credentials protect this page and Telnet.</p>
+<label for="admin-user">User name</label>
+<input id="admin-user" maxlength="31" autocomplete="username" spellcheck="false">
+<div id="current-field">
+<label for="admin-current">Current password</label>
+<input id="admin-current" type="password" maxlength="63" autocomplete="current-password">
+</div>
+<div class="grid2">
+<div><label for="admin-password">New password</label>
+<input id="admin-password" type="password" maxlength="63" autocomplete="new-password"></div>
+<div><label for="admin-confirm">Confirm new password</label>
+<input id="admin-confirm" type="password" maxlength="63" autocomplete="new-password"></div>
+</div>
+<small>8–63 printable ASCII characters, no spaces. Leave both empty to remove the password.</small>
+<div class="row actions"><button type="submit">Save credentials</button></div>
+<p id="admin-msg" class="msg" role="status" aria-live="polite"></p>
+</form>
+</details>
+
+<details class="pane" aria-labelledby="h-telnet" id="telnet"><summary><h2 id="h-telnet">Telnet</h2></summary>
+<p class="lead">Console of the device over the network, with the admin credentials.</p>
+<label for="telnet-mode">Telnet console (TCP 23)</label>
+<select id="telnet-mode">
+<option value="on">Allowed (needs an admin password and a WPA2 network)</option>
+<option value="off">Off</option>
+</select>
+<div class="row actions"><button type="button" id="telnet-save">Save</button></div>
+<p id="telnet-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-name" id="name"><summary><h2 id="h-name">Time, name and region</h2></summary>
+<label for="tz-offset">Time zone</label>
+<select id="tz-offset">
+<optgroup label="Europe, with automatic summer time">
+<option value="EU:0">Lisbon, London, Dublin (UTC+0 / +1)</option>
+<option value="EU:60">Rome, Berlin, Paris, Madrid (UTC+1 / +2)</option>
+<option value="EU:120">Athens, Helsinki, Bucharest (UTC+2 / +3)</option>
+</optgroup>
+<optgroup label="Fixed offset, no summer time" id="tz-fixed"></optgroup>
+</select>
+<small id="tz-hint">Used by network schedules. -180 is Brasília time.</small>
+<div class="row actions"><button type="button" id="tz-save">Save time zone</button></div>
+<h3>Name on the network</h3>
+<label for="mdns-name">mDNS name</label>
+<input id="mdns-name" maxlength="63" autocomplete="off" spellcheck="false" placeholder="extender">
+<small id="mdns-hint">Reachable as http://&lt;name&gt;.local/ from computers and phones on its networks. Letters, digits and “-”; empty turns it off.</small>
+<div class="row actions"><button type="button" id="mdns-save">Save name</button></div>
+<p id="mdns-msg" class="msg" role="status" aria-live="polite"></p>
+<h3 id="h-region">Wi-Fi region</h3>
+<label for="region">Country (2.4 GHz channels allowed)</label>
+<select id="region">
+<option value="IT">Italy (channels 1–13)</option>
+<option value="DE">Germany (channels 1–13)</option>
+<option value="FR">France (channels 1–13)</option>
+<option value="ES">Spain (channels 1–13)</option>
+<option value="GB">United Kingdom (channels 1–13)</option>
+<option value="BR">Brazil (channels 1–13)</option>
+<option value="CN">China (channels 1–13)</option>
+<option value="US">United States (channels 1–11)</option>
+<option value="CA">Canada (channels 1–11)</option>
+<option value="JP">Japan (channels 1–14)</option>
+</select>
+<div class="row actions"><button type="button" id="region-save">Save &amp; restart</button></div>
+<p id="region-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-led" id="leds"><summary><h2 id="h-led">LEDs</h2></summary>
+<label for="led-mode">LEDs</label>
+<select id="led-mode">
+<option value="on">On</option>
+<option value="off">Off</option>
+<option value="night">Off during a time window</option>
+</select>
+<div id="led-night" class="grid2" hidden>
+<div><label for="led-from">Off from</label>
+<input id="led-from" type="time" value="22:00"></div>
+<div><label for="led-to">Until</label>
+<input id="led-to" type="time" value="07:00"></div>
+</div>
+<small>Device local time (time zone above); the window may cross midnight and waits for the device to know the time. Switched off: the Ethernet port LEDs and the Wi-Fi LED, which the chip drives. A power or system LED wired to the supply cannot be switched off. Applied at once, without a restart.</small>
+<p class="hint">LED functions: up to three LEDs on GPIO pins, each with the level that lights it and what it shows. To find which pin drives which LED, run <code>led test</code> on the console (Telnet or serial): each usable pin lights for 2 seconds in turn. Off and the time window above still switch these LEDs off.</p>
+<fieldset id="led1-row"><legend>LED 1</legend>
+<div class="grid2">
+<div><label for="led1-pin">GPIO pin</label>
+<select id="led1-pin"><option value="">Unused</option></select></div>
+<div><label for="led1-level">Lit when the pin is</label>
+<select id="led1-level"><option value="high">High</option><option value="low">Low</option></select></div>
+</div>
+<label for="led1-func">Function</label>
+<select id="led1-func">
+<option value="hardware">Hardware: the pin's own function (GPIO39-44: Ethernet and Wi-Fi LEDs)</option>
+<option value="off">Off</option>
+<option value="on">On</option>
+<option value="uplink">Uplink: on connected, slow blink connecting, off without Wi-Fi uplink</option>
+<option value="signal">Signal: on at -65 dBm or better, slow blink weaker, off not connected</option>
+<option value="clients">Clients: on while a Wi-Fi device is connected</option>
+<option value="activity">Activity: fast blink while traffic passes</option>
+</select>
+</fieldset>
+<fieldset id="led2-row"><legend>LED 2</legend>
+<div class="grid2">
+<div><label for="led2-pin">GPIO pin</label>
+<select id="led2-pin"><option value="">Unused</option></select></div>
+<div><label for="led2-level">Lit when the pin is</label>
+<select id="led2-level"><option value="high">High</option><option value="low">Low</option></select></div>
+</div>
+<label for="led2-func">Function</label>
+<select id="led2-func">
+<option value="hardware">Hardware: the pin's own function (GPIO39-44: Ethernet and Wi-Fi LEDs)</option>
+<option value="off">Off</option>
+<option value="on">On</option>
+<option value="uplink">Uplink: on connected, slow blink connecting, off without Wi-Fi uplink</option>
+<option value="signal">Signal: on at -65 dBm or better, slow blink weaker, off not connected</option>
+<option value="clients">Clients: on while a Wi-Fi device is connected</option>
+<option value="activity">Activity: fast blink while traffic passes</option>
+</select>
+</fieldset>
+<fieldset id="led3-row"><legend>LED 3</legend>
+<div class="grid2">
+<div><label for="led3-pin">GPIO pin</label>
+<select id="led3-pin"><option value="">Unused</option></select></div>
+<div><label for="led3-level">Lit when the pin is</label>
+<select id="led3-level"><option value="high">High</option><option value="low">Low</option></select></div>
+</div>
+<label for="led3-func">Function</label>
+<select id="led3-func">
+<option value="hardware">Hardware: the pin's own function (GPIO39-44: Ethernet and Wi-Fi LEDs)</option>
+<option value="off">Off</option>
+<option value="on">On</option>
+<option value="uplink">Uplink: on connected, slow blink connecting, off without Wi-Fi uplink</option>
+<option value="signal">Signal: on at -65 dBm or better, slow blink weaker, off not connected</option>
+<option value="clients">Clients: on while a Wi-Fi device is connected</option>
+<option value="activity">Activity: fast blink while traffic passes</option>
+</select>
+</fieldset>
+<div class="row actions"><button type="button" id="led-save">Save</button></div>
+<p id="led-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-startup" id="startup"><summary><h2 id="h-startup">Startup script</h2></summary>
+<form id="startup-form" novalidate>
+<p class="lead">One console command per line (up to 16), run once at every boot about 20 seconds after start, exactly as typed at the Telnet prompt (for example <code>net route add 10.9.0.0 255.255.0.0 192.168.1.2</code>).</p>
+<label for="startup-script">Script</label>
+<textarea id="startup-script" rows="6" spellcheck="false" autocomplete="off" wrap="off"></textarea>
+<p class="hint" id="startup-results-title" hidden>Results of the last boot:</p>
+<ol id="startup-results"></ol>
+<div class="row actions"><button type="submit">Save script</button></div>
+<p id="startup-msg" class="msg" role="status" aria-live="polite"></p>
+</form>
+</details>
 </div>
 
 <footer>Instructions for agents: <a href="/llms.txt">/llms.txt</a></footer>
 </main>
-<script id="wifi-state" type="application/json"><% CGI_WIFI_STATE(); %></script>
-<script>
-(function () {
-'use strict';
-var $ = function (id) { return document.getElementById(id); };
-var state = {};
-try { state = JSON.parse($('wifi-state').textContent); } catch (e) {}
-var setupForm = $('setup-form'), adminForm = $('admin-form');
-var TABS = {status: ['tab-status'], network: ['tab-network'], vpn: ['tab-vpn'], system: ['tab-system', 'tab-system2']};
-function showTab(name) {
-  if (!TABS[name]) name = 'status';
-  Object.keys(TABS).forEach(function (t) { TABS[t].forEach(function (id) { $(id).hidden = t !== name; }); });
-  Array.prototype.forEach.call(document.querySelectorAll('nav.tabs button'), function (b) { b.setAttribute('aria-selected', String(b.getAttribute('data-tab') === name)); });
-}
-Array.prototype.forEach.call(document.querySelectorAll('nav.tabs button'), function (b) {
-  b.addEventListener('click', function () { var t = b.getAttribute('data-tab'); try { history.replaceState(null, '', '#' + t); } catch (e) {} showTab(t); });
-});
-function tabFromHash() { var h = (location.hash || '').replace('#', ''); showTab(h === 'admin' ? 'system' : h === 'wireless' || h === 'networks' ? 'network' : h); }
-tabFromHash();
-if (window.addEventListener) window.addEventListener('hashchange', tabFromHash);
-
-for (var n = 1; n <= 13; n++) {
-  var o = document.createElement('option'); o.value = String(n); o.textContent = String(n); $('channel').appendChild(o);
-}
-
-function msg(el, text, kind) { el.textContent = text; el.className = 'msg' + (kind ? ' ' + kind : ''); }
-function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-function asciiKey(v) { return /^[\x20-\x7e]{8,63}$/.test(v); }
-function ssidOK(v) { return v.length > 0 && new TextEncoder().encode(v).length <= 32 && !/[\x00-\x1f\x7f]/.test(v); }
-function uptime(s) {
-  var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
-  return (d ? d + ' d ' : '') + (d || h ? h + ' h ' : '') + m + ' min';
-}
-function bytes(n) {
-  n = n || 0;
-  return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
-}
-function securityName(s) { return s === 'OPEN' ? 'open' : s === 'WPAPSKWPA2PSK' ? 'mixed' : 'wpa2'; }
-function renderStatus() {
-  var rep = state.uplink_type === 'wifi' || state.mode === 'repeater' || state.mode === 'router';
-  var nets = (state.networks || []).filter(function (n) { return n.enabled; });
-  $('st-nets').textContent = nets.length ? nets.map(function (n) { return n.ssid + (n.type === 'bridge' || !n.address ? ' (bridge)' : ' (NAT ' + n.address + ')'); }).join(', ') : '–';
-  var built = state.build ? new Date(state.build * 1000).toISOString().slice(0, 10) : '';
-  $('subtitle').textContent = 'Firmware ' + (state.version || '?') + (built ? ' · built ' + built : '');
-  $('st-mode').textContent = (rep ? 'Wi-Fi' : 'Ethernet cable' + (state.wan_address ? ' (' + state.wan_address + ')' : '')) + (state.ethernet === 'net1' ? ' · Ethernet port in network 1' : '');
-  $('st-ssid').textContent = (state.ssid || '–') + (state.device_security === 'open' ? ' (open)' : ' (WPA2)');
-  var up = $('st-uplink');
-  if (!rep) { up.textContent = 'Ethernet'; up.className = ''; }
-  else {
-    var s = (state.uplink_status || '').trim();
-    var connected = /connected/i.test(s) && !/disconnected|not connected/i.test(s);
-    up.textContent = (state.uplink || '–') + ' — ' + (connected ? 'connected' : 'not connected' + (s ? ' (' + s + ')' : '') + '. Check the password and channel.');
-    up.className = connected ? 'ok' : 'bad';
-  }
-  $('st-channel').textContent = state.channel || '–';
-  $('st-admin').textContent = state.admin_password_set ? 'Set (user “' + state.admin_user + '”)' : 'Not set';
-  $('st-telnet').textContent = state.telnet ? 'Enabled (TCP 23)' : 'Disabled — requires an admin password and a WPA2 device network';
-  $('st-uptime').textContent = state.uptime != null ? uptime(state.uptime) : '–';
-  var wg = state.wireguard || {};
-  var wgEl = $('st-wg');
-  if (!wg.enabled) { wgEl.textContent = 'Off'; wgEl.className = ''; }
-  else {
-    wgEl.textContent = (wg.status || wg.state || '–') + (wg.handshake_age >= 0 ? ' · handshake ' + wg.handshake_age + ' s ago' : '') +
-      (wg.state === 'connected' ? ' · ↓ ' + bytes(wg.rx_bytes) + ' ↑ ' + bytes(wg.tx_bytes) : '');
-    wgEl.className = wg.state === 'connected' ? 'ok' : wg.state === 'error' ? 'bad' : '';
-  }
-  $('wg-public').textContent = wg.public_key || 'Generating… reload in a few seconds.';
-  $('wg-psk-hint').textContent = wg.preshared_key_set ? 'A preshared key is set; leave empty to keep it.' : 'Leave empty for none.';
-  $('admin-banner').hidden = !!state.admin_password_set;
-  $('current-field').hidden = !state.admin_password_set;
-  if (state.busy) msg($('st-apply'), 'Applying settings…');
-  else if (state.error) msg($('st-apply'), 'The last change failed (error ' + state.error + ').', 'bad');
-  else msg($('st-apply'), '');
-}
-
-function currentUplink() { var r = setupForm.querySelector('input[name=UPLINK]:checked'); return r ? r.value : 'cable'; }
-function isRepeater() { return currentUplink() === 'wifi'; } /* has a Wi-Fi uplink */
-var NET_MAX = 7; /* 8 beacons on the radio, one kept for a Wi-Fi uplink */
-var REACH = [['device', 'This device']].concat([1, 2, 3, 4, 5, 6, 7].map(function (n) { return ['net' + n, 'Network ' + n]; }), [['lan', 'Local network on the Internet side'], ['wg', 'WireGuard']]);
-(function () {
-  var list = $('net-list');
-  for (var n = 1; n <= NET_MAX; n++) {
-    var fs = document.createElement('fieldset'); fs.id = 'net' + n + '-box';
-    var lg = document.createElement('legend'); lg.textContent = 'Network ' + n; fs.appendChild(lg);
-    function add(el) { fs.appendChild(el); return el; }
-    function input(id, label, attrs) {
-      var l = document.createElement('label'); l.htmlFor = id; l.textContent = label; add(l);
-      var i = document.createElement('input'); i.id = id; Object.keys(attrs || {}).forEach(function (k) { i[k] = attrs[k]; }); return add(i);
-    }
-    function select(id, label, opts) {
-      var l = document.createElement('label'); l.htmlFor = id; l.textContent = label; add(l);
-      var s = document.createElement('select'); s.id = id;
-      opts.forEach(function (o) { var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; s.appendChild(op); });
-      return add(s);
-    }
-    function check(id, label) {
-      var l = document.createElement('label'); l.className = 'check';
-      var c = document.createElement('input'); c.type = 'checkbox'; c.id = id; l.appendChild(c); l.appendChild(document.createTextNode(' ' + label)); return add(l);
-    }
-    input('net' + n + '-ssid', 'Network name (SSID)', {maxLength: 32, spellcheck: false, autocomplete: 'off'});
-    select('net' + n + '-security', 'Security', [['wpa2', 'WPA2-Personal (AES)'], ['open', 'Open (no password)']]);
-    input('net' + n + '-password', 'Password', {type: 'password', maxLength: 63, autocomplete: 'new-password', placeholder: 'leave empty to keep the saved one'});
-    select('net' + n + '-type', 'Type', [['nat', 'NAT: own address range and DHCP'], ['bridge', 'Bridge with the Internet side']]);
-    var nat = document.createElement('div'); nat.id = 'net' + n + '-nat'; add(nat);
-    var keep = fs; fs = nat;
-    input('net' + n + '-address', 'Address/prefix', {maxLength: 18, spellcheck: false, autocomplete: 'off', placeholder: n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24'});
-    if (n === 1) check('net1-dhcp', 'Hand out addresses (DHCP)');
-    check('net' + n + '-internet', 'Internet access');
-    check('net' + n + '-via-wg', 'Internet through the WireGuard tunnel');
-    var p = document.createElement('p'); p.className = 'hint'; p.textContent = 'May reach:'; add(p);
-    var box = document.createElement('div'); box.className = 'checks'; box.id = 'net' + n + '-reach'; add(box);
-    REACH.forEach(function (rr) {
-      if (rr[0] === 'net' + n) return;
-      var l = document.createElement('label'); l.className = 'check';
-      var c = document.createElement('input'); c.type = 'checkbox'; c.id = 'net' + n + '-reach-' + rr[0];
-      l.appendChild(c); l.appendChild(document.createTextNode(' ' + rr[1])); box.appendChild(l);
-    });
-    fs = keep;
-    check('net' + n + '-isolate', 'Clients cannot see each other');
-    if (n > 1) {
-      input('net' + n + '-sched', 'On only between (local time, optional)', {maxLength: 11, spellcheck: false, autocomplete: 'off', placeholder: '08:00-22:00'});
-      var sh = document.createElement('small'); sh.id = 'net' + n + '-sched-hint'; add(sh);
-    }
-    list.appendChild(fs);
-  }
-}());
-
-function fillForms() {
-  var up = state.uplink_type === 'wifi' ? 'wifi' : 'cable';
-  setupForm.querySelector('input[name=UPLINK][value=' + up + ']').checked = true;
-  $('channel').value = String(state.channel >= 1 && state.channel <= 13 ? state.channel : 6);
-  $('uplink').value = state.uplink && state.uplink !== 'ECOSAPClient' ? state.uplink : '';
-  $('uplink-security').value = securityName(state.security);
-  $('ethernet').value = /^(net[1-7]|internet)$/.test(state.ethernet || '') ? state.ethernet : 'net1';
-  $('admin-user').value = state.admin_user || 'admin';
-  $('mdns-name').value = state.mdns_name || '';
-  $('log-server').value = state.log_server || '';
-  $('tz-offset').value = String(state.tz_offset != null ? state.tz_offset : -180);
-  $('tz-hint').textContent = 'Used by network schedules. -180 is Brasília time.' + (state.time ? ' Device time now: ' + state.time + '.' : ' The device does not know the time yet (needs Internet).');
-  var nets = state.networks || [];
-  $('net-count').value = String(Math.max(1, nets.filter(function (x) { return x.enabled; }).length));
-  for (var n = 1; n <= NET_MAX; n++) {
-    var x = nets[n - 1] || {};
-    $('net' + n + '-ssid').value = x.ssid || (n === 1 ? state.ssid || '' : '');
-    $('net' + n + '-security').value = x.security === 'open' || (n === 1 && !x.security && state.device_security === 'open') ? 'open' : 'wpa2';
-    $('net' + n + '-type').value = x.type === 'bridge' ? 'bridge' : 'nat';
-    $('net' + n + '-address').value = x.address || (n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24');
-    $('net' + n + '-internet').checked = x.internet !== 0;
-    $('net' + n + '-via-wg').checked = x.via === 'wg';
-    var reach = (x.reach || (n === 1 ? 'device' : '')).split(',');
-    REACH.forEach(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); if (c) c.checked = reach.indexOf(rr[0]) >= 0; });
-    $('net' + n + '-isolate').checked = !!x.isolate;
-    if (n > 1) {
-      $('net' + n + '-sched').value = x.schedule || '';
-      $('net' + n + '-sched-hint').textContent = x.off_by_schedule ? 'Off now (outside its window).' : 'Empty: always on. The window may cross midnight, e.g. 22:00-06:00.';
-    }
-  }
-  $('net1-dhcp').checked = state.lan ? !!state.lan.dhcp : true;
-  var wg = state.wireguard || {};
-  $('wg-enabled').checked = !!wg.enabled;
-  $('wg-address').value = wg.address || '';
-  $('wg-peer').value = wg.peer_public_key || '';
-  $('wg-endpoint').value = wg.endpoint || '';
-  $('wg-port').value = String(wg.port || 51820);
-  $('wg-keepalive').value = String(wg.keepalive != null && wg.port ? wg.keepalive : 25);
-  $('wg-wss').checked = wg.transport === 'wss';
-  $('wg-wss-path').value = wg.wss_path || '/wstunnel/events';
-  $('wg-wss-name').value = wg.wss_name || '';
-  $('wg-wss-key').value = wg.wss_key || '';
-  $('wg-wss-fields').hidden = !$('wg-wss').checked;
-  $('wg-dns').value = wg.dns || '1.1.1.1';
-  $('wg-watchdog').value = String(wg.watchdog || 0);
-  update();
-}
-
-function update() {
-  var rep = isRepeater(), count = +$('net-count').value;
-  $('uplink-fields').hidden = !rep;
-  var upOpen = $('uplink-security').value === 'open';
-  $('uplink-password').disabled = upOpen;
-  $('uplink-password-hint').hidden = upOpen;
-  $('channel').disabled = rep;
-  $('channel-hint').textContent = rep ? 'With a Wi-Fi uplink the channel follows the selected network.' : '2.4 GHz channel for all networks.';
-  for (var n = 1; n <= NET_MAX; n++) {
-    var nat = $('net' + n + '-type').value === 'nat';
-    $('net' + n + '-box').hidden = n > count;
-    $('net' + n + '-nat').hidden = !nat;
-    $('net' + n + '-password').disabled = $('net' + n + '-security').value === 'open';
-    $('net' + n + '-via-wg').disabled = !$('net' + n + '-internet').checked;
-  }
-}
-setupForm.addEventListener('change', update);
-
-async function fetchState() {
-  var r = await fetch('/wifi_state.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(4000)});
-  return r.json();
-}
-async function refresh() {
-  try { state = await fetchState(); renderStatus(); } catch (e) {}
-}
-
-/* Site survey: fixed-width table; columns located from the header line. */
-function decodeSSID(s) {
-  var m = /^0x((?:[0-9A-Fa-f]{2})+)$/.exec(s);
-  if (!m) return s;
-  var bytes = new Uint8Array(m[1].match(/../g).map(function (h) { return parseInt(h, 16); }));
-  try { return new TextDecoder('utf-8', {fatal: true}).decode(bytes); } catch (e) { return s; }
-}
-function parseSurvey(raw) {
-  var lines = raw.split(/\r?\n/), head = -1, i;
-  for (i = 0; i < lines.length; i++) if (/^Ch\s+SSID\s+BSSID/.test(lines[i])) { head = i; break; }
-  if (head < 0) return [];
-  var h = lines[head];
-  var col = {ssid: h.indexOf('SSID'), bssid: h.indexOf('BSSID'), sec: h.indexOf('Security'), sig: h.search(/Sig(?:an|na)l/) /* driver prints "Siganl" */, mode: h.indexOf('W-Mode')};
-  var best = {};
-  for (i = head + 1; i < lines.length; i++) {
-    var l = lines[i];
-    if (!/^\d+\s/.test(l)) continue;
-    var ssid = decodeSSID(l.slice(col.ssid, col.bssid).trim());
-    if (!ssid) continue; /* hidden network */
-    var net = {ch: parseInt(l.slice(0, col.ssid), 10), ssid: ssid, sec: l.slice(col.sec, col.sig).trim(), signal: parseInt(l.slice(col.sig, col.mode), 10) || 0};
-    if (!best[ssid] || best[ssid].signal < net.signal) best[ssid] = net;
-  }
-  return Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return b.signal - a.signal; });
-}
-function surveySecurity(s) {
-  if (/^NONE/.test(s)) return {value: 'open', label: 'Open'};
-  if (/WPA3|SAE|8021X|EAP/i.test(s) || !/PSK/.test(s)) return {value: null, label: s};
-  if (/WPA1|TKIP/.test(s)) return {value: 'mixed', label: 'WPA/WPA2'};
-  return {value: 'wpa2', label: 'WPA2'};
-}
-function choose(net) {
-  var sec = surveySecurity(net.sec);
-  $('uplink').value = net.ssid;
-  if (sec.value) $('uplink-security').value = sec.value;
-  $('channel').value = String(net.ch);
-  $('uplink-password').value = '';
-  update();
-  if (!sec.value) return msg($('scan-msg'), '“' + net.ssid + '” uses unsupported security (' + sec.label + ').', 'bad');
-  msg($('scan-msg'), 'Selected “' + net.ssid + '” on channel ' + net.ch + '.' + (sec.value === 'open' ? '' : ' Enter its password below.'));
-  if (sec.value !== 'open') $('uplink-password').focus();
-}
-$('scan').addEventListener('click', async function () {
-  var b = this, tb = $('scan-table').tBodies[0];
-  b.disabled = true; msg($('scan-msg'), 'Scanning… (about 5 seconds)');
-  try {
-    var r = await fetch('/wifi_scan.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(15000)});
-    var data = await r.json();
-    if (data.error) throw new Error(data.error === 'busy' ? 'The device is busy; try again shortly.' : 'Scan failed.');
-    var list = parseSurvey(data.raw);
-    tb.textContent = '';
-    list.forEach(function (net) {
-      var tr = document.createElement('tr'), sec = surveySecurity(net.sec);
-      var cells = [document.createElement('td'), document.createElement('td'), document.createElement('td'), document.createElement('td')];
-      var bar = document.createElement('span'), fill = document.createElement('i');
-      tr.tabIndex = 0;
-      cells[0].textContent = net.ssid;
-      bar.className = 'bar'; fill.style.width = Math.min(100, net.signal) + '%'; bar.appendChild(fill);
-      cells[1].appendChild(bar); cells[1].appendChild(document.createTextNode(net.signal + '%'));
-      cells[2].textContent = net.ch;
-      cells[3].textContent = sec.label;
-      cells.forEach(function (c) { tr.appendChild(c); });
-      tr.addEventListener('click', function () { choose(net); });
-      tr.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(net); } });
-      tb.appendChild(tr);
-    });
-    $('scan-table').hidden = !list.length;
-    msg($('scan-msg'), list.length ? list.length + ' networks found. Select one.' : 'No networks found.');
-  } catch (e) { msg($('scan-msg'), e.message || 'Scan failed.', 'bad'); }
-  b.disabled = false;
-});
-
-async function post(url, body, timeout) {
-  var r = await fetch(url, {method: 'POST', body: body, signal: AbortSignal.timeout(timeout || 8000)});
-  return (await r.text()).trim();
-}
-
-setupForm.addEventListener('submit', async function (e) {
-  e.preventDefault();
-  var out = $('setup-msg'), rep = isRepeater(), count = +$('net-count').value, body = new URLSearchParams();
-  var uplink = $('uplink').value, upOpen = $('uplink-security').value === 'open', upPw = $('uplink-password').value, bssid = $('uplink-bssid').value.trim();
-  var cidr = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/, bridged = rep && $('ethernet').value === 'internet';
-  if (rep && !ssidOK(uplink)) return msg(out, 'Internet: network name must be 1–32 bytes without control characters.', 'bad');
-  if (rep && !upOpen && (upPw ? !asciiKey(upPw) : uplink !== state.uplink)) return msg(out, 'Internet: enter the uplink password (8–63 ASCII characters).', 'bad');
-  if (rep && bssid && !/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) return msg(out, 'Internet: BSSID aa:bb:cc:dd:ee:ff, or leave empty.', 'bad');
-  body.set('UPLINK', rep ? 'wifi' : 'cable');
-  body.set('CHANNEL', $('channel').value);
-  if (rep) {
-    body.set('UPLINK_SSID', uplink); body.set('UPLINK_SECURITY', $('uplink-security').value); body.set('UPLINK_PASSWORD', upOpen ? '' : upPw);
-    body.set('UPLINK_BSSID', bssid); body.set('ETHERNET', $('ethernet').value);
-  }
-  body.set('COUNT', String(count));
-  for (var n = 1; n <= count; n++) {
-    var x = (state.networks || [])[n - 1] || {}, ssid = $('net' + n + '-ssid').value, sec = $('net' + n + '-security').value, pw = $('net' + n + '-password').value;
-    var nat = $('net' + n + '-type').value === 'nat', addr = $('net' + n + '-address').value.trim();
-    if (!ssidOK(ssid)) return msg(out, 'Network ' + n + ': name must be 1–32 bytes.', 'bad');
-    if (sec === 'wpa2' && (pw ? !asciiKey(pw) : x.security !== 'wpa2')) return msg(out, 'Network ' + n + ': password of 8–63 ASCII characters.', 'bad');
-    if (nat && !cidr.test(addr)) return msg(out, 'Network ' + n + ': address/prefix, for example ' + (n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24') + '.', 'bad');
-    if (!nat) bridged = true;
-    body.set('SSID' + n, ssid); body.set('SECURITY' + n, sec); body.set('PASSWORD' + n, sec === 'wpa2' ? pw : '');
-    body.set('TYPE' + n, nat ? 'nat' : 'bridge');
-    if (nat) {
-      body.set('ADDRESS' + n, addr);
-      body.set('INTERNET' + n, $('net' + n + '-internet').checked ? '1' : '0');
-      body.set('VIA' + n, $('net' + n + '-via-wg').checked ? 'wg' : 'wan');
-      body.set('REACH' + n, REACH.map(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); return c && c.checked ? rr[0] : ''; }).filter(Boolean).join(','));
-    }
-    body.set('ISOLATE' + n, $('net' + n + '-isolate').checked ? '1' : '0');
-    if (n > 1) {
-      var sc = $('net' + n + '-sched').value.trim();
-      if (sc && !/^([01]\d|2[0-3]):[0-5]\d-(([01]\d|2[0-3]):[0-5]\d|24:00)$/.test(sc)) return msg(out, 'Network ' + n + ': schedule HH:MM-HH:MM, for example 08:00-22:00, or empty.', 'bad');
-      body.set('SCHED' + n, sc);
-    }
-  }
-  body.set('DHCP1', $('net1-dhcp').checked ? '1' : '0');
-  if (rep && $('ethernet').value === 'net1' && bridged) return msg(out, 'Ethernet “part of network 1” needs network 1 as NAT and no bridged network.', 'bad');
-  var en = rep ? /^net([2-7])$/.exec($('ethernet').value) : null;
-  if (en && (+en[1] > count || $('net' + en[1] + '-type').value !== 'nat')) return msg(out, 'Ethernet “part of network ' + en[1] + '” needs network ' + en[1] + ' active and NAT.', 'bad');
-  if (!window.confirm('Save the Internet and network settings and restart the device?')) return;
-  $('apply').disabled = true;
-  try {
-    var text = await post('/setup_apply.html', body, 5000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') { $('apply').disabled = false; return msg(out, err.message, 'bad'); }
-  }
-  $('uplink-password').value = '';
-  for (n = 1; n <= NET_MAX; n++) $('net' + n + '-password').value = '';
-  msg(out, 'Saved. Restarting… reconnect and reload this page in about one minute.', 'good');
-  $('apply').disabled = false;
-});
-
-adminForm.addEventListener('submit', async function (e) {
-  e.preventDefault();
-  var out = $('admin-msg');
-  var user = $('admin-user').value, pw = $('admin-password').value, confirmPw = $('admin-confirm').value;
-  if (!/^[\x21-\x39\x3b-\x7e]{1,31}$/.test(user)) return msg(out, 'User name: 1–31 printable ASCII characters, no spaces or colons.', 'bad');
-  if (pw && !/^[\x21-\x7e]{8,63}$/.test(pw)) return msg(out, 'Password: 8–63 printable ASCII characters, no spaces.', 'bad');
-  if (pw !== confirmPw) return msg(out, 'The new passwords do not match.', 'bad');
-  if (!pw && state.admin_password_set && !window.confirm('Remove the admin password? Anyone on the network will be able to change settings, and Telnet will be disabled.')) return;
-  var body = new URLSearchParams();
-  body.set('USER', user); body.set('PASSWORD', pw); body.set('CONFIRM', confirmPw); body.set('CURRENT', $('admin-current').value);
-  try {
-    var text = await post('/admin_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    ['admin-current', 'admin-password', 'admin-confirm'].forEach(function (id) { $(id).value = ''; });
-    msg(out, pw ? 'Saved. Your browser will ask you to sign in with the new credentials.' : 'Saved. The admin password was removed.', 'good');
-    await delay(1500); refresh();
-  } catch (err) { msg(out, err.message || 'Could not save the credentials.', 'bad'); }
-});
-
-var BOOT_LINES = 16;
-function fillStartup() {
-  var lines = (state.startup || []).map(function (l) { return l.command || ''; });
-  while (lines.length && !lines[lines.length - 1]) lines.pop();
-  $('startup-script').value = lines.join('\n');
-  var list = $('startup-results'), any = false;
-  list.textContent = '';
-  (state.startup || []).forEach(function (l) {
-    if (!l.command) return;
-    var li = document.createElement('li');
-    li.textContent = l.command + ' — ' + (l.result || '–');
-    li.className = /^(ok|pending)$/.test(l.result || '') ? '' : 'bad';
-    list.appendChild(li); any = true;
-  });
-  $('startup-results-title').hidden = !any;
-}
-$('startup-form').addEventListener('submit', async function (e) {
-  e.preventDefault();
-  var out = $('startup-msg'), body = new URLSearchParams();
-  var lines = $('startup-script').value.replace(/\r/g, '').split('\n').map(function (v) { return v.trim(); });
-  while (lines.length && !lines[lines.length - 1]) lines.pop();
-  if (lines.length > BOOT_LINES) return msg(out, 'Up to ' + BOOT_LINES + ' lines.', 'bad');
-  for (var i = 0; i < lines.length; i++) {
-    if (!/^[\x20-\x7e]{0,200}$/.test(lines[i])) return msg(out, 'Line ' + (i + 1) + ': printable ASCII, up to 200 characters.', 'bad');
-    if (/^reboot\b/.test(lines[i])) return msg(out, 'Line ' + (i + 1) + ': reboot is not allowed in the startup script.', 'bad');
-  }
-  body.set('SCRIPT', lines.join('\n'));
-  try {
-    var text = await post('/startup_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, 'Saved. The script runs at the next boot.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not save the script.', 'bad'); }
-});
-
-$('wg-copy').addEventListener('click', async function () {
-  var key = (state.wireguard || {}).public_key, out = $('wg-msg');
-  if (!key) return msg(out, 'The device key is not ready yet.', 'bad');
-  try { await navigator.clipboard.writeText(key); msg(out, 'Public key copied.', 'good'); }
-  catch (e) { msg(out, 'Copy failed; select the key above and copy it manually.', 'bad'); }
-});
-
-$('wg-wss').addEventListener('change', function () { $('wg-wss-fields').hidden = !this.checked; });
-$('wg-form').addEventListener('submit', async function (e) {
-  e.preventDefault();
-  var out = $('wg-msg'), wg = state.wireguard || {};
-  var en = $('wg-enabled').checked, addr = $('wg-address').value.trim(), peer = $('wg-peer').value.trim();
-  var host = $('wg-endpoint').value.trim(), port = $('wg-port').value.trim(), ka = $('wg-keepalive').value.trim(), psk = $('wg-psk').value.trim();
-  var key44 = /^[A-Za-z0-9+\/]{43}=$/;
-  if (addr && !/^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(addr)) return msg(out, 'Tunnel address: IPv4/prefix, for example 10.8.0.30/24.', 'bad');
-  if (peer && !key44.test(peer)) return msg(out, 'Server public key: 44 base64 characters ending in “=”.', 'bad');
-  if (host && !/^[A-Za-z0-9.-]{1,63}$/.test(host)) return msg(out, 'Server endpoint: a host name or IPv4 address.', 'bad');
-  if (!/^\d{1,5}$/.test(port) || +port < 1 || +port > 65535) return msg(out, 'Server port: 1–65535.', 'bad');
-  if (!/^\d{1,4}$/.test(ka) || +ka > 3600) return msg(out, 'Keepalive: 0–3600 seconds.', 'bad');
-  if (psk && !key44.test(psk)) return msg(out, 'Preshared key: 44 base64 characters ending in “=”.', 'bad');
-  var dns = $('wg-dns').value.trim(), wd = $('wg-watchdog').value.trim() || '0';
-  if (!/^\d{1,4}$/.test(wd) || (+wd !== 0 && (+wd < 5 || +wd > 1440))) return msg(out, 'Watchdog: 0 (off) or 5–1440 minutes.', 'bad');
-  if (dns && !/^(\d{1,3}\.){3}\d{1,3}$/.test(dns)) return msg(out, 'DNS: an IPv4 address, for example 1.1.1.1.', 'bad');
-  if (en && (!addr || !peer || !host)) return msg(out, 'Enter the tunnel address, server public key and endpoint to enable WireGuard.', 'bad');
-  if (en && !state.admin_password_set) return msg(out, 'Set an admin password first (Administration).', 'bad');
-  var wss = $('wg-wss').checked, wpath = $('wg-wss-path').value.trim(), wname = $('wg-wss-name').value.trim(), wkey = $('wg-wss-key').value.trim().toLowerCase();
-  if (wss && !/^\/[!-~]{0,94}$/.test(wpath)) return msg(out, 'WebSocket path: starts with “/”, no spaces.', 'bad');
-  if (wname && !/^[A-Za-z0-9.-]{1,63}$/.test(wname)) return msg(out, 'TLS name: a host name.', 'bad');
-  if ((wss || wkey) && !/^[0-9a-f]{64}$/.test(wkey)) return msg(out, 'Server TLS key: 64 hex characters.', 'bad');
-  if (!window.confirm('Save WireGuard settings and restart the device?')) return;
-  var body = new URLSearchParams();
-  body.set('ENABLED', en ? '1' : '0'); body.set('ADDRESS', addr); body.set('PEER_PUBLIC_KEY', peer);
-  body.set('ENDPOINT', host); body.set('PORT', port); body.set('KEEPALIVE', ka);
-  body.set('PRESHARED_KEY', psk || (wg.preshared_key_set ? 'keep' : ''));
-  body.set('TRANSPORT', wss ? 'wss' : 'udp');
-  if (wss || wpath) body.set('WSS_PATH', wpath);
-  body.set('WSS_NAME', wname); body.set('WSS_KEY', wkey);
-  body.set('DNS', dns || '1.1.1.1');
-  body.set('WATCHDOG', String(+wd));
-  try {
-    var text = await post('/wg_apply.html', body, 5000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') return msg(out, err.message, 'bad');
-  }
-  $('wg-psk').value = '';
-  msg(out, 'Saved. Restarting… reload this page in about one minute.', 'good');
-});
-
-async function firmware(action) {
-  var out = $('fw-msg'), f = $('fw-file').files && $('fw-file').files[0];
-  if (!state.admin_password_set) return msg(out, 'Set an admin password first (Administration).', 'bad');
-  if (!f) return msg(out, 'Choose a firmware image (.img).', 'bad');
-  if (f.size < 192 || f.size > 1048640) return msg(out, 'This file is not a firmware image for this device.', 'bad');
-  if (action === 'install' && !window.confirm('Install ' + f.name + ' to flash and restart? Do not unplug the device during installation.')) return;
-  if (action === 'test' && !window.confirm('Run ' + f.name + ' in RAM? A restart returns to the installed firmware.')) return;
-  var body = new FormData(); body.append('firmware', f, f.name);
-  msg(out, 'Uploading ' + f.name + '…');
-  try {
-    var text = await post('/firmware_apply.html?ACTION=' + action, body, 60000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') return msg(out, err.message, 'bad');
-  }
-  if (action === 'check') return msg(out, 'The image is valid for this device.', 'good');
-  if (action === 'test') return msg(out, 'Starting the image in RAM… reload this page in about one minute.', 'good');
-  for (var i = 0; i < 40; i++) {
-    await delay(2000);
-    try {
-      var s = await fetchState(), fw = s.firmware || {};
-      if (fw.state === 'failed') return msg(out, 'Installation failed: ' + fw.error + '. The installed firmware is unchanged unless the error mentions programming.', 'bad');
-      if (fw.state === 'installed') return msg(out, 'Installed. Restarting… reload this page in about one minute.', 'good');
-      msg(out, 'Installing (' + (fw.state || '…') + ')… do not unplug the device.');
-    } catch (e) { return msg(out, 'Installed or restarting… reload this page in about one minute.', 'good'); }
-  }
-}
-$('fw-check').addEventListener('click', function () { firmware('check'); });
-$('fw-test').addEventListener('click', function () { firmware('test'); });
-$('fw-install').addEventListener('click', function () { firmware('install'); });
-
-async function system(action, question, done) {
-  if (!window.confirm(question)) return;
-  var body = new URLSearchParams(); body.set('ACTION', action);
-  try {
-    var text = await post('/system_apply.html', body, 5000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') return msg($('system-msg'), err.message, 'bad');
-  }
-  msg($('system-msg'), done);
-}
-$('log-refresh').addEventListener('click', async function () {
-  var out = $('log-msg');
-  try {
-    var r = await fetch('/log.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(8000)});
-    var text = await r.text();
-    $('log-view').textContent = text || '(empty)';
-    $('log-view').hidden = false;
-    msg(out, '');
-  } catch (err) { msg(out, 'Could not read the log.', 'bad'); }
-});
-$('log-save').addEventListener('click', async function () {
-  var out = $('log-msg'), srv = $('log-server').value.trim(), body = new URLSearchParams();
-  if (srv && !/^(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?$/.test(srv)) return msg(out, 'Server: an IPv4 address with an optional :port, or empty.', 'bad');
-  body.set('ACTION', 'log'); body.set('SERVER', srv);
-  try {
-    var text = await post('/system_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, srv ? 'Saved. Console lines now go to ' + srv + '.' : 'Saved. Remote syslog is off.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not save the server.', 'bad'); }
-});
-$('tz-save').addEventListener('click', async function () {
-  var out = $('mdns-msg'), tz = $('tz-offset').value.trim(), body = new URLSearchParams();
-  if (!/^-?\d{1,3}$/.test(tz) || +tz < -720 || +tz > 840) return msg(out, 'Offset: minutes from UTC, -720 to 840 (for example -180).', 'bad');
-  body.set('ACTION', 'time'); body.set('TZ', tz);
-  try {
-    var text = await post('/system_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, 'Saved.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not save the offset.', 'bad'); }
-});
-$('mdns-save').addEventListener('click', async function () {
-  var out = $('mdns-msg'), name = $('mdns-name').value.trim(), body = new URLSearchParams();
-  if (name && !/^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(name)) return msg(out, 'Name: letters, digits and “-” (not at the ends), up to 63; or empty.', 'bad');
-  body.set('ACTION', 'name'); body.set('NAME', name);
-  try {
-    var text = await post('/system_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, name ? 'Saved. The device answers as ' + name + '.local now.' : 'Saved. mDNS is off.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not save the name.', 'bad'); }
-});
-$('backup').addEventListener('click', async function () {
-  var out = $('backup-msg');
-  try {
-    var r = await fetch('/config_backup.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(10000)});
-    var text = await r.text();
-    if (!/^#PROFILE/.test(text)) throw new Error(text.replace(/^ERROR:\s*/, '') || 'Could not read the settings.');
-    var a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
-    a.download = (state.mdns_name || 'extender') + '-settings.txt';
-    document.body.appendChild(a); a.click(); a.remove();
-    msg(out, 'Settings downloaded. Keep the file private: it contains passwords.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not download the settings.', 'bad'); }
-});
-$('restore').addEventListener('click', async function () {
-  var out = $('backup-msg'), f = ($('restore-file').files || [])[0];
-  if (!state.admin_password_set) return msg(out, 'Set an admin password first (Administration).', 'bad');
-  if (!f) return msg(out, 'Choose a settings file first.', 'bad');
-  if (f.size > 16000) return msg(out, 'That file is too large to be a settings file.', 'bad');
-  if (!window.confirm('Replace the settings with “' + f.name + '” and restart the device?')) return;
-  var body = new FormData();
-  body.append('config', f, f.name);
-  try {
-    var text = await post('/config_restore.html', body, 10000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, 'Restored. Restarting… reconnect with the restored settings in about one minute.', 'good');
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') return msg(out, err.message, 'bad');
-    msg(out, 'Restarting… reconnect with the restored settings in about one minute.', 'good');
-  }
-});
-$('reboot').addEventListener('click', function () { system('reboot', 'Restart the device now?', 'Restarting… reload this page in about one minute.'); });
-$('factory').addEventListener('click', function () { system('factory', 'Erase all settings and restore factory defaults? The device restarts with an open network named “Extender-<MAC>” and no admin password.', 'Restoring defaults… reconnect to the “Extender-…” network in about one minute.'); });
-
-renderStatus(); fillForms(); fillStartup();
-setInterval(function () { if (!document.hidden) refresh(); }, 15000);
-}());
-</script>
+<script src="/index.js"></script>
 </body>
 </html>

@@ -15,7 +15,7 @@ implementation = source[start:end]
 admin_start = source.index('/* Printable ASCII, no spaces or colons')
 admin_end = source.index('/* Site survey as JSON', admin_start)
 implementation += '\n' + source[admin_start:admin_end]
-constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed'})
+constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed'})
 defines = '#define CFG_NO_EVENT 999\n' + ''.join(f'#define {name} {i+1}\n' for i, name in enumerate(constants))
 harness = (repo / 'tools/wifi_ui_test.c').read_text()
 harness = defines + harness.replace('/* IMPLEMENTATION */', implementation)
@@ -23,9 +23,10 @@ with tempfile.TemporaryDirectory(prefix='tomada-wifi-tests-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text(harness)
-    subprocess.run(['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', f'-I{repo}/ra305x_ap_adv/ra305x_router/init', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run(['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', f'-I{repo}/ra305x_ap_adv/ra305x_router/init', f'-I{repo}/ra305x_ap_adv/ra305x_router/include', str(cfile), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 subprocess.run(['node', str(repo / 'tools/wifi_ui_test.js'), str(web / 'index.html')], check=True)
+subprocess.run(['node', str(repo / 'tools/firewall_ui_test.js'), str(web / 'index.html')], check=True)
 
 class FormParser(HTMLParser):
     def __init__(self):
@@ -39,10 +40,30 @@ class FormParser(HTMLParser):
         if tag == 'input' and attrs.get('name') == 'UPLINK':
             self.modes.add(attrs.get('value'))
 
-page = (web / 'index.html').read_text()
+page = (web / 'index.html').read_text(encoding='utf-8')
 parser = FormParser()
 parser.feed(page)
-script = page[page.rindex('<script>'):]
+# the main page is split: markup (index.html), style (index.css), code (index.js, and
+# firewall.js loaded by index.js on the first opening of the Traffic rules pane)
+parts = {name: (web / name).read_text(encoding='utf-8') for name in ('index.html', 'index.css', 'index.js', 'firewall.js')}
+assert '<script' not in page.replace('<script src="/index.js"></script>', ''), 'no inline script in index.html'
+assert '<style' not in page and '<link rel="stylesheet" href="/index.css">' in page
+assert re.search(r'<script src="/index.js"></script>\s*</body>\s*</html>\s*$', page), 'index.js runs at the end of body, after the markup'
+assert "s.src = '/firewall.js'" in parts['index.js'] and 'firewall.js' not in page, 'firewall.js is loaded only by the Traffic rules pane'
+assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of the Network tab of the main page'
+# tabs and cards: no Security or Wireless tab; every card a collapsible pane titled by its h2;
+# Access first in System; Internet and Wi-Fi networks one form with a single submit
+assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', 'maintenance', 'system']
+assert page.count('<details class="pane"') == page.count('<summary><h2 id="h-')
+assert re.findall(r'<section class="card" aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink'] and page.count('<section') == 2, 'Overview and connection: plain cards, first in Status'
+tab_system = page[page.index('id="tab-system"'):]
+assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-telnet', 'h-name', 'h-led', 'h-startup']
+form = page[page.index('<form id="setup-form"'):]
+form = form[:form.index('</form>')]
+assert 'id="h-internet"' in form and 'id="h-networks"' in form and form.count('type="submit"') == 1
+assert 'form="setup-form"' not in page and 'wifi-form' not in page + parts['index.js']
+assert 'details.pane>summary' in parts['index.css'] and 'prefers-color-scheme:dark' in parts['index.css']
+script = parts['index.js'] + parts['firewall.js']
 js_ids = {i for i in re.findall(r"\$\('([^']+)'\)", script) if not i.endswith('-') and not re.match(r'net\d-', i)}  # netN-* are built by the script
 assert js_ids <= parser.ids, js_ids - parser.ids
 assert parser.modes == {'cable', 'wifi'}
@@ -56,8 +77,17 @@ reset = reset[:reset.index('\n}\n')]
 assert '_KEY' not in reset, 'factory reset must erase the WireGuard device key, not carry it over'
 llms = (web / 'llms.txt').read_text()
 assert '## API reference' in llms and 'agent_api' not in llms, 'one file for agents: guide and API reference'
-assert page.count('<%') == 1, 'only the state CGI tag may appear; webcomp parses <%'
-for endpoint in ('wifi_state', 'wifi_apply', 'wifi_scan', 'admin_apply', 'system_apply', 'wg_apply', 'startup_apply', 'networks_apply', 'firmware_apply', 'setup_apply', 'config_backup', 'config_restore', 'log'):
+web_cfg = (repo / 'ra305x_ap_adv/ra305x_router/websrc/scripts/web.cfg').read_text()
+cache = re.search(r'^CACHE=(.*)$', web_cfg, re.M).group(1).split()
+no_auth = re.search(r'^NO_AUTH=(.*)$', web_cfg, re.M).group(1).split()
+assert '*.js' in no_auth and '*.css' in no_auth, 'the page code and style load without a password (no settings in them)'
+for name, text in parts.items():
+    assert '<%' not in text, f'{name} is static (cached, revalidated): the state comes from /wifi_state.html'
+    assert name in cache, f'{name} in the CACHE list'
+    assert len(text.encode()) < 196608, f'{name} must stay below LVWR_ZWEB_PAGE_MAX'
+    assert not re.search('[\u3400-\u9fff]', text), f'{name}: English interface'
+assert 'firewall.html' not in cache
+for endpoint in ('wifi_state', 'wifi_apply', 'wifi_scan', 'admin_apply', 'system_apply', 'wg_apply', 'startup_apply', 'networks_apply', 'firmware_apply', 'setup_apply', 'config_backup', 'config_restore', 'log', 'port_fwd', 'port_fwd_apply', 'routes', 'routes_apply'):
     assert (web / f'{endpoint}.html').is_file(), endpoint
 assert not (web / 'factorySetting.html').exists()
 assert 'WG_KEY' not in source, 'the web interface must never read the WireGuard device private key'
@@ -120,6 +150,24 @@ with tempfile.TemporaryDirectory(prefix='tomada-sched-tests-') as temp:
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DSCHED_HOST_TEST', f'-I{router}/init', '-o', str(binary), str(repo / 'tools/sched_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
 
+# LED functions (init/led_func.c) and the LED night setting (init/sched.c)
+with tempfile.TemporaryDirectory(prefix='tomada-led-tests-') as temp:
+    binary = Path(temp) / 'led_func_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DSCHED_HOST_TEST', '-DLED_FUNC_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/led_func_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+# LED setting keys: id, settings table and factory profile agree; the card points to the console test
+cfg_id = (router / 'include/cfg_id.h').read_text()
+for n, idx in ((1, 192), (2, 193), (3, 194)):
+    assert re.search(rf'#define CFG_SYS_LED{n}\s+CFG_SYS_\({idx},CFG_TYPE_STR\)', cfg_id), f'CFG_SYS_LED{n}'
+    assert f'CFG_STR_ENTRY_( SYS_LED{n} )' in (router / 'cfg/cfg_data.c').read_text()
+    assert re.search(rf'^SYS_LED{n}=$', (router / 'config/ap_router/outline/profile.txt').read_text(), re.M)
+sys_ids = [int(i) for i in re.findall(r'CFG_SYS_\((\d+),', cfg_id)]
+assert len(sys_ids) == len(set(sys_ids)), 'CFG_SYS ids must be unique'
+led_card = page[page.index('id="h-led"'):page.index('id="h-startup"')]
+assert '<code>led test</code>' in led_card and all(f'id="led{n}-{k}"' in led_card for n in (1, 2, 3) for k in ('pin', 'level', 'func'))
+assert '"led", led_cmd' in (router / 'cli/cmd_main.c').read_text() and 'led test' in (web / 'llms.txt').read_text()
+print('PASS: LED setting keys, card rows and console test documented')
+
 # Startup script executor (cli/cmd_boot.c) with a fake command tree
 with tempfile.TemporaryDirectory(prefix='tomada-boot-tests-') as temp:
     binary = Path(temp) / 'cli_boot_test'
@@ -133,3 +181,21 @@ with tempfile.TemporaryDirectory(prefix='tomada-net-tests-') as temp:
     subprocess.run(['gcc', '-std=gnu99', '-DNET_EXTRA_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/net_extra_test.c')], check=True)
     subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
     print('PASS: routed networks, address parsing and isolation rules (reach list, Internet, device access, via WireGuard, network 1 in bridge setups)')
+
+# Traffic rules (init/fw_rules.c): parsing, checks and the IPFilter lines
+with tempfile.TemporaryDirectory(prefix='tomada-fw-rules-') as temp:
+    binary = Path(temp) / 'fw_rules_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DFW_RULES_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/fw_rules_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+
+# Port forwarding (init/port_fwd.c): parsing, checks and the rdr and filter lines
+with tempfile.TemporaryDirectory(prefix='tomada-port-fwd-') as temp:
+    binary = Path(temp) / 'port_fwd_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DPORT_FWD_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/port_fwd_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+
+# Static routes (init/static_rt.c): parsing, checks and the RT_ENTRY values
+with tempfile.TemporaryDirectory(prefix='tomada-static-rt-') as temp:
+    binary = Path(temp) / 'static_rt_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DSTATIC_RT_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/static_rt_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)

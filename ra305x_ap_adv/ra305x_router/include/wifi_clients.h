@@ -1,0 +1,61 @@
+#ifndef WIFI_CLIENTS_H
+#define WIFI_CLIENTS_H
+/*
+ * Client list for the web status page.
+ * Structure shared by the Wi-Fi driver (os/ecos/ap_ioctl.c) and the CGI:
+ * fixed-size types only, built with the same compiler.
+ */
+#define WIFI_UI_MAX_CLIENTS	32
+
+/* Feature switches (1 = on, 0 = left out of the build). Used to isolate
+ * the v7-v11 crash, which turned out to be the sched thread stack. */
+#ifndef WIFI_UI_DHCP_SNOOP
+#define WIFI_UI_DHCP_SNOOP	1	/* passive reading of DHCP packets in ether_input() */
+#endif
+#ifndef WIFI_UI_CLIENT_LIST
+#define WIFI_UI_CLIENT_LIST	1	/* reading the client table from the Wi-Fi driver */
+#endif
+#ifndef WIFI_UI_ARP_LOOKUP
+#define WIFI_UI_ARP_LOOKUP	1	/* IP lookup in the ARP table */
+#endif
+
+struct wifi_ui_client {
+	unsigned char mac[6];
+	unsigned char apidx;		/* Wi-Fi network: 0 = network 1 (ra0), 1 = network 2 (ra1), ... */
+	signed char rssi;			/* signal in dBm (best antenna), 0 if unknown */
+	unsigned int connected;		/* seconds since association */
+	unsigned int idle;			/* seconds without data traffic */
+	unsigned int tx_bytes;		/* bytes sent to the client (32 bit, wraps) */
+	unsigned int rx_bytes;		/* bytes received from the client */
+	unsigned int rate_mbps;		/* transmit rate towards the client */
+	unsigned char power_save;	/* 1: client in power save */
+	unsigned char pad[3];
+	unsigned int rx_rate_mbps;	/* rate of the last frame received from the client */
+	/* PHY settings, driver HTTRANSMIT_SETTING word: MODE bits 13-15 (0 CCK, 1 OFDM, 2 HT mixed,
+	 * 3 HT greenfield), ShortGI bit 9, BW bits 7-8 (0 = 20 MHz, 1 = 40 MHz), MCS bits 0-5;
+	 * rx_phy 0 = nothing received yet */
+	unsigned short tx_phy;
+	unsigned short rx_phy;
+};
+
+/* Link to the main router (apcli0 interface) */
+struct wifi_ui_uplink {
+	unsigned char bssid[6];
+	signed char rssi;			/* dBm, best antenna; 0 if unknown */
+	unsigned char channel;
+	unsigned int rate_mbps;		/* transmit rate towards the router */
+	unsigned int connected;		/* seconds since association */
+	unsigned int tx_bytes;
+	unsigned int rx_bytes;
+};
+
+/* Driver: 1 and data in *u if the uplink is associated, 0 otherwise. */
+int wifi_ui_get_uplink(void *net_dev, struct wifi_ui_uplink *u);
+
+/* Driver: copies up to max associated clients of interface net_dev (ra0); returns how many. */
+int wifi_ui_get_clients(void *net_dev, struct wifi_ui_client *out, int max);
+
+/* Passive DHCP reading (if_ethersubr.c): known IP and name for a MAC. Returns 0 if found. */
+int dhcp_snoop_lookup(const unsigned char *mac, unsigned int *ip, char *name, int name_len);
+
+#endif /* WIFI_CLIENTS_H */

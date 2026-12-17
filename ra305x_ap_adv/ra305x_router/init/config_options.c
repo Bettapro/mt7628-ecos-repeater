@@ -230,7 +230,12 @@ int config_zweb = 0;
 #endif
 
 #if defined(CONFIG_ZWEB) && defined(CONFIG_ZWEB_MAX_PAGE_SIZE)
-int	zweb_page_size_max = CONFIG_ZWEB_MAX_PAGE_SIZE;
+/* LV-WR01M: largest web page served (bytes after decompression; the buffer is
+ * allocated with the real size). The page with the traffic charts is over the
+ * 120 KB of .config, which cannot change without regenerating target.ld (its
+ * generator is broken); tools/build.sh checks the pages against this value. */
+#define LVWR_ZWEB_PAGE_MAX	196608
+int	zweb_page_size_max = LVWR_ZWEB_PAGE_MAX;
 #else
 int	zweb_page_size_max = 32768;
 #endif

@@ -4,6 +4,7 @@
 
 #include <cyg/kernel/kapi.h>
 #include <network.h>
+#include <stdlib.h>
 #include <sys/sockio.h>
 #ifdef CYGPKG_NET_INET6
 #include <netinet/ip6.h>
@@ -15,6 +16,9 @@
 #define MAXICMPLEN    	76
 #define	TIMEOUT			4
 int ping_id=0;
+/* id of the traceroute probes: accepted by the smurf check (ipfilter/fil.c) next
+ * to ping_id, so that a traceroute does not make replies to a ping dropped */
+int trace_ping_id=0;
 
 char SavePingResult[60];
 
@@ -25,6 +29,7 @@ typedef struct
     struct sockaddr_in whereto;
     unsigned short seq;
     unsigned short id;
+    unsigned char trace;    /* traceroute probe: trace_ping_id, ping_id untouched */
     char outpack[256];
 } pinger_t;
 
@@ -160,6 +165,89 @@ int icmp_ping (unsigned int dst, int seq, int timeout)
    return -1;
 }
 
+/* LV-WR01M: one traceroute hop. Echo request to dst (network order) with this TTL; the
+ * answer is "time exceeded" from a router on the way, or the echo reply (or "unreachable")
+ * from the end. Returns 0 = a router answered, 1 = the end answered, -1 = nothing within
+ * timeout ms; *from and *rtt (ms) are set when something answered. */
+int icmp_trace_hop(unsigned int dst, int ttl, int seq, int timeout, unsigned int *from, int *rtt)
+{
+    pinger_t pc;
+    struct sockaddr_in sfrom, *to;
+    char *packet;
+    int hold = 4096, cc, hl, ret = -1, done = 0;
+    socklen_t fromlen;
+    cyg_tick_count_t start, deadline, t;
+
+    memset((char *)&pc, 0, sizeof(pc));
+    pc.datalen = DEFDATALEN;
+    to = (struct sockaddr_in *)&pc.whereto;
+    to->sin_family = AF_INET;
+    to->sin_addr.s_addr = dst;
+    if (!(packet = (char *)malloc(600)))
+        return -1;
+    if ((pc.s = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)) < 0) {
+        free(packet);
+        return -1;
+    }
+    setsockopt(pc.s, SOL_SOCKET, SO_RCVBUF, (char *)&hold, sizeof(hold));
+    setsockopt(pc.s, IPPROTO_IP, IP_TTL, (char *)&ttl, sizeof(ttl));
+    pc.seq = seq & 0xffff;
+    pc.id = (cyg_thread_self() ^ 0x7472) & 0xffff;	/* not the ping id */
+    pc.trace = 1;
+    start = cyg_current_time();
+    deadline = start + timeout / 10;
+    if (pinger(&pc) < 0)
+        done = 1;
+    while (!done && (t = cyg_current_time()) < deadline) {
+        fd_set fds;
+        struct timeval tv;
+        struct ip *ip;
+        struct icmp *icp;
+
+        FD_ZERO(&fds);
+        FD_SET(pc.s, &fds);
+        tv.tv_sec = (deadline - t) / 100;
+        tv.tv_usec = ((deadline - t) % 100) * 10000;
+        if (select(pc.s + 1, &fds, NULL, NULL, &tv) < 1)
+            break;
+        fromlen = sizeof(sfrom);
+        cc = recvfrom(pc.s, packet, 600, 0, (struct sockaddr *)&sfrom, &fromlen);
+        if (cc <= 0)
+            break;
+        ip = (struct ip *)packet;
+        hl = ip->ip_hl << 2;
+        if (cc < hl + 8)
+            continue;
+        icp = (struct icmp *)(packet + hl);
+        if (icp->icmp_type == ICMP_ECHOREPLY) {
+            if (icp->icmp_id == pc.id && icp->icmp_seq == pc.seq)
+                ret = 1;
+        } else if (icp->icmp_type == ICMP_TIMXCEED || icp->icmp_type == ICMP_UNREACH) {
+            /* quoted: our IP header and the first 8 bytes of our echo request */
+            struct ip *in = (struct ip *)(packet + hl + 8);
+            struct icmp *q;
+            int ihl;
+
+            if (cc < hl + 8 + (int)sizeof(struct ip))
+                continue;
+            ihl = in->ip_hl << 2;
+            if (cc < hl + 8 + ihl + 8)
+                continue;
+            q = (struct icmp *)((char *)in + ihl);
+            if (in->ip_p == IPPROTO_ICMP && q->icmp_type == ICMP_ECHO && q->icmp_id == pc.id && q->icmp_seq == pc.seq)
+                ret = icp->icmp_type == ICMP_UNREACH ? 1 : 0;
+        }
+        if (ret >= 0) {
+            *from = sfrom.sin_addr.s_addr;
+            *rtt = (int)(cyg_current_time() - start) * 10;
+            done = 1;
+        }
+    }
+    close(pc.s);
+    free(packet);
+    return ret;
+}
+
 static pinger(pinger_t *pc)
 {
     register struct icmp *icp;
@@ -179,7 +267,10 @@ static pinger(pinger_t *pc)
 
     /* compute ICMP checksum here */
     icp->icmp_cksum = checksum((unsigned short *)icp, cc);
-    ping_id = pc->id;
+    if (pc->trace)
+        trace_ping_id = pc->id;
+    else
+        ping_id = pc->id;
     if (sendto(pc->s, (char *)pc->outpack,
                cc, 0, (struct sockaddr_in *)&pc->whereto,
                sizeof(struct sockaddr_in)) < 0)
