@@ -59,7 +59,7 @@ stCLI_cmd os_cmds[] =
 	{ "OS" , &os_cmd_init, 0, (CLI_CMD_FLAG_HIDE|CLI_CMD_FLAG_FIRST), CLI_ROOT_CMD, 0 },
 	{ "thread" , os_thread_cmd, &help_thread, CLI_OSCMD_FLAG, 0, 0 },
 	{ "mem" , os_show_mem, "Show Memory", CLI_OSCMD_FLAG, 0, 0 },
-	{ "spi" , os_spi_cmd, "SPI <rd/wr/er> <addr> [len]", CLI_OSCMD_FLAG, 0, 0 },	
+	{ "spi" , os_spi_cmd, "SPI rd <addr> [len]", CLI_OSCMD_FLAG, 0, 0 },	
 	{ "i2ccmd" , os_i2c_cmd, "i2ccmd <set/read/write/dump> <addr> [len]", CLI_OSCMD_FLAG, 0, 0 },
 	{ "reg" , os_register_cmd, "Read/Write Register", CLI_OSCMD_FLAG, 0, 0 },
 #ifdef CONFIG_CPULOAD
@@ -278,7 +278,7 @@ static int os_spi_cmd(int argc , char* argv[])
 	cyg_flashaddr_t addr, err_addr;
 	cyg_uint8 *p;
 	cyg_uint32 *buf;
-	cyg_uint32 len, val, res;
+	cyg_uint32 len, res;
 	int i, j, status;
 
     if (argc == 0)
@@ -344,57 +344,20 @@ static int os_spi_cmd(int argc , char* argv[])
 		diag_printf("\n");
 		free(p);
 	}
-	else if ((strcmp(argv[0], "wr") == 0) && (argc > 2))
+	else if (strcmp(argv[0], "wr") == 0 || strcmp(argv[0], "er") == 0)
 	{
-		if (sscanf(argv[1], "%x", &addr)!=1)
-			goto err_out;
-		if (addr <0 ||addr >=2*1024*1024)
-			{
-			diag_printf("[%s:%d]address error %d\n",__FUNCTION__,__LINE__,addr);
-			return -1;
-			}
-			len = argc-2;
-			if (len <0 ||len >=2*1024*1024)
-				{
-				diag_printf("[%s:%d]len error %d\n",__FUNCTION__,__LINE__,len);
-				return -1;
-				}
-			p = (cyg_uint8 *)malloc(len);
-			if (p == NULL)
-				{
-				diag_printf("[%s:%d]malloc fail\n",__FUNCTION__,__LINE__);
-				return -1;
-				}
-			for (i=2; i<argc; i++)
-			{
-				sscanf(argv[i], "%x", &val);
-				p[i-2] = (cyg_uint8)val;
-			}
-			status = cyg_flash_program(addr, p, len, &err_addr);
-			if (status != CYG_FLASH_ERR_OK)
-				diag_printf("SPI: flash write err!!\n");
-			free(p);
-		}
-	else if (strcmp(argv[0], "er") == 0)
-	{
-		if (sscanf(argv[1], "%x", &addr)!= 1)
-			goto err_out;
-		if (argc > 2)
-		{
-			if (sscanf(argv[2], "%d", &len)!= 1)
-				goto err_out;
-		}
-		else
-			len = 1;
-		cyg_flash_erase(addr, len, &err_addr);
+		/* any address, bootloader and Wi-Fi calibration included: refused; the firmware
+		 * goes through ramboot install, the settings through the configuration */
+		diag_printf("spi %s: disabled (protects the bootloader and the Wi-Fi calibration)\n", argv[0]);
+		return -1;
 	}
 	else
-        printf("spi <rd/wr/er> <addr> [len]\n");        
+        printf("spi rd <addr> [len]\n");        
 	
 out:
 	return 0;
 err_out:
-	printf("spi <rd/wr/er> <addr> [len]\n");    
+	printf("spi rd <addr> [len]\n");    
 	return -1;
 }
 

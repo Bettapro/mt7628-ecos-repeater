@@ -2164,6 +2164,20 @@ int CFG_save_user(void)
     return rc;
 }
 
+/* Before a restart (mon thread): waits for a save in progress, writes the pending changes
+ * and keeps the lock, so no save can start while the SoC is reset. */
+void CFG_save_before_reboot(void)
+{
+    extern void flsh_config_window(int open);
+    cfg_save_lock();
+    if (cfg_update_cnt) {
+        flsh_config_window(1);
+        if (CFG_save(0))
+            diag_printf("CFG: save before restart failed\n");
+        flsh_config_window(0);
+    }
+}
+
 int CFG_commit(int id)
 {
 	int rc=0;

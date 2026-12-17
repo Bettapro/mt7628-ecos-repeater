@@ -206,6 +206,8 @@ void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)
 {
 	frentry_t *fr;
 
+	if (nat->nat_flags & IPN_FCRECHECK)
+		return;
 	fr = nat->nat_fstate.rule;
 	/* only FW pass seesion can fast-out */
 	if((fr = nat->nat_fstate.rule))
@@ -267,6 +269,7 @@ void flush_fcache(void)
 		
 		if(nat->nat_flags & IPN_FASTCACHE)
 			nat->nat_flags &= ~IPN_FASTCACHE;
+		nat->nat_flags |= IPN_FCRECHECK;
 	}
 }
 

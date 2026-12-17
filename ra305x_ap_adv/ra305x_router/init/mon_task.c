@@ -56,6 +56,8 @@ extern int config_ntp_save_time;
 //                              EXTERNAL FUNCTIONS
 //==============================================================================
 extern void sys_reboot(void);
+extern void CFG_save_before_reboot(void);
+extern int ramboot_flash_busy(void);
 extern int ifr_link_check(char * ifn);
 extern void RT_staticrt_allset(void);
 extern void RT_staticrt_flush(void);
@@ -546,7 +548,18 @@ static void mon_main(void)
 
 		if (cmd & MON_CMD_REBOOT)
         {
-			CFG_commit(CFG_COM_SAVE);
+			/* never in the middle of a flash write: a firmware install (at most 3 minutes)
+			 * and a configuration save finish first */
+			{
+				int waited = 0;
+				if (ramboot_flash_busy())
+					diag_printf("Restart: waiting for the firmware install\n");
+				while (ramboot_flash_busy() && waited < 1800) {
+					cyg_thread_delay(10);
+					waited++;
+				}
+			}
+			CFG_save_before_reboot();
 			cyg_thread_delay(200);
 #if 0 //def	CONFIG_WIRELESS
 			WLAN_start(0);

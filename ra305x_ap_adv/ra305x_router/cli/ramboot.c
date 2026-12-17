@@ -36,6 +36,8 @@ static cyg_sem_t rb_sem;
 #define RB_STACK_SIZE 8192
 static unsigned char *rb_stack;
 static volatile int rb_started, rb_busy;
+/* 1 while the firmware area is erased and programmed: a restart waits for it */
+static volatile int rb_flashing;
 static const char * volatile rb_state = "idle";
 static const char * volatile rb_error = "none";
 static volatile unsigned int rb_received;
@@ -394,7 +396,11 @@ static void rb_worker(cyg_addrword_t unused)
             diag_printf("ramboot: image validated (%u bytes), mode=%s\n", size,
                         rb_boot ? "boot" : "check only");
             if (rb_install || rb_install_check) {
-                if (rb_flash_geometry(size,0) || (rb_install && rb_flash_install(image,size))) {
+                int bad;
+                rb_flashing = rb_install;
+                bad = rb_flash_geometry(size,0) || (rb_install && rb_flash_install(image,size));
+                rb_flashing = 0;
+                if (bad) {
                     rb_state="failed";
                     diag_printf("ramboot: installation refused/failed: %s\n",rb_error);
                 } else {
@@ -481,6 +487,7 @@ int ramboot_web(unsigned char *image, unsigned int size, int mode,
 const char *ramboot_web_state(void) { return rb_state; }
 const char *ramboot_web_error(void) { return rb_error; }
 int ramboot_web_busy(void) { return rb_busy; }
+int ramboot_flash_busy(void) { return rb_flashing; }
 
 int cmd_ramboot(int argc, char **argv)
 {

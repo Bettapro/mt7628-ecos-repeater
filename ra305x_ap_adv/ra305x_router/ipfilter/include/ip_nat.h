@@ -287,6 +287,9 @@ typedef	struct	natstat	{
 #define IPN_TRIG	0x01000000	/* 11/11/03 Roger,  add for specified port triggering entry*/
 #define IPN_MULTIP	0x02000000  /* 26/01/04 Roger,  add for multi port range */	
 #define IPN_FASTCACHE	0x04000000
+/* set by flush_fcache: no fast path until a packet of the session passed the reloaded
+ * rules in both lists (ip_natout_change) */
+#define IPN_FCRECHECK	0x00800000
 #define IPN_DMZ		0x08000000 /* 14/05/04 Roger,  support DMZ */	
 #define	IPN_INACTIVE_SCHED	0x10000000	/* 05/11/04 Roger,  inactive rule due to schedular match */			
 #define IPN_DEFAULT_RULE	0x20000000	/* 09/12/04 Roger,  default rule for proxy use*/	

@@ -530,7 +530,7 @@ fw_bridged_check(struct ifnet *ifp, struct mbuf **mp)
 {
 	struct mbuf *m = *mp;
 	struct ip *ip;
-	int i, hl, len;
+	int i, hl, len, s, blocked;
 
 	for (i = 1; i < 8 && fw_bridged_if[i] != ifp; i++)
 		;
@@ -557,7 +557,13 @@ fw_bridged_check(struct ifnet *ifp, struct mbuf **mp)
 	/* as ip_input before the filter: length and offset in host order */
 	ip->ip_len = ntohs(ip->ip_len);
 	ip->ip_off = ntohs(ip->ip_off);
-	if ((*fr_checkp)(ip, hl, ifp, 0, &m) || m == NULL) {
+	/* called from the Wi-Fi receive task without the network lock: the rules, the NAT,
+	 * state and fragment tables and the route cache are shared with the network thread
+	 * and a firewall reload */
+	s = splnet();
+	blocked = (*fr_checkp)(ip, hl, ifp, 0, &m) || m == NULL;
+	splx(s);
+	if (blocked) {
 		*mp = NULL;
 		return 1;
 	}

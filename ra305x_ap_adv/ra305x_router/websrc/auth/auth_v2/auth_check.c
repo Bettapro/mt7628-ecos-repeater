@@ -27,6 +27,35 @@ extern struct userinfo_t userinfo[];
 //void send_error( http_req *req, int s, char* title, char* extra_header, char* text );
 int base64_decode(char*, char*, size_t);
 
+/* 1 if Host names the device in a way no other site can take over: no Host, an IPv4
+ * address, localhost or an mDNS name ending in .local (with an optional :port). Another
+ * name may be a site re-resolved to this address (DNS rebinding). */
+int auth_host_is_local(const char *host)
+{
+	size_t n;
+	const char *c;
+	int digits = 1;
+
+	if (!host || !host[0])
+		return 1;
+	c = strchr(host, ':');
+	n = c ? (size_t)(c - host) : strlen(host);
+	if (c && strspn(c + 1, "0123456789") != strlen(c + 1))
+		return 0;
+	if (n && host[n - 1] == '.')
+		n--;
+	if (!n)
+		return 0;
+	for (c = host; c < host + n; c++)
+		if (!(*c >= '0' && *c <= '9') && *c != '.')
+			digits = 0;
+	if (digits)
+		return 1;
+	if (n == 9 && !strncasecmp(host, "localhost", 9))
+		return 1;
+	return n > 6 && !strncasecmp(host + n - 6, ".local", 6);
+}
+
 void user_config(int lan_updated, int wan_updated)
 {
 	int i;
@@ -110,9 +139,10 @@ int auth_check( http_req *req)
     CFG_get(CFG_SYS_IDLET, &idletime);
 	addr = ntohl(req->ip);
 
-	/* No admin password set (factory default): open access until one is configured */
+	/* No admin password set (factory default): open access until one is configured,
+	 * but only by address or .local name (a rebound site cannot read or change it) */
 	if (userinfo[0].passwd[0] == '\0')
-		return 0;
+		return auth_host_is_local(req->host) ? 0 : HTTP_FORBIDDEN;
 
 	{
 		/* too many failed attempts from this address: refused without checking */

@@ -3700,6 +3700,8 @@ maskloop:
 				;
 		} else
 			i = 1;
+		/* this packet passed the in and out rules: the fast path may come back */
+		nat->nat_flags &= ~IPN_FCRECHECK;
 		nat_check_fcache(nat, tcp);
 		
 		ATOMIC_INCL(nat_stats.ns_mapped[1]);

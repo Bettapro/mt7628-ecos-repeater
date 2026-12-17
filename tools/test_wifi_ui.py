@@ -423,5 +423,41 @@ fnat = source_of('ipfilter/ip_fastnat.c')
 assert '(m->m_len < 40)' in fnat and 'in_cksum(m, hlen)' not in fnat, 'fast NAT: header in the first mbuf, inline header checksum'
 assert 'fw_bridged_check(ifp, &m)' in source_of('tcpip/sys/net/if_ethersubr.c').split('bif == BDG_BCAST || bif == BDG_MCAST) && ether_type_ip(eh)')[1][:400], 'broadcasts of a bridged network meet its rules'
 assert 'tag = 0xffffffffUL / 100 - 1;' in source_of('dhcpc/src/dhcpc.c')
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.9"', source_of('include/version.h'))
-print('PASS: 3.6.9 admin credential buffers, one config save at a time, POST and group lock, group COMMAND, scan by POST, bounded lists, seed after an hour, restart minute, group deadlines/undo/backoff/replay, light state, fast NAT, bridged broadcasts, DHCP lease, version')
+print('PASS: 3.6.9 admin credential buffers, one config save at a time, POST and group lock, group COMMAND, scan by POST, bounded lists, seed after an hour, restart minute, group deadlines/undo/backoff/replay, light state, fast NAT, bridged broadcasts, DHCP lease')
+
+# 3.6.10: restart after flash writes, no raw flash commands, DNS rebinding, bridged filter lock, NAT fast path after a reload
+auth_src = source_of('websrc/auth/auth_v2/auth_check.c')
+with tempfile.TemporaryDirectory(prefix='tomada-auth-host-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/auth_host_test.c').read_text().replace('/* IMPLEMENTATION */', c_function(auth_src, 'int auth_host_is_local(const char *host)')))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+assert "return auth_host_is_local(req->host) ? 0 : HTTP_FORBIDDEN;" in c_function(auth_src, 'int auth_check( http_req *req)'), 'without a password only an address or a .local name opens the page'
+mon_src = source_of('init/mon_task.c')
+reboot = mon_src[mon_src.index('if (cmd & MON_CMD_REBOOT)\n'):]
+reboot = reboot[:reboot.index('sys_reboot();')]
+assert 'CFG_commit(CFG_COM_SAVE)' not in reboot and reboot.index('ramboot_flash_busy()') < reboot.index('CFG_save_before_reboot();') < reboot.index('0xb0000034'), 'a restart waits for the firmware install and the config save'
+cfg_src = source_of('cfg/cfg_prof.c')
+before = c_function(cfg_src, 'void CFG_save_before_reboot(void)')
+assert before.index('cfg_save_lock();') < before.index('CFG_save(0)') and 'cfg_save_unlock' not in before, 'the save lock stays taken until the reset'
+rb_src = source_of('cli/ramboot.c')
+assert 'rb_flashing = rb_install;' in rb_src and rb_src.index('rb_flashing = rb_install;') < rb_src.index('rb_flash_install(image,size)') < rb_src.index('rb_flashing = 0;'), 'the install is marked while it writes'
+os_src = source_of('cli/cmd_os.c')
+spi = c_function(os_src, 'static int os_spi_cmd(int argc , char* argv[])')
+assert 'cyg_flash_program' not in spi and 'cyg_flash_erase' not in spi, 'no raw flash write or erase from the console'
+eth_src = source_of('tcpip/sys/net/if_ethersubr.c')
+bcheck = c_function(eth_src, 'fw_bridged_check(struct ifnet *ifp, struct mbuf **mp)\n{')
+assert bcheck.index('s = splnet();') < bcheck.index('(*fr_checkp)(ip, hl, ifp, 0, &m)') < bcheck.index('splx(s);'), 'the bridged filter runs under the network lock'
+fnat_src = source_of('ipfilter/ip_fastnat.c')
+assert 'nat->nat_flags |= IPN_FCRECHECK;' in c_function(fnat_src, 'void flush_fcache(void)'), 'a reload marks every session'
+chk = c_function(fnat_src, 'void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)')
+assert chk.index('if (nat->nat_flags & IPN_FCRECHECK)') < chk.index('IPN_FASTCACHE'), 'no fast path before the rules are passed again'
+nat_src = source_of('ipfilter/ip_nat.c')
+outc = c_function(nat_src, 'int ip_natout_change(ip, fin)')
+assert outc.index('nat->nat_flags &= ~IPN_FCRECHECK;') < outc.index('nat_check_fcache(nat, tcp);'), 'the fast path comes back after the in and out rules'
+for name in ('int ip_natin(ip, fin)', 'int ip_natout(ip, fin)'):
+    assert 'IPN_FCRECHECK' not in c_function(nat_src, name), name
+assert re.search(r'#define\s+IPN_FCRECHECK\s+0x00800000', source_of('ipfilter/include/ip_nat.h'))
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.10"', source_of('include/version.h'))
+print('PASS: 3.6.10 restart waits for flash writes, console spi wr/er refused, Host check without a password (DNS rebinding), bridged filter under splnet, NAT fast path only after the reloaded rules, version')
