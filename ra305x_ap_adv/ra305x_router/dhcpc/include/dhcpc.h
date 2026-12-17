@@ -103,7 +103,8 @@ typedef struct t_dhcpc_if
 
     cyg_handle_t dhcpc_thread_h;
     cyg_thread dhcpc_thread;
-	cyg_uint8 dhcpc_stack[4096];//[ STACK_SIZE];//change dhcpc stack size:8192->4096
+	/* 6 KB: under load the DHCP client used 2.7 KB of 4 (DSRs also run on this stack) */
+	cyg_uint8 dhcpc_stack[6144];//[ STACK_SIZE];//change dhcpc stack size:8192->4096, then 6144
     cyg_handle_t mbox_id;
     cyg_mbox mbox_obj;
 

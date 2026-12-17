@@ -190,7 +190,7 @@ void DHCPC_init( char *intf, struct ip_set *setp, unsigned int req_ip)
             (cyg_addrword_t)ifp,                /* entry data */
             "DHCPC",                            /* optional thread name */
             ifp->dhcpc_stack,                   /* stack base, NULL = alloc */
-			4096,//STACK_SIZE,							/* stack size, 0 = default */
+			sizeof(ifp->dhcpc_stack),//STACK_SIZE,	/* stack size, 0 = default */
             &ifp->dhcpc_thread_h,               /* returned thread handle */
             &ifp->dhcpc_thread                  /* put thread here */
         );
