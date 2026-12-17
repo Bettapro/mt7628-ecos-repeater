@@ -143,7 +143,9 @@ void if_ra305x_debug(char *cmd);
 #define VLANTAG_BUF_LEN	(ETH_VLANTAG_LEN * NUM_VLANTAG_BUF)
 
 #ifdef ETH_DRV_RXMBUF
-#define NUM_UBUF 	64
+/*  TX coalescing only (sg_len > TX_MAX_BUFCNT or < 5 free txd); when none
+    is free the frame is dropped (drop_tx). 64 cost 48 KB more .bss  */
+#define NUM_UBUF 	32
 #else 
 #define NUM_UBUF	(8 + NUM_RX_DESC)
 #endif
@@ -219,6 +221,36 @@ NETDEVTAB_ENTRY(ra305x_eth_netdev1,
 	if_ra305x_init,
 	&ra305x_eth_sc1);
 #endif	/*  CYGPKG_DEVS_ETH_MIPS_RA305X_ETH1  */
+
+#ifdef CYGPKG_DEVS_ETH_MIPS_RA305X_ETH0
+/*
+ * 802.1Q VLAN of a Wi-Fi network on the Ethernet port (SYS_NETn_VLAN, init/net_extra.c
+ * net_vlan_id): interface vlanN (unit N = network N, 2..7) sends and receives the frames
+ * tagged with that VID on the LAN ports; init/lan_start.c bridges it with raN-1 in a
+ * cluster of its own. Attached only when that network has a VLAN: without one the
+ * interface does not exist and nothing changes (switch, interface list, bridge).
+ */
+#define RA305X_VLAN_IF(N)						\
+static if_ra305x_t ra305x_vlan##N##_priv_data = {			\
+	unit: N,							\
+	init_portmask: 0,						\
+	vid: 0,								\
+	macaddr: {0, 0, 0, 0, 0, 0},					\
+};									\
+ETH_DRV_SC(ra305x_vlan_sc##N, &ra305x_vlan##N##_priv_data, "vlan" #N,	\
+	   if_ra305x_start, if_ra305x_stop, if_ra305x_ioctl,		\
+	   if_ra305x_cansend, if_ra305x_send, if_ra305x_recv,		\
+	   if_ra305x_deliver, if_ra305x_poll, if_ra305x_intvector);	\
+NETDEVTAB_ENTRY(ra305x_vlan_netdev##N, "ra305x_vlan" #N, if_ra305x_init, &ra305x_vlan_sc##N);
+RA305X_VLAN_IF(2)
+RA305X_VLAN_IF(3)
+RA305X_VLAN_IF(4)
+RA305X_VLAN_IF(5)
+RA305X_VLAN_IF(6)
+RA305X_VLAN_IF(7)
+#define RA305X_VLAN_FIRST_UNIT	2
+#define RA305X_VLAN_LAST_UNIT	7
+#endif
 
 
 /*=====================================================================*/
@@ -1589,6 +1621,78 @@ static int iptv_portmask(void)
 
 }
 #endif
+#ifdef RA305X_VLAN_FIRST_UNIT
+/* VLAN Untag Block (RT5350 / MT7628 ESW): per VLAN entry, 7 bits (ports 0-6), 4 entries
+ * per register; a set bit keeps the tag on that port for that VLAN even though the port
+ * has untagging on (POC2), so the LAN (VID 1) stays untagged on the port. */
+#define RAESW_VUB_REG_BASE	0x0100
+#define RAESW_VUB_MASK		0x7f
+#define RAESW_VUB_SHIFT		7
+
+/*=============================================================*
+ *  ra305x_esw_vlan_trunk: VLAN entry "unit" = VID, members the
+ *  ports + CPU, tagged on the ports; PVIDs untouched
+ *=============================================================*/
+static void ra305x_esw_vlan_trunk(if_ra305x_t *pif)
+{
+	int idx, pos;
+	cyg_uint32 regval, ports = pif->portmask & RAESW_VUB_MASK & ~(1 << RAESW_CPU_PORT);
+
+	idx = pif->unit / 2;
+	pos = pif->unit & 1;
+	regval = RAESW_REG(RAESW_VLANID_REG_BASE + idx*sizeof(cyg_uint32));
+	regval &= ~(RAESW_VLANID_MASK << (pos * RAESW_VLANID_SHIFT));
+	regval |= pif->vid << (pos * RAESW_VLANID_SHIFT);
+	RAESW_REG(RAESW_VLANID_REG_BASE + idx*sizeof(cyg_uint32)) = regval;
+
+	idx = pif->unit / 4;
+	pos = pif->unit % 4;
+	regval = RAESW_REG(RAESW_VLANMEM_REG_BASE + idx*sizeof(cyg_uint32));
+	regval &= ~(RAESW_VLANMEM_MASK << (pos * RAESW_VLANMEM_SHIFT));
+	regval |= (ports | (1 << RAESW_CPU_PORT)) << (pos * RAESW_VLANMEM_SHIFT);
+	RAESW_REG(RAESW_VLANMEM_REG_BASE + idx*sizeof(cyg_uint32)) = regval;
+
+	regval = RAESW_REG(RAESW_VUB_REG_BASE + idx*sizeof(cyg_uint32));
+	regval &= ~(RAESW_VUB_MASK << (pos * RAESW_VUB_SHIFT));
+	regval |= ports << (pos * RAESW_VUB_SHIFT);
+	RAESW_REG(RAESW_VUB_REG_BASE + idx*sizeof(cyg_uint32)) = regval;
+
+	diag_printf("eth: vlan%d VID %d tagged on ports %02x (VLANID %08x VMSC %08x VUB %08x POC2 %08x)\n",
+		pif->unit, pif->vid, (unsigned int)ports,
+		(unsigned int)RAESW_REG(RAESW_VLANID_REG_BASE + (pif->unit / 2)*sizeof(cyg_uint32)),
+		(unsigned int)RAESW_REG(RAESW_VLANMEM_REG_BASE + idx*sizeof(cyg_uint32)),
+		(unsigned int)RAESW_REG(RAESW_VUB_REG_BASE + idx*sizeof(cyg_uint32)),
+		(unsigned int)RAESW_REG(RAESW_PORTCTRL2_REG));
+}
+
+/* the LAN interface (unit 0) is added first: a VLAN uses its ports */
+static int ra305x_addifp_vlan(int unit, if_ra305x_t *pifra305x)
+{
+	if_ra305x_t *pif, *lan = NULL;
+	cyg_uint16 *pvtag;
+
+	for (pif = pra305x->iflist; pif != NULL; pif = pif->next) {
+		if (pif->unit == unit || (pif->vid == pifra305x->vid && pif != pifra305x))
+			return -1;	/* already added, or the same VID twice */
+		if (pif->unit == 0)
+			lan = pif;
+	}
+	if (lan == NULL || !lan->portmask)
+		return -1;
+	pifra305x->portmask = lan->portmask;
+	memcpy(pifra305x->macaddr, lan->macaddr, ETH_ADDR_LEN);
+	pifra305x->ptxvtag = (cyg_uint8 *) &pra305x->pvtag[unit];
+	pifra305x->next = pra305x->iflist;
+	pra305x->iflist = pifra305x;
+	pra305x->if_cnt++;
+	ra305x_esw_vlan_trunk(pifra305x);
+	pvtag = (cyg_uint16 *) pifra305x->ptxvtag;
+	*pvtag++ = htons(ETHERTYPE_VLAN);
+	*pvtag = htons(pifra305x->vid);
+	return 0;
+}
+#endif
+
 /*=============================================================*
  *  ra305x_addifp:
  *=============================================================*/
@@ -1606,6 +1710,10 @@ static int ra305x_addifp(int unit, if_ra305x_t *pifra305x)
 	CFG_get_str(CFG_SYS_OPMODE, line);
 	opmode = strtol(line, &p, 10);
 
+#ifdef RA305X_VLAN_FIRST_UNIT
+	if (unit >= RA305X_VLAN_FIRST_UNIT && unit <= RA305X_VLAN_LAST_UNIT)
+		return ra305x_addifp_vlan(unit, pifra305x);
+#endif
 	if (unit<0 || unit >=CYGNUM_DEVS_ETH_MIPS_RA305X_DEV_COUNT)
 		return -1;
 	
@@ -1770,7 +1878,7 @@ static if_ra305x_t *ra305x_lookupifp(cyg_uint8 *pbuf)
 	
 	eh = (struct ether_header *) pbuf;
 	if (ntohs(eh->ether_type) == ETHERTYPE_VLAN) {
-		vid = ntohs(*((cyg_uint16 *)(eh+1))) & 0x3ff;
+		vid = ntohs(*((cyg_uint16 *)(eh+1))) & 0xfff;
 	}
 	else 
 		return NULL;
@@ -2110,6 +2218,23 @@ static bool if_ra305x_init(struct cyg_netdevtab_entry *pnde)
 	DBGPRINTF(DBG_INFO, "ifra305x eth%d: init pnde=%08x, sc=%08x, ifp=%08x\n",
 		unit, (cyg_uint32)pnde, (cyg_uint32) sc, (cyg_uint32) pifra305x);
 	
+#ifdef RA305X_VLAN_FIRST_UNIT
+	if (unit >= RA305X_VLAN_FIRST_UNIT && unit <= RA305X_VLAN_LAST_UNIT) {
+		extern int net_vlan_id(int n);
+		int vid = net_vlan_id(unit);
+		if (!vid || pra305x == NULL)
+			return false;	/* no VLAN for this network: no interface */
+		pifra305x->vid = vid;
+		pifra305x->sc = sc;
+		if (ra305x_addifp(unit, pifra305x) < 0) {
+			diag_printf("eth: vlan%d (VID %d) not added\n", unit, vid);
+			return false;
+		}
+		if (eth_restart == 0)
+			(sc->funs->eth_drv->init)(sc, pifra305x->macaddr);
+		return true;
+	}
+#endif
 	if ((pra305x == NULL) && ra305x_init() != 0) {
 		DBGPRINTF(DBG_ERR, "ifra305x eth%d: init failed\n", unit);
 		return false;

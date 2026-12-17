@@ -71,7 +71,7 @@ void interface_config(void)
 	char line[100], *p;
 	int i;
 #ifdef CONFIG_BRIDGE
-	extern char bridge_cfg[128];
+	extern char bridge_cfg[256];
 #endif
 	
 	/* config WAN interface name */
