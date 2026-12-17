@@ -213,7 +213,7 @@ void process_multipart(http_req *req)
 				strp = strchr( varname, '"');	
 				if (strp == NULL)
 				{
-					diag_printf("%s %d:strp = NULL  Fuck\n",__FUNCTION__,__LINE__);
+					diag_printf("%s %d: no value found (strp is NULL)\n",__FUNCTION__,__LINE__);
 				}else
 					*strp =  '\0';//comment by haitao:replace '"' with '\0',to add end char for name.
 				query_set(req, varname, startp);	

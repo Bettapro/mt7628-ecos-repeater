@@ -205,6 +205,26 @@ unsigned long btn_gpio1_mode(void)
 	return HAL_SYSCTL_REG(0x60);
 }
 
+/* LV-WR01M: GPIO45 is the WPS button, and GPIO45-46 are the UART1 pin group
+ * (GPIO1_MODE bits 24-25, 1 = GPIO). UART1 is not used by this firmware, so the group is made
+ * GPIO before the button thread loads its settings; otherwise the pin never changes level. */
+static void btn_board_init(void)
+{
+#if BOARD_LV_WR01M
+	unsigned long m;
+
+	cyg_scheduler_lock();
+	m = HAL_SYSCTL_REG(0x60);
+	m &= ~(3UL << 24);
+	m |= 1UL << 24;
+	HAL_SYSCTL_REG(0x60) = m;
+	cyg_scheduler_unlock();
+#endif
+}
+
+/* Wi-Fi worker of the page busy (websrc/cgi/cgi_v2/cgi_api.c) */
+extern int wifi_ui_is_busy(void);
+
 /* the settings changed (page): read again before the next sample */
 void btn_reload(void)
 {
@@ -243,6 +263,10 @@ static void btn_run(int act, const char *what)
 		CFG_get_str(CFG_WLN_ApCliEnable, v);
 		if (atoi(v) == 0) {
 			diag_printf("button: %s -> reconnect: no Wi-Fi uplink configured\n", what);
+			break;
+		}
+		if (wifi_ui_is_busy()) {
+			diag_printf("button: %s -> reconnect skipped: Wi-Fi is being applied\n", what);
 			break;
 		}
 		health_event("%s: reconnecting to the main router", what);
@@ -355,6 +379,7 @@ void btn_start(void)
 	if (btn_started)
 		return;
 	btn_started = 1;
+	btn_board_init();
 	cyg_thread_create(10, btn_thread, 0, "button", btn_stack, sizeof btn_stack, &btn_handle, &btn_obj);
 	cyg_thread_resume(btn_handle);
 }

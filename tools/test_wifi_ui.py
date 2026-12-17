@@ -385,7 +385,7 @@ else:
     print('SKIP: .gitignore check (the repository is not next to the source tree)')
 print('PASS: 3.6.7 group: protocol LVG2, accept key 215, commands, save lock, restart offset, package files outside git')
 css = parts['index.css']
-assert '#grp-table td.c-btn button,#grp-table td.c-btn a.mini-link{display:block;width:100%' in css and 'a.mini-link{' in css, 'group actions: one column of small buttons, as in the clients table'
+assert 'a.mini-link{' in css, 'group actions: small buttons, as in the clients table (one row since 3.6.12)'
 print('PASS: 3.6.8 group device actions styled as the Wi-Fi client buttons')
 # 3.6.9: stability and efficiency fixes that no host test can build
 auth = source_of('websrc/auth/auth_v2/auth_check.c')
@@ -612,8 +612,7 @@ assert re.search(r'#define\s+HTTPD_BODY_CONFIG_MAX\s+\(40\*1024\)', source_of('h
 assert 'f.size > 32000' in parts['index.js']
 assert 'CFG_write_prof(fb, CFG_PROFILE_LEN_MAX - 1024)' in source_of('cli/cmd_cfg.c'), 'room for the last item'
 assert 'are taken only when ticked here' in source_of('websrc/web/index.html')
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.11"', source_of('include/version.h'))
-print('PASS: 3.6.11 settings backup and restore up to 32000 bytes, CLI profile bound, admin and maintenance opt-in text, version')
+print('PASS: 3.6.11 settings backup and restore up to 32000 bytes, CLI profile bound, admin and maintenance opt-in text')
 # Review fixes of 3.6.11
 sntp = c_function(source_of('wg/wg_ecos.c'), 'static int sntp_ask(')
 assert '(pkt[0] >> 6) == 3 || pkt[1] == 0' in sntp and 'secs == 0 ||' in sntp, 'SNTP: no LI 3, stratum 0 or zero timestamp'
@@ -634,3 +633,49 @@ assert kick.index('lan_dhcp_queued = 1;') < kick.index('mon_snd_cmd(MON_CMD_LAN_
 assert re.search(r'lan_dhcp_active = 0;\s*lan_dhcp_queued = 0;\s*untimeout\(', source_of('init/lan_start.c')), 'static LAN: no DHCP chain left'
 assert 'cgiFunc ignores the legacy CMD' in source_of('websrc/cgi/cgi_v2/cgi_api.c') and 'runs CGI_do_cmd for any POST' not in source_of('websrc/cgi/cgi_v2/cgi_api.c')
 print('PASS: 3.6.11 review fixes: SNTP zero/KoD/alarm refused, flsh_erase full-block error, escaped form names keep the lock, FW_init after flush, limiter table-full delay, DHCP queued flag, stale comment')
+# 3.6.12
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.12"', source_of('include/version.h'))
+dhcpc_src = source_of('dhcpc/src/dhcpc.c')
+man = dhcpc_src[dhcpc_src.index('CFG_WAN_DHCP_MAN, &val'):]
+man = man[:man.index('else')]
+assert 'lease->expiry' in man and 'lease->leased_time' not in man, 'manual DHCP: timeout in ticks (expiry), not seconds'
+btn_src = source_of('init/btn_func.c')
+board = c_function(btn_src, 'static void btn_board_init(void)')
+assert '#if BOARD_LV_WR01M' in board and 'HAL_SYSCTL_REG(0x60)' in board and '~(3UL << 24)' in board and '|= 1UL << 24' in board, 'GPIO45-46 (UART1 group) made GPIO on the LV-WR01M'
+assert btn_src.index('btn_board_init();') < btn_src.index('cyg_thread_create(10, btn_thread'), 'pin group set before the button thread'
+uplink = btn_src[btn_src.index('case BTN_A_UPLINK:'):]
+assert uplink.index('wifi_ui_is_busy()') < uplink.index('wlan_drv_set("apcli0", "ApCliEnable=0")') and 'reconnect skipped: Wi-Fi is being applied' in uplink, 'button reconnect waits for the Wi-Fi worker'
+assert 'int wifi_ui_is_busy(void) { return wifi_ui_busy; }' in source_of('websrc/cgi/cgi_v2/cgi_api.c')
+grp_src = source_of('init/group.c')
+for fn in ('int group_command(', 'static int grp_cmd_find('):
+    body = c_function(grp_src, fn)
+    assert body.count('cyg_scheduler_lock();') == 1 and body.count('cyg_scheduler_unlock();') >= 1, fn + ': g_cmds under the scheduler lock'
+assert 'cyg_scheduler_lock();\t/* g_cmds is also written by httpd' in grp_src and 'cyg_scheduler_lock();\n\t\t\t\tmemset(g_cmds, 0, sizeof g_cmds);' in grp_src
+ent = c_function(source_of('crypto/sys_ecos.c'), 'void crypto_entropy_add(')
+assert ent.index('cyg_scheduler_lock();') < ent.index('blake2s_update(&pool') < ent.index('cyg_scheduler_unlock();'), 'entropy pool under the scheduler lock'
+fn_src = source_of('ipfilter/ip_fastnat.c')
+assert 'extern char *getifname(void *ptr);' in fn_src and 'extern struct mbuf *m_pullup2(struct mbuf *n, int len);' in fn_src
+assert '(nat->nat_ort == NULL) ||\n\t\t\t(rif != nat->nat_ort->rt_ifp)' in fn_src, 'fast path: nat_ort checked before rt_ifp'
+chk = c_function(fn_src, 'void nat_check_fcache(')
+assert chk.count('nat->nat_fstate.rule') == 1, 'nat_check_fcache: one assignment of fr'
+assert '#define AUTH_FAIL_SLOTS\t32' in source_of('websrc/auth/auth_v2/auth_check.c')
+assert 'Fuck' not in source_of('init/httpd_config.c')
+assert '(cyg_thread_entry_t *)mon_main' in source_of('init/mon_task.c')
+assert '"lstate_full\\":%lu", fr_lstate_full' in source_of('websrc/cgi/cgi_v2/cgi_api.c')
+res = c_function(source_of('init/health.c'), 'static void health_resources(void)')
+assert 'fr_lstate_full != lstate_seen' in res and 'lstate_quiet = 10;' in res and 'health_event("State table full:' in res, 'state table pressure event, rate limited'
+assert 'lstate_full' in source_of('websrc/web/llms.txt')
+print('PASS: 3.6.12 DHCP manual timeout in ticks, WPS pin group GPIO, group commands locked, button reconnect vs Wi-Fi worker, entropy lock, fast NAT prototypes and NULL check, 32 login slots, state table pressure')
+
+# 3.6.12: compact table of the devices in the group
+# 3.6.12: compact "Devices in the group" table (source assertions)
+grp_head = re.search(r'<table id="grp-table"[^>]*><thead><tr>(.*?)</tr></thead>', parts['index.html']).group(1)
+assert re.findall(r'<th>([^<]*)</th>', grp_head) == ['Device', 'Address', 'Uplink', 'Clients', 'Load', 'Firmware', 'Accepts', 'State', 'Actions'], 'group table header: Role, Channel and Up columns merged'
+assert "cell(tr, p.role)" not in parts['group.js'] and "p.channel ? String(p.channel)" not in parts['group.js'], 'no separate Role/Channel cells'
+assert "cell(tr, p.name || p.mac, p.role)" in parts['group.js'], 'role under the device name'
+assert "' \u00b7 ch ' + p.channel" in parts['group.js'], 'channel joined to the uplink text'
+assert "function memText(kb)" in parts['group.js'] and "'up ' + uptime(p.uptime)" in parts['group.js'], 'compact load, uptime under the firmware'
+assert "className = 'grp-acts'" in parts['group.js'], 'actions in one row container'
+assert re.search(r'\.grp-acts\{display:flex;flex-wrap:wrap', parts['index.css']), 'actions side by side'
+assert '#grp-table td.c-btn button' not in parts['index.css'], 'buttons no longer stacked full width'
+print('PASS: 3.6.12 compact group devices table')

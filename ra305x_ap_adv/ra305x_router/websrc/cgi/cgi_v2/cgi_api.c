@@ -234,6 +234,8 @@ int wifi_ui_open_fds(void)
 
 /* English AP/repeater UI. Explicit saves or volatile previews. */
 static volatile int wifi_ui_busy;
+/* for the button thread (init/btn_func.c): no driver commands while the page applies Wi-Fi settings */
+int wifi_ui_is_busy(void) { return wifi_ui_busy; }
 static unsigned int wifi_ui_revision;
 static volatile int wifi_ui_error;
 static int wifi_ui_save_pending;
@@ -8697,6 +8699,11 @@ void CGI_device_state(http_req *req)
         WEB_printf(req, ",\"net_mbuf_total\":%u,\"net_mbuf_free\":%u,\"net_mbuf_peak\":%u,\"net_cluster_total\":%u,\"net_cluster_free\":%u,\"net_cluster_peak\":%u,\"net_drops\":%lu",
             mbt, mbt - mbu, mbp, clt, clt - clu, clp, drops);
         WEB_printf(req, ",\"fds\":%d,\"fds_max\":%d", wifi_ui_open_fds(), CYGNUM_FILEIO_NFD);
+        {
+            /* times the light-state table was full (entries replaced), since start */
+            extern unsigned long fr_lstate_full;
+            WEB_printf(req, ",\"lstate_full\":%lu", fr_lstate_full);
+        }
         if (fw_flash_usage(&fu, &ft)) fu = 0;
         WEB_printf(req, ",\"fw_used\":%u,\"fw_total\":%u", fu, ft);
     }

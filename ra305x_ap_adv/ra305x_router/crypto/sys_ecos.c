@@ -181,12 +181,15 @@ static inline uint32_t cp0_count(void)
 void crypto_entropy_add(const void *d, size_t n)
 {
 	uint32_t c = cp0_count();
+	/* the pool is one state for every caller: a few BLAKE2s blocks, no blocking call inside */
+	cyg_scheduler_lock();
 	if (!pool_ready && pool_ctr == 0) {
 		blake2s_init(&pool);
 		pool_ctr = 1;
 	}
 	blake2s_update(&pool, (const uint8_t *)&c, sizeof c);
 	blake2s_update(&pool, (const uint8_t *)d, n);
+	cyg_scheduler_unlock();
 }
 
 /* Blocks for about 5 s: call from a worker thread, never from httpd. */

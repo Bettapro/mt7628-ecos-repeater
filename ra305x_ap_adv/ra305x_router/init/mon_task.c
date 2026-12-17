@@ -614,7 +614,7 @@ void mon_start(int cmd)
 	cyg_mbox_create(&mon_tsk_mbox_h, &mon_tsk_mbox);
 	
 	cyg_thread_create(5, 
-					mon_main,
+					(cyg_thread_entry_t *)mon_main,
 					(cyg_addrword_t) 0,
 					"monitor_thread",
 					(void *)&stack[0],

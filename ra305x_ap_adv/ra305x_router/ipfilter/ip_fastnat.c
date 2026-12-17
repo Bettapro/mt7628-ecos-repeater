@@ -35,6 +35,10 @@
 #include <cfg_net.h>
 #include <sys_status.h>
 
+/* defined in ipfilter/common.c and tcpip/sys/kern/uipc_mbuf.c */
+extern char *getifname(void *ptr);
+extern struct mbuf *m_pullup2(struct mbuf *n, int len);
+
 //==============================================================================
 //                                    MACROS
 //==============================================================================
@@ -218,7 +222,6 @@ void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)
 
 	if (nat->nat_flags & IPN_FCRECHECK)
 		return;
-	fr = nat->nat_fstate.rule;
 	/* only FW pass seesion can fast-out */
 	if((fr = nat->nat_fstate.rule))
 	{
@@ -434,6 +437,7 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 		if (nat->nat_flags & IPN_DELETE)
 			continue;
 		if(	((nat->nat_flags & IPN_FASTCACHE)==0) ||
+			(nat->nat_ort == NULL) ||
 			(rif != nat->nat_ort->rt_ifp) ||
 			(nat->nat_inip.s_addr != ip->ip_src.s_addr) ||
 			(nat->nat_oip.s_addr != ip->ip_dst.s_addr) ||

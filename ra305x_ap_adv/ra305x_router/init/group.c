@@ -1317,11 +1317,14 @@ static void grp_announce(int s)
 		a.flags = (grp_local_changed() ? GROUP_F_LOCAL : 0) | (g_gap ? GROUP_F_GAP : 0)
 			| (g_err ? GROUP_F_ERROR : 0) | (!g_accept.cats ? GROUP_F_PAUSED : 0);
 	} else {
-		int i = group_cmd_pick(g_cmds, GROUP_PEERS, g_cmd_last, grp_now());
+		int i;
+		cyg_scheduler_lock();	/* g_cmds is also written by httpd (group_command) */
+		i = group_cmd_pick(g_cmds, GROUP_PEERS, g_cmd_last, grp_now());
 		if (i >= 0) {
 			memcpy(a.cmd_mac, g_cmds[i].mac, 6);
 			g_cmd_last = i;
 		}
+		cyg_scheduler_unlock();
 	}
 	health_group_inputs(&rssi, &rate, &clients, &channel);
 	if (!channel) {
@@ -1499,6 +1502,7 @@ static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)
 	long now = grp_now();
 	int i, k, slot = -1;
 
+	cyg_scheduler_lock();	/* g_cmds is also written by httpd (group_command) */
 	for (i = 0; i < GROUP_PEERS; i++)
 		if (g_cmds[i].cmd && !memcmp(g_cmds[i].mac, mac, 6)) {
 			if (now - g_cmds[i].at > GROUP_CMD_AGE_S) {
@@ -1509,6 +1513,7 @@ static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)
 				if (g_peers[k].seen && g_peers[k].ip == ip && !memcmp(g_peers[k].a.mac, mac, 6))
 					slot = i;
 		}
+	cyg_scheduler_unlock();
 	return slot;
 }
 
@@ -1538,13 +1543,17 @@ static void grp_serve(int ls, char *buf)
 		memmove(buf + GROUP_REPLY_HDR + 5, buf, n);
 	if (n >= 0 && x_getrandom(nonce, sizeof nonce) >= 0) {
 		slot = grp_cmd_find(mac, from.sin_addr.s_addr);
+		cyg_scheduler_lock();
 		cmd = slot >= 0 ? g_cmds[slot].cmd : GROUP_CMD_NONE;
+		cyg_scheduler_unlock();
 		/* sealed in place: the package already sits where the payload goes */
 		n = group_reply_seal(g_key, g_gid, nonce, nonce_m, g_gen, cmd, buf + GROUP_REPLY_HDR + 5, n, (unsigned char *)buf);
 		/* 5 s for the whole reply; the command stays until a reply carrying it went out */
 		if (!grp_write_by(s, (unsigned char *)buf, n, cyg_current_time() + 500) && cmd) {
+			cyg_scheduler_lock();
 			if (g_cmds[slot].cmd == cmd && !memcmp(g_cmds[slot].mac, mac, 6))
 				g_cmds[slot].cmd = GROUP_CMD_NONE;
+			cyg_scheduler_unlock();
 			snprintf(g_last, sizeof g_last, "%s sent to %02x:%02x:%02x:%02x:%02x:%02x", grp_cmd_name(cmd),
 				 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 			diag_printf("group: %s\n", g_last);
@@ -1820,7 +1829,9 @@ static void group_thread(cyg_addrword_t arg)
 			grp_load_cfg();
 			if (was != g_role) {
 				memset(g_peers, 0, sizeof g_peers);
+				cyg_scheduler_lock();
 				memset(g_cmds, 0, sizeof g_cmds);
+				cyg_scheduler_unlock();
 				last_ann = -1000;
 				last_pull = -1000;
 				pull_fails = 0;
@@ -1959,6 +1970,7 @@ int group_command(const unsigned char mac[6], int cmd)
 
 	if (g_role != GROUP_ROLE_CONTROLLER || !g_started || cmd == GROUP_CMD_NONE)
 		return -1;
+	cyg_scheduler_lock();	/* g_cmds is also used by the group thread */
 	for (i = 0; i < GROUP_PEERS; i++) {
 		if (g_cmds[i].cmd && !memcmp(g_cmds[i].mac, mac, 6)) {
 			slot = i;
@@ -1967,11 +1979,14 @@ int group_command(const unsigned char mac[6], int cmd)
 		if (slot < 0 && (!g_cmds[i].cmd || now - g_cmds[i].at > GROUP_CMD_AGE_S))
 			slot = i;
 	}
-	if (slot < 0)
+	if (slot < 0) {
+		cyg_scheduler_unlock();
 		return -1;
+	}
 	memcpy(g_cmds[slot].mac, mac, 6);
 	g_cmds[slot].at = now;
 	g_cmds[slot].cmd = (unsigned char)cmd;
+	cyg_scheduler_unlock();
 	g_ann_now = 1;		/* announced at once: the member fetches it within a second */
 	snprintf(g_last, sizeof g_last, "%s waiting for %02x:%02x:%02x:%02x:%02x:%02x", grp_cmd_name(cmd),
 		 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
@@ -2068,9 +2083,11 @@ int group_state_json(char *buf, int size)
 		int k, pending = 0;
 		if (!p->seen || (age = now - p->seen) > GROUP_PEER_AGE_S * 4)
 			continue;
+		cyg_scheduler_lock();
 		for (k = 0; k < GROUP_PEERS; k++)
 			if (g_cmds[k].cmd && !memcmp(g_cmds[k].mac, p->a.mac, 6) && now - g_cmds[k].at <= GROUP_CMD_AGE_S)
 				pending = g_cmds[k].cmd;
+		cyg_scheduler_unlock();
 		ia.s_addr = p->ip;
 		grp_hex(h, p->a.hash, 4);
 		ADD("%s{\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"ip\":\"%s\",\"name\":", first ? "" : ",",

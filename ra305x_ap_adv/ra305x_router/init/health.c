@@ -31,6 +31,8 @@ extern void logbuf_set_clock(long local_base);
 extern void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
 	unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak, unsigned long *drops);
 
+extern unsigned long fr_lstate_full;	/* ipfilter/ip_state.c */
+
 static unsigned long uptime_s(void)
 {
 	return (unsigned long)(cyg_current_time() / 100);
@@ -244,6 +246,8 @@ static void health_clients(void *dev)
 static void health_resources(void)
 {
 	static int mem_low, buf_high;
+	static unsigned long lstate_seen;
+	static unsigned int lstate_quiet;
 	static char stack_warned[16][24];
 	static unsigned int stack_round;
 	struct mallinfo mi = mallinfo();
@@ -274,6 +278,18 @@ static void health_resources(void)
 	} else if (buf_high && pct < 50) {
 		buf_high = 0;
 		health_event("Network buffers back to %u%%", pct);
+	}
+
+	/* light state table full: entries were replaced since the last round; at most one event
+	 * every 10 rounds (5 minutes) */
+	if (lstate_quiet)
+		lstate_quiet--;
+	if (fr_lstate_full != lstate_seen) {
+		if (!lstate_quiet) {
+			health_event("State table full: %lu entries replaced", fr_lstate_full - lstate_seen);
+			lstate_quiet = 10;
+			lstate_seen = fr_lstate_full;
+		}
 	}
 
 	/* stack: one warning per thread when it exceeds 85% (as the "Stack headroom" tile).

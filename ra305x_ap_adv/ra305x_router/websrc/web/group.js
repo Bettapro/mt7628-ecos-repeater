@@ -125,7 +125,14 @@ $('grp-key-copy').addEventListener('click', async function () {
   } catch (e) { msg(out, 'Copy failed: press Show and copy it manually.', 'bad'); }
 });
 
-function cell(tr, text) { var td = document.createElement('td'); td.textContent = text; tr.appendChild(td); return td; }
+function cell(tr, text, sub) {
+  var td = document.createElement('td'), s;
+  td.textContent = text;
+  if (sub) { s = document.createElement('span'); s.className = 'sub'; s.textContent = sub; td.appendChild(s); }
+  tr.appendChild(td);
+  return td;
+}
+function memText(kb) { return kb >= 1024 ? (kb / 1024).toFixed(1) + ' MB' : kb + ' KB'; }
 function uptime(s) {
   s = +s || 0;
   if (s >= 86400) return Math.floor(s / 86400) + ' d ' + Math.floor(s % 86400 / 3600) + ' h';
@@ -135,27 +142,28 @@ function uptime(s) {
 var BADGE = {'in sync': 'good', 'in sync (partial)': 'good', controller: '', error: 'bad'};
 function peerRow(p, controller) {
   var tr = document.createElement('tr'), badge = document.createElement('span'), state = p.state || (p.sync ? 'in sync' : 'not in sync');
-  var member = p.role === 'member', up = p.uplink === 'wifi' ? 'Wi-Fi' : 'cable', acts, open;
+  var member = p.role === 'member', up = p.uplink === 'wifi' ? 'Wi-Fi' : 'cable', acts, open, td;
   if (p.uplink === 'wifi' && p.rssi) up += ' ' + p.rssi + ' dBm';
-  if (p.uplink === 'wifi' && p.rate) up += ', ' + p.rate + ' Mbps';
-  cell(tr, p.name || p.mac).title = p.mac;
-  cell(tr, p.role);
+  if (p.uplink === 'wifi' && p.rate) up += ' · ' + p.rate + ' Mbps';
+  if (p.channel) up += ' · ch ' + p.channel;
+  cell(tr, p.name || p.mac, p.role).title = p.mac;
   cell(tr, p.ip);
   cell(tr, up);
   cell(tr, p.clients == null ? '–' : String(p.clients));
-  cell(tr, p.channel ? String(p.channel) : '–');
-  cell(tr, p.cpu == null ? '–' : p.cpu + '% CPU, ' + p.mem_kb + ' KB free');
-  cell(tr, p.uptime == null ? '–' : uptime(p.uptime));
-  cell(tr, p.fw);
+  cell(tr, p.cpu == null ? '–' : p.cpu + '% · ' + memText(p.mem_kb) + ' free');
+  cell(tr, p.fw, p.uptime == null ? '' : 'up ' + uptime(p.uptime));
   cell(tr, member ? acceptText(p.accept) : '–');
   badge.className = 'fwr-badge' + (BADGE[state] != null ? (BADGE[state] ? ' ' + BADGE[state] : '') : ' warn');
   badge.textContent = state;
   cell(tr, '').appendChild(badge);
   if (p.pending) tr.lastChild.appendChild(document.createTextNode(' ' + CMD_LABEL[p.pending] + ' waiting'));
   if (p.age > 35) tr.lastChild.appendChild(document.createTextNode(' not heard for ' + p.age + ' s'));
-  /* one column of small buttons, as in the Wi-Fi clients table; Restart in red like Block */
-  acts = cell(tr, '');
-  acts.className = 'right nowrap c-btn';
+  /* small buttons side by side in one row, as in the Wi-Fi clients table; Restart in red like Block */
+  td = cell(tr, '');
+  td.className = 'right c-btn';
+  acts = document.createElement('div');
+  acts.className = 'grp-acts';
+  td.appendChild(acts);
   open = document.createElement('a');
   open.href = 'http://' + p.ip + '/'; open.target = '_blank'; open.rel = 'noopener'; open.textContent = 'Open';
   open.className = 'mini-link';

@@ -188,7 +188,7 @@ static void new_lease(dhcpc_if *difp)
     if ((CFG_get(CFG_WAN_DHCP_MAN, &val) != -1) && (val == 1))
     {
         lease->next = DHCP_LEASE_EX;
-        timeout((timeout_fun *)&lease_function, difp, lease->leased_time);
+        timeout((timeout_fun *)&lease_function, difp, lease->expiry);	/* ticks, not seconds */
     }
     else
     {

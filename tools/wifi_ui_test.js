@@ -946,16 +946,21 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(f.els['grp-nets'].children[0].children[0].checked && !f.els['grp-nets'].children[2].children[0].checked);
     assert(/Generation 4; shares Wi-Fi network 1, client access\./.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
     const row = f.els['grp-peers'].children[0];
-    assert.deepStrictEqual(row.children.slice(0, 10).map(c => c.textContent),
-      ['kitchen', 'member', '192.168.1.20', 'Wi-Fi -61 dBm, 144 Mbps', '3', '6', '12% CPU, 2100 KB free', '1 d 2 h', '3.6.7', 'Wi-Fi network 1, time, LEDs and buttons']);
+    assert.deepStrictEqual(row.children.slice(0, 7).map(c => c.textContent),
+      ['kitchen', '192.168.1.20', 'Wi-Fi -61 dBm · 144 Mbps · ch 6', '3', '12% · 2.1 MB free', '3.6.7', 'Wi-Fi network 1, time, LEDs and buttons']);
+    assert.strictEqual(row.children.length, 9, 'no Role and Channel columns');
+    assert.deepStrictEqual(row.children[0].children.map(c => c.textContent), ['member'], 'role under the device');
+    assert.deepStrictEqual(row.children[5].children.map(c => c.textContent), ['up 1 d 2 h'], 'uptime under the firmware');
     assert.strictEqual(row.children[0].title, '00:11:22:33:44:55');
-    assert(row.children[10].children[0].textContent === 'in sync (partial)' && /good/.test(row.children[10].children[0].className));
-    /* actions: open the member's page; on the controller Identify, Sync, Restart */
-    const acts = row.children[11].children;
+    assert(row.children[7].children[0].textContent === 'in sync (partial)' && /good/.test(row.children[7].children[0].className));
+    /* actions: open the member's page; on the controller Identify, Sync, Restart, all in one row */
+    assert.strictEqual(row.children[8].children.length, 1, 'one container');
+    assert(/grp-acts/.test(row.children[8].children[0].className));
+    const acts = row.children[8].children[0].children;
     assert(acts[0].href === 'http://192.168.1.20/' && acts[0].textContent === 'Open' && acts[0].rel === 'noopener');
     const btns = acts.filter(a => a.type === 'button');
     assert.deepStrictEqual(btns.map(b => b.textContent), ['Identify', 'Sync', 'Restart']);
-    assert(/c-btn/.test(row.children[11].className) && acts[0].className === 'mini-link', 'one column of small buttons, as in the clients table');
+    assert(/c-btn/.test(row.children[8].className) && acts[0].className === 'mini-link', 'small buttons, as in the clients table');
     assert.deepStrictEqual(btns.map(b => b.className), ['mini secondary', 'mini secondary', 'mini danger'], 'Restart in red like Block');
     await btns[0].listeners.click();
     let cp = f.posts().pop();

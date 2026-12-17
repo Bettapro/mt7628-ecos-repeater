@@ -104,7 +104,7 @@ meter{width:140px;height:14px;vertical-align:middle}
 }
 button.mini{padding:3px 8px;font-size:.8rem;font-weight:500;margin:0 4px 4px 0}
 a.mini-link{display:inline-block;padding:3px 8px;font-size:.8rem;font-weight:500;border:1px solid var(--accent);border-radius:6px;color:var(--accent);text-decoration:none;margin:0 4px 4px 0}
-#grp-table td.c-btn{width:1%}#grp-table td.c-btn button,#grp-table td.c-btn a.mini-link{display:block;width:100%;box-sizing:border-box;text-align:center;margin:0 0 4px}
+#grp-table td{vertical-align:middle}#grp-table .sub{font-family:inherit}.grp-acts{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}.grp-acts button.mini,.grp-acts a.mini-link{margin:0}
 ul.plain{list-style:none;padding:0;margin:6px 0}ul.plain li{display:flex;align-items:center;gap:8px;padding:3px 0}
 .limited{color:var(--warn,#b26b00)}
 .sub{display:block;color:var(--muted);font-size:.8rem;font-family:ui-monospace,Consolas,monospace}

@@ -88,7 +88,7 @@ void user_config(int lan_updated, int wan_updated)
 /* Failed attempts per address: after 5 wrong passwords the requests from that address
  * are refused without checking the password for 30 s, then twice as long with each new
  * mistake up to 15 minutes; a successful login resets the count. */
-#define AUTH_FAIL_SLOTS	8
+#define AUTH_FAIL_SLOTS	32
 static struct { unsigned int ip; int fails; time_t until; } auth_fail[AUTH_FAIL_SLOTS];
 /* set by auth_check: every slot holds an active refusal and this address has none */
 static int auth_table_full;
