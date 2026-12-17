@@ -148,15 +148,17 @@ function peerRow(p, controller) {
   cell(tr, '').appendChild(badge);
   if (p.pending) tr.lastChild.appendChild(document.createTextNode(' ' + CMD_LABEL[p.pending] + ' waiting'));
   if (p.age > 35) tr.lastChild.appendChild(document.createTextNode(' not heard for ' + p.age + ' s'));
+  /* one column of small buttons, as in the Wi-Fi clients table; Restart in red like Block */
   acts = cell(tr, '');
+  acts.className = 'right nowrap c-btn';
   open = document.createElement('a');
   open.href = 'http://' + p.ip + '/'; open.target = '_blank'; open.rel = 'noopener'; open.textContent = 'Open';
+  open.className = 'mini-link';
   acts.appendChild(open);
   if (controller && member) ['identify', 'sync', 'restart'].forEach(function (c) {
     var b = document.createElement('button');
-    b.type = 'button'; b.className = 'secondary small'; b.textContent = CMD_LABEL[c];
+    b.type = 'button'; b.className = c === 'restart' ? 'mini danger' : 'mini secondary'; b.textContent = CMD_LABEL[c];
     b.addEventListener('click', function () { return command(p, c, b); });
-    acts.appendChild(document.createTextNode(' '));
     acts.appendChild(b);
   });
   return tr;

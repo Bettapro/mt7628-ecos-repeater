@@ -955,6 +955,8 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(acts[0].href === 'http://192.168.1.20/' && acts[0].textContent === 'Open' && acts[0].rel === 'noopener');
     const btns = acts.filter(a => a.type === 'button');
     assert.deepStrictEqual(btns.map(b => b.textContent), ['Identify', 'Sync', 'Restart']);
+    assert(/c-btn/.test(row.children[11].className) && acts[0].className === 'mini-link', 'one column of small buttons, as in the clients table');
+    assert.deepStrictEqual(btns.map(b => b.className), ['mini secondary', 'mini secondary', 'mini danger'], 'Restart in red like Block');
     await btns[0].listeners.click();
     let cp = f.posts().pop();
     assert(cp.url === '/group_apply.html' && cp.options.body.get('CMD') === 'identify' && cp.options.body.get('MAC') === '00:11:22:33:44:55');

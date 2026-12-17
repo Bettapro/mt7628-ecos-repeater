@@ -370,5 +370,8 @@ for d in repo_dirs:
     break
 else:
     print('SKIP: .gitignore check (the repository is not next to the source tree)')
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.7"', source_of('include/version.h'))
-print('PASS: 3.6.7 group: protocol LVG2, accept key 215, commands, save lock, restart offset, package files outside git, version')
+print('PASS: 3.6.7 group: protocol LVG2, accept key 215, commands, save lock, restart offset, package files outside git')
+css = parts['index.css']
+assert '#grp-table td.c-btn button,#grp-table td.c-btn a.mini-link{display:block;width:100%' in css and 'a.mini-link{' in css, 'group actions: one column of small buttons, as in the clients table'
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.8"', source_of('include/version.h'))
+print('PASS: 3.6.8 group device actions styled as the Wi-Fi client buttons, version')
