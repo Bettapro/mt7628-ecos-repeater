@@ -21,6 +21,7 @@
 <button type="button" role="tab" data-tab="status">Status</button>
 <button type="button" role="tab" data-tab="network">Network</button>
 <button type="button" role="tab" data-tab="vpn">VPN</button>
+<button type="button" role="tab" data-tab="group">Group</button>
 <button type="button" role="tab" data-tab="maintenance">Maintenance</button>
 <button type="button" role="tab" data-tab="system">System</button>
 </nav>
@@ -508,6 +509,60 @@
 </form>
 </div>
 
+<!-- ============================== Group ============================== -->
+<div class="tab" id="tab-group" role="tabpanel">
+
+<details class="pane" aria-labelledby="h-group" id="group-role"><summary><h2 id="h-group">Role and passphrase</h2></summary>
+<p class="lead">Devices with this firmware on the same network can share chosen settings: you change them on the controller and the members copy them. Each member keeps all its other settings.</p>
+<label for="grp-role">Role of this device</label>
+<select id="grp-role">
+<option value="off">Not in a group</option>
+<option value="controller">Controller (its chosen settings are shared)</option>
+<option value="member">Member (copies the settings the controller shares)</option>
+</select>
+<div id="grp-cfg" hidden>
+<label for="grp-key">Group passphrase</label>
+<div class="inline">
+<input id="grp-key" type="password" maxlength="63" autocomplete="new-password" spellcheck="false">
+<button type="button" id="grp-key-show" class="secondary" aria-pressed="false">Show</button>
+<button type="button" id="grp-key-gen" class="secondary">Generate</button>
+</div>
+<small>A new secret for the group, not a password you already have: make one up or press Generate on the first device, then type the same one on every device of the group (8–63 printable characters). It encrypts what the devices send each other, including the Wi-Fi passwords. Empty: keep the one saved (the device keeps only a key made from it, so a saved passphrase cannot be shown again).</small>
+</div>
+<div class="row actions"><button type="button" id="grp-save">Save</button></div>
+<p id="grp-msg" class="msg" role="status" aria-live="polite"></p>
+<small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. A role needs an admin password (System &gt; Access).</small>
+</details>
+
+<details class="pane" aria-labelledby="h-grp-share" id="group-share"><summary><h2 id="h-grp-share">Shared settings</h2></summary>
+<p id="grp-share-info" class="lead">–</p>
+<fieldset id="grp-share" hidden><legend>Shared with the members</legend>
+<label class="check"><input type="checkbox" id="grp-c-wifi"> Wi-Fi networks</label>
+<div class="checks" id="grp-nets"></div>
+<small>Name, security, password, hidden, client isolation, on/off; for networks 2–7 also address, schedule and access to other networks. The members' other networks stay theirs.</small>
+<label class="check"><input type="checkbox" id="grp-c-clients"> Client access (blocked and allowed devices, minimum signal, speed limits)</label>
+<label class="check"><input type="checkbox" id="grp-c-fw"> Traffic rules</label>
+<label class="check"><input type="checkbox" id="grp-c-time"> Time zone and LED mode</label>
+<label class="check"><input type="checkbox" id="grp-c-admin"> Admin user name and password</label>
+<small>Never shared: Internet connection (uplink), address, name, Wi-Fi channel and radio, WireGuard, port forwarding, routes, startup script.</small>
+</fieldset>
+<div class="row actions" id="grp-share-actions" hidden><button type="button" id="grp-share-save">Save</button></div>
+<p id="grp-share-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-grp-state" id="group-state"><summary><h2 id="h-grp-state">Sync state</h2></summary>
+<p id="grp-state">–</p>
+<div class="row actions"><button type="button" class="secondary" id="grp-sync" hidden>Sync now</button></div>
+<p id="grp-sync-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-grp-peers" id="group-devices"><summary><h2 id="h-grp-peers">Devices in the group</h2></summary>
+<div class="scroll"><table id="grp-table" hidden><thead><tr><th>Device</th><th>Role</th><th>Address</th><th>Uplink</th><th>Firmware</th><th>Generation</th><th>State</th></tr></thead><tbody id="grp-peers"></tbody></table></div>
+<p id="grp-none">–</p>
+<small>The devices of the group this one hears, refreshed every 10 s while this tab is open. Announcements: UDP 4388 broadcast; transfer: TCP 4388, encrypted with the passphrase.</small>
+</details>
+</div>
+
 <!-- ============================== Maintenance ============================== -->
 <div class="tab" id="tab-maint" role="tabpanel">
 <details class="pane" aria-labelledby="h-system" id="restart"><summary><h2 id="h-system">Restart and reset</h2></summary>
@@ -879,37 +934,6 @@
 <div class="row actions"><button type="submit">Save script</button></div>
 <p id="startup-msg" class="msg" role="status" aria-live="polite"></p>
 </form>
-</details>
-
-<details class="pane" aria-labelledby="h-group" id="group"><summary><h2 id="h-group">Group of devices</h2></summary>
-<p class="lead">Devices with this firmware on the same network can share chosen settings: you change them on the controller and the members copy them. Each member keeps all its other settings.</p>
-<label for="grp-role">Role of this device</label>
-<select id="grp-role">
-<option value="off">Not in a group</option>
-<option value="controller">Controller (its chosen settings are shared)</option>
-<option value="member">Member (copies the settings the controller shares)</option>
-</select>
-<div id="grp-cfg" hidden>
-<label for="grp-key">Group passphrase</label>
-<input id="grp-key" type="password" maxlength="63" autocomplete="new-password" spellcheck="false">
-<small>The same on every device of the group, 8–63 printable characters. Empty: keep the one saved.</small>
-<fieldset id="grp-share" hidden><legend>Shared with the members</legend>
-<label class="check"><input type="checkbox" id="grp-c-wifi"> Wi-Fi networks</label>
-<div class="checks" id="grp-nets"></div>
-<small>Name, security, password, hidden, client isolation, on/off; for networks 2–7 also address, schedule and access to other networks. The members' other networks stay theirs.</small>
-<label class="check"><input type="checkbox" id="grp-c-clients"> Client access (blocked and allowed devices, minimum signal, speed limits)</label>
-<label class="check"><input type="checkbox" id="grp-c-fw"> Traffic rules</label>
-<label class="check"><input type="checkbox" id="grp-c-time"> Time zone and LED mode</label>
-<label class="check"><input type="checkbox" id="grp-c-admin"> Admin user name and password</label>
-<small>Never shared: Internet connection (uplink), address, name, Wi-Fi channel and radio, WireGuard, port forwarding, routes, startup script.</small>
-</fieldset>
-</div>
-<div class="row actions"><button type="button" id="grp-save">Save</button><button type="button" class="secondary" id="grp-sync" hidden>Sync now</button></div>
-<p id="grp-msg" class="msg" role="status" aria-live="polite"></p>
-<h3>State</h3>
-<p id="grp-state">–</p>
-<ul id="grp-peers" class="plain"></ul>
-<small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. Announcements: UDP 4388 broadcast; transfer: TCP 4388, encrypted with the passphrase.</small>
 </details>
 </div>
 

@@ -35,13 +35,13 @@ $('session-reload').addEventListener('click', function () { location.reload(); }
 /* The page is static (cached by the browser, revalidated at every load); the settings come
  * from /wifi_state.html (stateInit). Until they arrive the forms hold defaults, not the
  * device's values: the settings tabs are inert and no form is sent. */
-var state = {}, stateReady = false, SETTINGS_TABS = ['tab-network', 'tab-vpn', 'tab-maint', 'tab-system'];
+var state = {}, stateReady = false, SETTINGS_TABS = ['tab-network', 'tab-vpn', 'tab-group', 'tab-maint', 'tab-system'];
 SETTINGS_TABS.forEach(function (id) { $(id).inert = true; });
 if (document.addEventListener) document.addEventListener('submit', function (e) {
   if (!stateReady) { e.preventDefault(); e.stopImmediatePropagation(); }
 }, true);
 var setupForm = $('setup-form'), adminForm = $('admin-form');
-var TABS = {status: 'tab-status', network: 'tab-network', vpn: 'tab-vpn', maintenance: 'tab-maint', system: 'tab-system'};
+var TABS = {status: 'tab-status', network: 'tab-network', vpn: 'tab-vpn', group: 'tab-group', maintenance: 'tab-maint', system: 'tab-system'};
 var currentTab = 'status';
 /* Cards: collapsible panes (<details class="pane"><summary><h2 id="h-…">), each opened and
  * closed on its own. All closed by default, except the Overview and main-router panes of
@@ -118,6 +118,7 @@ function showTab(name) {
     }
   });
   fwOpen();
+  grpTab();
 }
 Array.prototype.forEach.call(document.querySelectorAll('nav.tabs button'), function (b) {
   b.addEventListener('click', function () { var t = b.getAttribute('data-tab'); try { history.replaceState(null, '', '#' + t); } catch (e) {} showTab(t); });
@@ -430,7 +431,7 @@ async function stateInit() {
   }
   stateReady = true;
   SETTINGS_TABS.forEach(function (id) { $(id).inert = false; });
-  renderStatus(); fillForms(); fillStartup(); paneAttention(); listsOpen();
+  renderStatus(); fillForms(); fillStartup(); paneAttention(); listsOpen(); grpTab();
 }
 /* cards that need attention are open whatever was remembered: Access without an admin
  * password, the startup script after a failed line */
@@ -1883,9 +1884,9 @@ function listsOpen() {
 pane('h-pfwd').addEventListener('toggle', function () { if (pane('h-pfwd').open && stateReady && !pfDirty) pfLoad(); });
 pane('h-routes').addEventListener('toggle', function () { if (pane('h-routes').open && stateReady && !rtDirty) rtLoad(); });
 
-/* Group of devices (System tab): role, passphrase and, on the controller, what it shares
- * (SET: "wifi:1,3;clients;fw;time;admin" or "none"). The state and the other devices heard
- * come from /group_state.html when the pane opens and every 10 s while it is open. On a
+/* Group of devices (Group tab): role and passphrase; on the controller what it shares (SET:
+ * "wifi:1,3;clients;fw;time;admin" or "none"); the sync state and the other devices heard.
+ * /group_state.html is read when the tab is shown and every 10 s while it stays shown. On a
  * member, the panes whose settings come from the group say so (state.group_managed). */
 var GRP_CATS = ['clients', 'fw', 'time', 'admin'], grpTimer = null, grpData = null, grpNet = [];
 var GRP_NAMES = {clients: 'client access', fw: 'traffic rules', time: 'time zone and LED mode', admin: 'admin credentials'};
@@ -1941,15 +1942,44 @@ function grpBanners() {
     el.textContent = b[2];
   });
 }
+/* the panes follow the role chosen in the menu, before it is saved */
 function grpShowRole() {
-  var role = $('grp-role').value;
+  var role = $('grp-role').value, member = grpData && grpData.role === 'member';
   $('grp-cfg').hidden = role === 'off';
-  $('grp-share').hidden = role !== 'controller';
-  $('grp-sync').hidden = role !== 'member' || !grpData || grpData.role !== 'member';
+  $('grp-share').hidden = $('grp-share-actions').hidden = role !== 'controller';
+  $('grp-sync').hidden = role !== 'member' || !member;
   for (var n = 1; n <= 7; n++) grpNet[n - 1].disabled = !$('grp-c-wifi').checked;
+  $('grp-share-info').textContent = role === 'controller' ? 'The members copy exactly what is ticked here, and nothing else. A setting you untick stays on the members as their own.'
+    : role === 'member' ? (member && grpData.managed ? 'This device is a member: it receives ' + grpDescribe(grpData.managed) + ' from the controller.' : 'This device is a member: nothing received yet.') + ' What is shared is chosen on the controller.'
+    : 'Only the controller of a group chooses what is shared. Choose the role in Role and passphrase.';
 }
 $('grp-role').addEventListener('change', grpShowRole);
 $('grp-c-wifi').addEventListener('change', grpShowRole);
+/* passphrase: shown or hidden; a generated one is shown, to be copied to the other devices */
+function grpKeyShow(on) {
+  $('grp-key').type = on ? 'text' : 'password';
+  $('grp-key-show').textContent = on ? 'Hide' : 'Show';
+  $('grp-key-show').setAttribute('aria-pressed', String(on));
+}
+$('grp-key-show').addEventListener('click', function () { grpKeyShow($('grp-key').type === 'password'); });
+/* 20 characters from 56 letters and digits (no 0/o/O, 1/l/I): about 116 bits, easy to retype */
+var GRP_KEY_CHARS = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function grpKeyGenerate(rand) {
+  var out = '', b = new Uint8Array(1);
+  while (out.length < 20) {
+    rand(b);
+    if (b[0] < 224) out += GRP_KEY_CHARS.charAt(b[0] % 56);	/* 224 = 4 * 56: no bias */
+  }
+  return out;
+}
+$('grp-key-gen').addEventListener('click', function () {
+  var c = window.crypto || window.msCrypto;
+  if (!c || !c.getRandomValues) return msg($('grp-msg'), 'This browser has no secure random generator: make a passphrase up.', 'bad');
+  $('grp-key').value = grpKeyGenerate(function (b) { c.getRandomValues(b); });
+  grpKeyShow(true);
+  msg($('grp-msg'), 'Passphrase generated: note it, type it on the other devices of the group, then Save.');
+});
+function grpCell(tr, text) { var td = document.createElement('td'); td.textContent = text; tr.appendChild(td); return td; }
 function grpFill(d, form) {
   grpData = d;
   if (form) {
@@ -1959,6 +1989,7 @@ function grpFill(d, form) {
     for (var n = 1; n <= 7; n++) grpNet[n - 1].checked = g.wifi.indexOf(n) >= 0;
     GRP_CATS.forEach(function (c) { $('grp-c-' + c).checked = g[c]; });
     $('grp-key').value = '';
+    grpKeyShow(false);
     $('grp-key').placeholder = d.key ? 'saved (unchanged)' : 'required';
   }
   grpShowRole();
@@ -1972,35 +2003,45 @@ function grpFill(d, form) {
   }
   if (d.last) st += ' Last: ' + d.last + '.';
   $('grp-state').textContent = st;
-  var ul = $('grp-peers');
-  ul.textContent = '';
-  if (d.role === 'off') return;
-  if (!d.peers.length) return listEmpty(ul, 'No other device of the group heard yet.');
-  d.peers.forEach(function (p) {
-    var li = document.createElement('li'), badge = document.createElement('span');
-    li.textContent = (p.name || p.mac) + ': ' + p.role + ', ' + p.ip + ', ' + (p.uplink === 'wifi' ? 'Wi-Fi uplink' : 'cable') + ', firmware ' + p.fw + ', generation ' + p.gen + (p.age > 35 ? ', not heard for ' + p.age + ' s' : '') + ' ';
+  var tb = $('grp-peers'), peers = d.role === 'off' ? [] : d.peers;
+  tb.textContent = '';
+  $('grp-table').hidden = !peers.length;
+  $('grp-none').hidden = peers.length > 0;
+  $('grp-none').textContent = d.role === 'off' ? 'Not in a group.' : 'No other device of the group heard yet.';
+  peers.forEach(function (p) {
+    var tr = document.createElement('tr'), badge = document.createElement('span');
+    grpCell(tr, p.name || p.mac).title = p.mac;
+    grpCell(tr, p.role);
+    grpCell(tr, p.ip);
+    grpCell(tr, p.uplink === 'wifi' ? 'Wi-Fi' : 'cable');
+    grpCell(tr, p.fw);
+    grpCell(tr, String(p.gen));
     badge.className = 'fwr-badge ' + (p.sync ? 'good' : 'warn');
     badge.textContent = p.sync ? 'in sync' : 'not in sync';
-    li.appendChild(badge);
-    ul.appendChild(li);
+    grpCell(tr, '').appendChild(badge);
+    if (p.age > 35) tr.lastChild.appendChild(document.createTextNode(' not heard for ' + p.age + ' s'));
+    tb.appendChild(tr);
   });
 }
 async function grpLoad(form) {
   try { grpFill(await getJSON('/group_state.html'), form); }
   catch (e) { msg($('grp-msg'), 'Could not read the group state.', 'bad'); }
 }
-pane('h-group').addEventListener('toggle', function () {
+/* from showTab and once the settings are read: the form is filled the first time only, so
+ * switching tabs keeps choices not saved yet */
+function grpTab() {
   clearInterval(grpTimer);
   grpTimer = null;
-  if (!pane('h-group').open || !stateReady) return;
-  grpLoad(true);
-  grpTimer = setInterval(function () { if (!document.hidden) grpLoad(false); }, 10000);
-});
-$('grp-save').addEventListener('click', async function () {
-  var b = $('grp-save'), out = $('grp-msg'), body = new URLSearchParams(), role = $('grp-role').value, key = $('grp-key').value, set = '';
+  if (currentTab !== 'group' || !stateReady) return;
+  grpLoad(!grpData);
+  grpTimer = setInterval(function () { if (!document.hidden && currentTab === 'group') grpLoad(false); }, 10000);
+}
+/* both Save buttons send the whole choice: role, passphrase if typed, and on a controller SET */
+async function grpSave(b, out) {
+  var body = new URLSearchParams(), role = $('grp-role').value, key = $('grp-key').value, set = '';
   if (role !== 'off' && !state.admin_password_set) return msg(out, 'Set an admin password first (System > Access): the group carries the Wi-Fi passwords.', 'bad');
   if (role !== 'off' && key && !asciiKey(key)) return msg(out, 'Passphrase: 8–63 printable ASCII characters.', 'bad');
-  if (role !== 'off' && !key && !(grpData && grpData.key)) return msg(out, 'Enter the group passphrase (the same on every device of the group).', 'bad');
+  if (role !== 'off' && !key && !(grpData && grpData.key)) return msg(out, 'Enter the group passphrase in Role and passphrase (make one up, the same on every device of the group).', 'bad');
   body.set('ROLE', role);
   if (key && role !== 'off') body.set('KEY', key);
   if (role === 'controller') {
@@ -2024,9 +2065,11 @@ $('grp-save').addEventListener('click', async function () {
     await grpLoad(true);
   } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
   b.disabled = false;
-});
+}
+$('grp-save').addEventListener('click', function () { return grpSave($('grp-save'), $('grp-msg')); });
+$('grp-share-save').addEventListener('click', function () { return grpSave($('grp-share-save'), $('grp-share-msg')); });
 $('grp-sync').addEventListener('click', async function () {
-  var b = $('grp-sync'), out = $('grp-msg'), body = new URLSearchParams();
+  var b = $('grp-sync'), out = $('grp-sync-msg'), body = new URLSearchParams();
   body.set('SYNC', '1');
   b.disabled = true;
   try {

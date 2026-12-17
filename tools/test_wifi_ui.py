@@ -53,11 +53,13 @@ assert "s.src = '/firewall.js'" in parts['index.js'] and 'firewall.js' not in pa
 assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of the Network tab of the main page'
 # tabs and cards: no Security or Wireless tab; every card a collapsible pane titled by its h2;
 # Access first in System; Internet and Wi-Fi networks one form with a single submit
-assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', 'maintenance', 'system']
+assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', 'group', 'maintenance', 'system']
 assert page.count('<details class="pane"') == page.count('<summary><h2 id="h-')
 assert '<section' not in page and re.findall(r'<details class="pane" open aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink'], 'Overview and connection: panes open in the markup, first in Status'
 tab_system = page[page.index('id="tab-system"'):]
-assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup', 'h-group']
+assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']
+tab_group = page[page.index('id="tab-group"'):page.index('id="tab-maint"')]
+assert re.findall(r'<h2 id="([^"]+)"', tab_group) == ['h-group', 'h-grp-share', 'h-grp-state', 'h-grp-peers'], 'Group tab: role, shared settings, state, devices'
 form = page[page.index('<form id="setup-form"'):]
 form = form[:form.index('</form>')]
 assert 'id="h-internet"' in form and 'id="h-networks"' in form and form.count('type="submit"') == 1
@@ -322,5 +324,6 @@ apply_cgi = c_function(diag, 'void CGI_group_apply(http_req *req)')
 assert apply_cgi.index('CFG_SYS_ADMPASS') < apply_cgi.index('group_key_derive'), 'a role needs an admin password'
 assert '\\"group_managed\\"' in diag and 'CGI_group_state' in source_of('include/cgi_api.h')
 print('PASS: 3.6.4 group of nodes in the firmware (keys 210-214, start, never-shared settings, endpoints, admin password)')
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.5"', source_of('include/version.h'))
-print('PASS: 3.6.5 version')
+print('PASS: 3.6.5 Overview and connection panes')
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.6"', source_of('include/version.h'))
+print('PASS: 3.6.6 version')
