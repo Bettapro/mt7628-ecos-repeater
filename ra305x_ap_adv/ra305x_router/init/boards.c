@@ -12,6 +12,7 @@
 #include <boards.h>
 #include <button.h>
 #include <cpuid.h>
+#include <board_profile.h>
 
 #define BOARDS_DBGPRINT(fmt, ...)     do {diag_printf("[Boards]");diag_printf(fmt, ##  __VA_ARGS__);} while (0)
 //name gpio  status  active_low  locked
@@ -54,7 +55,7 @@ static struct gpio_leds pandorabox_board_led =
 static struct gpio_button  board_buttons =
 {
 	.name		= "Reset",
-	.gpio		= 45,
+	.gpio		= BOARD_RESET_GPIO, /* from the board profile (board_profile.h) */
 	.time		= 10 /* check event 40ms */
 };
 

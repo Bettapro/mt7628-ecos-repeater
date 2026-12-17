@@ -116,6 +116,9 @@ extern cyg_handle_t led_thread_h;
 extern cyg_handle_t wsc_thread_h;
 
 //mjh reset key  gpio45
+/* Reset button GPIO from the board profile (LV-WR01M: 38, HX7628_L2: 45) */
+#include <board_profile.h>
+#define SWRST_GPIO	BOARD_RESET_GPIO
 void CONFIG_SWRST()
 {
 	unsigned int result;
@@ -126,8 +129,8 @@ void CONFIG_SWRST()
 	result |= 0x1000000;     //set 1         gpio mode
 	HAL_REG32(GPIOMODE) = result;
 	
-	result = HAL_REG32(RALINK_REG_PIO6332DIR); //45   input
-	result &= ~0x1<<(45-32);          //clear 0 input                              
+	result = HAL_REG32(RALINK_REG_PIO6332DIR); //SWRST_GPIO input
+	result &= ~(0x1<<(SWRST_GPIO-32));          //clear 0 input (only the button bit)
 	HAL_REG32(RALINK_REG_PIO6332DIR) = result;
 
 }
@@ -135,7 +138,7 @@ int IS_SWRST_ON()
 {
 	unsigned int result;
 	result = HAL_REG32(RALINK_REG_PIO6332DATA);
-	result = result>>(45-32);
+	result = result>>(SWRST_GPIO-32);
 	result &= ~0xfffffffe;
 	if(result == 0)    //press 0
 		return 1;
