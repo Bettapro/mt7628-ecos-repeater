@@ -7,6 +7,11 @@
 #define TF_CFG_SECTOR_END 0x40000U
 #define TF_FW_FIRST 0x50000U
 #define TF_FLASH_END 0x200000U
+/* last sector: backup copy of the configuration (cfg/cfg_backup.c); the firmware
+ * may use 0x50000-0x1F0000 (1.6 MB) */
+#define TF_CFGBAK_FIRST 0x1F0000U
+#define TF_CFGBAK_END 0x200000U
+#define TF_FW_END TF_CFGBAK_FIRST
 static int tf_span(unsigned int addr, unsigned int len,
                    unsigned int first, unsigned int end)
 {

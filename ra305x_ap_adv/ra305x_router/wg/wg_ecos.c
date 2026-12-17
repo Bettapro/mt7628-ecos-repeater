@@ -54,9 +54,16 @@ static int if_ready; /* wg0 attached and addressed */
 
 static cyg_handle_t rx_handle, tx_handle;
 static cyg_thread rx_obj, tx_obj;
-/* rx also runs the TLS handshake (X25519, Ed25519, SHA-512) for wss */
-static char rx_stack[16384], tx_stack[8192];
-static unsigned char rx_buf[1600], rx_plain[1600], tx_plain[1500], tx_buf[1600];
+#define TX_BUF_LEN 1600
+/* Thread stacks and packet buffers, allocated by the boot thread only when
+ * the tunnel starts (nothing is taken while WireGuard is disabled) and never
+ * freed: the threads run until the next restart. */
+struct wg_io {
+	/* rx also runs the TLS handshake (X25519, Ed25519, SHA-512) for wss */
+	char rx_stack[16384], tx_stack[8192];
+	unsigned char rx_buf[1600], rx_plain[1600], tx_plain[1500], tx_buf[TX_BUF_LEN];
+};
+static struct wg_io *io;
 
 static long uptime(void) { return (long)(cyg_current_time() / 100); }
 
@@ -139,7 +146,8 @@ void wg_b64_encode32(char out[45], const unsigned char in[32])
 /* ------------------------------------------------------------ clock */
 
 /* SNTP (RFC 4330) against pool.ntp.org: transmit timestamp of the reply. */
-static int sntp_sync(void)
+/* One server: 0 if it answered and the time is set. */
+static int sntp_ask(const char *server, const char **why)
 {
 	uint8_t ip[4], pkt[48];
 	struct sockaddr_in a;
@@ -147,7 +155,9 @@ static int sntp_sync(void)
 	int fd, n;
 	unsigned long secs;
 
-	if (dns_resolve("pool.ntp.org", ip)) return -1;
+	*why = "name not resolved (DNS)";
+	if (dns_resolve(server, ip)) return -1;
+	*why = "no answer";
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
 	if (fd < 0) return -1;
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -164,17 +174,60 @@ static int sntp_sync(void)
 	if (n < 48 || (pkt[0] & 7) != 4) return -1;
 	secs = (unsigned long)pkt[40] << 24 | pkt[41] << 16 | pkt[42] << 8 | pkt[43];
 	if (secs < 3900000000UL) return -1; /* before 2023: not a real answer */
-	clock_base_unix = (long)(secs - 2208988800UL);
-	clock_base_up = uptime();
+	{
+		/* both values together: other threads compute the time from the pair */
+		long nu = (long)(secs - 2208988800UL), nb = uptime(), old = 0;
+		if (clock_base_unix)
+			old = clock_base_unix + nb - clock_base_up;
+		cyg_scheduler_lock();
+		clock_base_unix = nu;
+		clock_base_up = nb;
+		cyg_scheduler_unlock();
+		if (old && (nu - old > 2 || old - nu > 2))
+			diag_printf("time: clock corrected by %ld s\n", nu - old);
+	}
 	return 0;
 }
+
+/* SNTP with fallback servers (a single packet to one server could leave the device
+ * without the time for tens of minutes); the first failures are logged with the reason. */
+static int sntp_sync(void)
+{
+	static const char *const servers[] = { "pool.ntp.org", "time.google.com", "time.cloudflare.com" };
+	static int failures;
+	const char *why = "";
+	unsigned int i;
+
+	for (i = 0; i < sizeof(servers) / sizeof(servers[0]); i++)
+		if (sntp_ask(servers[i], &why) == 0)
+			return 0;
+	if (failures++ < 5)
+		diag_printf("time: SNTP failed (%s from %s and the others)\n", why, servers[0]);
+	return -1;
+}
+
+static void boot_reap(void);
 
 /* UNIX time from SNTP (0 while unknown); with sync, asks SNTP when unknown.
  * Shared with the network schedule (init/sched.c). */
 long wg_ecos_unix_time(int sync)
 {
-	if (!clock_base_unix && sync && sntp_sync() == 0) diag_printf("time: clock synchronized\n");
-	return clock_base_unix ? clock_base_unix + uptime() - clock_base_up : 0;
+	/* the tick clock drifts (a few seconds a day): synchronized again every 6 hours,
+	 * keeping the current time when SNTP does not answer */
+	static long last_sync;
+	long u, bu, bb;
+	boot_reap();
+	if (sync && (!clock_base_unix || uptime() - last_sync >= 6 * 3600)) {
+		int was = clock_base_unix != 0;
+		last_sync = uptime();
+		if (sntp_sync() == 0 && !was) diag_printf("time: clock synchronized\n");
+	}
+	cyg_scheduler_lock();
+	bu = clock_base_unix;
+	bb = clock_base_up;
+	cyg_scheduler_unlock();
+	u = uptime();
+	return bu ? bu + u - bb : 0;
 }
 
 /* Strictly increasing TAI64N, as the responder rejects replays. */
@@ -199,14 +252,21 @@ static long wss_since;      /* start of the current attempt to get a session ove
 static char wss_host[80], wss_name[80], wss_path[96];
 static uint8_t wss_key[32];
 static unsigned wss_port;
-static tls_conn wss_conn;
-static uint8_t wss_rx[4096], wss_out[sizeof tx_buf + 14];
+/* TLS connection and WebSocket buffers: allocated by the boot thread only
+ * for the wss transport, freed by the rx thread after a fallback to UDP
+ * (from then on nobody uses them: writers check wss under the lock) */
+struct wss_io {
+	tls_conn conn;
+	uint8_t rx[4096], out[TX_BUF_LEN + 14];
+	char req[640];
+};
+static struct wss_io *ws;
 static size_t wss_rx_len;
 
 static void send_raw(const unsigned char *b, size_t n)
 {
 	if (wss) {
-		if (wss_fd >= 0 && tls_write(&wss_conn, wss_out, ws_frame(wss_out, 2, b, n))) {
+		if (wss_fd >= 0 && tls_write(&ws->conn, ws->out, ws_frame(ws->out, 2, b, n))) {
 			/* broken: the rx thread notices on its next read and reconnects */
 			shutdown(wss_fd, SHUT_RDWR);
 		}
@@ -219,7 +279,7 @@ static void send_raw(const unsigned char *b, size_t n)
 /* TCP + TLS + WebSocket upgrade; 0 or -1 (status says why) */
 static int wss_connect(void)
 {
-	static char req[640];
+	char *req = ws->req;
 	char claims[96], m[160];
 	uint8_t ip[4];
 	struct sockaddr_in a;
@@ -252,7 +312,7 @@ static int wss_connect(void)
 		return -1;
 	}
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-	err = tls_handshake(&wss_conn, fd, wss_name, 0, 0, wss_key, x_now() + 30);
+	err = tls_handshake(&ws->conn, fd, wss_name, 0, 0, wss_key, x_now() + 30);
 	if (err) {
 		snprintf(m, sizeof m, "WSS: TLS failed (%s)", err);
 		set_status(WG_HANDSHAKE, m);
@@ -260,26 +320,26 @@ static int wss_connect(void)
 		return -1;
 	}
 	snprintf(claims, sizeof claims, "\",\"p\":{\"Udp\":{\"timeout\":null}},\"r\":\"127.0.0.1\",\"rp\":%u}", wss_port);
-	n = ws_request(req, sizeof req, wss_path, wss_name, claims);
+	n = ws_request(req, sizeof ws->req, wss_path, wss_name, claims);
 	wss_rx_len = 0;
-	if (n < 0 || tls_write(&wss_conn, (const uint8_t *)req, (size_t)n)) { why = "sending the request"; goto fail; }
+	if (n < 0 || tls_write(&ws->conn, (const uint8_t *)req, (size_t)n)) { why = "sending the request"; goto fail; }
 	while (!end) {
-		r = tls_read(&wss_conn, wss_rx + wss_rx_len, sizeof wss_rx - wss_rx_len);
+		r = tls_read(&ws->conn, ws->rx + wss_rx_len, sizeof ws->rx - wss_rx_len);
 		recs++;
 		if (r < 0) { why = "no reply (timeout or closed)"; goto fail; }
 		if (r == 0) ctl++;
 		wss_rx_len += (size_t)r;
 		for (i = 0; i + 4 <= wss_rx_len && !end; i++)
-			if (!memcmp(wss_rx + i, "\r\n\r\n", 4)) end = i + 4;
-		if (!end && wss_rx_len == sizeof wss_rx) { why = "reply too long"; goto fail; }
+			if (!memcmp(ws->rx + i, "\r\n\r\n", 4)) end = i + 4;
+		if (!end && wss_rx_len == sizeof ws->rx) { why = "reply too long"; goto fail; }
 	}
-	if (memcmp(wss_rx, "HTTP/1.1 101", 12)) {
+	if (memcmp(ws->rx, "HTTP/1.1 101", 12)) {
 		set_status(WG_HANDSHAKE, "WSS: WebSocket upgrade refused (check the path)");
 		close(fd);
 		return -1;
 	}
 	wss_rx_len -= end;
-	memmove(wss_rx, wss_rx + end, wss_rx_len);
+	memmove(ws->rx, ws->rx + end, wss_rx_len);
 	{
 		/* from now on reads wake up every second for the WireGuard timers */
 		struct timeval tv = { 1, 0 };
@@ -292,7 +352,7 @@ static int wss_connect(void)
 	return 0;
 fail:
 	/* what came back, for the state's wss_error */
-	for (i = 0; i < 16 && i < wss_rx_len; i++) first[i] = wss_rx[i] >= 32 && wss_rx[i] < 127 ? wss_rx[i] : '.';
+	for (i = 0; i < 16 && i < wss_rx_len; i++) first[i] = ws->rx[i] >= 32 && ws->rx[i] < 127 ? ws->rx[i] : '.';
 	first[i] = 0;
 	snprintf(m, sizeof m, "WSS: upgrade %s; %d records (%d control), %u bytes [%s]", why, recs, ctl, (unsigned)wss_rx_len, first);
 	set_status(WG_HANDSHAKE, m);
@@ -323,6 +383,10 @@ static int wss_to_udp(void)
 	wss = 0;
 	init_time = -1;
 	cyg_mutex_unlock(&lock);
+	/* wss is 0 for every writer now: give the TLS memory back (keys wiped) */
+	memset(&ws->conn, 0, sizeof ws->conn);
+	free(ws);
+	ws = 0;
 	set_status(WG_HANDSHAKE, "WSS did not connect in 3 minutes; using UDP until the next restart");
 	diag_printf("wg: WSS gave up, falling back to UDP\n");
 	return 0;
@@ -346,19 +410,19 @@ static long wss_recv(uint8_t *d, size_t cap)
 	for (;;) {
 		int op;
 		size_t off, pl;
-		long t = ws_parse(wss_rx, wss_rx_len, sizeof wss_rx, &op, &off, &pl), r;
+		long t = ws_parse(ws->rx, wss_rx_len, sizeof ws->rx, &op, &off, &pl), r;
 		if (t < 0) { wss_why = "invalid WebSocket frame"; return -1; }
 		if (t > 0) {
 			r = -2;
-			if (op == 2 && pl <= cap) { memcpy(d, wss_rx + off, pl); r = (long)pl; }
+			if (op == 2 && pl <= cap) { memcpy(d, ws->rx + off, pl); r = (long)pl; }
 			if (op == 9) {
 				cyg_mutex_lock(&lock);
-				tls_write(&wss_conn, wss_out, ws_frame(wss_out, 0xA, wss_rx + off, pl));
+				tls_write(&ws->conn, ws->out, ws_frame(ws->out, 0xA, ws->rx + off, pl));
 				cyg_mutex_unlock(&lock);
 			}
 			if (op == 8) { wss_why = "server closed the WebSocket"; return -1; }
 			wss_rx_len -= (size_t)t;
-			memmove(wss_rx, wss_rx + t, wss_rx_len);
+			memmove(ws->rx, ws->rx + t, wss_rx_len);
 			if (r >= 0) return r;
 			continue;
 		}
@@ -366,7 +430,7 @@ static long wss_recv(uint8_t *d, size_t cap)
 		 * the read then blocked; the socket has a 1 s receive timeout instead
 		 * and an incomplete record is resumed on the next call */
 		errno = 0;
-		r = tls_read(&wss_conn, wss_rx + wss_rx_len, sizeof wss_rx - wss_rx_len);
+		r = tls_read(&ws->conn, ws->rx + wss_rx_len, sizeof ws->rx - wss_rx_len);
 		if (r == TLS_AGAIN) return 0;
 		if (r < 0) { wss_why = "TLS read failed"; return -1; }
 		wss_rx_len += (size_t)r;
@@ -400,12 +464,12 @@ static void tx_thread(cyg_addrword_t arg)
 	(void)arg;
 	for (;;) {
 		cyg_semaphore_timed_wait(&tx_wake, cyg_current_time() + 100);
-		while ((n = wg_if_dequeue(tx_plain, sizeof tx_plain)) != 0) {
+		while ((n = wg_if_dequeue(io->tx_plain, sizeof io->tx_plain)) != 0) {
 			if (n < 0) continue;
 			cyg_mutex_lock(&lock);
 			if (session_usable()) {
-				m = wg_encrypt(&wg, tx_plain, (size_t)n, tx_buf);
-				send_raw(tx_buf, m);
+				m = wg_encrypt(&wg, io->tx_plain, (size_t)n, io->tx_buf);
+				send_raw(io->tx_buf, m);
 			}
 			cyg_mutex_unlock(&lock);
 		}
@@ -438,7 +502,7 @@ static void rx_thread(cyg_addrword_t arg)
 				wss_up = uptime();
 				init_time = -1; /* new path: handshake again right away */
 			}
-			n = wss_recv(rx_buf, sizeof rx_buf);
+			n = wss_recv(io->rx_buf, sizeof io->rx_buf);
 			if (n < 0) {
 				char why[160];
 				snprintf(why, sizeof why, "WSS: connection lost (%s, errno %d, %ld s after opening); reconnecting",
@@ -449,28 +513,28 @@ static void rx_thread(cyg_addrword_t arg)
 				continue;
 			}
 		} else {
-			n = recv(sock, rx_buf, sizeof rx_buf, 0);
+			n = recv(sock, io->rx_buf, sizeof io->rx_buf, 0);
 		}
 		now = uptime();
 		watchdog_tick();
 		cyg_mutex_lock(&lock);
 		if (n > 0) {
-			switch (wg_msg_type(rx_buf, (size_t)n)) {
+			switch (wg_msg_type(io->rx_buf, (size_t)n)) {
 			case 2:
-				if (!wg_consume_response(&wg, rx_buf, (size_t)n)) {
+				if (!wg_consume_response(&wg, io->rx_buf, (size_t)n)) {
 					sess_time = now;
 					init_time = -1;
 					snprintf(m, sizeof m, wss ? "Connected to %s:%u (WSS)" : "Connected to %s:%u", inet_ntoa(peer_addr.sin_addr), ntohs(peer_addr.sin_port));
 					set_status(WG_CONNECTED, m);
 					/* confirm the session to the responder right away */
-					send_raw(tx_buf, wg_encrypt(&wg, tx_plain, 0, tx_buf));
+					send_raw(io->tx_buf, wg_encrypt(&wg, io->tx_plain, 0, io->tx_buf));
 				}
 				break;
 			case 4:
-				p = wg_decrypt(&wg, rx_buf, (size_t)n, rx_plain);
+				p = wg_decrypt(&wg, io->rx_buf, (size_t)n, io->rx_plain);
 				if (p > 0) {
 					cyg_mutex_unlock(&lock);
-					wg_if_input(rx_plain, (int)p);
+					wg_if_input(io->rx_plain, (int)p);
 					cyg_mutex_lock(&lock);
 				}
 				break;
@@ -485,7 +549,7 @@ static void rx_thread(cyg_addrword_t arg)
 		if (wg.have_session && sess_time >= 0 && now - sess_time >= REJECT_AFTER && state == WG_CONNECTED)
 			set_status(WG_HANDSHAKE, "Session expired; peer not answering handshakes");
 		if (keepalive && session_usable() && now - last_tx >= (long)keepalive)
-			send_raw(tx_buf, wg_encrypt(&wg, tx_plain, 0, tx_buf));
+			send_raw(io->tx_buf, wg_encrypt(&wg, io->tx_plain, 0, io->tx_buf));
 		cyg_mutex_unlock(&lock);
 	}
 }
@@ -509,14 +573,14 @@ static int parse_cidr(const char *s, struct ip_set *set)
 	return 0;
 }
 
-static void boot_thread(cyg_addrword_t arg)
+/* device key and settings; with the tunnel enabled, starts the rx and tx threads */
+static void boot(void)
 {
 	char val[256], host[80];
 	uint8_t key[32], pub[32], peer[32], psk[32], ip[4];
 	struct ip_set addr;
 	int enabled, have_psk, port, tries, enabled_seed_dirty;
 	unsigned char ip_mac[6];
-	(void)arg;
 
 	set_status(WG_STARTING, "Starting");
 	/* entropy: saved seed, MAC, then timer jitter (about 5 s) */
@@ -567,7 +631,7 @@ static void boot_thread(cyg_addrword_t arg)
 	have_psk = val[0] && !wg_b64_decode32(psk, val);
 	CFG_get_str(CFG_SYS_WG_ADDR, val);
 	if (parse_cidr(val, &addr)) { set_status(WG_ERROR, "Not started: invalid tunnel address"); return; }
-	CFG_get_str(CFG_SYS_WG_HOST, host);
+	CFG_get_strn(CFG_SYS_WG_HOST, host, sizeof host);
 	CFG_get_str(CFG_SYS_WG_PORT, val);
 	port = atoi(val);
 	if (!host[0] || port < 1 || port > 65535) { set_status(WG_ERROR, "Not started: invalid endpoint"); return; }
@@ -626,15 +690,54 @@ static void boot_thread(cyg_addrword_t arg)
 		if (sock < 0) { set_status(WG_ERROR, "Could not open the UDP socket"); return; }
 	}
 
-	cyg_thread_create(11, tx_thread, 0, "wg tx", tx_stack, sizeof tx_stack, &tx_handle, &tx_obj);
+	/* thread stacks and buffers (and the TLS connection for wss) only now
+	 * that the tunnel starts; kept until the next restart */
+	if (!io) io = malloc(sizeof *io);
+	if (wss && !ws) ws = malloc(sizeof *ws);
+	if (!io || (wss && !ws)) {
+		diag_printf("wg: out of memory (%u bytes needed)\n", (unsigned)(sizeof(struct wg_io) + (wss ? sizeof(struct wss_io) : 0)));
+		free(io); free(ws);
+		io = 0; ws = 0;
+		if (sock >= 0) { close(sock); sock = -1; }
+		set_status(WG_ERROR, "Not started: out of memory");
+		return;
+	}
+
+	cyg_thread_create(11, tx_thread, 0, "wg tx", io->tx_stack, sizeof io->tx_stack, &tx_handle, &tx_obj);
 	cyg_thread_resume(tx_handle);
-	cyg_thread_create(11, rx_thread, 0, "wg rx", rx_stack, sizeof rx_stack, &rx_handle, &rx_obj);
+	cyg_thread_create(11, rx_thread, 0, "wg rx", io->rx_stack, sizeof io->rx_stack, &rx_handle, &rx_obj);
 	cyg_thread_resume(rx_handle);
 }
 
+/* The boot thread ends after boot(): its stack comes from the heap and is
+ * given back by boot_reap() once the thread has exited (a thread cannot
+ * free the stack it runs on). */
+#define BOOT_STACK 12288
 static cyg_handle_t boot_handle;
 static cyg_thread boot_obj;
-static char boot_stack[12288];
+static char *boot_stack;
+static volatile int boot_done;
+
+static void boot_thread(cyg_addrword_t arg)
+{
+	(void)arg;
+	boot();
+	boot_done = 1; /* last statement: the thread exits right after */
+}
+
+/* called from another thread (sched, every 30 s, via wg_ecos_unix_time) */
+static void boot_reap(void)
+{
+	char *stk = 0;
+	if (!boot_done || !boot_stack) return;
+	cyg_scheduler_lock(); /* one caller deletes the thread and frees the stack */
+	if (boot_stack && cyg_thread_delete(boot_handle)) {
+		stk = boot_stack;
+		boot_stack = 0;
+	}
+	cyg_scheduler_unlock();
+	free(stk);
+}
 
 /* wg0 is created at start-up (not after the ~5 s entropy collection) so
  * that NAT and firewall rules naming wg0 (routed networks sent through the
@@ -644,13 +747,13 @@ static void early_interface(void)
 	char val[64];
 	struct ip_set addr;
 	val[0] = 0;
-	CFG_get_str(CFG_SYS_WG_EN, val);
+	CFG_get_strn(CFG_SYS_WG_EN, val, sizeof val);
 	if (atoi(val) != 1) return;
 	val[0] = 0;
-	CFG_get_str(CFG_SYS_ADMPASS, val);
+	CFG_get_strn(CFG_SYS_ADMPASS, val, sizeof val);
 	if (!val[0]) return;
 	val[0] = 0;
-	CFG_get_str(CFG_SYS_WG_ADDR, val);
+	CFG_get_strn(CFG_SYS_WG_ADDR, val, sizeof val);
 	if (parse_cidr(val, &addr)) return;
 	cyg_mutex_init(&lock);
 	cyg_semaphore_init(&tx_wake, 0);
@@ -661,6 +764,12 @@ static void early_interface(void)
 void wg_ecos_start(void)
 {
 	early_interface();
-	cyg_thread_create(14, boot_thread, 0, "wg boot", boot_stack, sizeof boot_stack, &boot_handle, &boot_obj);
+	boot_stack = malloc(BOOT_STACK);
+	if (!boot_stack) {
+		diag_printf("wg: out of memory for the boot thread\n");
+		set_status(WG_ERROR, "Not started: out of memory");
+		return;
+	}
+	cyg_thread_create(14, boot_thread, 0, "wg boot", boot_stack, BOOT_STACK, &boot_handle, &boot_obj);
 	cyg_thread_resume(boot_handle);
 }

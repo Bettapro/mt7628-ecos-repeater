@@ -32,6 +32,7 @@
 #include <network.h>
 #include <cfg_net.h>
 #include <sys_status.h>
+#include <health.h>
 
 
 
@@ -85,6 +86,8 @@ extern void DHCPD_down(void);
 #if (MODULE_FW == 1)
 extern void FW_init(void);
 extern void FW_flush(void);
+extern void fw_reload_lock(void);
+extern void fw_reload_unlock(void);
 #endif
 #if (MODULE_NAT == 1)
 extern void NAT_init(void);
@@ -179,6 +182,11 @@ static void mon_main(void)
     {
 	wancmd = 0;
         cmd = (int) cyg_mbox_get(mon_tsk_mbox_h);
+		if (cmd == MON_CMD_ALIVE) {
+			/* liveness check sent by the sched thread: answer the watchdog */
+			wd_alive(WD_MON);
+			continue;
+		}
 //		diag_printf("mcmd:[%x]\n", cmd);
 		
 		// system command
@@ -314,7 +322,9 @@ static void mon_main(void)
 #if (MODULE_FW == 1)
 			if (cmd2 & MOD_FW)
 			{
+				fw_reload_lock();	/* fw_rules.c: one firewall reload at a time */
 				FW_flush();
+				fw_reload_unlock();
 			}
 #endif
 #if (MODULE_DHCPS == 1)	
@@ -444,7 +454,9 @@ static void mon_main(void)
 #if (MODULE_FW == 1)
 			if (cmd2 & MOD_FW)
 			{
+				fw_reload_lock();
 				FW_init();
+				fw_reload_unlock();
 			}
 #endif
 #if (MODULE_NAT == 1)

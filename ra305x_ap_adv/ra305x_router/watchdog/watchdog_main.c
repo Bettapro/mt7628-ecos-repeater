@@ -28,6 +28,54 @@
 #include <cyg/kernel/kapi.h>
 #include <cyg/infra/diag.h>     /* For dial_printf */
 #include <cyg/hal/hal_if.h>     /* For CYGACC_CALL_IF_DELAY_US */
+#include <health.h>
+#include <string.h>
+
+/* Watched threads: time of the last sign of life (0 = not started yet, not
+ * watched). The hardware watchdog is fed by a priority-1 thread, which
+ * runs even when the other threads are stuck: without this check a hung web server or
+ * system thread would never cause a restart. */
+/* 32-bit tick values: written by the watched threads, read by this one in one
+ * access (a 64-bit value is two stores, a read between them could look 2^32 ticks
+ * old); compared by unsigned difference, so the wrap after 497 days is harmless */
+static volatile unsigned long wd_seen[WD_NUM];
+static const char *const wd_names[WD_NUM] = { "httpd", "mon", "sched", "Network alarm" };
+static int wd_tripped;
+
+void wd_alive(int id)
+{
+	if (id >= 0 && id < WD_NUM)
+		wd_seen[id] = (unsigned long)cyg_current_time() | 1;	/* 0: not seen yet */
+}
+
+/* Returns 1 if a watched thread has been silent for more than WD_LIMIT_S: logs the reason and
+ * from then on the hardware watchdog is no longer fed (reset within 10 s). */
+static int wd_check(void)
+{
+	unsigned long now = (unsigned long)cyg_current_time();
+	char who[40];
+	int i, n = 0;
+
+	if (wd_tripped)
+		return 1;
+	who[0] = 0;
+	for (i = 0; i < WD_NUM; i++) {
+		unsigned long seen = wd_seen[i];
+		if (seen && now - seen > (unsigned long)WD_LIMIT_S * 100 && now - seen < 0x80000000UL) {
+			int l = strlen(who);
+			if (l + strlen(wd_names[i]) + 2 < sizeof(who)) {
+				if (l) { who[l++] = ','; who[l++] = ' '; }
+				strcpy(who + l, wd_names[i]);
+			}
+			n++;
+		}
+	}
+	if (!n)
+		return 0;
+	wd_tripped = 1;
+	diag_printf("watchdog: thread not responding for %d s (%s): restarting\n", WD_LIMIT_S, who);
+	return 1;
+}
 
 //==============================================================================
 //                               LOCAL VARIABLES
@@ -78,7 +126,9 @@ enum timer_clock_freq {
 
 static cyg_handle_t watchdog_thread_h;
 static cyg_thread watchdog_thread;
-static char watchdog_stack[1024];
+/* 4 KB: without a dedicated interrupt stack, driver DSRs run on the stack of the
+ * interrupted thread; 1 KB had 696 bytes used (status page "Stack headroom") */
+static char watchdog_stack[4096];
 static int WdgLoadValue;
 static volatile cyg_tick_count_t network_test_until;
 
@@ -218,6 +268,11 @@ void Watchdog_proc()
             continue;
         }
         network_test_until = 0;
+        if (wd_check()) {
+            /* no longer feeding: the hardware watchdog restarts */
+            cyg_thread_delay(100);
+            continue;
+        }
 #ifdef CONFIG_MT7628_ASIC
         /* Only write the restart strobe; status bits are W1C. */
         HAL_REG32(TMRSTAT) = 1U << 9;

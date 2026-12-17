@@ -12,6 +12,7 @@
 
 #define TLS_MAX_PLAIN  16384
 #define TLS_MAX_RECORD (TLS_MAX_PLAIN + 256)
+#define TLS_HS_MAX     8192 /* handshake messages joined at once (Certificate included) */
 
 typedef struct {
 	int      fd;
@@ -21,6 +22,14 @@ typedef struct {
 	size_t   pos, len; /* texto claro em rec[pos..len] */
 	size_t   got;      /* bytes ja recebidos do registro em rec (leitura retomavel) */
 	uint8_t  rec[5 + TLS_MAX_RECORD];
+	/* per connection, so that no memory is taken until a connection is made
+	 * (allocate the tls_conn when needed): out holds the record being sealed;
+	 * during tls_handshake the same memory joins the server's handshake
+	 * messages, which are all consumed before the first record is sealed */
+	union {
+		uint8_t out[5 + TLS_MAX_PLAIN + 1 + 16];
+		uint8_t hs[TLS_HS_MAX];
+	} buf;
 } tls_conn;
 
 /* tls_read: nada chegou ainda (prazo do socket, SO_RCVTIMEO); o que veio

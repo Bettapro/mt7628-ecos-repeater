@@ -1,0 +1,354 @@
+/*
+ * Repeater supervision, called every 30 s by the sched thread (health_tick):
+ * - liveness checks for the watchdog (sched itself, the mon thread, the "Network alarm" thread);
+ * - Wi-Fi uplink check: without a link for SYS_UPLINK_WD minutes it restarts
+ *   (at most once an hour: never in the first hour after start);
+ * - memory, thread stacks and network buffers: a log line and an event when
+ *   they cross a threshold and when they recover;
+ * - recent events (uplink, clients, warnings) and uplink history for the status page;
+ * - clock for the time on log lines.
+ */
+#include <cyg/kernel/kapi.h>
+#include <cyg/infra/diag.h>
+#include <network.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <cyg/io/eth/eth_drv.h>
+#include <cyg/io/eth/netdev.h>
+#include <cfg_def.h>
+#include <cfg_id.h>
+#include <health.h>
+#include <wifi_clients.h>
+#include "sched.h"
+
+extern int CFG_get_str(int id, char *val);
+extern int mon_snd_cmd(int cmd);
+extern long wg_ecos_unix_time(int sync);
+extern void logbuf_set_clock(long local_base);
+extern void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
+	unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak, unsigned long *drops);
+
+static unsigned long uptime_s(void)
+{
+	return (unsigned long)(cyg_current_time() / 100);
+}
+
+/* ---------------- recent events ---------------- */
+
+#define EV_MAX	24
+static struct health_event {
+	unsigned long up;	/* uptime in seconds */
+	long when;		/* UTC time (0 if unknown) */
+	char text[72];
+} ev_tab[EV_MAX];
+static int ev_next, ev_count;
+
+void health_event(const char *fmt, ...)
+{
+	struct health_event ev;
+	va_list ap;
+
+	/* the entry is filled first and stored in its slot under the lock: a reader
+	 * (health_event_get, the clock back-fill) never sees a half-written entry */
+	ev.up = uptime_s();
+	ev.when = wg_ecos_unix_time(0);
+	va_start(ap, fmt);
+	vsnprintf(ev.text, sizeof(ev.text), fmt, ap);
+	va_end(ap);
+	cyg_scheduler_lock();
+	ev_tab[ev_next] = ev;
+	ev_next = (ev_next + 1) % EV_MAX;
+	if (ev_count < EV_MAX)
+		ev_count++;
+	cyg_scheduler_unlock();
+	diag_printf("event: %s\n", ev.text);
+}
+
+/* i-th event from the newest (0); returns 0 if it exists */
+int health_event_get(int i, unsigned long *up, long *when, char *text, int len)
+{
+	struct health_event ev;
+
+	cyg_scheduler_lock();
+	if (i < 0 || i >= ev_count) {
+		cyg_scheduler_unlock();
+		return -1;
+	}
+	ev = ev_tab[(ev_next - 1 - i + EV_MAX) % EV_MAX];
+	cyg_scheduler_unlock();
+	*up = ev.up;
+	*when = ev.when;
+	strncpy(text, ev.text, len - 1);
+	text[len - 1] = 0;
+	return 0;
+}
+
+/* ---------------- uplink history ---------------- */
+
+#define HIST_MAX	120	/* one hour at one sample every 30 s */
+static signed char hist_rssi[HIST_MAX];		/* dBm, 0 = not connected */
+static unsigned short hist_rate[HIST_MAX];	/* Mbps */
+static int hist_next, hist_count;
+
+/* i-th sample from the oldest; returns 0 if it exists */
+int health_uplink_hist(int i, int *rssi, int *rate)
+{
+	if (i < 0 || i >= hist_count)
+		return -1;
+	i = (hist_next - hist_count + i + HIST_MAX) % HIST_MAX;
+	*rssi = hist_rssi[i];
+	*rate = hist_rate[i];
+	return 0;
+}
+
+/* ---------------- supervision ---------------- */
+
+static void *ra0_dev(void)
+{
+	cyg_netdevtab_entry_t *t;
+
+	for (t = &__NETDEVTAB__[0]; t != &__NETDEVTAB_END__; t++) {
+		struct eth_drv_sc *sc = (struct eth_drv_sc *)t->device_instance;
+		if (sc && !strcmp(sc->dev_name, "ra0"))
+			return sc;
+	}
+	return NULL;
+}
+
+/* called by the "Network alarm" thread: proves that it runs its timeouts */
+static volatile int alarm_probe_pending;
+static void health_alarm_probe(void *arg)
+{
+	(void)arg;
+	alarm_probe_pending = 0;
+	wd_alive(WD_NETALARM);
+}
+
+/* state for the LED functions (init/led_func.c), from the last round */
+static int led_uplink_up, led_rssi, led_clients;
+
+void health_led_inputs(int *uplink_up, int *rssi, int *clients)
+{
+	*uplink_up = led_uplink_up;
+	*rssi = led_rssi;
+	*clients = led_clients;
+}
+
+static void health_uplink(void *dev, unsigned long up)
+{
+	static int was_up = -1;
+	static unsigned long down_since;
+	struct wifi_ui_uplink u;
+	char v[CFG_STR_MAX_SZ + 1];
+	int linked, minutes;
+
+	v[0] = 0;
+	CFG_get_str(CFG_WLN_ApCliEnable, v);
+	if (atoi(v) == 0) {		/* no Wi-Fi uplink (cable): nothing to watch */
+		was_up = -1;
+		led_uplink_up = led_rssi = 0;
+		return;
+	}
+	linked = dev ? wifi_ui_get_uplink(dev, &u) : 0;
+	led_uplink_up = linked;
+	led_rssi = linked ? u.rssi : 0;
+	hist_rssi[hist_next] = linked ? u.rssi : 0;
+	hist_rate[hist_next] = linked ? (unsigned short)u.rate_mbps : 0;
+	hist_next = (hist_next + 1) % HIST_MAX;
+	if (hist_count < HIST_MAX)
+		hist_count++;
+
+	if (linked != was_up) {
+		if (was_up >= 0 || linked)
+			health_event(linked ? "Main router connected (%d dBm, %u Mbps)" : "Main router connection lost",
+				linked ? u.rssi : 0, linked ? u.rate_mbps : 0);
+		was_up = linked;
+		down_since = linked ? 0 : up;
+	}
+	if (linked)
+		return;
+
+	/* SYS_UPLINK_WD: minutes without uplink before the restart; empty = 10, "0" = never */
+	v[0] = 0;
+	CFG_get_str(CFG_SYS_UPLINK_WD, v);
+	minutes = v[0] ? atoi(v) : 10;
+	if (minutes <= 0 || up - down_since < (unsigned long)minutes * 60 || up < 3600)
+		return;
+	{
+		char d[40];
+		snprintf(d, sizeof(d), "no main router for %d min", minutes);
+		health_event("Restarting: %s", d);
+		mon_snd_cmd(MON_CMD_REBOOT);
+		down_since = up;	/* do not repeat while the restart is in progress */
+	}
+}
+
+static void health_clients(void *dev)
+{
+	static struct wifi_ui_client cur[WIFI_UI_MAX_CLIENTS];
+	static unsigned char prev[WIFI_UI_MAX_CLIENTS][6];
+	static int nprev = -1;
+	unsigned char now[WIFI_UI_MAX_CLIENTS][6];
+	int i, j, n;
+
+	n = dev ? wifi_ui_get_clients(dev, cur, WIFI_UI_MAX_CLIENTS) : 0;
+	led_clients = n;
+	for (i = 0; i < n; i++)
+		memcpy(now[i], cur[i].mac, 6);
+	if (nprev >= 0) {
+		for (i = 0; i < n; i++) {
+			for (j = 0; j < nprev && memcmp(now[i], prev[j], 6); j++)
+				;
+			if (j == nprev) {
+				char name[33];
+				unsigned int ip = 0;
+				name[0] = 0;
+				dhcp_snoop_lookup(now[i], &ip, name, sizeof(name));
+				health_event("Client joined: %s%s%02x:%02x:%02x:%02x:%02x:%02x (%d dBm)",
+					name, name[0] ? " " : "", now[i][0], now[i][1], now[i][2], now[i][3], now[i][4], now[i][5], cur[i].rssi);
+			}
+		}
+		for (j = 0; j < nprev; j++) {
+			for (i = 0; i < n && memcmp(now[i], prev[j], 6); i++)
+				;
+			if (i == n) {
+				char name[33];
+				unsigned int ip = 0;
+				name[0] = 0;
+				dhcp_snoop_lookup(prev[j], &ip, name, sizeof(name));
+				health_event("Client left: %s%s%02x:%02x:%02x:%02x:%02x:%02x",
+					name, name[0] ? " " : "", prev[j][0], prev[j][1], prev[j][2], prev[j][3], prev[j][4], prev[j][5]);
+			}
+		}
+	}
+	memcpy(prev, now, sizeof(prev[0]) * n);
+	nprev = n;
+}
+
+static void health_resources(void)
+{
+	static int mem_low, buf_high;
+	static char stack_warned[16][24];
+	static unsigned int stack_round;
+	struct mallinfo mi = mallinfo();
+	unsigned int mt, mu, mp, ct, cu, cp, pct;
+	unsigned long drops;
+	cyg_handle_t th = 0;
+	cyg_uint16 tid = 0;
+	cyg_bool_t more;
+
+	/* memory: little free space or a small largest free block (fragmentation) */
+	if (!mem_low && (mi.maxfree < 64 * 1024 || mi.fordblks * 10 < mi.arena)) {
+		mem_low = 1;
+		health_event("Low memory: %d KB free, largest block %d KB", mi.fordblks / 1024, mi.maxfree / 1024);
+	} else if (mem_low && mi.maxfree >= 128 * 1024 && mi.fordblks * 5 >= mi.arena) {
+		mem_low = 0;
+		health_event("Memory back to normal: %d KB free", mi.fordblks / 1024);
+	}
+
+	/* network buffers in use now (not the maximum since start) */
+	net_buf_stats(&mt, &mu, &mp, &ct, &cu, &cp, &drops);
+	pct = mt ? mu * 100 / mt : 0;
+	if (ct && cu * 100 / ct > pct)
+		pct = cu * 100 / ct;
+	if (!buf_high && pct >= 70) {
+		buf_high = 1;
+		health_event("Network buffers at %u%% (peak %u%%), %lu times full", pct,
+			ct ? cp * 100 / ct : 0, drops);
+	} else if (buf_high && pct < 50) {
+		buf_high = 0;
+		health_event("Network buffers back to %u%%", pct);
+	}
+
+	/* stack: one warning per thread when it exceeds 85% (as the "Stack headroom" tile).
+	 * Measuring scans every thread's stack: every 5 minutes (10 rounds), the first
+	 * time at the first round */
+	if (stack_round++ % 10)
+		return;
+	do {
+		cyg_thread_info ti;
+		int k, pctst;
+		more = cyg_thread_get_next(&th, &tid);
+		if (!th)
+			break;
+		if (!cyg_thread_get_info(th, tid, &ti) || !ti.stack_size || (ti.state & 16) || !ti.name)
+			continue;
+		pctst = (int)(ti.stack_used * 100 / ti.stack_size);
+		if (pctst < 85)
+			continue;
+		for (k = 0; k < 16 && stack_warned[k][0] && strncmp(stack_warned[k], ti.name, 23); k++)
+			;
+		if (k < 16 && !stack_warned[k][0]) {
+			strncpy(stack_warned[k], ti.name, 23);
+			health_event("Stack of thread %s at %d%% (%u of %u bytes)", ti.name, pctst,
+				(unsigned int)ti.stack_used, (unsigned int)ti.stack_size);
+		}
+	} while (more);
+}
+
+/* time for log lines: local time = uptime + base (0 until the time is known) */
+static void health_clock(void)
+{
+	long t = wg_ecos_unix_time(0);
+	static int synced;
+
+	if (!t) {
+		logbuf_set_clock(0);
+		return;
+	}
+	logbuf_set_clock(t + (long)sched_tz() * 60 - (long)uptime_s());
+	if (!synced) {
+		int i;
+		synced = 1;
+		/* events recorded earlier: time derived from their uptime */
+		cyg_scheduler_lock();
+		for (i = 0; i < EV_MAX; i++)
+			if (ev_tab[i].text[0] && !ev_tab[i].when)
+				ev_tab[i].when = t - (long)(uptime_s() - ev_tab[i].up);
+		cyg_scheduler_unlock();
+		health_event("Clock synchronized");
+	}
+}
+
+/* called by the sched thread right after asking SNTP: log lines get the local time at
+ * once instead of at the next 30 s round */
+void health_clock_sync(void)
+{
+	health_clock();
+}
+
+void health_tick(void)
+{
+	static int first = 1;
+	unsigned long up = uptime_s();
+	void *dev = ra0_dev();
+
+	wd_alive(WD_SCHED);
+	mon_snd_cmd(MON_CMD_ALIVE);		/* the mon thread answers with wd_alive(WD_MON) */
+	/* one probe at a time: while the previous one has not run, the thread is late
+	 * (no new slot, no wd_alive: a stuck thread must reach the watchdog limit instead
+	 * of filling the 16-slot table, which used to count as alive). Table full for
+	 * other users: no check this time, but no restart either */
+	if (!alarm_probe_pending) {
+		alarm_probe_pending = 1;	/* before: the probe may run before timeout() returns */
+		if (!timeout((timeout_fun *)health_alarm_probe, 0, 1)) {
+			alarm_probe_pending = 0;
+			wd_alive(WD_NETALARM);
+		}
+	}
+	if (first) {
+		first = 0;
+		health_event("Started");
+	}
+	health_clock();
+	health_uplink(dev, up);
+	health_clients(dev);
+	health_resources();
+	{
+		/* 64-bit interface totals (lib/net_stat.c): fold before a 32-bit wrap */
+		extern void netif_totals_update(void);
+		netif_totals_update();
+	}
+}

@@ -36,7 +36,7 @@ static void nonce(uint8_t n[12], const uint8_t iv[12], uint64_t seq)
 /* cifra e manda um registro (tipo real dentro, como manda o TLS 1.3) */
 static int seal(tls_conn *c, int typ, const uint8_t *d, size_t n)
 {
-	static uint8_t out[5 + TLS_MAX_PLAIN + 1 + 16];
+	uint8_t *out = c->buf.out;
 	size_t cl = n + 1 + 16;
 	uint8_t nn[12];
 	out[0] = 23, out[1] = 3, out[2] = 3, out[3] = (uint8_t)(cl >> 8), out[4] = (uint8_t)cl;
@@ -89,7 +89,7 @@ static int open_rec(tls_conn *c, int *typ, size_t *len)
 
 /* junta mensagens de handshake, que podem vir quebradas entre registros */
 typedef struct {
-	uint8_t b[8192];
+	uint8_t *b;        /* TLS_HS_MAX bytes: c->buf.hs */
 	size_t  n;
 	long    deadline;
 } hsbuf;
@@ -100,7 +100,7 @@ static size_t hs_next(hsbuf *h, tls_conn *c, int encrypted)
 	for (;;) {
 		if (h->n >= 4) {
 			size_t m = 4 + ((size_t)h->b[1] << 16 | (size_t)h->b[2] << 8 | h->b[3]);
-			if (m > sizeof h->b) return 0;
+			if (m > TLS_HS_MAX) return 0;
 			if (h->n >= m) return m;
 		}
 		if (x_now() > h->deadline) return 0;
@@ -116,7 +116,7 @@ static size_t hs_next(hsbuf *h, tls_conn *c, int encrypted)
 			if (n > TLS_MAX_RECORD || read_full(c->fd, c->rec + 5, n) || c->rec[0] != 22) return 0;
 			d = c->rec + 5;
 		}
-		if (h->n + n > sizeof h->b) return 0;
+		if (h->n + n > TLS_HS_MAX) return 0;
 		for (size_t i = 0; i < n; i++) h->b[h->n + i] = d[i];
 		h->n += n;
 	}
@@ -164,12 +164,13 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
                           const uint8_t *cert, size_t cert_len,
                           const uint8_t cert_key[32], long deadline)
 {
-	static hsbuf hs;
+	hsbuf hs;
 	uint8_t rnd[96], pub[32], ch[512];
 	size_t hl = 0, w = 0;
 	while (host[hl]) hl++;
 	c->fd = fd;
 	c->pos = c->len = c->got = 0;
+	hs.b = c->buf.hs; /* shares memory with c->buf.out: nothing is sealed before hs is empty */
 	hs.n = 0;
 	hs.deadline = deadline;
 	if (random_bytes(rnd, sizeof rnd)) return "sem aleatorio";

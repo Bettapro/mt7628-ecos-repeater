@@ -48,6 +48,51 @@ void user_config(int lan_updated, int wan_updated)
 	}
 }
 
+/* Failed attempts per address: after 5 wrong passwords the requests from that address
+ * are refused without checking the password for 30 s, then twice as long with each new
+ * mistake up to 15 minutes; a successful login resets the count. */
+#define AUTH_FAIL_SLOTS	8
+static struct { unsigned int ip; int fails; time_t until; } auth_fail[AUTH_FAIL_SLOTS];
+
+/* slot of ip; with create a new one, never taking the slot of an address that is still
+ * refused (else rotating through more addresses than slots would undo every refusal):
+ * -1 when every slot holds an active refusal */
+static int auth_fail_slot(unsigned int ip, int create)
+{
+	int i, old = -1;
+	time_t now;
+	for (i = 0; i < AUTH_FAIL_SLOTS; i++)
+		if (auth_fail[i].ip == ip)
+			return i;
+	if (!create)
+		return -1;
+	now = time(0);
+	for (i = 0; i < AUTH_FAIL_SLOTS; i++)
+		if (auth_fail[i].until <= now && (old < 0 || auth_fail[i].until < auth_fail[old].until))
+			old = i;
+	if (old < 0)
+		return -1;
+	auth_fail[old].ip = ip;
+	auth_fail[old].fails = 0;
+	auth_fail[old].until = 0;
+	return old;
+}
+
+static void auth_failed(unsigned int ip)
+{
+	int i = auth_fail_slot(ip, 1), wait;
+	if (i < 0)
+		return;		/* table full of refusals: auth_check already refuses new addresses */
+	if (++auth_fail[i].fails < 5)
+		return;
+	wait = 30 << (auth_fail[i].fails - 5 < 5 ? auth_fail[i].fails - 5 : 5);
+	if (wait > 900)
+		wait = 900;
+	auth_fail[i].until = time(0) + wait;
+	diag_printf("[HTTPD]: %d wrong passwords from %s, refused for %d s\n", auth_fail[i].fails,
+		inet_ntoa(*(struct in_addr *)&ip), wait);
+}
+
 int auth_check( http_req *req)
 {
     char authinfo[100];
@@ -65,6 +110,22 @@ int auth_check( http_req *req)
 	/* No admin password set (factory default): open access until one is configured */
 	if (userinfo[0].passwd[0] == '\0')
 		return 0;
+
+	{
+		/* too many failed attempts from this address: refused without checking */
+		int s = auth_fail_slot(req->ip, 0), k;
+		time_t now = time(0);
+		if (s >= 0 && auth_fail[s].until > now)
+			return HTTP_FORBIDDEN;
+		/* every slot holds an active refusal (guessing from many addresses): an
+		 * address not in the table is refused too until one of them expires */
+		if (s < 0) {
+			for (k = 0; k < AUTH_FAIL_SLOTS && auth_fail[k].until > now; k++)
+				;
+			if (k == AUTH_FAIL_SLOTS)
+				return HTTP_FORBIDDEN;
+		}
+	}
 	
 	
     /* Does this request contain authorization info? */
@@ -110,6 +171,7 @@ int auth_check( http_req *req)
 #else
 		SysLog(LOG_AUTH|SYS_LOG_NOTICE|LOGM_HTTPD, STR_authentication_failed " (%s)", NSTR(addr));
 #endif
+		auth_failed(req->ip);
 		goto send_auth;
 	}
 	
@@ -161,6 +223,11 @@ int auth_check( http_req *req)
 #endif
 	}
 	
+	{
+		int s = auth_fail_slot(req->ip, 0);
+		if (s >= 0)
+			auth_fail[s].fails = 0;
+	}
 	userinfo[i].admin_addr = req->ip;
 	userinfo[i].logout_time = time(0)+idletime;
 	userinfo[i].listenif = req->listenif;

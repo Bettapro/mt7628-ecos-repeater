@@ -50,6 +50,8 @@
 #define HTTP_FORBIDDEN		403
 #define HTTP_NOT_FOUND		404
 #define HTTP_METHOD_NA		405
+#define HTTP_TOO_LARGE		413	/* request body above the limit of its target */
+#define HTTP_HDR_TOO_LARGE	431	/* request line and headers above HTTPD_HEADER_MAX */
 #define HTTP_ERROR			500
 #define HTTP_NOT_IMPLEMENT	501
 
@@ -107,6 +109,9 @@ typedef struct http_req_t{
 	time_t if_modified_since;
 	char* referer;
 	char* useragent;
+	char* origin;		/* Origin header ("" if missing): CSRF check on POST */
+	int xhr;		/* 1 with X-Requested-With: request from the page, 401 without the browser dialog */
+	int accept_gzip;	/* 1 if Accept-Encoding allows gzip: WEBP_GZIP copies are sent as stored */
 	char* remoteuser;
 	usockaddr client_addr;
 	http_upload_content *content;
@@ -152,6 +157,9 @@ typedef struct{
 #define NO_AUTH				0x0002
 #define CACHE				0x0004
 #define	WEBP_LOCKED			0x0008
+/* gzip copy of the entry just before it (same path, GZIP list in web.cfg): sent as it
+ * is stored, with Content-Encoding: gzip, to clients that accept it; never decompressed */
+#define	WEBP_GZIP			0x0010
 
 typedef struct{
 	unsigned int magic;				/* magic pattern */
