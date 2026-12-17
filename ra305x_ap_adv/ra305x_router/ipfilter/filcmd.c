@@ -79,6 +79,9 @@ extern int nat_enabled;
 extern int NAT_getfwsched(char *, int *);
 extern int str2arglist(char *, char **, char, int);
 extern void nat_fwsync_down(void);
+extern void flush_fcache(void);
+extern void fr_lstate_flush(void);
+extern void fr_lstate_sync(void);
 
 //------------------------------------------------------------------------------
 // FUNCTION
@@ -978,8 +981,18 @@ void FW_flush(void)
 	dnfilter_flush();
 	// flush all ipf entry
 	//flushfilter("sa");
-	nat_fwsync_down();
-	FW_ruleflush();
+	{
+		/* in one go for the network thread: no packet meets a freed rule
+		 * through a NAT session; connections in the NAT fast path (they
+		 * skip the filter) and in the light state table (ip_state.c) are
+		 * checked again against the new rules */
+		int s = splimp();
+		nat_fwsync_down();
+		fr_lstate_flush();
+		FW_ruleflush();
+		flush_fcache();
+		splx(s);
+	}
 	{
 		/* routed-network isolation rules are gone with the rest */
 		extern void net_extra_fw_flushed(void);
@@ -1010,17 +1023,29 @@ void FW_flush(void)
 //
 //  
 //------------------------------------------------------------------------------
+/* After the rules are loaded: connections that went back to the NAT fast path
+ * meanwhile are checked against them, light state entries go if no rule can
+ * use them any more. */
+static void FW_init_done(void)
+{
+	int s = splimp();
+	flush_fcache();
+	fr_lstate_sync();
+	splx(s);
+}
+
 void FW_init(void)
 {
 	int s;
 	int val;
-	
+
 	if((CFG_get(CFG_FW_EN, &val) != -1) && (val == 0))
 	{
 		/* The SDK firewall is off (factory default), but routed Wi-Fi
 		 * networks still need their isolation rules. */
 		extern void net_extra_fw_rules(void (*set)(char *));
 		net_extra_fw_rules(FW_setrule);
+		FW_init_done();
 		return;
 	}
 
@@ -1039,6 +1064,7 @@ void FW_init(void)
 	s = splimp();
 	fr_checkacttime();
 	splx(s);
+	FW_init_done();
 }
 
 //------------------------------------------------------------------------------

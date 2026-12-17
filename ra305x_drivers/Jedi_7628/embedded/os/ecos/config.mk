@@ -27,8 +27,11 @@ HAS_RSSI_FEEDBACK=n
 HAS_XLINK=n
 
 # Support WSC function
-HAS_WSC=y
-HAS_WSC_V2=y
+# off: the web UI has no WPS, and with WLN_WscConfMode=7 every BSS advertised
+# WPS (unconfigured) in beacons/probe responses; saves ~11 KB WscControl per
+# BSS (~183 KB heap) and ~190 KB of code
+HAS_WSC=n
+HAS_WSC_V2=n
 HAS_WSC_LED=n
 HAS_WSC_NFC=n
 

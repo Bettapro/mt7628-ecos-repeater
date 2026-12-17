@@ -1211,7 +1211,9 @@ Cyg_ThreadTimer::alarm(
 #endif // CYGNUM_HAL_STACK_SIZE_MINIMUM
 
 #undef CYGNUM_KERNEL_THREADS_IDLE_STACK_SIZE
-#define CYGNUM_KERNEL_THREADS_IDLE_STACK_SIZE 2048
+/* LV-WR01M: 4 KB (was 2 KB, the thread with the least headroom: 1.1 KB used);
+ * interrupts and DSRs now run on the dedicated interrupt stack */
+#define CYGNUM_KERNEL_THREADS_IDLE_STACK_SIZE 4096
 // Loop counter for debugging/housekeeping
 cyg_uint32 idle_thread_loops[CYGNUM_KERNEL_CPU_MAX];
 
@@ -1231,7 +1233,10 @@ idle_thread_main( CYG_ADDRESS data )
 
         HAL_IDLE_THREAD_ACTION(idle_thread_loops[CYG_KERNEL_CPU_THIS()]);
 
-#ifdef CYGPKG_HAL_MIPS_MIPS32
+/* LV-WR01M: the WAIT is done in HAL_IDLE_THREAD_ACTION (hal_misc.c), which counts the
+ * time asleep for the CPU load; a second WAIT here (added by the vendor) slept until
+ * the next interrupt unmeasured, so about half of the idle time was shown as load */
+#if 0 /* was: ifdef CYGPKG_HAL_MIPS_MIPS32 */
 /* Added by Eddy: Let MIPS enter sleep mode thru ¡§wait instruction¡¨ when cpu idle */
 		__asm__("	.set	mips3	\n"
 				"	wait	\n"

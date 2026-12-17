@@ -86,7 +86,10 @@ u32    DOT1X_RTDebugLevel = RT_DEBUG_TRACE;
 
 //int Is_term;
 
-unsigned char	Dot1x_main_stack[STACK_SIZE];
+/* the daemon runs only with WPA-Enterprise/802.1X: its stack is taken from
+   the heap on start and given back once the thread is deleted */
+static unsigned char	*Dot1x_main_stack;
+static Boolean	dot1x_thread_created=FALSE;
 cyg_handle_t dot1x_thread;
 cyg_thread dot1x_thread_struct;
 
@@ -928,6 +931,39 @@ out:
 
 
 #ifdef __ECOS
+/* Cyg_Thread::EXITED (kernel thread.hxx), state reported by cyg_thread_get_info */
+#define DOT1X_THREAD_EXITED	16
+
+/*
+	Delete the daemon thread and free its stack. Without force only a thread
+	that has already exited is deleted; with force cyg_thread_delete kills it
+	(what DOT1X_Stop always did after its 3 s wait). When the delete fails the
+	thread may still run, so the stack and the thread struct are kept.
+	Returns TRUE when no daemon thread is left.
+*/
+static Boolean dot1x_thread_reap(Boolean force)
+{
+	cyg_thread_info info;
+
+	if (!dot1x_thread_created)
+		return TRUE;
+	if (!force && (!cyg_thread_get_info(dot1x_thread, cyg_thread_get_id(dot1x_thread), &info)
+		|| info.state != DOT1X_THREAD_EXITED))
+	{
+		DBGPRINT(RT_DEBUG_ERROR,"dot1x_daemon still running\n");
+		return FALSE;
+	}
+	if (!cyg_thread_delete(dot1x_thread))
+	{
+		DBGPRINT(RT_DEBUG_ERROR,"dot1x_daemon not deleted, stack kept\n");
+		return FALSE;
+	}
+	dot1x_thread_created = FALSE;
+	free(Dot1x_main_stack);
+	Dot1x_main_stack = NULL;
+	return TRUE;
+}
+
 int DOT1X_Start(void)
 {
 	NDIS_802_11_AUTHENTICATION_MODE     AuthMode = Ndis802_11AuthModeMax;
@@ -1005,6 +1041,15 @@ int DOT1X_Start(void)
 	register_netisr(NETISR_1X,dot1xintr);
 	if(need_trigger == TRUE)
 	{
+		/* a daemon that exited by itself (init failure) is reaped here */
+		if (!dot1x_thread_reap(FALSE))
+			return -1;
+		Dot1x_main_stack = malloc(STACK_SIZE);
+		if (Dot1x_main_stack == NULL)
+		{
+			DBGPRINT(RT_DEBUG_ERROR,"DOT1X_Start: no memory for the stack\n");
+			return -1;
+		}
 		Dot_Running=TRUE;
                 DBGPRINT(RT_DEBUG_ERROR,"Start DOT1X_Start.....(stack size=%d)\n",STACK_SIZE);
 	    	cyg_thread_create(5,
@@ -1012,9 +1057,10 @@ int DOT1X_Start(void)
 	                       0,
 	                       "dot1x_daemon",
 	                       Dot1x_main_stack,
-	                       sizeof(Dot1x_main_stack),
+	                       STACK_SIZE,
 	                       &dot1x_thread,
 	                       &dot1x_thread_struct);
+		dot1x_thread_created = TRUE;
 
 		cyg_thread_resume( dot1x_thread );
                 cyg_thread_delay(100);
@@ -1035,10 +1081,16 @@ int DOT1X_Stop(void)
 	{
                 eloop_terminate();
                 cyg_thread_delay(300);
-                cyg_thread_delete(dot1x_thread);
+                /* killed if still running after 3 s, as before; the stack
+                   is freed only once the thread is gone */
+                dot1x_thread_reap(TRUE);
 	}
 	else
+	{
 		DBGPRINT(RT_DEBUG_ERROR,"1x daemon not running interfaces.rtapd == NULL\n");
+		/* a daemon that exited by itself (init failure) */
+		dot1x_thread_reap(FALSE);
+	}
 }
 
 void dot1x_hex_dump(char *str, unsigned char *pSrcBufVA, unsigned int SrcBufLen)

@@ -63,7 +63,7 @@ stCLI_cmd os_cmds[] =
 	{ "i2ccmd" , os_i2c_cmd, "i2ccmd <set/read/write/dump> <addr> [len]", CLI_OSCMD_FLAG, 0, 0 },
 	{ "reg" , os_register_cmd, "Read/Write Register", CLI_OSCMD_FLAG, 0, 0 },
 #ifdef CONFIG_CPULOAD
-	{"cpuload",cpuload_cmd,"cpuload start/stop",CLI_OSCMD_FLAG,0,0},
+	{"cpuload",cpuload_cmd,"show the CPU load (1 s, 10 s, 1/5/15 min)",CLI_OSCMD_FLAG,0,0},
 	{"cpubusy",cpubusy_cmd,"cpubusy time(unit second)",CLI_OSCMD_FLAG,0,0},
 #endif
 #ifdef	CONFIG_SYSLOG

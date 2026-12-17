@@ -8,6 +8,7 @@
  * each line is kept for the web interface. */
 #ifndef CLI_BOOT_HOST_TEST
 #include <cyg/kernel/kapi.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <cli_cmd.h>
@@ -67,6 +68,7 @@ int CLI_exec_line(stCLI_cmd *root, char *line)
 
 const char *CLI_boot_result(int n)
 {
+	CLI_boot_reap(); /* the web status page reads this: the stack is freed then */
 	if (n < 0 || n >= CLI_BOOT_LINES) return "";
 	return boot_done ? results[n] : "pending";
 }
@@ -108,21 +110,48 @@ void CLI_boot_run(stCLI_cmd *root)
 #ifndef CLI_BOOT_HOST_TEST
 extern stCLI_cmd sys_cmds[];
 
+/* The thread runs once: its stack comes from the heap and is given back by
+ * CLI_boot_reap() once the script has run (a thread cannot free the stack
+ * it runs on). */
+#define BOOT_STACK 8192
 static cyg_handle_t boot_handle;
 static cyg_thread boot_obj;
-static char boot_stack[8192];
+static char *boot_stack;
 
 static void boot_thread(cyg_addrword_t arg)
 {
 	(void)arg;
 	/* after the LAN, its default route and the rescue address are up */
 	cyg_thread_delay(20 * 100);
-	CLI_boot_run(&sys_cmds[0]);
+	CLI_boot_run(&sys_cmds[0]); /* sets boot_done last: the thread exits right after */
 }
 
 void CLI_boot_start(void)
 {
-	cyg_thread_create(15, boot_thread, 0, "startup", boot_stack, sizeof boot_stack, &boot_handle, &boot_obj);
+	boot_stack = malloc(BOOT_STACK);
+	if (!boot_stack) {
+		diag_printf("startup: no memory, script not run\n");
+		boot_done = 1; /* results stay empty instead of "pending" */
+		return;
+	}
+	cyg_thread_create(15, boot_thread, 0, "startup", boot_stack, BOOT_STACK, &boot_handle, &boot_obj);
 	cyg_thread_resume(boot_handle);
 }
+
+/* Deletes the finished startup thread and frees its stack; called from other
+ * threads (web status, periodic tasks), harmless before the end or twice. */
+void CLI_boot_reap(void)
+{
+	char *stk = 0;
+	if (!boot_done || !boot_stack) return;
+	cyg_scheduler_lock(); /* one caller deletes the thread and frees the stack */
+	if (boot_stack && cyg_thread_delete(boot_handle)) {
+		stk = boot_stack;
+		boot_stack = 0;
+	}
+	cyg_scheduler_unlock();
+	free(stk);
+}
+#else
+void CLI_boot_reap(void) {}
 #endif

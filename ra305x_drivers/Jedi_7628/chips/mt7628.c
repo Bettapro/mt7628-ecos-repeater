@@ -15,7 +15,8 @@
 */
 
 #include "rt_config.h"
-#include "mcu/mt7628_firmware.h"
+/* only the E2 (HWVersion 0x8A01) image is built in: the E1 image (0x8A00
+   engineering silicon) cost ~62 KB of .data and this board never uses it */
 #include "mcu/mt7628_e2_firmware.h"
 #include "eeprom/mt7628_e2p.h"
 
@@ -1015,9 +1016,9 @@ static const RTMP_CHIP_CAP MT7628_ChipCap = {
 	.cmd_padding_len = 0,
 #endif
 
-	.fw_header_image = MT7628_FirmwareImage,
+	.fw_header_image = MT7628_e2_FirmwareImage,
 	.fw_bin_file_name = "mtk/MT7628.bin",
-	.fw_len = sizeof(MT7628_FirmwareImage),
+	.fw_len = sizeof(MT7628_e2_FirmwareImage),
 #ifdef CARRIER_DETECTION_SUPPORT
 	.carrier_func = TONE_RADAR_V2,
 #endif
@@ -1095,11 +1096,12 @@ VOID mt7628_init(RTMP_ADAPTER *pAd)
 
 	if (((pAd->HWVersion & 0x0000ffff) == 0x8A00) && IS_MT7628(pAd))
 	{
-
-		pChipCap->fw_header_image = MT7628_FirmwareImage;
+		/* E1 image not built in: no firmware, so the MCU load fails and the
+		   Wi-Fi interface stays down (E2 code on E1 silicon is untested) */
+		pChipCap->fw_header_image = NULL;
 		pChipCap->fw_bin_file_name = "mtk/WIFI_RAM_CODE_MT7628_e1.bin";
-		pChipCap->fw_len = sizeof(MT7628_FirmwareImage);
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("e1.bin %s(%d)::(1), pChipCap->fw_len(%d)\n", __FUNCTION__, __LINE__, pChipCap->fw_len));
+		pChipCap->fw_len = 0;
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s: MT7628 E1 (HWVersion 0x8A00) not supported, E1 firmware not built in\n", __FUNCTION__));
 	}
 	else if (((pAd->HWVersion & 0x0000ffff) == 0x8A01) && IS_MT7628(pAd))
 	{

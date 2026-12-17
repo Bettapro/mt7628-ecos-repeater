@@ -448,7 +448,10 @@ externC void hal_idle_thread_action(cyg_uint32 loop_count);
 #define CYGNUM_HAL_STACK_SIZE_MINIMUM (CYGNUM_HAL_STACK_CONTEXT_SIZE+      \
                                        CYGNUM_HAL_STACK_INTERRUPT_SIZE*2+  \
                                        CYGNUM_HAL_STACK_FRAME_SIZE*8)
-#define CYGNUM_HAL_STACK_SIZE_TYPICAL (CYGNUM_HAL_STACK_SIZE_MINIMUM+1024)
+/* LV-WR01M: kept at 4096 as without the interrupt stack (it would be about
+ * 2.2 KB): threads sized with it (console, serial, DHCP, ...) keep their stack,
+ * and no longer have to hold interrupt frames and DSRs on top of their own use */
+#define CYGNUM_HAL_STACK_SIZE_TYPICAL (4096)
 
 #else // CYGIMP_HAL_COMMON_INTERRUPTS_USE_INTERRUPT_STACK 
 

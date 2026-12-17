@@ -286,6 +286,77 @@ static struct	sockaddr_in ipaddr = { sizeof(ipaddr), AF_INET };
 struct	route ipforward_rt;
 
 /*
+ * Routes of forwarded packets: the last few destinations (the single entry
+ * of ipforward_rt was looked up again at every packet with the two
+ * directions of a connection). An entry is used while its route is up and
+ * within the second it was looked up, so a new route is seen within a
+ * second, a deleted one (no longer RTF_UP) at once. ipforward_rt keeps a
+ * reference to the last route looked up: lib/net_rt.c clears it when it
+ * changes the static routes, and the cache goes with it.
+ */
+#define	IPFWD_CACHE	4
+static struct route ipfwd_cache[IPFWD_CACHE];
+static long	ipfwd_stamp[IPFWD_CACHE];	/* time_second of the lookup */
+static int	ipfwd_next;			/* entry to replace */
+
+static void
+ipfwd_cache_flush(void)
+{
+	int i;
+
+	for (i = 0; i < IPFWD_CACHE; i++)
+		if (ipfwd_cache[i].ro_rt) {
+			RTFREE(ipfwd_cache[i].ro_rt);
+			ipfwd_cache[i].ro_rt = 0;
+		}
+}
+
+static struct route *
+ipfwd_route(struct in_addr dst)
+{
+	struct route *ro;
+	struct sockaddr_in *sin;
+	int i;
+
+	if (ipforward_rt.ro_rt == 0)
+		ipfwd_cache_flush();
+	for (i = 0; i < IPFWD_CACHE; i++) {
+		ro = &ipfwd_cache[i];
+		if (ro->ro_rt &&
+		    ((struct sockaddr_in *)&ro->ro_dst)->sin_addr.s_addr == dst.s_addr) {
+			if ((ro->ro_rt->rt_flags & RTF_UP) &&
+			    ipfwd_stamp[i] == (long)time_second)
+				return ro;
+			break;			/* stale: looked up again here */
+		}
+	}
+	if (i == IPFWD_CACHE) {
+		i = ipfwd_next;
+		ipfwd_next = (ipfwd_next + 1) % IPFWD_CACHE;
+	}
+	ro = &ipfwd_cache[i];
+	if (ro->ro_rt) {
+		RTFREE(ro->ro_rt);
+		ro->ro_rt = 0;
+	}
+	sin = (struct sockaddr_in *)&ro->ro_dst;
+	sin->sin_family = AF_INET;
+	sin->sin_len = sizeof(*sin);
+	sin->sin_addr = dst;
+	rtalloc_ign(ro, RTF_PRCLONING);
+	if (ro->ro_rt == 0)
+		return NULL;
+	ipfwd_stamp[i] = (long)time_second;
+	if (ipforward_rt.ro_rt != ro->ro_rt) {
+		if (ipforward_rt.ro_rt)
+			RTFREE(ipforward_rt.ro_rt);
+		ipforward_rt = *ro;
+		ro->ro_rt->rt_refcnt++;
+	}
+	return ro;
+}
+
+/*
  * Ip input routine.  Checksum and byte swap header.  If fragmented
  * try to reassemble.  Process options.  Pass to next level.
  */
@@ -1656,6 +1727,11 @@ ip_forward(m, srcrt)
 	n_long dest;
 	struct ifnet *destifp;
 	struct route policy_ro;
+	struct route *fro;		/* route used, from ipfwd_route() */
+	u_int32_t ehdr[(60 + 8) / 4];	/* IP header and 8 bytes, for an ICMP error */
+	int elen, epktlen, eflags;
+	short etype;
+	struct ifnet *ercvif;
 #ifdef IPSEC
 	struct ifnet dummyifp;
 #endif
@@ -1686,24 +1762,12 @@ ip_forward(m, srcrt)
 	}
 #endif
 
-	sin = (struct sockaddr_in *)&ipforward_rt.ro_dst;
-	if ((rt = ipforward_rt.ro_rt) == 0 ||
-	    ip->ip_dst.s_addr != sin->sin_addr.s_addr) {
-		if (ipforward_rt.ro_rt) {
-			RTFREE(ipforward_rt.ro_rt);
-			ipforward_rt.ro_rt = 0;
-		}
-		sin->sin_family = AF_INET;
-		sin->sin_len = sizeof(*sin);
-		sin->sin_addr = ip->ip_dst;
-
-		rtalloc_ign(&ipforward_rt, RTF_PRCLONING);
-		if (ipforward_rt.ro_rt == 0) {
-			icmp_error(m, ICMP_UNREACH, ICMP_UNREACH_HOST, dest, 0);
-			return;
-		}
-		rt = ipforward_rt.ro_rt;
+	if ((fro = ipfwd_route(ip->ip_dst)) == NULL) {
+		icmp_error(m, ICMP_UNREACH, ICMP_UNREACH_HOST, dest, 0);
+		return;
 	}
+	rt = fro->ro_rt;
+	sin = (struct sockaddr_in *)&fro->ro_dst;
 
 	policy_ro.ro_rt = 0;
 	if (ip_policy_nexthop && satosin(rt_key(rt))->sin_addr.s_addr == 0) {
@@ -1738,14 +1802,18 @@ ip_forward(m, srcrt)
 	 * to a shared cluster. Both this function and ip_output()
 	 * assume exclusive access to the IP header in `m', so any
 	 * data in a cluster may change before we reach icmp_error().
+	 * Into a buffer on the stack: the mbuf for icmp_error() is
+	 * built only when an error is sent, not for every packet.
 	 */
-	MGET(mcopy, M_DONTWAIT, m->m_type);
-	if (mcopy != NULL) {
-		M_COPY_PKTHDR(mcopy, m);
-		mcopy->m_len = imin((IP_VHL_HL(ip->ip_vhl) << 2) + 8,
-		    (int)ip->ip_len);
-		m_copydata(m, 0, mcopy->m_len, mtod(mcopy, caddr_t));
-	}
+	elen = imin((IP_VHL_HL(ip->ip_vhl) << 2) + 8, (int)ip->ip_len);
+	if (m->m_len >= elen)
+		bcopy(mtod(m, caddr_t), (caddr_t)ehdr, elen);
+	else
+		m_copydata(m, 0, elen, (caddr_t)ehdr);
+	epktlen = m->m_pkthdr.len;
+	eflags = m->m_flags & M_COPYFLAGS;
+	etype = m->m_type;
+	ercvif = m->m_pkthdr.rcvif;
 
 #ifdef IPSTEALTH
 	if (!ipstealth) {
@@ -1791,33 +1859,32 @@ ip_forward(m, srcrt)
 		error = ip_output(m, (struct mbuf *)0, &policy_ro, IP_FORWARDING, 0);
 		if (policy_ro.ro_rt)
 			RTFREE(policy_ro.ro_rt);
-		/* no fast-forward flow: it would skip the policy next time */
-		if (mcopy)
-			m_freem(mcopy);
 		if (error)
 			ipstat.ips_cantforward++;
 		else
 			ipstat.ips_forward++;
 		return;
 	}
-	error = ip_output(m, (struct mbuf *)0, &ipforward_rt, 
-			  IP_FORWARDING, 0);
+	/* (no ipflow_create() here any more: nothing calls ipflow_fastforward()) */
+	error = ip_output(m, (struct mbuf *)0, fro, IP_FORWARDING, 0);
 	if (error)
 		ipstat.ips_cantforward++;
 	else {
 		ipstat.ips_forward++;
 		if (type)
 			ipstat.ips_redirectsent++;
-		else {
-			if (mcopy) {
-				ipflow_create(&ipforward_rt, mcopy);
-				m_freem(mcopy);
-			}
+		else
 			return;
-		}
 	}
+	/* an ICMP error (or redirect) to send: the copy of the header */
+	MGETHDR(mcopy, M_DONTWAIT, etype);
 	if (mcopy == NULL)
 		return;
+	mcopy->m_flags |= eflags;
+	mcopy->m_pkthdr.rcvif = ercvif;
+	mcopy->m_pkthdr.len = epktlen;
+	mcopy->m_len = elen;
+	bcopy((caddr_t)ehdr, mtod(mcopy, caddr_t), elen);
 	destifp = NULL;
 
 	switch (error) {
@@ -1839,8 +1906,8 @@ ip_forward(m, srcrt)
 		type = ICMP_UNREACH;
 		code = ICMP_UNREACH_NEEDFRAG;
 #ifndef IPSEC
-		if (ipforward_rt.ro_rt)
-			destifp = ipforward_rt.ro_rt->rt_ifp;
+		if (fro->ro_rt)
+			destifp = fro->ro_rt->rt_ifp;
 #else
 		/*
 		 * If the packet is routed over IPsec tunnel, tell the
@@ -1848,7 +1915,7 @@ ip_forward(m, srcrt)
 		 *	tunnel MTU = if MTU - sizeof(IP) - ESP/AH hdrsiz
 		 * XXX quickhack!!!
 		 */
-		if (ipforward_rt.ro_rt) {
+		if (fro->ro_rt) {
 			struct secpolicy *sp = NULL;
 			int ipsecerror;
 			int ipsechdr;
@@ -1860,7 +1927,7 @@ ip_forward(m, srcrt)
 			                            &ipsecerror);
 
 			if (sp == NULL)
-				destifp = ipforward_rt.ro_rt->rt_ifp;
+				destifp = fro->ro_rt->rt_ifp;
 			else {
 				/* count IPsec header size */
 				ipsechdr = ipsec4_hdrsiz(mcopy,

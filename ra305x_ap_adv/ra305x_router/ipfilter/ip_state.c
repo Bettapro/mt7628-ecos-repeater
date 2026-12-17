@@ -2274,3 +2274,431 @@ int dir, fsm;
 	return -1;
 }
 
+
+/*
+ * Light state table.
+ *
+ * This IPFilter has no state table: "keep state" is emulated with the NAT
+ * sessions (nat_addstate/nat_checkstate in ip_nat.c), which does nothing for
+ * traffic without NAT. The isolation of a routed network ("pass out quick on
+ * raN ... keep state", then "block in quick on raN ... to <other network>",
+ * init/net_extra.c) then dropped the replies to the connections that another
+ * network, the LAN or the device opened into it, and the replies to a traffic
+ * rule "pass in ... keep state" (init/fw_rules.c) met the block rules of the
+ * other side.
+ *
+ * A packet without NAT session that passes a keep state rule gets an entry
+ * here; the packets of the same connection, both ways, then pass before the
+ * rules (fr_check). Not on the WAN interfaces: there the NAT emulation stays
+ * as it was. The interfaces are learnt as in IPFilter 3.x: slot (out ^ rev)
+ * holds the first interface seen for that direction, 0 the side of the host
+ * that opened the connection, 1 the other side. Timeouts are those of the
+ * NAT sessions (fr_tcp_age). A firewall reload (FW_flush) keeps the entries:
+ * at its next packet each one is checked against the new rules and goes if
+ * they do not keep state for it any more; with no keep state rule left off
+ * the WAN (FW_init) all go. Nothing runs per packet while the table is empty.
+ */
+#define	LST_HSIZE	256		/* hash buckets, a power of 2 */
+#define	LST_MAX		512		/* entries: 18 KB, allocated with the first one */
+#define	LST_LOCAL	((void *)1)	/* slot of the device itself */
+
+typedef struct lstate {
+	struct lstate	*ls_next;	/* hash chain, or free list */
+	u_32_t		ls_src;		/* addresses as sent by the opening side */
+	u_32_t		ls_dst;
+	u_short		ls_sport;	/* ports (network order); ICMP: the id */
+	u_short		ls_dport;	/* ICMP: type of the query */
+	u_char		ls_p;		/* protocol */
+	u_char		ls_out;		/* the rule that created it: 1 out, 0 in */
+	u_char		ls_tcpst[2];	/* TCP states, see fr_tcp_age() */
+	u_long		ls_age;		/* half seconds left */
+	u_int		ls_gen;		/* rule generation it was checked against */
+	void		*ls_ifp[2];	/* by (out ^ rev), NULL until seen */
+} lstate_t;
+
+int	fr_lstate_num = 0;		/* entries in use: fr_check looks only if > 0 */
+u_long	fr_lstate_full = 0;		/* entries replaced because the table was full */
+static	lstate_t **lst_table = NULL, *lst_pool = NULL, *lst_free = NULL;
+static	u_int	lst_gen = 0;
+static	frentry_t lst_rule;		/* what a packet with an entry matched */
+
+/* ICMP reply type of a query type, -1 if it is not a query */
+static int lst_icmpreply(int type)
+{
+	switch (type) {
+	case ICMP_ECHO:
+		return ICMP_ECHOREPLY;
+	case ICMP_TSTAMP:
+		return ICMP_TSTAMPREPLY;
+	case ICMP_IREQ:
+		return ICMP_IREQREPLY;
+	case ICMP_MASKREQ:
+		return ICMP_MASKREPLY;
+	}
+	return -1;
+}
+
+/* the same bucket for both directions of a connection */
+static u_int lst_hash(u_32_t src, u_32_t dst, u_int p, u_int ports)
+{
+	u_32_t h = src ^ dst;
+
+	h ^= (h >> 16) ^ ports ^ (p << 8);
+	return (h ^ (h >> 8)) & (LST_HSIZE - 1);
+}
+
+/*
+ * Key of the packet besides addresses and protocol: TCP/UDP ports (network
+ * order), ICMP id and type; other protocols have addresses only. 0 if the
+ * packet has no key (short, or a later fragment).
+ */
+static int lst_key(fr_info_t *fin, u_short *sp, u_short *dp)
+{
+	*sp = *dp = 0;
+	switch (fin->fin_p) {
+	case IPPROTO_TCP:
+	case IPPROTO_UDP:
+		if (fin->fin_off || (fin->fin_fl & FI_SHORT) || fin->fin_dlen < 4)
+			return 0;
+		*sp = ((tcphdr_t *)fin->fin_dp)->th_sport;
+		*dp = ((tcphdr_t *)fin->fin_dp)->th_dport;
+		return 1;
+	case IPPROTO_ICMP:
+		if (fin->fin_off || (fin->fin_fl & FI_SHORT) || fin->fin_dlen < ICMP_MINLEN)
+			return 0;
+		*sp = ((icmphdr_t *)fin->fin_dp)->icmp_id;
+		*dp = ((icmphdr_t *)fin->fin_dp)->icmp_type;
+		return 1;
+	default:
+		return 1;
+	}
+}
+
+/* entry of a connection: link to it, *rev = 1 if the packet is a reply */
+static lstate_t **lst_lookup(u_int p, u_32_t src, u_32_t dst, u_short sp, u_short dp, int *rev)
+{
+	lstate_t **lp, *ls;
+	u_int hv = lst_hash(src, dst, p, p == IPPROTO_ICMP ? sp : (u_int)(sp ^ dp));
+
+	for (lp = &lst_table[hv]; (ls = *lp) != NULL; lp = &ls->ls_next) {
+		if (ls->ls_p != p)
+			continue;
+		if (p == IPPROTO_ICMP) {
+			if (ls->ls_sport != sp)
+				continue;
+			if (ls->ls_src == src && ls->ls_dst == dst && ls->ls_dport == dp) {
+				*rev = 0;
+				return lp;
+			}
+			if (ls->ls_src == dst && ls->ls_dst == src && lst_icmpreply(ls->ls_dport) == dp) {
+				*rev = 1;
+				return lp;
+			}
+			continue;
+		}
+		if (ls->ls_src == src && ls->ls_dst == dst && ls->ls_sport == sp && ls->ls_dport == dp) {
+			*rev = 0;
+			return lp;
+		}
+		if (ls->ls_src == dst && ls->ls_dst == src && ls->ls_sport == dp && ls->ls_dport == sp) {
+			*rev = 1;
+			return lp;
+		}
+	}
+	return NULL;
+}
+
+static void lst_unlink(lstate_t **lp)
+{
+	lstate_t *ls = *lp;
+
+	*lp = ls->ls_next;
+	ls->ls_next = lst_free;
+	lst_free = ls;
+	fr_lstate_num--;
+}
+
+static int lst_alloc(void)
+{
+	int i;
+
+	KMALLOCS(lst_table, lstate_t **, LST_HSIZE * sizeof(*lst_table));
+	KMALLOCS(lst_pool, lstate_t *, LST_MAX * sizeof(*lst_pool));
+	if (lst_table == NULL || lst_pool == NULL) {
+		if (lst_table != NULL)
+			KFREES(lst_table, LST_HSIZE * sizeof(*lst_table));
+		if (lst_pool != NULL)
+			KFREES(lst_pool, LST_MAX * sizeof(*lst_pool));
+		lst_table = NULL;
+		lst_pool = NULL;
+		return -1;
+	}
+	bzero((char *)lst_table, LST_HSIZE * sizeof(*lst_table));
+	for (i = 0; i < LST_MAX; i++) {
+		lst_pool[i].ls_next = lst_free;
+		lst_free = &lst_pool[i];
+	}
+	bzero((char *)&lst_rule, sizeof(lst_rule));
+	lst_rule.fr_flags = FR_PASS|FR_QUICK|FR_KEEPSTATE;
+	lst_rule.fr_ref = 1;	/* fragment entries point to it: never freed */
+	return 0;
+}
+
+/* Table full: the entry closest to its timeout makes room */
+static void lst_reclaim(void)
+{
+	lstate_t **lp, **best = NULL;
+	int i;
+
+	for (i = 0; i < LST_HSIZE; i++)
+		for (lp = &lst_table[i]; *lp != NULL; lp = &(*lp)->ls_next)
+			if (best == NULL || (*lp)->ls_age < (*best)->ls_age)
+				best = lp;
+	if (best != NULL) {
+		lst_unlink(best);
+		fr_lstate_full++;
+	}
+}
+
+/*
+ * The rules were reloaded since ls was checked: do they still keep state for
+ * its connection? The packet that opened it is rebuilt from fin and checked
+ * as it was, same direction and interface.
+ */
+static int lst_recheck(lstate_t *ls, int rev, ip_t *ip, fr_info_t *fin, mb_t *m)
+{
+	fr_info_t f;
+	u_32_t pass;
+
+	bcopy((char *)fin, (char *)&f, sizeof(f));
+	f.fin_out = ls->ls_out;
+	f.fin_ifp = ls->ls_ifp[ls->ls_out];
+	if (rev) {
+		f.fin_saddr = ls->ls_src;
+		f.fin_daddr = ls->ls_dst;
+		if (ls->ls_p == IPPROTO_ICMP)
+			*(u_char *)&f.fin_data[0] = (u_char)ls->ls_dport; /* type: first byte */
+		else {
+			f.fin_data[0] = fin->fin_data[1];
+			f.fin_data[1] = fin->fin_data[0];
+		}
+	}
+	f.fin_fr = ipfilter[ls->ls_out][fr_active];
+	pass = f.fin_fr ? fr_scanlist(fr_pass, ip, &f, m) : fr_pass;
+	return (pass & (FR_PASS|FR_KEEPSTATE)) == (FR_PASS|FR_KEEPSTATE);
+}
+
+/* ICMP error about a packet of a connection with an entry (port unreachable,
+ * fragmentation needed...): it goes the way of a reply to that packet */
+static frentry_t *lst_icmperror(fr_info_t *fin)
+{
+	icmphdr_t *ic = (icmphdr_t *)fin->fin_dp;
+	ip_t *oip;
+	tcphdr_t *tcp;
+	lstate_t **lp, *ls;
+	int rev;
+	void *ifp;
+
+	switch (ic->icmp_type) {
+	case ICMP_UNREACH:
+	case ICMP_SOURCEQUENCH:
+	case ICMP_TIMXCEED:
+	case ICMP_PARAMPROB:
+		break;
+	default:
+		return NULL;
+	}
+	/* IP header of that packet (without options) and its 8 first bytes */
+	if (fin->fin_dlen < ICMPERR_MAXPKTLEN - sizeof(ip_t))
+		return NULL;
+	oip = (ip_t *)((char *)ic + ICMPERR_ICMPHLEN);
+	if (oip->ip_v != 4 || (oip->ip_hl << 2) != sizeof(ip_t) ||
+	    (oip->ip_p != IPPROTO_TCP && oip->ip_p != IPPROTO_UDP) ||
+	    (ntohs(oip->ip_off) & IP_OFFMASK) || oip->ip_src.s_addr != fin->fin_daddr)
+		return NULL;
+	tcp = (tcphdr_t *)(oip + 1);
+	lp = lst_lookup(oip->ip_p, oip->ip_src.s_addr, oip->ip_dst.s_addr,
+			tcp->th_sport, tcp->th_dport, &rev);
+	if (lp == NULL)
+		return NULL;
+	ls = *lp;
+	ifp = ls->ls_ifp[fin->fin_out ^ !rev];
+	if ((ifp != NULL && ifp != fin->fin_ifp) || ls->ls_gen != lst_gen)
+		return NULL;
+	return &lst_rule;
+}
+
+/*
+ * Called by fr_check before the rules when fr_lstate_num > 0: the rule of a
+ * packet of a connection with an entry, NULL for the others.
+ */
+frentry_t *fr_lstate_check(ip_t *ip, fr_info_t *fin, mb_t *m)
+{
+	lstate_t **lp, *ls;
+	u_short sp, dp;
+	int rev, slot, s;
+
+	if (lst_table == NULL || !lst_key(fin, &sp, &dp))
+		return NULL;
+	if (fin->fin_p == IPPROTO_ICMP && !ICMP_INFOTYPE(dp))
+		return lst_icmperror(fin);
+	SPL_NET(s);
+	lp = lst_lookup(fin->fin_p, fin->fin_saddr, fin->fin_daddr, sp, dp, &rev);
+	if (lp == NULL) {
+		SPL_X(s);
+		return NULL;
+	}
+	ls = *lp;
+	slot = fin->fin_out ^ rev;
+	if (ls->ls_ifp[slot] == NULL)
+		ls->ls_ifp[slot] = fin->fin_ifp;
+	else if (ls->ls_ifp[slot] != fin->fin_ifp) {
+		/* same addresses on another path: not this connection, rules decide */
+		SPL_X(s);
+		return NULL;
+	}
+	if (ls->ls_gen != lst_gen) {
+		if (!lst_recheck(ls, rev, ip, fin, m)) {
+			lst_unlink(lp);
+			SPL_X(s);
+			return NULL;
+		}
+		ls->ls_gen = lst_gen;
+	}
+	switch (ls->ls_p) {
+	case IPPROTO_TCP:
+		(void) fr_tcp_age(&ls->ls_age, ls->ls_tcpst, fin, rev, 0);
+		break;
+	case IPPROTO_ICMP:
+		ls->ls_age = rev ? fr_icmpacktimeout : fr_icmptimeout;
+		break;
+	default:
+		ls->ls_age = fr_udptimeout;
+		break;
+	}
+	SPL_X(s);
+	/* the later fragments have no ports: they follow the first one */
+	if ((fin->fin_fl & FI_FRAG) && !fin->fin_off) {
+		fin->fin_fr = &lst_rule;
+		(void) ipfr_newfrag(ip, fin);
+	}
+	return &lst_rule;
+}
+
+/*
+ * Called by fr_check for a packet that passed a keep state rule and has no
+ * NAT session (nat_addstate found none).
+ */
+void fr_lstate_add(ip_t *ip, fr_info_t *fin, mb_t *m)
+{
+	lstate_t **lp, *ls;
+	u_short sp, dp;
+	u_int hv;
+	int rev, s;
+
+	if (fin->fin_nat != NULL || is_block_ifp(fin->fin_ifp) || !lst_key(fin, &sp, &dp))
+		return;
+	/* ICMP: only a query opens a connection */
+	if (fin->fin_p == IPPROTO_ICMP && lst_icmpreply(dp) < 0)
+		return;
+	/* towards the inside host of a NAT session (a reply from the Internet
+	 * leaving on the interface of a routed network): the session is its state.
+	 * A forwarded connection (rdr) gets an entry: see nat_inside_session() */
+	if (fin->fin_out && (fin->fin_p == IPPROTO_TCP || fin->fin_p == IPPROTO_UDP) &&
+	    nat_inside_session(fin->fin_p, fin->fin_saddr, sp, fin->fin_daddr, dp))
+		return;
+	SPL_NET(s);
+	if (lst_table == NULL && lst_alloc() != 0) {
+		SPL_X(s);
+		return;
+	}
+	/* an entry of the same connection seen on other interfaces: start again */
+	if ((lp = lst_lookup(fin->fin_p, fin->fin_saddr, fin->fin_daddr, sp, dp, &rev)) != NULL)
+		lst_unlink(lp);
+	if (lst_free == NULL)
+		lst_reclaim();
+	if ((ls = lst_free) == NULL) {
+		SPL_X(s);
+		return;
+	}
+	lst_free = ls->ls_next;
+	bzero((char *)ls, sizeof(*ls));
+	ls->ls_src = fin->fin_saddr;
+	ls->ls_dst = fin->fin_daddr;
+	ls->ls_sport = sp;
+	ls->ls_dport = dp;
+	ls->ls_p = fin->fin_p;
+	ls->ls_out = fin->fin_out ? 1 : 0;
+	ls->ls_gen = lst_gen;
+	ls->ls_ifp[ls->ls_out] = fin->fin_ifp;
+	/* out: the opening side is where the packet came from, or the device */
+	if (ls->ls_out)
+		ls->ls_ifp[0] = (m != NULL && m->m_pkthdr.rcvif != NULL) ? (void *)m->m_pkthdr.rcvif : LST_LOCAL;
+	switch (ls->ls_p) {
+	case IPPROTO_TCP:
+		(void) fr_tcp_age(&ls->ls_age, ls->ls_tcpst, fin, 0, 0);
+		if (ls->ls_age == 0)
+			ls->ls_age = fr_tcptimeout;
+		break;
+	case IPPROTO_ICMP:
+		ls->ls_age = fr_icmptimeout;
+		break;
+	default:
+		ls->ls_age = fr_udptimeout;
+		break;
+	}
+	hv = lst_hash(ls->ls_src, ls->ls_dst, ls->ls_p,
+		      ls->ls_p == IPPROTO_ICMP ? sp : (u_int)(sp ^ dp));
+	ls->ls_next = lst_table[hv];
+	lst_table[hv] = ls;
+	fr_lstate_num++;
+	SPL_X(s);
+}
+
+/* twice per second (ipfr_slowtimer) */
+void fr_lstate_expire(void)
+{
+	lstate_t **lp, *ls;
+	int i, s;
+
+	if (fr_lstate_num == 0)
+		return;
+	SPL_NET(s);
+	for (i = 0; i < LST_HSIZE; i++)
+		for (lp = &lst_table[i]; (ls = *lp) != NULL; )
+			if (ls->ls_age <= 1)
+				lst_unlink(lp);
+			else {
+				ls->ls_age--;
+				lp = &ls->ls_next;
+			}
+	SPL_X(s);
+}
+
+/* The rules are going to be replaced (FW_flush): each entry is checked
+ * against the new ones at its next packet. */
+void fr_lstate_flush(void)
+{
+	lst_gen++;
+}
+
+/* The rules are loaded (FW_init): without a keep state rule off the WAN no
+ * entry could pass a packet again, they all go. */
+void fr_lstate_sync(void)
+{
+	frentry_t *fr;
+	int i, out, s;
+
+	if (fr_lstate_num == 0)
+		return;
+	for (out = 0; out < 2; out++)
+		for (fr = ipfilter[out][fr_active]; fr != NULL; fr = fr->fr_next)
+			if ((fr->fr_flags & (FR_PASS|FR_KEEPSTATE)) == (FR_PASS|FR_KEEPSTATE) &&
+			    !is_block_ifp(fr->fr_ifa))
+				return;
+	SPL_NET(s);
+	for (i = 0; i < LST_HSIZE; i++)
+		while (lst_table[i] != NULL)
+			lst_unlink(&lst_table[i]);
+	SPL_X(s);
+}

@@ -402,6 +402,13 @@ void hal_arch_program_new_stack(void *_func)
 
 #include <cyg/infra/diag.h>
 
+/* CP0 Count cycles the idle thread spent asleep in WAIT (wraps; read as differences) */
+volatile cyg_uint32 hal_idle_cycles;
+/* diagnostics for the console "cpuload": WAITs done, WAITs shorter than 2000 Count
+ * cycles (about 7 us: WAIT that did not sleep), Config7.WII (1: measured with IE=0) */
+volatile cyg_uint32 hal_idle_waits, hal_idle_short;
+volatile int hal_idle_wii = -1;
+
 void hal_idle_thread_action( cyg_uint32 count )
 {
 #if 0 //def CYGPKG_HAL_MIPS_SIM
@@ -579,6 +586,44 @@ void hal_idle_thread_action( cyg_uint32 count )
 
     }
 #endif    
+    /* LV-WR01M (24KEc, MIPS32r2): sleep until the next interrupt (the timer tick
+     * wakes it at least every 10 ms; this replaces the vendor WAIT in thread.cxx), and count the
+     * CP0 Count cycles spent asleep for the CPU load (cli/cmd_cpuload.c).
+     * With Config7.WII (WAIT wakes on a pending interrupt even with IE=0, as
+     * Linux uses on the 24K) the sleep is measured with interrupts off, so the
+     * interrupt that ends it is counted as work, not as idle. Count is reset at
+     * every tick by the clock ISR, which runs after the second read. */
+    {
+        static int wait_irqoff = -1;
+        cyg_uint32 t0, t1, cfg7;
+        CYG_INTERRUPT_STATE old;
+        if (wait_irqoff < 0) {
+            asm volatile ( "mfc0 %0,$16,7" : "=r"(cfg7) );
+            wait_irqoff = (cfg7 >> 31) & 1;
+            hal_idle_wii = wait_irqoff;
+        }
+        if (wait_irqoff) {
+            HAL_DISABLE_INTERRUPTS(old);
+            asm volatile ( "mfc0 %0,$9" : "=r"(t0) );
+            asm volatile ( "wait" );
+            asm volatile ( "mfc0 %0,$9" : "=r"(t1) );
+            hal_idle_cycles += t1 - t0;
+            hal_idle_waits++;
+            if (t1 - t0 < 2000)
+                hal_idle_short++;
+            HAL_RESTORE_INTERRUPTS(old);
+        } else {
+            /* the waking interrupt runs before the second read: if it was the
+             * tick, Count restarted from 0 */
+            asm volatile ( "mfc0 %0,$9" : "=r"(t0) );
+            asm volatile ( "wait" );
+            asm volatile ( "mfc0 %0,$9" : "=r"(t1) );
+            hal_idle_cycles += t1 >= t0 ? t1 - t0 : (cyg_uint32)cyg_hal_clock_period - t0 + t1;
+            hal_idle_waits++;
+            if (t1 >= t0 && t1 - t0 < 2000)
+                hal_idle_short++;
+        }
+    }
 }
 
 /*------------------------------------------------------------------------*/

@@ -104,6 +104,7 @@ int drop_portscan=0;
 int auth_port_open=0;
 extern int nat_enabled;
 extern int ping_id;
+extern int trace_ping_id;
 #ifdef CONFIG_SUPERDMZ
 extern char *superdmz_mac;
 #endif
@@ -1098,6 +1099,9 @@ drop_frame:
 		{
 			//fr = fr_checkstate(ip, fin);
 			fr = nat_checkstate(ip, fin);
+			/* connections without NAT: light state table (ip_state.c) */
+			if (!fr && fr_lstate_num)
+				fr = fr_lstate_check(ip, fin, m);
 		}
 		if (fr != NULL)
 			pass = fr->fr_flags;
@@ -1190,7 +1194,8 @@ drop_frame:
 		//	}
 		//}
 		if (pass & FR_KEEPSTATE) {
-			nat_addstate(ip, fin);
+			if (!nat_addstate(ip, fin) && (pass & FR_PASS))
+				fr_lstate_add(ip, fin, m);
 		}
 	} else if (fr != NULL) {
 		pass = fr->fr_flags;
@@ -1345,7 +1350,7 @@ logit:
 						struct icmp *icmp;
 						
 						icmp = (icmphdr_t *)fin->fin_dp;
-						if((icmp->icmp_type == ICMP_ECHOREPLY) && (ping_id!=icmp->icmp_id))
+						if((icmp->icmp_type == ICMP_ECHOREPLY) && (ping_id!=icmp->icmp_id) && (trace_ping_id!=icmp->icmp_id))
 						{
 							pass &= ~FR_PASS;
 							pass |= FR_BLOCK;

@@ -38,7 +38,7 @@
 #include <net/bridge.h>
 #endif
 
-#include <serial_communication.h>
+/* serial_communication.c (vendor AT commands on UART1 without a password) is no longer built */
 //==============================================================================
 //                              EXTERNAL FUNCTIONS
 //==============================================================================
@@ -230,7 +230,6 @@ int main(void)
 	/* mjh_start(1); modulo do fabricante, nao incluido no SDK */
 	
 	/* Add by Shawn, use for serial console /dev/tty2 */
-	serial_communication_init();
 	return 0;
 }
 

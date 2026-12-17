@@ -46,6 +46,15 @@
 //==============================================================================
 //                               LOCAL VARIABLES
 //==============================================================================
+/* Set by init/net_extra.c. In bridge-based setups (opmode 3) the routed
+ * networks are translated to the device's address on the LAN bridge: their
+ * sessions on that interface may use the fast path too. */
+void *ip_fastpath_lan = NULL;
+/* Inside interfaces of the networks sent through the WireGuard tunnel: their
+ * Internet packets are routed per packet (ip_policy_nexthop), the route
+ * cached in the session would be the wrong one. Never in the fast path. */
+#define FASTPATH_NOIF_MAX	8
+void *ip_fastpath_noif[FASTPATH_NOIF_MAX];
 
 //==============================================================================
 //                          LOCAL FUNCTION PROTOTYPES
@@ -95,7 +104,9 @@ else
 		return -1;
 	if((nat->nat_p != IPPROTO_TCP) && (nat->nat_p != IPPROTO_UDP))
 		return -1;
-	if(strcmp(interface_name, SYS_wan_if))
+	/* the WAN, or the LAN bridge of a bridge-based setup (never wg0) */
+	if(strcmp(interface_name, SYS_wan_if) &&
+	   ((ip_fastpath_lan == NULL) || (nat->nat_ifp != ip_fastpath_lan)))
 		return -1;
 	if(nat->nat_inip.s_addr == SYS_lan_ip)
 		return -1;
@@ -153,10 +164,48 @@ void nat_unset_fcache(nat_t *nat)
 //
 //  
 //------------------------------------------------------------------------------
+/* inside interface routed per packet (ip_fastpath_noif) */
+static int fcache_noif(nat_t *nat)
+{
+	int i;
+
+	for (i = 0; i < FASTPATH_NOIF_MAX && ip_fastpath_noif[i]; i++)
+		if (nat->nat_ort->rt_ifp == ip_fastpath_noif[i])
+			return 1;
+	return 0;
+}
+
+/* The cached routes are up; a route deleted meanwhile (default route of a
+ * new DHCP lease...) is looked up again. 0 if the session has none. */
+static int fcache_routes(nat_t *nat)
+{
+	struct sockaddr_in sin = {sizeof(sin), AF_INET };
+
+	if((nat->nat_rt == 0) || (nat->nat_ort == 0))
+		return 0;
+	if((nat->nat_rt->rt_flags & RTF_UP) && (nat->nat_ort->rt_flags & RTF_UP))
+		return 1;
+	rtfree(nat->nat_rt);
+	rtfree(nat->nat_ort);
+	sin.sin_addr = nat->nat_oip;
+	nat->nat_rt = (struct rtentry *)rtalloc1((struct sockaddr *)&sin, 0, 0UL);
+	sin.sin_addr = nat->nat_inip;
+	nat->nat_ort = (struct rtentry *)rtalloc1((struct sockaddr *)&sin, 0, 0UL);
+	if(nat->nat_rt && nat->nat_ort)
+		return 1;
+	if(nat->nat_rt)
+		rtfree(nat->nat_rt);
+	if(nat->nat_ort)
+		rtfree(nat->nat_ort);
+	nat->nat_rt = 0;
+	nat->nat_ort = 0;
+	return 0;
+}
+
 void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)
 {
 	frentry_t *fr;
-	
+
 	fr = nat->nat_fstate.rule;
 	/* only FW pass seesion can fast-out */
 	if((fr = nat->nat_fstate.rule))
@@ -164,7 +213,13 @@ void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)
 		if(!(fr->fr_flags & FR_PASS))
 			return;
 	}
-	
+
+	if(!fcache_routes(nat) || fcache_noif(nat))
+	{
+		nat->nat_flags &= ~IPN_FASTCACHE;
+		return;
+	}
+
 	if(nat->nat_rt && nat->nat_ort)
 	{
 		switch(nat->nat_p)
@@ -241,6 +296,9 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 	struct sockaddr_in *dst;
 	u_short *csump = NULL;
 	u_int hlen, hv;
+	/* the interface the IP layer sees: frames for the device from a bridge
+	 * port carry the bridge's interface (if_ethersubr.c), as for its NAT */
+	struct ifnet *rif = m->m_pkthdr.rcvif ? m->m_pkthdr.rcvif : ifp;
 	
 	if(m->m_pkthdr.len < 40)
 		 goto out;
@@ -259,9 +317,6 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 
 	
 	hlen = ip->ip_hl << 2;
-	/* we do not deal with wrong IP checksum */
-	if(in_cksum(m, hlen) != 0)
-		goto out;
 	tcp = (tcphdr_t *)((char *)ip + hlen);
 	
 	/* inbound */
@@ -281,7 +336,7 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 			continue;
 
 		if(	((nat->nat_flags & IPN_FASTCACHE)==0) ||
-			(ifp != nat->nat_ifp) ||
+			(rif != nat->nat_ifp) ||
 			(nat->nat_oip.s_addr != ip->ip_src.s_addr) ||
 			(nat->nat_outip.s_addr != ip->ip_dst.s_addr) ||
 			(ip->ip_p != nat->nat_p) ||
@@ -289,7 +344,10 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 			(tcp->th_dport != nat->nat_outport))
 			continue;
 		
-		if((drt = nat->nat_ort) == NULL)
+		/* we do not deal with wrong IP checksum */
+		if(in_cksum(m, hlen) != 0)
+			goto out;
+		if(((drt = nat->nat_ort) == NULL) || !(drt->rt_flags & RTF_UP))
 			goto out;
 		difp = drt->rt_ifp;
 		/* we do not deal packet need to fragment */
@@ -347,7 +405,7 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 		if (nat->nat_flags & IPN_DELETE)
 			continue;
 		if(	((nat->nat_flags & IPN_FASTCACHE)==0) ||
-			(ifp != nat->nat_ort->rt_ifp) ||
+			(rif != nat->nat_ort->rt_ifp) ||
 			(nat->nat_inip.s_addr != ip->ip_src.s_addr) ||
 			(nat->nat_oip.s_addr != ip->ip_dst.s_addr) ||
 			(ip->ip_p != nat->nat_p) ||
@@ -355,7 +413,9 @@ int ipnat_fastpath(struct ifnet *ifp, struct mbuf **mp)
 			(tcp->th_dport != nat->nat_oport))
 			continue;
 		
-		if((drt = nat->nat_rt) == NULL)
+		if(in_cksum(m, hlen) != 0)
+			goto out;
+		if(((drt = nat->nat_rt) == NULL) || !(drt->rt_flags & RTF_UP))
 			goto out;
 		difp = drt->rt_ifp;
 		/* we do not deal packet need to fragment */

@@ -67,11 +67,11 @@ void ApCli_init(cyg_addrword_t data)
 
 		switch (val) {
 			case 1:/* Gateway mode */
-				/* TODO:
-				 *	Stop the DHCP server only if we are really connected, and
-				 *	resume the DHCP server while the connection is lost.
-				 */
-				cyg_thread_suspend(dhcpd_thread_h);
+				/* The DHCP server is no longer suspended here: in gateway mode it
+				 * serves the device's own network, cyg_thread_suspend stopped it at
+				 * any point (possibly holding a lock other threads need), and with the
+				 * server off dhcpd_thread_h is 0 (crash). */
+				(void)dhcpd_thread_h;
 				break;
 
 			case 2:/* ApClient mode */

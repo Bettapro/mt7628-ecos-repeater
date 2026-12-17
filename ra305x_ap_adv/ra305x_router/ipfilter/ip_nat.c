@@ -4479,10 +4479,43 @@ ip_t *ip;
 fr_info_t *fin;
 {
 	nat_t *nat;
-	
+
 	if((nat = fin->fin_nat) == NULL)
 		return 0;
 	return (nat->nat_fstate.rule);
+}
+
+/*
+ * 1 if a TCP/UDP packet from src:sport to dst:dport (ports in network order)
+ * goes towards the inside host of a NAT session, i.e. it is the outside host
+ * talking to it: such a connection keeps its state in the session (light
+ * state table, ip_state.c). Not for a redirect (rdr, port forwarding): the
+ * outside host opened that connection, and its replies come back on the
+ * inside interface, where the session is not looked up: a light state entry
+ * lets them pass there.
+ */
+int nat_inside_session(p, src, sport, dst, dport)
+u_int p;
+u_32_t src, dst;
+u_short sport, dport;
+{
+	nat_t *nat;
+	u_int hv;
+
+	if (nat_table[0] == NULL)
+		return 0;
+#ifdef CONFIG_NAT_PORT_RESTRICTED_CONE
+	hv = NAT_HASH_FN(dst, dport, ipf_nattable_sz);
+#else	/*  CONFIG_NAT_PORT_RESTRICTED_CONE  */
+	hv = NAT_HASH_FN(dst, dport, 0xffffffff);
+	hv = NAT_HASH_FN(src, hv + sport, ipf_nattable_sz);
+#endif	/*  CONFIG_NAT_PORT_RESTRICTED_CONE  */
+	for (nat = nat_table[0][hv]; nat; nat = nat->nat_hnext[0])
+		if (!(nat->nat_flags & IPN_DELETE) && nat->nat_dir != NAT_INBOUND && nat->nat_p == p &&
+		    nat->nat_inip.s_addr == dst && nat->nat_inport == dport &&
+		    nat->nat_oip.s_addr == src && nat->nat_oport == sport)
+			return 1;
+	return 0;
 }
 
 

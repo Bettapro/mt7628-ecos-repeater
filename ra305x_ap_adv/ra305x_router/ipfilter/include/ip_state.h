@@ -202,6 +202,16 @@ extern	void	fr_timeoutstate __P((void));
 extern	int	fr_tcp_age __P((u_long *, u_char *, fr_info_t *, int, int));
 extern	void	fr_stateunload __P((void));
 extern	void	ipstate_log __P((struct ipstate *, u_int));
+/* light state table for keep state rules without NAT (ip_state.c) */
+extern	int	fr_lstate_num;
+extern	u_long	fr_lstate_full;
+extern	frentry_t *fr_lstate_check __P((ip_t *, fr_info_t *, mb_t *));
+extern	void	fr_lstate_add __P((ip_t *, fr_info_t *, mb_t *));
+extern	void	fr_lstate_expire __P((void));
+extern	void	fr_lstate_flush __P((void));
+extern	void	fr_lstate_sync __P((void));
+extern	int	nat_inside_session __P((u_int, u_32_t, u_short, u_32_t, u_short));
+extern	int	is_block_ifp __P((void *));
 #if defined(__NetBSD__) || defined(__OpenBSD__)
 extern	int	fr_state_ioctl __P((caddr_t, u_long, int));
 #else

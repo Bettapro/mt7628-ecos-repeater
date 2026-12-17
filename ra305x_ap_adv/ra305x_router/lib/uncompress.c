@@ -85,13 +85,19 @@ int uncompress(char* dst, unsigned int *dlen, char *src, int size)
 	int rc;
 	//unsigned int dlen = dst - (char *)fh - BUFZONE;
 	SizeT inSizePure;
+	SizeT outSize;
 	ELzmaStatus status;
-	
+
 	//output_data=dst;
-	
+
+	/* *dlen: size of dst on entry (the decoder never writes past it), bytes
+	 * decoded on return. dlen is already a pointer: passing &dlen made the
+	 * decoder take the pointer value as the output size (unbounded) */
+	outSize = *dlen;
 	inSizePure = size - LZMA86_HEADER_SIZE;
-	rc = LzmaDecode(dst, &dlen, src + LZMA86_HEADER_SIZE, &inSizePure, 
+	rc = LzmaDecode(dst, &outSize, src + LZMA86_HEADER_SIZE, &inSizePure,
 		src, LZMA_PROPS_SIZE, LZMA_FINISH_ANY, &status, &g_Alloc);
+	*dlen = outSize;
 	//diag_printf("\n+error=[%d]+\n",rc);
 	return rc;
 }

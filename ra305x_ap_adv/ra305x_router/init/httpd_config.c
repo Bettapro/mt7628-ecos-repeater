@@ -51,9 +51,35 @@ int http_user_num_max = USER_NUM_MAX;
 
 #if (CONFIG_XROUTER_RAM_SIZE > 2)
 
+/* Body buffer allocated once when Content-Length is known (len bytes + the NUL):
+ * a firmware image arrives without any realloc (the old growth by len+500 per
+ * read made ~400 reallocs and needed twice the image at the peak). 0 or -1. */
+int content_alloc( http_upload_content** content, int len )
+{
+	if (*content != 0 || len <= 0)
+		return 0;
+
+	*content = calloc(1, sizeof(http_upload_content));
+	if (*content == 0)
+		return -1;
+
+	(*content)->buf = malloc(len + 1);
+	if ((*content)->buf == 0)
+	{
+		free(*content);
+		*content = 0;
+		return -1;
+	}
+	(*content)->size = len + 1;
+	(*content)->len = 0;
+	(*content)->buf[0] = '\0';
+	return 0;
+}
+
 int add_to_content( http_upload_content** content, char* str, int len )
 {
-	char *obuf;
+	char *nbuf;
+	int nsize;
 
 	if ( *content == 0 )
 	{
@@ -69,13 +95,19 @@ int add_to_content( http_upload_content** content, char* str, int len )
 	}
 	else if ( (*content)->len + len >= (*content)->size )
 	{
-		(*content)->size = (*content)->len + len + 500;
-		obuf = (*content)->buf ;
-		(*content)->buf = realloc((*content)->buf, (*content)->size);
-		if ((*content)->buf == NULL) {
-			free(obuf);
+		/* only without Content-Length (the body is normally allocated once by
+		 * content_alloc): grows by doubling; on failure the old block is freed
+		 * here, never lost */
+		nsize = (*content)->size * 2;
+		if (nsize < (*content)->len + len + 500)
+			nsize = (*content)->len + len + 500;
+		nbuf = realloc((*content)->buf, nsize);
+		if (nbuf == NULL) {
+			free((*content)->buf);
 			diag_printf("add_to_cont: realloc failed 0\n");
-		}
+		} else
+			(*content)->size = nsize;
+		(*content)->buf = nbuf;
 	}
 
 	if ( (*content)->buf == (char*) 0 )
@@ -187,71 +219,6 @@ void process_multipart(http_req *req)
 	}
 }
 
-void process_multipart_for_upgrade(http_req *req)
-{
-	char *startp, *strp;
-	char *boundary;
-	char *varname;
-	int remain_len;
-
-
-	boundary = strstr(req->content_type, "boundary=");
-	if (boundary == NULL)
-	{
-		diag_printf("%s:boundary = NULL\n",__FUNCTION__);
-		return ;
-	}
-	boundary += 9;
-
-	startp = &(req->content->buf[0]);
-	remain_len = req->content->len;
-
-	while(remain_len > 0) 
-	{
-		if((startp = check_pattern(startp, remain_len, boundary)) == NULL )
-			break;
-
-		if(startp-4 > &(req->content->buf[0]))
-			*(startp-4) = '\0'; /* \r\n-- */	//comment by haitao:add end char '\0'  for value.
-
-		startp += strlen(boundary);
-
-		if(*startp=='-' && *(startp+1)=='-')
-			break;  /* end */ /* Roger: This check method is right?? */
-
-		startp +=2;
-
-		remain_len = req->content->len - (startp - &(req->content->buf[0]));
-		if (!strncasecmp(startp, "Content-Disposition:", 20) ) 
-		{
-			if((varname = check_pattern(startp, remain_len, "name=\"")) != NULL ) 
-			{
-
-				/* find out begin of file */
-				if((strp = check_pattern(startp, remain_len, "\r\n\r\n")) != NULL) 
-				{
-					startp = strp+4;
-				}
-				else if((strp = check_pattern(startp, remain_len, "\n\n")) != NULL) 
-				{
-					startp = strp+2;
-				}
-				else 
-				{
-					diag_printf("Can not find value of %s\n", varname);
-					return;
-				}
-				varname += 6;
-				strp = strchr( varname, '"');	
-				if (strp !=NULL)
-					*strp =  '\0';//comment by haitao:replace '"' with '\0',to add end char for name.
-				query_set(req, varname, startp);	
-			}
-		}
-		remain_len =  req->content->len -(startp - &(req->content->buf[0]));
-	}
-}
-
 
 char *WEB_upload_file(http_req *req, char *filename, int *len)
 {
@@ -280,64 +247,6 @@ char *WEB_upload_file(http_req *req, char *filename, int *len)
 	}
 	else
 		return NULL;
-}
-
-char *WEB_check_upload_image_first(http_req *req, char *filename, int *len)
-{
-	char *file, *boundary, *endp;
-	int rlen;
-
-	file = query_getvar( req, filename);
-
-	if( !file)
-		return NULL;
-
-	boundary = strstr(req->content_type, "boundary=");
-	if (boundary == NULL)
-	{
-		diag_printf("%s:boundary = NULL\n",__FUNCTION__);
-		return ;
-	}
-	boundary += 9;
-
-	//here,still parse and copy the HTTP post body in request buf.
-	rlen = req->content->len - (file - &(req->content->buf[0]));
-
-	if( (endp = check_pattern( file, rlen, boundary)) != NULL) {
-		endp -= 4; /* \r\n-- */
-		*len = endp - file;
-	}
-	else
-	{
-		*len=rlen;
-	}
-	return file;
-}
-
-int WEB_check_upload_image_last(http_req *req, char *buf, int len)
-{
-	char *boundary, *endp;
-	int actualLen;
-
-	boundary = strstr(req->content_type, "boundary=");
-	if (boundary == NULL)
-	{
-		diag_printf("%s:boundary = NULL\n",__FUNCTION__);
-		return ;
-	}
-
-	boundary += 9;
-
-	if( (endp = check_pattern( buf, len, boundary)) != NULL) 
-	{
-		endp -= 4; /* \r\n-- */
-		actualLen = endp - buf;	
-	}
-	else
-	{
-		actualLen=len;
-	}
-	return actualLen;
 }
 
 extern int CFG_put_file(int id, char * file, int len);
@@ -369,6 +278,13 @@ int	m_clalloc __P((int, int));
 #else
 #define MAX_MALLOC_CONTENT_BUF  (384*1024)
 #endif
+
+/* the body is kept in a malloc block up to MAX_MALLOC_CONTENT_BUF and then in mbuf
+ * clusters (add_to_content): nothing to allocate in advance */
+int content_alloc( http_upload_content** content, int len )
+{
+	return 0;
+}
 
 int add_to_content( http_upload_content** content, char* str, int len )
 {

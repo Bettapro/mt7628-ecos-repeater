@@ -582,6 +582,7 @@ void ipfr_slowtimer()
 	
 	ipfr_fragexpire();
 	//fr_timeoutstate();
+	fr_lstate_expire();
 	ip_natexpire();
 	ip_triggerexpire();
 	//fr_authexpire();

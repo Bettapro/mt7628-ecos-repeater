@@ -112,7 +112,9 @@
 #define BSS_NOT_FOUND                    0xFFFFFFFF
 
 #ifdef CONFIG_AP_SUPPORT
-#define MAX_LEN_OF_MLME_QUEUE            64 /*20*/ /*10 */
+/* 32 x MLME_QUEUE_ELEM (~1.6 KB each): 64 cost ~52 KB more of the adapter
+   struct; a full queue only drops the frame (MlmeEnqueue/ForRecv return FALSE) */
+#define MAX_LEN_OF_MLME_QUEUE            32 /*64*/ /*20*/ /*10 */
 #endif /* CONFIG_AP_SUPPORT */
 
 
@@ -1135,7 +1137,7 @@ typedef struct _MLME_AUX {
     ULONG               APRalinkIe;
     
     BSS_TABLE           SsidBssTab;     /* AP list for the same SSID */
-    BSS_TABLE           RoamTab;        /* AP list eligible for roaming */
+    /* RoamTab (BSS_TABLE, ~85 KB per MLME_AUX) removed: STA roaming code only, never used here */
     ULONG               BssIdx;
     ULONG               RoamIdx;
 	BOOLEAN				CurrReqIsFromNdis;
