@@ -65,7 +65,12 @@ int main(void)
 	for (i = 39; i <= 44; i++)
 		assert(btn_pin_reject(i, g));
 	assert(btn_pin_reject(8, g) && btn_pin_reject(12, g) && btn_pin_reject(47, g) && btn_pin_reject(-1, g));
+#if BOARD_LV_WR01M
 	assert(!btn_pin_reject(11, g) && !btn_pin_reject(4, g) && !btn_pin_reject(37, g) && !btn_pin_reject(45, g));
+#else
+	/* HX7628_L2: GPIO45 is the reset button, so it is not a free button pin */
+	assert(!btn_pin_reject(11, g) && !btn_pin_reject(4, g) && !btn_pin_reject(37, g) && btn_pin_reject(45, g));
+#endif
 	assert(btn_pin_reject(11, 0) && btn_pin_reject(37, 0) && btn_pin_reject(45, 0));
 
 	/* entries: usable, each pin once, none on an LED pin */

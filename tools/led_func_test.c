@@ -68,7 +68,7 @@ int main(void)
 	 * the others only when their group is in GPIO mode */
 	for (p = 39; p <= 44; p++)
 		assert(!led_pin_reject(p, 0) && !led_pin_reject(p, all));
-	assert(led_pin_reject(38, all) && !strcmp(led_pin_reject(38, all), "reset button"));
+	assert(led_pin_reject(BOARD_RESET_GPIO, all) && !strcmp(led_pin_reject(BOARD_RESET_GPIO, all), "reset button"));
 	for (p = 6; p <= 13; p++)
 		assert(p == 11 ? !led_pin_reject(p, all) : led_pin_reject(p, all) != NULL);
 	for (p = 22; p <= 35; p++)
@@ -77,7 +77,12 @@ int main(void)
 	assert(led_pin_reject(37, 0) && !led_pin_reject(37, G_REFCLK) && led_pin_reject(37, G_REFCLK << 1));
 	assert(led_pin_reject(36, 0) && !led_pin_reject(36, G_PERST));
 	assert(led_pin_reject(0, 0) && !led_pin_reject(0, G_I2S) && !led_pin_reject(3, G_I2S) && led_pin_reject(0, 2UL << 6));
+#if BOARD_LV_WR01M
 	assert(led_pin_reject(45, 0) && !led_pin_reject(45, G_UART1) && !led_pin_reject(46, G_UART1) && led_pin_reject(45, 3UL << 24));
+#else
+	/* HX7628_L2: GPIO45 is the reset button, GPIO46 is in the UART1 group */
+	assert(led_pin_reject(45, G_UART1) && !strcmp(led_pin_reject(45, G_UART1), "reset button") && !led_pin_reject(46, G_UART1));
+#endif
 	assert(led_pin_reject(11, 0) && !led_pin_reject(11, G_GPIO0) && led_pin_reject(11, 3));
 	assert(led_pin_reject(-1, all) && led_pin_reject(47, all));
 
@@ -90,7 +95,9 @@ int main(void)
 	assert(led_entries_check(es, LED_ENTRIES, 0, msg, sizeof msg) && strstr(msg, "LED 2: GPIO 37 cannot be used (REFCLK"));
 	led_entry_parse("44;high;on", &es[2]);
 	assert(led_entries_check(es, LED_ENTRIES, G_REFCLK, msg, sizeof msg) && !strcmp(msg, "LED 3: GPIO 44 is already used by LED 1"));
-	led_entry_parse("38;high;on", &es[2]);
+	char rs[16];
+	snprintf(rs, sizeof rs, "%d;high;on", BOARD_RESET_GPIO);
+	led_entry_parse(rs, &es[2]);
 	assert(led_entries_check(es, LED_ENTRIES, G_REFCLK, msg, sizeof msg) && strstr(msg, "reset button"));
 
 	/* five entries (LED1..LED5): all five checked, a duplicate in LED 5 is refused */
