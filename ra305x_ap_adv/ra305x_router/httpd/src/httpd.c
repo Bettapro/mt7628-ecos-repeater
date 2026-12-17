@@ -119,6 +119,7 @@ static void send_err_code( http_req *req, int err_code );
 extern time_t tdate_parse( char *str );
 extern webpage_entry webpage_table[];
 extern time_t time_pages_created;
+extern time_t ntp_time(void);	/* UTC: SNTP offset + system clock (ntp/src/corrtime.c) */
 extern int zweb_location;
 
 extern int add_to_content( http_upload_content **content, char *str,
@@ -1411,6 +1412,10 @@ static void do_file(http_req *req)
 		/* GZIP (web.cfg): a gzip copy of the page is stored right after it; the
 		 * answer depends on Accept-Encoding, so every answer for it says so (Vary) */
 		gz = file_gzip_twin(fileptr);
+		/* snprintf here is diag_snprintf, which writes the terminating NUL only after a
+		 * character: with nothing to write (no CACHE, no gzip copy) extra would keep stack
+		 * garbage and go out as a bogus header line */
+		extra[0] = '\0';
 		snprintf(extra, sizeof(extra), "%s%s%s",
 			 (fileptr->flag & CACHE) ? "Cache-Control: no-cache" : "",
 			 ((fileptr->flag & CACHE) && gz) ? "\r\n" : "",
@@ -2058,7 +2063,8 @@ void add_headers( http_req *req, int s, char *title, char *extra_header,
 	add_to_response( req, buf, buflen );
 	buflen = snprintf( buf, sizeof(buf), "Server: %s\r\n", SERVER_NAME );
 	add_to_response( req, buf, buflen );
-	now = time( (time_t *) 0 );
+	/* the SNTP clock: time() alone stays at 1970 until the offset is added */
+	now = ntp_time();
 	(void) strftime( timebuf, sizeof(timebuf), rfc1123_fmt, gmtime( &now ) );
 	buflen = snprintf( buf, sizeof(buf), "Date: %s\r\n", timebuf );
 	add_to_response( req, buf, buflen );

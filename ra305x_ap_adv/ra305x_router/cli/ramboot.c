@@ -361,11 +361,11 @@ static int rb_flash_info(void)
 {
     unsigned int crc;
     if (rb_flash_crc(0,TF_CFG_SECTOR_FIRST,&crc))return -1;
-    diag_printf("flash boot-env crc32=%08x\n",crc);
+    diag_printf("flash boot-env 0x%x-0x%x crc32=%08x\n",0,TF_CFG_SECTOR_FIRST-1,crc);
     if (rb_flash_crc(TF_CFG_SECTOR_FIRST,TF_CFG_SECTOR_END-TF_CFG_SECTOR_FIRST,&crc))return -1;
-    diag_printf("flash config-sector crc32=%08x\n",crc);
+    diag_printf("flash config-sector 0x%x-0x%x crc32=%08x\n",TF_CFG_SECTOR_FIRST,TF_CFG_SECTOR_END-1,crc);
     if (rb_flash_crc(TF_CFG_SECTOR_END,TF_FW_FIRST-TF_CFG_SECTOR_END,&crc))return -1;
-    diag_printf("flash calibration crc32=%08x\n",crc);
+    diag_printf("flash calibration 0x%x-0x%x crc32=%08x\n",TF_CFG_SECTOR_END,TF_FW_FIRST-1,crc);
     return 0;
 }
 

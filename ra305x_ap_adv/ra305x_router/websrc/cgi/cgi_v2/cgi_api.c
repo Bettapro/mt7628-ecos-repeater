@@ -7828,7 +7828,7 @@ void CGI_wifi_scan(http_req *req)
         struct eth_drv_sc *c = (struct eth_drv_sc *)t->device_instance;
         if (!strcmp(c->dev_name, "ra0")) { sc = c; break; }
     }
-    if (req->method != METHOD_POST) { WEB_printf(req, "{\"error\":\"POST required\",\"raw\":\"\"}"); return; }
+    if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     if (!sc || wifi_ui_busy) { WEB_printf(req, "{\"error\":\"busy\",\"raw\":\"\"}"); return; }
     text = malloc(10240);
     if (!text) { WEB_printf(req, "{\"error\":\"memory\",\"raw\":\"\"}"); return; }
@@ -8493,9 +8493,9 @@ void CGI_device_state(http_req *req)
             if (!strcmp(sc->dev_name, "ra0")) { have = wifi_ui_get_uplink(sc, &ul); break; }
         }
         if (have)
-            WEB_printf(req, ",\"uplink\":{\"bssid\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%d,\"channel\":%d,\"rate\":%u,\"connected\":%u,\"tx\":%u,\"rx\":%u}",
+            WEB_printf(req, ",\"uplink\":{\"bssid\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%d,\"channel\":%d,\"rate\":%u,\"tx\":%u,\"rx\":%u}",
                 ul.bssid[0], ul.bssid[1], ul.bssid[2], ul.bssid[3], ul.bssid[4], ul.bssid[5],
-                ul.rssi, ul.channel, ul.rate_mbps, ul.connected, ul.tx_bytes, ul.rx_bytes);
+                ul.rssi, ul.channel, ul.rate_mbps, ul.tx_bytes, ul.rx_bytes);
         else
             WEB_printf(req, ",\"uplink\":null");
         /* thread closest to running out of stack (excluding exited ones). Measuring
@@ -8727,8 +8727,10 @@ void CGI_config_backup(http_req *req)
 void CGI_config_restore(http_req *req)
 {
     extern int CFG_restore_text(char *buf, int n);
+    extern void group_cfg_lock(void);
+    extern void group_cfg_unlock(void);
     char cur[80], *file, *copy;
-    int len = 0;
+    int len = 0, rc;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     cur[0] = '\0';
     CFG_get_strn(CFG_SYS_ADMPASS, cur, sizeof cur);
@@ -8739,7 +8741,12 @@ void CGI_config_restore(http_req *req)
     if (!copy) { WEB_printf(req,"ERROR: insufficient memory"); return; }
     memcpy(copy, file, len);
     copy[len] = 0;
-    if (CFG_restore_text(copy, len)) { free(copy); WEB_printf(req,"ERROR: this is not a settings file from this device's backup"); return; }
+    /* RAM holds the defaults until the file is applied: no commit or save of the group thread
+     * in between. Recursive: the POST already holds it (httpd.c), cfg_commit_save takes it again. */
+    group_cfg_lock();
+    rc = CFG_restore_text(copy, len);
+    group_cfg_unlock();
+    if (rc) { free(copy); WEB_printf(req,"ERROR: this is not a settings file from this device's backup"); return; }
     free(copy);
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
@@ -8891,8 +8898,15 @@ void CGI_fw_apply(http_req *req)
         }
         if (!e) break;
     }
-    for (i = 0; i < FW_RULES_MAX; i++)
-        if (CFG_set_str(FW_RULE_CFG(i), i < n ? out[i] : "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); goto done; }
+    /* only the keys that change are written: an equal value is not a change (no flash
+     * write at the save), and a key that does not exist is not created just to hold "" */
+    for (i = 0; i < FW_RULES_MAX; i++) {
+        const char *want = i < n ? out[i] : "";
+        line[0] = '\0';
+        CFG_get_strn(FW_RULE_CFG(i), line, sizeof line);
+        if (!strcmp(line, want)) continue;
+        if (CFG_set_str(FW_RULE_CFG(i), (char *)want) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); goto done; }
+    }
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); goto done; }
     fw_rules_reload();
     diag_printf("fw: %d traffic rule(s) saved\n", n);
@@ -9101,7 +9115,7 @@ void CGI_group_state(http_req *req)
 
 /* POST /group_apply.html ROLE=off|controller|member, KEY=<group passphrase> (empty: keep the
  * stored key), SET=<what a controller shares, as SYS_GROUP_SET>, ACCEPT=<what a member takes,
- * as SYS_GROUP_ACCEPT>; or SYNC=1 (a member fetches the package now); or, on a controller,
+ * as SYS_GROUP_ACCEPT>; FORGET=1 with ROLE=off (forgets the stored passphrase and the shared set); or SYNC=1 (a member fetches the package now); or, on a controller,
  * COMMAND=identify|sync|restart and MAC=<a member> (the member fetches it with the package);
  * not CMD: cgiFunc ignores the legacy CMD=... requests (CGI_do_cmd is not called).
  * A role needs an admin password: the group carries the Wi-Fi passwords. */
@@ -9110,7 +9124,7 @@ void CGI_group_apply(http_req *req)
     static const char hexd[] = "0123456789abcdef";
     char cur[80], old[32], v[96], hex[65];
     char *role = WEB_query(req,"ROLE"), *key = WEB_query(req,"KEY"), *set = WEB_query(req,"SET"), *sync = WEB_query(req,"SYNC");
-    char *accept = WEB_query(req,"ACCEPT"), *cmd = WEB_query(req,"COMMAND");
+    char *accept = WEB_query(req,"ACCEPT"), *cmd = WEB_query(req,"COMMAND"), *forget = WEB_query(req,"FORGET");
     struct group_set g, acc;
     unsigned char k[32];
     int i, on;
@@ -9132,6 +9146,7 @@ void CGI_group_apply(http_req *req)
     }
     if (!role || (strcmp(role,"off") && strcmp(role,"controller") && strcmp(role,"member"))) { WEB_printf(req,"ERROR: ROLE must be off, controller or member"); return; }
     on = strcmp(role, "off") != 0;
+    if (forget && !strcmp(forget, "1") && on) { WEB_printf(req,"ERROR: FORGET=1 needs ROLE=off"); return; }
     if (on) {
         cur[0] = '\0'; CFG_get_strn(CFG_SYS_ADMPASS, cur, sizeof cur);
         if (!cur[0]) { WEB_printf(req,"ERROR: set an admin password before joining a group"); return; }
@@ -9160,6 +9175,15 @@ void CGI_group_apply(http_req *req)
          * starts from no package, so it fetches the controller's at once */
         CFG_set_str(CFG_SYS_GROUP_MANAGED, "");
         if (!strcmp(role, "member")) CFG_set_str(CFG_SYS_GROUP_GEN, "");
+    }
+    if (forget && !strcmp(forget, "1")) {
+        /* role off: drop the passphrase and what the controller shared (an empty key and set
+         * are the same as never set up; only a value that exists is written) */
+        static const int ids[2] = { CFG_SYS_GROUP_KEY, CFG_SYS_GROUP_SET };
+        for (i = 0; i < 2; i++) {
+            v[0] = '\0'; CFG_get_strn(ids[i], v, sizeof v);
+            if (v[0] && CFG_set_str(ids[i], "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        }
     }
     if (set && !strcmp(role, "controller")) {
         group_set_format(&g, v, sizeof v);

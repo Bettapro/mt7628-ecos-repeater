@@ -178,10 +178,15 @@ void DNS_daemon(cyg_addrword_t data)
         }
 }
 
+extern int opmode; /*1:Gateway, 2:Apcli as WAN port, 3:Repeater Mode */
+
 void DNS_init(void) 
 {
 	int val=0;
 
+	/* repeater mode: the main router serves DNS, keep port 53 closed */
+	if (opmode == 3)
+		return;
 	CFG_get(CFG_DNS_EN, &val);
 	if(val)
 	{
@@ -198,6 +203,9 @@ void DNS_update(void)
 {
 	int val=0;
 
+	/* repeater mode: the DNS relay is never started (see DNS_init) */
+	if (opmode == 3)
+		return;
 	CFG_get(CFG_DNS_EN, &val);
 	if(val)
 	{

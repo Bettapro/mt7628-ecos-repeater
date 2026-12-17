@@ -131,6 +131,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert(f.radios.cable.checked && f.els['uplink-fields'].hidden);
   assert.strictEqual(f.els.uplink.value, '', 'driver placeholder uplink is hidden');
   assert(!f.els['admin-banner'].hidden && f.els['current-field'].hidden);
+  assert(!f.els['admin-open-warn'].hidden && /download the settings backup/.test(page) && /Wi-Fi, uplink and admin passwords/.test(page), 'no admin password: warning in Access about the backup');
   assert(f.els['st-telnet'].textContent.startsWith('Disabled'));
   assert.strictEqual(f.els['st-uptime'].textContent, '1 h 1 min');
   assert(f.els['st-mode'].textContent.includes('Ethernet cable (192.168.1.221)'));
@@ -1116,6 +1117,38 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     let prevented = false;
     await f.els['grp-form'].listeners.submit({preventDefault() { prevented = true; }});
     assert(prevented && f.posts().pop().url === '/group_apply.html');
+    /* 3.6.14: Forget key: only with the role off and a saved passphrase */
+    o.json['/group_state.html'] = Object.assign({}, gs, {role: 'off', key: true, state: 'off', peers: []});
+    f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
+    await tick(); await tick();
+    assert(f.els['admin-open-warn'].hidden, 'an admin password is set: no warning');
+    assert(!f.els['grp-forget'].hidden && !f.els['grp-forget-info'].hidden && /Forget key/.test(page), 'role off with a key: Forget key shown');
+    f.ctx.window.confirm = () => false;
+    const nForget = f.posts().length;
+    await f.els['grp-forget'].listeners.click();
+    assert.strictEqual(f.posts().length, nForget, 'refused: nothing sent');
+    f.ctx.window.confirm = () => true;
+    await f.els['grp-forget'].listeners.click();
+    const fp = f.posts().pop();
+    assert(fp.url === '/group_apply.html' && fp.options.body.get('ROLE') === 'off' && fp.options.body.get('FORGET') === '1' && !fp.options.body.has('KEY'), 'ROLE=off and FORGET=1');
+    assert(/forgotten/.test(f.els['grp-msg'].textContent), f.els['grp-msg'].textContent);
+    /* a refusal of the device is shown */
+    f = await fixture(Object.assign({}, base, {admin_password_set: 1}), Object.assign({}, o, {reply: 'ERROR: FORGET=1 needs ROLE=off'}));
+    await tick(); await tick();
+    await f.els['grp-forget'].listeners.click();
+    assert(/FORGET=1 needs ROLE=off/.test(f.els['grp-msg'].textContent) && /bad/.test(f.els['grp-msg'].className), 'device error shown');
+    /* no key saved, or a role: no button */
+    o.json['/group_state.html'] = Object.assign({}, gs, {role: 'off', key: false, state: 'off', peers: []});
+    f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
+    await tick(); await tick();
+    assert(f.els['grp-forget'].hidden && f.els['grp-forget-info'].hidden, 'role off without a key: no Forget key');
+    o.json['/group_state.html'] = Object.assign({}, gs, {role: 'member', key: true});
+    f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
+    await tick(); await tick();
+    assert(f.els['grp-forget'].hidden, 'with a role: no Forget key');
+    f.els['grp-role'].value = 'off';
+    await f.els['grp-role'].listeners.change();
+    assert(f.els['grp-forget'].hidden, 'role chosen off but still a member on the device: Save first, no Forget key');
   }
 
   console.log('PASS: channel occupancy, port forwarding, static routes and LED cards (night setting, LED functions)');

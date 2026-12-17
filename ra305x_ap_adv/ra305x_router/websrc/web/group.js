@@ -3,7 +3,7 @@
  * called at each tab change and once the settings are read. /group_state.html is read when the
  * tab is shown and every 10 s while it stays shown; the form is filled the first time only, so
  * choices not saved yet survive a tab change. POST /group_apply.html: ROLE, KEY, SET (controller),
- * ACCEPT (member); SYNC=1; CMD and MAC (controller: Identify, Sync, Restart for a member). */
+ * ACCEPT (member); FORGET=1 with ROLE=off; SYNC=1; CMD and MAC (controller: Identify, Sync, Restart for a member). */
 (function () {
 'use strict';
 var glob = typeof globalThis !== 'undefined' ? globalThis : window;
@@ -60,6 +60,10 @@ function showRole() {
   $('grp-accept').hidden = role !== 'member';
   $('grp-share-actions').hidden = role === 'off';
   $('grp-sync').hidden = role !== 'member' || !member;
+  /* role off (here and on the device) and a stored passphrase: it can be forgotten */
+  var forgettable = role === 'off' && !!(data && data.role === 'off' && data.key);
+  $('grp-forget').hidden = !forgettable;
+  $('grp-forget-info').hidden = !forgettable;
   for (n = 1; n <= 7; n++) {
     shareNets[n - 1].disabled = !$('grp-c-wifi').checked;
     acceptNets[n - 1].disabled = !$('grp-a-wifi').checked;
@@ -277,6 +281,22 @@ async function save(b, out) {
 }
 $('grp-save').addEventListener('click', function () { return save($('grp-save'), $('grp-msg')); });
 $('grp-share-save').addEventListener('click', function () { return save($('grp-share-save'), $('grp-share-msg')); });
+/* role off with a saved passphrase: removes the passphrase and the shared settings */
+$('grp-forget').addEventListener('click', async function () {
+  var b = $('grp-forget'), out = $('grp-msg'), body = new URLSearchParams();
+  if (!window.confirm('Forget the group passphrase and the shared settings stored on this device?')) return;
+  body.set('ROLE', 'off');
+  body.set('FORGET', '1');
+  b.disabled = true;
+  try {
+    var text = await post('/group_apply.html', body, 15000);
+    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
+    msg(out, 'Saved: the passphrase and the shared settings are forgotten.', 'good');
+    await ui.delay(1500);
+    await load(true);
+  } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
+  b.disabled = false;
+});
 /* Enter in the passphrase saves, as the button does */
 $('grp-form').addEventListener('submit', function (e) { e.preventDefault(); return save($('grp-save'), $('grp-msg')); });
 $('grp-sync').addEventListener('click', async function () {

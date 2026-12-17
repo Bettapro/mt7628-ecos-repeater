@@ -369,9 +369,10 @@ static int grp_item_set(char *list, int size, int idx, const char *val, const ch
 
 	out[0] = 0;
 	for (i = 0; i < GROUP_NET_MAX; i++) {
-		if (i == idx)
+		if (i == idx) {
+			item[0] = 0;
 			snprintf(item, sizeof item, "%s", val);
-		else
+		} else
 			grp_item(item, sizeof item, list, i, pad);
 		if (strlen(out) + strlen(item) + 2 > sizeof out)
 			return -1;

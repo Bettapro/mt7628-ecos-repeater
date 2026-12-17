@@ -273,6 +273,8 @@ help:
         return 0;
 }
 
+#define OS_SPI_RD_MAX 4096
+
 static int os_spi_cmd(int argc , char* argv[])
 {
 	cyg_flashaddr_t addr, err_addr;
@@ -296,7 +298,15 @@ static int os_spi_cmd(int argc , char* argv[])
 		}
 		else
 			len = 64;
-		
+
+		/* the dump goes to diag_printf, which is also copied to the RAM log (32 KB window):
+		 * a big read would push the boot messages out of it */
+		if (len > OS_SPI_RD_MAX)
+		{
+			diag_printf("spi rd: len too large (max %d)\n", OS_SPI_RD_MAX);
+			return -1;
+		}
+
 		res = len % 4;
 		switch (res)
 		{

@@ -295,6 +295,17 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
         subprocess.run([str(binary), 'open', ann.hex(), gp.reply(key, gid, nm, 42, blob, 3).hex()], check=True, stdout=subprocess.PIPE)
         print('PASS: group interop with tools/group_peer.py (same announcement, request and reply bytes; each side opens the other)')
 
+# 3.6.14: CFG_restore_text starts from the defaults (a key missing from the file is not kept)
+cfgp_text = (router / 'cfg/cfg_prof.c').read_bytes().decode('latin1')
+rs_start = cfgp_text.index('static int cfg_private_line(const char *l)')
+rs_end = cfgp_text.index('void CFG_reset_default()')
+with tempfile.TemporaryDirectory(prefix='tomada-cfg-restore-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/cfg_restore_test.c').read_text().replace('/* IMPLEMENTATION */', cfgp_text[rs_start:rs_end]))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Werror=implicit-function-declaration', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
 # Request query table (httpd/src/http_api.c): no write past NUM_QUERYVAR entries, with 300 or 10000 '&'
 api = (router / 'httpd/src/http_api.c').read_bytes().decode('latin1').replace('\r\n', '\n')
 api_start = api.index('void query_init(http_req *req)')
@@ -708,7 +719,7 @@ spi_prog = c_function(spi_src, 'static int mx25lxxx_program(')
 assert spi_prog.count('if (raspi_wait_ready(') == 4 and spi_prog.count('return CYG_FLASH_ERR_PROGRAM;') == 3 and re.search(r'\n\traspi_wait_ready\(', spi_prog) is None, 'a page write that never finishes is an error, not ignored'
 pf_src = source_of('init/port_fwd.c')
 assert 'else if (lo == 1)' in pf_src and '"port <= %d"' in pf_src, 'a range starting at 1 is "port <= hi", not "port 0 >< hi+1"'
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.13"', source_of('include/version.h'))
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.14"', source_of('include/version.h'))
 print('PASS: 3.6.13 group command copied under the lock, load without memory, 2 s idle deadline and backlog 4, peer default accept; dead code removed, lan_start and net_rt declarations, SPI program errors, port range from 1, version')
 
 # 3.6.13: critical review fixes (incomplete install blocks restarts, failed saves keep the change count, factory reset saves, firewall reload under splimp, SPI wait by time and BP3 bit, login after a password change, 2 s group idle deadline, SNTP era 1 check, 32 timeouts)
@@ -776,3 +787,45 @@ assert final_reboot.index('mon_reboot_allowed()') < final_reboot.index('(cmd & ~
 auth_r2 = source_of('websrc/auth/auth_v2/auth_check.c')
 assert 'time_t tried;' in auth_r2 and 'if (auth_fail[s].tried == now)' in auth_r2 and 'auth_fail[s].tried = now;' in auth_r2, 'a refused address gets one password check a second'
 print('PASS: 3.6.13 second review: modules restarted after a late refused restart, refused logins checked once a second without blocking the HTTP thread')
+# 3.6.14: CGI and page improvements
+api14 = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+scan14 = c_function(api14, 'void CGI_wifi_scan(http_req *req)')
+assert 'if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }' in scan14 and 'POST required\\",\\"raw' not in scan14, 'a GET of the scan answers as the other POST-only pages'
+ds14 = api14[api14.index('wifi_ui_get_uplink(sc, &ul)'):]
+ds14 = ds14[:ds14.index('else\n            WEB_printf(req, ",\\"uplink\\":null");')]
+assert '\\"connected\\"' not in ds14 and 'ul.connected' not in ds14 and '\\"tx\\":%u,\\"rx\\":%u}' in ds14, 'device_state.uplink has no always-zero connected field'
+assert 'd.uplink.connected' not in parts['index.js'], 'the page does not use uplink.connected'
+rst14 = c_function(cfgp_text, 'int CFG_restore_text(char *buf, int n)')
+assert rst14.index('CFG_init_prof();') < rst14.index('CFG_read_prof(buf, n)') and 'CFG_SYS_WG_KEY' in rst14 and 'CFG_SYS_RND_SEED' in rst14 and 'cfg_update_cnt = 1;' in rst14, 'restore: defaults first, device key and seed kept, save pending'
+fw14 = c_function(api14, 'void CGI_fw_apply(http_req *req)')
+assert fw14.index('CFG_get_strn(FW_RULE_CFG(i), line, sizeof line);') < fw14.index('if (!strcmp(line, want)) continue;') < fw14.index('CFG_set_str(FW_RULE_CFG(i), (char *)want)'), 'fw_apply writes only the rules that changed'
+assert 'CFG_set_str(FW_RULE_CFG(i), i < n ? out[i] : "")' not in fw14, 'fw_apply no longer sets every rule key'
+grp14 = c_function(api14, 'void CGI_group_apply(http_req *req)')
+assert 'WEB_query(req,"FORGET")' in grp14 and 'FORGET=1 needs ROLE=off' in grp14 and 'CFG_SYS_GROUP_KEY, CFG_SYS_GROUP_SET' in grp14, 'group_apply: FORGET=1 with ROLE=off drops the passphrase and the shared set'
+assert 'id="grp-forget"' in page and 'Forget key' in page and "body.set('FORGET', '1')" in parts['group.js'], 'Group tab: Forget key'
+assert 'id="admin-open-warn"' in page and "$('admin-open-warn').hidden = !!state.admin_password_set;" in parts['index.js'] and 'download the settings backup' in page, 'Access: a clear warning without an admin password'
+assert 'first 10 minutes after power-up' in page and 'happens the next day' in page, 'Automatic restart: the 10 minute rule and the next-day rule'
+assert 'returns to its default value' in page, 'Restore: missing settings return to their default'
+# 3.6.14: DNS and DDNS do nothing in repeater mode, httpd extra[] terminated, empty-output strings, CLI improvements
+dns_src = source_of('dnsmasq/src/dnsmasq.c')
+ddns_src = source_of('ddns/ddns_main.c')
+net_src = source_of('cli/cmd_net.c')
+assert re.search(r'void DNS_init\(void\)\s*\{[^}]*?if \(opmode == 3\)\s*return;', dns_src), 'DNS_init does nothing in repeater mode'
+assert re.search(r'void DNS_update\(void\)\s*\{[^}]*?if \(opmode == 3\)\s*return;', dns_src), 'DNS_update does nothing in repeater mode'
+assert re.search(r'void DDNS_init\(void\)\s*\{[^}]*?if \(opmode == 3\)\s*return;', ddns_src), 'DDNS_init does nothing in repeater mode'
+assert 'DNS relay is off in repeater mode' in net_src and net_src.index('DNS relay is off in repeater mode') < net_src.index('DNS_shutdown();', net_src.index('net_dns_cmd(int argc')), 'net dns restart reports repeater mode before touching the daemon'
+httpd_src = source_of('httpd/src/httpd.c')
+assert re.search(r"extra\[0\] = '\\0';\s*(?:/\*.*?\*/\s*)?snprintf\(extra,", httpd_src, re.S), 'do_file terminates extra[] before diag_snprintf'
+assert re.search(r"item\[0\] = 0;\s*snprintf\(item, sizeof item, \"%s\", val\);", source_of('init/group.c')), 'grp_item_set terminates item before snprintf'
+rb14 = source_of('cli/ramboot.c')
+assert 'flash boot-env 0x%x-0x%x crc32=%08x' in rb14 and 'flash config-sector 0x%x-0x%x crc32=%08x' in rb14 and 'flash calibration 0x%x-0x%x crc32=%08x' in rb14 and 'TF_FW_FIRST-1,crc' in rb14, 'ramboot prints the flash ranges as first-last (for example 0x40000-0x4ffff)'
+os14 = source_of('cli/cmd_os.c')
+assert '#define OS_SPI_RD_MAX 4096' in os14 and 'if (len > OS_SPI_RD_MAX)' in os14 and 'len too large (max %d)\\n", OS_SPI_RD_MAX' in os14, 'spi rd refuses a length above OS_SPI_RD_MAX'
+assert 'if (!net_dhcpc_active(argv[1]))' in net_src and 'printf("DHCP client not active\\n");' in net_src, 'net dhcpc remain says when the client is not active'
+llms14 = (web / 'llms.txt').read_text(encoding='utf-8')
+assert 'a GET answers "ERROR: POST required"' in llms14 and 'ROLE=off&FORGET=1' in llms14 and 'uplink.connected' not in llms14 and 'connected seconds' not in llms14, 'llms.txt: FORGET=1, GET of the scan, no uplink.connected'
+print('PASS: 3.6.14 DNS and DDNS off in repeater mode, httpd extra[], empty string from grp_item_set, CLI messages, llms.txt')
+print('PASS: 3.6.14 scan GET answer, no uplink.connected, complete restore, fw_apply writes changed rules only, group Forget key, admin and restart notes')
+restore_fn = c_function(source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'void CGI_config_restore(http_req *req)')
+assert restore_fn.index('group_cfg_lock();') < restore_fn.index('CFG_restore_text(copy, len)') < restore_fn.index('group_cfg_unlock();') < restore_fn.index('cfg_commit_save()'), 'config restore: settings lock around CFG_restore_text, released before the save'
+print('PASS: 3.6.14 config restore keeps the admin password unless the file has one, under the settings lock')

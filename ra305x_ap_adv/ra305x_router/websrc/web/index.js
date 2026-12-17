@@ -225,6 +225,7 @@ function renderStatus() {
   $('wg-public').textContent = wg.public_key || 'Generating… reload in a few seconds.';
   $('wg-psk-hint').textContent = wg.preshared_key_set ? 'A preshared key is set; leave empty to keep it.' : 'Leave empty for none.';
   $('admin-banner').hidden = !!state.admin_password_set;
+  $('admin-open-warn').hidden = !!state.admin_password_set;
   $('current-field').hidden = !state.admin_password_set;
   /* the last firmware install did not finish: the flash holds no complete firmware, so the
    * device refuses every restart (a power cycle would leave it without a firmware) */
@@ -1219,7 +1220,7 @@ function devExtra(d) {
     $('up-sig').className = 'sig q' + q[0];
     $('up-main').textContent = q[1].charAt(0).toUpperCase() + q[1].slice(1);
     var sm = document.createElement('small'); sm.textContent = d.uplink.rssi ? d.uplink.rssi + ' dBm' : ''; $('up-main').appendChild(sm);
-    $('up-sub').textContent = (d.uplink.rate ? d.uplink.rate + ' Mbps link · ' : '') + (d.uplink.connected ? 'connected ' + clDuration(d.uplink.connected) + ' · ' : '') + d.uplink.bssid;
+    $('up-sub').textContent = (d.uplink.rate ? d.uplink.rate + ' Mbps link · ' : '') + d.uplink.bssid;
     $('up-hint').textContent = q[2];
     pill.hidden = false; pill.textContent = 'Uplink ' + q[1]; pill.className = 'pill ' + (q[0] >= 4 ? 'good' : q[0] === 3 ? 'warn' : 'bad');
   } else {

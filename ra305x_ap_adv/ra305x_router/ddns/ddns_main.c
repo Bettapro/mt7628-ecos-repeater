@@ -554,9 +554,15 @@ void DDNS_main(cyg_addrword_t data)
 //
 //  
 //------------------------------------------------------------------------------
+extern int opmode; /*1:Gateway, 2:Apcli as WAN port, 3:Repeater Mode */
+
 void DDNS_init(void) 
 {
 	int en;
+
+	/* repeater mode: no public WAN address to update, keep DDNS off */
+	if (opmode == 3)
+		return;
 
 	if((CFG_get(CFG_DDNS_EN, &en) != -1)&&(en ==1))
 	{

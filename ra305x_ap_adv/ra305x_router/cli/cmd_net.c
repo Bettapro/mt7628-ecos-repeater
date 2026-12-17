@@ -32,6 +32,7 @@
 #include <network.h>
 #include <cfg_net.h>
 #include <sys_status.h>
+#include "../dhcpc/include/dhcpc.h"
 #include <net/if_arp.h>
 #include <netinet/if_ether.h>
 #include <cyg/io/eth/eth_drv_stats.h>
@@ -155,6 +156,7 @@ extern unsigned int nstr2ip(char *);
 extern void DHCPC_release_one(const char *);
 extern void DHCPC_renew(const char *);
 extern int DHCPC_remaining_time(const char *);
+extern dhcpc_if *dhcpc_interface;
 #endif
 #if MODULE_DHCPS
 extern int DHCPD_dumplease(void *, int, void *);
@@ -531,6 +533,19 @@ error:
 
 
 #if	MODULE_DHCPC
+/* same lookup as find_ifp() in dhcpc_api.c, without its "do not do DHCPC_init()" message */
+static int net_dhcpc_active(const char *ifname)
+{
+	dhcpc_if *ifp;
+
+	for (ifp = dhcpc_interface; ifp; ifp = ifp->next)
+	{
+		if (!strcmp(ifp->ifname, ifname))
+			return 1;
+	}
+	return 0;
+}
+
 static int net_dhcpc_cmd(int argc, char* argv[])
 {
 	if ( argc < 2 )
@@ -544,7 +559,12 @@ static int net_dhcpc_cmd(int argc, char* argv[])
 	else if (!strcmp(argv[0], "renew" ))
 		DHCPC_renew(argv[1]);
 	else if (!strcmp(argv[0], "remain" ))
-		printf("remaining time:%d secs\n", DHCPC_remaining_time(argv[1]));
+	{
+		if (!net_dhcpc_active(argv[1]))
+			printf("DHCP client not active\n");
+		else
+			printf("remaining time:%d secs\n", DHCPC_remaining_time(argv[1]));
+	}
 
 	return 0;
 }
@@ -625,6 +645,13 @@ static int net_dns_cmd(int argc, char* argv[])
 {
         if (( argc == 1 ) && (!strcmp(argv[0], "restart" )))
         {
+                extern int opmode;
+
+                if (opmode == 3)
+                {
+                        diag_printf("DNS relay is off in repeater mode\n");
+                        return 0;
+                }
                 DNS_shutdown();
                 DNS_update();
         }

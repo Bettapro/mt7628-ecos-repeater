@@ -2637,12 +2637,52 @@ int CFG_backup_text(char *buf, int size)
 	return cfg_drop_private(buf, n);
 }
 
-/* 0: applied (not saved yet), -1: not a backup of this firmware */
+/* 1 if a line of buf starts with key */
+static int cfg_has_line(const char *buf, int n, const char *key)
+{
+	int r = 0, k = (int)strlen(key);
+	while (r < n) {
+		int e = r;
+		if (n - r >= k && !strncmp(buf + r, key, k)) return 1;
+		while (e < n && buf[e] != '\n') e++;
+		r = e + 1;
+	}
+	return 0;
+}
+
+/* 0: applied (not saved yet), -1: not a backup of this firmware.
+ * The restore is complete: the settings start from the built-in defaults (profile.txt) and the
+ * backup is applied over them, so a setting missing from the file returns to its default
+ * instead of keeping the current value. What a backup never holds stays as it is: the device
+ * key and the seed are put back, and the read-only items (hardware, status) are loaded again
+ * as at every start. The admin user name and password are kept too, unless the file has its
+ * own SYS_ADMPASS line (even an empty one): without it the restore would remove the password
+ * that was needed to start it. */
 int CFG_restore_text(char *buf, int n)
 {
+	char wgkey[96], seed[96], admpass[96], admuser[96];
+	int rc, keep_adm;
+
 	if (n < CFG_PROFILE_HEADER_LEN || strncmp(buf, CFG_PROFILE_HEADER, CFG_PROFILE_HEADER_LEN)) return -1;
 	n = cfg_drop_private(buf, n);
-	return CFG_read_prof(buf, n) < 0 ? -1 : 0;
+	wgkey[0] = seed[0] = '\0';
+	CFG_get_strn(CFG_SYS_WG_KEY, wgkey, sizeof wgkey);
+	CFG_get_strn(CFG_SYS_RND_SEED, seed, sizeof seed);
+	admpass[0] = admuser[0] = '\0';
+	CFG_get_strn(CFG_SYS_ADMPASS, admpass, sizeof admpass);
+	CFG_get_strn(CFG_SYS_USERS, admuser, sizeof admuser);
+	keep_adm = !cfg_has_line(buf, n, "SYS_ADMPASS=");	/* before CFG_read_prof edits buf */
+	CFG_init_prof();
+	if (wgkey[0]) CFG_set_str(CFG_SYS_WG_KEY, wgkey);
+	if (seed[0]) CFG_set_str(CFG_SYS_RND_SEED, seed);
+	rc = CFG_read_prof(buf, n) < 0 ? -1 : 0;
+	if (keep_adm) {
+		if (admpass[0]) CFG_set_str(CFG_SYS_ADMPASS, admpass);
+		if (admuser[0]) CFG_set_str(CFG_SYS_USERS, admuser);
+	}
+	if (!cfg_update_cnt)
+		cfg_update_cnt = 1;	/* the defaults may equal the values in RAM: the save still has to run */
+	return rc;
 }
 
 void CFG_reset_default()
