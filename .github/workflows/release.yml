@@ -1,0 +1,131 @@
+name: release
+
+# Builds both boards from a version tag (v3.6.20, ...) and creates a DRAFT GitHub Release.
+# A normal push does not start it. The draft is published by hand on GitHub after review.
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - board: LV-WR01M
+            lv: 1
+          - board: HX7628_L2
+            lv: 0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Board profile (BOARD_LV_WR01M)
+        shell: bash
+        run: |
+          sed -i "s/^#define[[:space:]]*BOARD_LV_WR01M[[:space:]]*[01]/#define\tBOARD_LV_WR01M\t${{ matrix.lv }}/" ra305x_ap_adv/ra305x_router/include/board_profile.h
+          grep -n "define.*BOARD_LV_WR01M" ra305x_ap_adv/ra305x_router/include/board_profile.h
+
+      - name: Wi-Fi UI and flash policy tests
+        run: python3 tools/test_wifi_ui.py
+
+      - name: i386 runtime for the SDK toolchain
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y libc6:i386 libgcc-s1:i386 zlib1g:i386 make dos2unix gcc gzip
+          # over HTTPS and checked against a known hash (same as tools/build.sh)
+          curl -sSLO --retry 3 https://archive.ubuntu.com/ubuntu/pool/universe/g/gcc-3.3/libstdc++5_3.3.6-30ubuntu2_i386.deb
+          echo "cfb0e2db802c863026ec32dcac2edcbe76a509853c9a91cae500ad1f7af1dda0  libstdc++5_3.3.6-30ubuntu2_i386.deb" | sha256sum -c -
+          sudo dpkg -i libstdc++5_3.3.6-30ubuntu2_i386.deb
+
+      - name: Web page size
+        shell: bash
+        run: |
+          # the web server refuses (500) pages larger than the limit: stop here (same as tools/build.sh)
+          MAXPG=$(sed -n 's/^#define[[:space:]]*LVWR_ZWEB_PAGE_MAX[[:space:]]*\([0-9]*\).*/\1/p' ra305x_ap_adv/ra305x_router/init/config_options.c)
+          for f in ra305x_ap_adv/ra305x_router/websrc/web/*; do
+            if [ -f "$f" ] && [ "$(wc -c < "$f")" -gt "${MAXPG:-0}" ]; then echo "PAGE TOO LARGE: $f ($(wc -c < "$f") > $MAXPG)"; exit 1; fi
+          done
+          echo "web pages within the $MAXPG byte limit"
+
+      - name: build
+        shell: bash
+        run: |
+          set -o pipefail
+          sh ra305x_ap_adv/ra305x_router/scripts/mkautoconf.sh
+          make kernel 2>&1 | tee kernel.log | tail -40
+          make module 2>&1 | tee module.log | tail -150
+
+      - name: Image checks and names (eCos_<board>_<version>.img)
+        shell: bash
+        run: |
+          set -e
+          VER=$(sed -n 's/.*SYS_INTERNEL_VER_STR[[:space:]]*"\([^"]*\)".*/\1/p' ra305x_ap_adv/ra305x_router/include/version.h)
+          # a version tag must name the version the code was built with
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$VER" ]; then
+              echo "tag $GITHUB_REF_NAME does not match SYS_INTERNEL_VER_STR $VER"
+              exit 1
+          fi
+          python3 - <<'EOF'
+          import struct, sys, zlib
+          d = open("eCos_root.img", "rb").read()
+          magic, hcrc, _t, size, _l, _e, dcrc = struct.unpack(">IIIIIII", d[:28])
+          hdr = bytearray(d[:64]); hdr[4:8] = b"\0\0\0\0"
+          errs = []
+          if magic != 0x27051956: errs.append("magic")
+          if zlib.crc32(bytes(hdr)) & 0xffffffff != hcrc: errs.append("header CRC")
+          if zlib.crc32(d[64:]) & 0xffffffff != dcrc: errs.append("data CRC")
+          if size != len(d) - 64: errs.append("size")
+          if errs:
+              print("BAD IMAGE:", ", ".join(errs))
+              sys.exit(1)
+          print("image ok:", len(d), "bytes")
+          EOF
+          mv eCos_root.img "eCos_${{ matrix.board }}_${VER}.img"
+          cp ra305x_ap_adv/ra305x_router/xrouter "xrouter_${{ matrix.board }}_${VER}.elf"
+          ls -la eCos_*.img xrouter_*.elf
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.board }}
+          if-no-files-found: error
+          path: |
+            eCos_*.img
+            xrouter_*.elf
+            *.log
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        shell: bash
+        working-directory: dist
+        run: |
+          sha256sum eCos_*.img xrouter_*.elf > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Draft release (publish it by hand after review)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          # notes/<version>.md is used when the repository has it, else the notes are generated from the commits
+          NOTES="notes/${TAG#v}.md"
+          if [ -f "$NOTES" ]; then NOTE_ARGS=(--notes-file "$NOTES"); else NOTE_ARGS=(--generate-notes); fi
+          gh release create "$TAG" dist/eCos_*.img dist/xrouter_*.elf dist/SHA256SUMS.txt \
+            --draft --verify-tag --title "LV-WR01M and HX7628_L2 firmware $TAG" "${NOTE_ARGS[@]}"
