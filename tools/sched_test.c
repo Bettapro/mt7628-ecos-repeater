@@ -22,6 +22,28 @@ int main(void)
 	assert(sched_minute(12 * 3600L, -180) == 9 * 60);
 	assert(sched_minute(60L, -180) == 1440 - 180 + 1);
 	assert(sched_minute(23 * 3600L, 120) == 60);
-	puts("PASS: network schedule (format, windows across midnight, local time)");
+	/* EU summer time: last Sunday of March/October at 01:00 UTC (2026: 29/3 and 25/10; 2024: 31/3) */
+	assert(!sched_eu_dst(1774745999L) && sched_eu_dst(1774746000L));
+	assert(sched_eu_dst(1792889999L) && !sched_eu_dst(1792890000L));
+	assert(sched_eu_dst(1782864000L) && !sched_eu_dst(1768435200L) && !sched_eu_dst(1767225599L));
+	assert(!sched_eu_dst(1711846799L) && sched_eu_dst(1711846800L));
+	/* scheduled restart: "HH:MM" */
+	assert(sched_hhmm("04:00") == 240 && sched_hhmm("23:59") == 1439 && sched_hhmm("00:00") == 0);
+	assert(sched_hhmm("24:00") < 0 && sched_hhmm("4:00") < 0 && sched_hhmm("04:60") < 0 && sched_hhmm("04:00x") < 0 && sched_hhmm("") < 0);
+	/* LEDs: on (empty or "on"), off, or off inside a window */
+	{
+		int m, a, b;
+		assert(!sched_led_parse("", &m, &a, &b) && m == 0);
+		assert(!sched_led_parse("on", &m, &a, &b) && m == 0);
+		assert(!sched_led_parse("off", &m, &a, &b) && m == 1);
+		assert(!sched_led_parse("22:30-07:00", &m, &a, &b) && m == 2 && a == 1350 && b == 420);
+		assert(sched_led_parse("07:00-07:00", &m, &a, &b) && sched_led_parse("Off", &m, &a, &b) && sched_led_parse("22:30", &m, &a, &b));
+		assert(sched_led_parse("25:00-07:00", &m, &a, &b) && sched_led_parse("22:30-07:00 ", &m, &a, &b));
+		assert(!sched_led_dark(0, 0, 0, 100, 1) && sched_led_dark(1, 0, 0, 100, 0));
+		assert(sched_led_dark(2, 1350, 420, 1400, 1) && sched_led_dark(2, 1350, 420, 60, 1) && !sched_led_dark(2, 1350, 420, 420, 1));
+		assert(!sched_led_dark(2, 1350, 420, 60, 0)); /* the window waits for the clock: LEDs stay on */
+		assert(sched_led_dark(2, 60, 120, 60, 1) && !sched_led_dark(2, 60, 120, 120, 1));
+	}
+	puts("PASS: network schedule (format, windows across midnight, local time) and LED setting");
 	return 0;
 }

@@ -44,6 +44,70 @@ int sched_minute(long unix_time, int tz_minutes)
 	return (int)(m < 0 ? m + 1440 : m);
 }
 
+/* "HH:MM" in minutes since midnight, -1 if invalid */
+int sched_hhmm(const char *s)
+{
+	int h, m;
+	if (!s || s[0] < '0' || s[0] > '2' || s[1] < '0' || s[1] > '9' || s[2] != ':' ||
+	    s[3] < '0' || s[3] > '5' || s[4] < '0' || s[4] > '9' || s[5])
+		return -1;
+	h = (s[0] - '0') * 10 + s[1] - '0';
+	m = (s[3] - '0') * 10 + s[4] - '0';
+	return h < 24 ? h * 60 + m : -1;
+}
+
+/* LEDs (SYS_LED): "" or "on" = on (mode 0), "off" = off (1), "HH:MM-HH:MM" = off
+ * inside that daily window, local time, may cross midnight (2). 0 if valid. */
+int sched_led_parse(const char *s, int *mode, int *from, int *to)
+{
+	*mode = 0;
+	*from = *to = 0;
+	if (!s[0] || !strcmp(s, "on")) return 0;
+	if (!strcmp(s, "off")) { *mode = 1; return 0; }
+	if (sched_parse(s, from, to) || *from == *to) return -1;
+	*mode = 2;
+	return 0;
+}
+
+/* 1: the LEDs are off now. Without the time the window is not applied (LEDs on). */
+int sched_led_dark(int mode, int from, int to, int now, int time_known)
+{
+	if (mode == 1) return 1;
+	if (mode != 2 || !time_known) return 0;
+	return sched_on(now, from, to);
+}
+
+/* days since 1970-01-01 of the civil date y-m-d (Gregorian calendar) */
+static long sched_days(int y, int m, int d)
+{
+	long era, yoe, doy, doe;
+	y -= m <= 2;
+	era = (y >= 0 ? y : y - 399) / 400;
+	yoe = y - era * 400;
+	doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + doe - 719468;
+}
+
+/* last Sunday of the month (March or October: 31 days), in days since 1970 */
+static long sched_last_sunday(int y, int m)
+{
+	long d = sched_days(y, m, 31);
+	return d - (d + 4) % 7;	/* 1970-01-01 was a Thursday: (d + 4) % 7 == 0 is a Sunday */
+}
+
+/* EU summer time: from the last Sunday of March to the last of October, at 01:00 UTC */
+int sched_eu_dst(long unix_time)
+{
+	int y = 1970 + (int)(unix_time / 31556952L);
+	long start, end;
+	if (unix_time < sched_days(y, 1, 1) * 86400L) y--;
+	else if (unix_time >= sched_days(y + 1, 1, 1) * 86400L) y++;
+	start = sched_last_sunday(y, 3) * 86400L + 3600L;
+	end = sched_last_sunday(y, 10) * 86400L + 3600L;
+	return unix_time >= start && unix_time < end;
+}
+
 #ifndef SCHED_HOST_TEST
 extern int CFG_get_str(int id, char *val);
 extern cyg_bool_t netif_down(const char *intf);
@@ -53,55 +117,153 @@ extern long wg_ecos_unix_time(int sync);
 static const int sched_ids[6] = { CFG_SYS_NET2_SCHED, CFG_SYS_NET3_SCHED, CFG_SYS_NET4_SCHED, CFG_SYS_NET5_SCHED, CFG_SYS_NET6_SCHED, CFG_SYS_NET7_SCHED };
 static signed char off_now[6]; /* 1: turned off by the schedule */
 
-/* 1: network n (2..7) is off because of its schedule */
+int sched_tz(void);
+
+/* 1: network n (2..7) is off now (schedule or switched off on the page) */
 int sched_is_off(int n) { return n >= 2 && n <= 7 ? off_now[n - 2] : 0; }
 
+/* Networks 2..7 up or down now: switched off on the page (SYS_NET_OFF) or outside their
+ * schedule. Called every 30 s and when the switches are saved. Without the time yet the
+ * schedules are not applied, the switches are. */
+void sched_net_apply(void)
+{
+	extern int wlan_net_off(int n);
+	char v[CFG_STR_MAX_SZ + 1], bss[CFG_STR_MAX_SZ + 1], ifn[8];	/* CFG_get_str copies without a limit */
+	long t = wg_ecos_unix_time(0);
+	int n, count, now = 0, from, to, want, off;
+
+	if (t)
+		now = sched_minute(t, sched_tz());
+	bss[0] = 0;
+	CFG_get_str(CFG_WLN_BssidNum, bss);
+	count = atoi(bss);
+	for (n = 2; n <= 7; n++) {
+		v[0] = 0;
+		if (n <= count && t) CFG_get_str(sched_ids[n - 2], v);
+		off = n <= count && wlan_net_off(n);
+		want = n > count || (!off && (!v[0] || sched_parse(v, &from, &to) || sched_on(now, from, to)));
+		if (want == !off_now[n - 2]) continue;
+		snprintf(ifn, sizeof ifn, "ra%d", n - 1);
+		if (want) netif_up(ifn); else netif_down(ifn);
+		off_now[n - 2] = (signed char)!want;
+		if (off)
+			diag_printf("sched: network %d switched off\n", n);
+		else
+			diag_printf("sched: network %d %s (%02d:%02d local)\n", n, want ? "on" : "off by schedule", now / 60, now % 60);
+	}
+}
+
+/* LEDs off now (page: System > LEDs): -1 until the first call */
+static int led_dark_now = -1;
+int sched_led_off_now(void) { return led_dark_now == 1; }
+
+/* LEDs on or off as SYS_LED says now, and the LED functions SYS_LED1..3 (init/led_func.c:
+ * while dark GPIO39..44 are GPIO inputs and the other LED pins are driven inactive).
+ * Called at boot, every 30 s (after health_tick: fresh uplink and client state), when the
+ * settings are saved and when `led test` ends. */
+void sched_led_apply(void)
+{
+	extern void led_func_apply(int dark);
+	extern int led_test_running(void);
+	char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
+	long t = wg_ecos_unix_time(0);
+	int mode, from, to, dark;
+
+	if (led_test_running()) return;	/* `led test` owns the pins: applied again when it ends */
+	v[0] = 0;
+	CFG_get_str(CFG_SYS_LED, v);
+	if (sched_led_parse(v, &mode, &from, &to)) mode = 0;
+	dark = sched_led_dark(mode, from, to, t ? sched_minute(t, sched_tz()) : 0, t != 0);
+	if (dark != led_dark_now) {
+		if (led_dark_now >= 0 || dark)
+			diag_printf("sched: LEDs %s\n", dark ? "off" : "on");
+		led_dark_now = dark;
+	}
+	led_func_apply(dark);
+}
+
+/* SYS_TZ_OFFSET: fixed minutes from UTC ("-180") or "EU:<minutes>" with automatic EU summer time */
 int sched_tz(void)
 {
-	char v[12];
+	char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
 	int tz;
 	v[0] = 0;
 	CFG_get_str(CFG_SYS_TZ_OFFSET, v);
 	if (!v[0]) return -180;
+	if (!strncmp(v, "EU:", 3)) {
+		long t = wg_ecos_unix_time(0);
+		tz = atoi(v + 3);
+		if (tz < -720 || tz > 840) return -180;
+		return t && sched_eu_dst(t) ? tz + 60 : tz;
+	}
 	tz = atoi(v);
 	return tz < -720 || tz > 840 ? -180 : tz;
 }
 
 static cyg_handle_t sched_handle;
 static cyg_thread sched_obj;
-static char sched_stack[3072];
+/* 8 KB: this thread queries SNTP and sending goes through the network stack and the
+ * Wi-Fi driver (which may also print errors); with 3 KB the stack overflowed into sched_obj,
+ * just below in memory, with a TLBL crash under load (page reloaded repeatedly). */
+static char sched_stack[8192];
 
 static void sched_thread(cyg_addrword_t arg)
 {
 	int tries = 0;
 	(void)arg;
 	for (;;) {
-		char v[24], bss[8], ifn[8];
+		char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
 		long t;
-		int n, count, now, from, to, want;
+		int now;
 		cyg_thread_delay(3000);
-		/* ask SNTP at most every 10 minutes while the time is unknown */
-		t = wg_ecos_unix_time(tries++ % 20 == 0);
+		{
+			/* supervision (init/health.c): watchdog, uplink, resources, events; also without the time */
+			extern void health_tick(void);
+			health_tick();
+			/* the startup script thread's heap stack, once it has run (cli/cmd_boot.c) */
+			extern void CLI_boot_reap(void);
+			CLI_boot_reap();
+		}
+		/* while the time is unknown: SNTP on every round (30 s) in the first 10 minutes, then every 2 minutes */
+		t = wg_ecos_unix_time(cyg_current_time() < 60000 || tries++ % 4 == 0);
+		/* networks switched off on the page go down also before the time is known */
+		sched_net_apply();
+		{
+			/* traffic rules with a time restriction (init/fw_rules.c) */
+			extern void fw_rules_tick(void);
+			fw_rules_tick();
+		}
+		/* LEDs off, always or in a window, and the LED functions (page: System > LEDs) */
+		sched_led_apply();
+		{
+			/* static routes of the page whose gateway became reachable (init/static_rt.c) */
+			extern void rt_routes_apply(void);
+			rt_routes_apply();
+		}
 		if (!t) continue;
+		{
+			extern void health_clock_sync(void);
+			health_clock_sync();
+		}
 		now = sched_minute(t, sched_tz());
-		bss[0] = 0;
-		CFG_get_str(CFG_WLN_BssidNum, bss);
-		count = atoi(bss);
-		for (n = 2; n <= 7; n++) {
-			v[0] = 0;
-			if (n <= count) CFG_get_str(sched_ids[n - 2], v);
-			want = n > count || !v[0] || sched_parse(v, &from, &to) || sched_on(now, from, to);
-			if (want == !off_now[n - 2]) continue;
-			snprintf(ifn, sizeof ifn, "ra%d", n - 1);
-			if (want) netif_up(ifn); else netif_down(ifn);
-			off_now[n - 2] = (signed char)!want;
-			diag_printf("sched: network %d %s (%02d:%02d local)\n", n, want ? "on" : "off by schedule", now / 60, now % 60);
+		/* scheduled restart SYS_REBOOT_AT "HH:MM" (local time); never in the first 10 minutes,
+		 * so it does not repeat in the same minute after the restart */
+		v[0] = 0;
+		CFG_get_str(CFG_SYS_REBOOT_AT, v);
+		if (v[0] && cyg_current_time() > 60000) {
+			int at = sched_hhmm(v);
+			if (at >= 0 && at == now) {
+				diag_printf("sched: scheduled restart (%s local)\n", v);
+				mon_snd_cmd(MON_CMD_REBOOT);
+			}
 		}
 	}
 }
 
 void sched_start(void)
 {
+	/* LEDs at boot: the night setting and the LED functions (the network is up) */
+	sched_led_apply();
 	cyg_thread_create(15, sched_thread, 0, "sched", sched_stack, sizeof sched_stack, &sched_handle, &sched_obj);
 	cyg_thread_resume(sched_handle);
 }

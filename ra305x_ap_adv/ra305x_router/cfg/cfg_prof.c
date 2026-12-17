@@ -124,6 +124,11 @@ static unsigned int flsh_cfg_off;
 unsigned int flsh_cfg_boot_off;
 unsigned int flsh_cfg_fwm_off;
 static unsigned int flsh_cfg_sz;
+/* 1: configuration loaded from the backup copy; -1: bad checksum accepted */
+static int cfg_from_backup;
+/* cfg/cfg_backup.c: appends the record at flash offset off (len bytes) as a backup slot */
+extern int cfg_backup_write(unsigned int off, unsigned int len);
+int CFG_save_user(void);
 unsigned int flsh_cfg_fwm_sz;
 static int cfg_chk_old_lanip;
 static int cfg_verify_flag;
@@ -276,6 +281,7 @@ int cfg_get_from(struct cfgobj_list_t *cfg_lp, int cid, void *val)
     int rc=-1;
     int len;
 
+    CFG_LOCK();     /* cfg_set may be moving the list (find and copy as one step) */
     p=cfg_find( (char*)cfg_lp->head ,  cfg_lp->len, cid);
 
     if (p)  // found
@@ -317,6 +323,7 @@ int cfg_get_from(struct cfgobj_list_t *cfg_lp, int cid, void *val)
     {
         cfg_log("CFG_get: No cid:%08x\n", (int)cid);
     }
+    CFG_UNLOCK();
 
     return rc;
 }
@@ -445,6 +452,52 @@ int CFG_get_str(int id, char *val)
         val[0]='\0';    // default is null
 
     return rc;
+}
+
+/* Like CFG_get_str, but writes at most sz bytes (NUL included) into val:
+ * longer values are cut. CFG_get_str needs a CFG_STR_MAX_SZ+1 buffer, and a
+ * restored settings file or the CLI can store a value that long; this
+ * keeps small buffers safe without growing them on thread stacks. */
+int CFG_get_strn(int id, char *val, int sz)
+{
+    char tmp[20];   /* MAC, INT and IP values as text: at most 17 characters */
+    struct cfgobj_list_t *lp;
+    cfgobj *p;
+    int len, rc;
+
+    if (sz <= 0)
+        return CFG_ETYPE;
+    val[0] = '\0';
+    if ( CFG_ID_TYPE(id) != CFG_TYPE_STR )
+    {
+        rc = CFG_get_str(id, tmp);
+        if (!rc)
+        {
+            strncpy(val, tmp, sz - 1);
+            val[sz - 1] = '\0';
+        }
+        return rc;
+    }
+    if (cfg_inited == 0)
+        CFG_start(0);
+    lp = CFG_ID_MOD(id) >= CFG_ID_HW ? &cfg_list_boot : &cfg_list;
+    CFG_LOCK();     /* cfg_set may be moving the list (find and copy as one step) */
+    p = cfg_find( (char*)lp->head, lp->len, id);
+    if (!p) {
+        CFG_UNLOCK();
+        return -1;
+    }
+    len = strlen( (char*)(p+1) );
+    if (len > p->len)
+        len = p->len;
+    if (len >= CFG_MAX_OBJ_SZ)
+        len = CFG_MAX_OBJ_SZ - 1;
+    if (len > sz - 1)
+        len = sz - 1;
+    memcpy(val, (char *)(p+1), len);
+    val[len] = '\0';
+    CFG_UNLOCK();
+    return 0;
 }
 
 
@@ -580,6 +633,10 @@ static int cfg_set(int id, void *val, int event)
     }
 
 
+    /* the list is shifted in place: under the lock, so that a thread reading it
+     * (CFG_get*, also from the syslog, mDNS, sched and health threads) never sees
+     * it half moved. At most a 20 KB memmove (about 0.1-0.2 ms) */
+    CFG_LOCK();
     lastp = (cfgobj *)( (unsigned int) cfg_list.head +  cfg_list.len ) ;
     for (p=cfg_list.head,i=0; p <= lastp ;
                 p=(cfgobj*)((unsigned int)(p+1)+p->len),i++ )
@@ -634,7 +691,7 @@ static int cfg_set(int id, void *val, int event)
             {
                 memcpy((p+1), val, newsz);                
                 // pull the next item (p+8+p->len) to (p->len - newsz) bytes forward
-                memcpy( (void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len ) ;
+                memmove( (void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len ) ;   /* overlapping */
             }
             else
             {
@@ -657,6 +714,7 @@ static int cfg_set(int id, void *val, int event)
         lastp = (cfgobj *)( (unsigned int) cfg_list.head +  cfg_list.len ) ;
         lastp->cid = CFG_ID_END ;
     }
+    CFG_UNLOCK();
 
 
     if ( CFG_ID_MOD(id) >= CFG_ID_HW )
@@ -785,7 +843,7 @@ int CFG_set2(int cid, void *val)
             } else if (newsz < p->len ) {
                 memcpy((p+1), val, newsz);                
                 // pull the next item (p+8+p->len) to (p->len - newsz) bytes forward
-                memcpy( (void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len ) ;
+                memmove( (void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len ) ;   /* overlapping */
             } else {
                 // push the next item (p+8+p->len) to (newsz - p->len) bytes later
                 memmove((void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len );
@@ -1280,6 +1338,8 @@ int CFG_load(int id)
 		goto errout;
 	}                                                  
 
+retry:
+	cfg_list.num = cfg_list.len = 0;
 	p = (cfgobj *)cfgbuf;
 	endp = (unsigned int) (cfgbuf + flsh_cfg_sz);
 	cfg_flash.offset = flsh_cfg_off ;
@@ -1331,6 +1391,11 @@ int CFG_load(int id)
 		if (org_sum != chksum )
 		{
 			diag_printf("CFG_load: Chksum err,org=%08x, calculated=%08x\n", org_sum, chksum);
+			/* damaged copy: prefer the backup copy, if any (otherwise as before) */
+			if (!cfg_from_backup) {
+				rc = CFG_ETYPE;
+				goto errout;
+			}
 		}
 	}
 	else
@@ -1416,6 +1481,28 @@ int CFG_load(int id)
 #endif
 
 errout:
+	if (rc && !cfg_from_backup && cfgbuf != NULL) {
+		/* main copy missing or invalid: try the backup copy (cfg/cfg_backup.c) */
+		extern int cfg_backup_read(char *buf, unsigned int sz);
+		int had_items = cfg_list.num;
+		if (cfg_backup_read(cfgbuf, flsh_cfg_sz) == 0) {
+			diag_printf("CFG_load: main copy not valid (%d), using the backup copy\n", rc);
+			cfg_from_backup = 1;
+			rc = 0;
+			goto retry;
+		}
+		if (rc == CFG_ETYPE && had_items) {
+			/* only a bad checksum and no backup copy: as before, use it;
+			 * reading the backup may already have overwritten cfgbuf before finding the
+			 * bad CRC, so the main copy is read again */
+			if (flsh_read(flsh_cfg_off, (unsigned int)cfgbuf, flsh_cfg_sz) == 0) {
+				diag_printf("CFG_load: no backup copy, keeping the loaded configuration\n");
+				cfg_from_backup = -1;
+				rc = 0;
+				goto retry;
+			}
+		}
+	}
 	if (cfgbuf != NULL)
 		free(cfgbuf);
 	cfg_update_cnt=0;   // reset to zero 
@@ -1765,6 +1852,14 @@ void CFG_start(int cmd)
 	cfg_flsh_init();
 	err=CFG_load(0);
 
+	if (!err && cfg_from_backup == 1) {
+		/* repair the main copy from the backup just loaded: as after a
+		 * failed write, the next write erases and rewrites the whole window */
+		diag_printf("CFG: restoring the main copy from the backup copy\n");
+		cfg_flash.offset = 0;
+		cfg_flash.len = flsh_cfg_sz;
+		CFG_save_user();
+	}
 	if (err)    // copy the default
 	{
 		diag_printf("Load default configuration!\n"); 
@@ -1920,6 +2015,14 @@ int CFG_save(int id)
     if ( ( cfg_flash.offset +  cfg_flash.len + len ) > flsh_cfg_sz )
     {
         diag_printf("CFG_save: flsh run-out, erase.\n");
+        /* the erase below leaves no main copy until the new record is written:
+         * make sure the backup holds the current record (normally it already
+         * does and nothing is written); skipped when there is no known-good record */
+        if (cfg_from_backup == 0 && cfg_flash.offset >= 0 && cfg_flash.len > 0 &&
+            (unsigned int)cfg_flash.len < flsh_cfg_sz &&
+            (unsigned int)(cfg_flash.offset + cfg_flash.len) <= flsh_cfg_sz &&
+            cfg_backup_write(flsh_cfg_off + cfg_flash.offset, cfg_flash.len))
+            diag_printf("CFG: backup copy not written before the erase\n");
         CFG_LOCK();
         writing_started=1;
         rc=flsh_erase(flsh_cfg_off, flsh_cfg_sz );
@@ -1968,6 +2071,14 @@ int CFG_save(int id)
             rc=flsh_read(flsh_cfg_off+savep,(unsigned int)&retired,4);
             if (!rc && retired!=0) rc=-1;
         }
+    }
+    if (!rc) {
+        /* backup copy of the live record in sector 0x1F0000 (cfg/cfg_backup.c),
+         * appended as a new slot only if it differs from the newest one */
+        if (cfg_backup_write(flsh_cfg_off + cfg_flash.offset, cfg_flash.len))
+            diag_printf("CFG: backup copy not written\n");
+        else
+            cfg_from_backup = 0;    /* main copy good again: the copy before an erase is useful again */
     }
 
 err:
@@ -2383,6 +2494,11 @@ int CFG_telnet_allowed(void)
 {
 	char val[256];
 
+	/* explicitly turned off on the web page */
+	val[0] = '\0';
+	CFG_get_str(CFG_SYS_TELNET_OFF, val);
+	if (!strcmp(val, "1"))
+		return 0;
 	val[0] = '\0';
 	CFG_get_str(CFG_SYS_ADMPASS, val);
 	if (val[0] == '\0')

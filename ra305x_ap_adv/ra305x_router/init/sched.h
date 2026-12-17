@@ -5,8 +5,14 @@
 int sched_parse(const char *s, int *from, int *to);
 int sched_on(int now, int from, int to);
 int sched_minute(long unix_time, int tz_minutes);
+int sched_eu_dst(long unix_time);
+int sched_hhmm(const char *s);
 int sched_is_off(int n);
 int sched_tz(void);
+int sched_led_parse(const char *s, int *mode, int *from, int *to);
+int sched_led_dark(int mode, int from, int to, int now, int time_known);
+void sched_led_apply(void);
+int sched_led_off_now(void);
 void sched_start(void);
 
 #endif

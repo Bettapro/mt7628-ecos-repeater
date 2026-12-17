@@ -286,6 +286,102 @@
 #define CFG_SYS_TZ_OFFSET	CFG_SYS_(126,CFG_TYPE_STR)
 /* the Ethernet port is part of NAT network 2..7 (Wi-Fi uplink only; empty: as before) */
 #define CFG_SYS_ETH_NET	CFG_SYS_(127,CFG_TYPE_STR)
+/* "1": Telnet off even when the admin password and WPA2 would allow it (empty: as before) */
+#define CFG_SYS_TELNET_OFF	CFG_SYS_(128,CFG_TYPE_STR)
+/* "1": in bridged mode (repeater/AP) use LAN_IP/LAN_MSK/LAN_GW and the fixed DNS instead of DHCP */
+#define CFG_SYS_LAN_STATIC	CFG_SYS_(129,CFG_TYPE_STR)
+/* no longer used (last restart reason, removed as unreliable): the entry stays
+ * because configurations saved by versions v14-v20 may contain it */
+#define CFG_SYS_RESTART	CFG_SYS_(130,CFG_TYPE_STR)
+/* scheduled restart every day at "HH:MM" (local time); empty = off */
+#define CFG_SYS_REBOOT_AT	CFG_SYS_(131,CFG_TYPE_STR)
+/* rescue address "a.b.c.d/prefix" in bridged mode; empty = 192.168.11.1/24 */
+#define CFG_SYS_RESCUE_IP	CFG_SYS_(132,CFG_TYPE_STR)
+/* minutes without the main router before a restart; empty = 10, "0" = never */
+#define CFG_SYS_UPLINK_WD	CFG_SYS_(133,CFG_TYPE_STR)
+/* minutes the serial console stays active after the start and after the last character
+ * received, then silent (init/logbuf.c); "0" or empty = always active */
+#define CFG_SYS_SERIAL_QUIET	CFG_SYS_(134,CFG_TYPE_STR)
+/* Wi-Fi driver message level "0".."4" (page: System > Logging); empty = as before (LOG_MODE) */
+#define CFG_SYS_DRV_LOG	CFG_SYS_(135,CFG_TYPE_STR)
+/* Wi-Fi clients refused and disconnected: "aa:bb:cc:dd:ee:ff;..." (empty = none) */
+#define CFG_SYS_WIFI_BLOCK	CFG_SYS_(136,CFG_TYPE_STR)
+/* minimum client signal in dBm, e.g. "-80" (empty or "0" = off) */
+#define CFG_SYS_RSSI_MIN	CFG_SYS_(137,CFG_TYPE_STR)
+/* speed limit per Wi-Fi client in Mbps, towards the client and from it (empty or "0" = off) */
+#define CFG_SYS_RATE_DOWN	CFG_SYS_(138,CFG_TYPE_STR)
+#define CFG_SYS_RATE_UP	CFG_SYS_(139,CFG_TYPE_STR)
+/* Wi-Fi uplink with bridged networks: "1" = one MAC address towards the main router for every
+ * client (driver MAT, like relayd on OpenWrt); empty or "0" = MAC repeater, one station per client */
+#define CFG_SYS_UPLINK_MAT	CFG_SYS_(140,CFG_TYPE_STR)
+/* bridged LAN without a DHCP lease: when the rescue address becomes the device's address.
+ * Empty = at once (default), "30" or "120" = after that many seconds, "off" = never (the rescue
+ * address is still added next to the DHCP address once a lease arrives) */
+#define CFG_SYS_RESCUE_WAIT	CFG_SYS_(141,CFG_TYPE_STR)
+/* DHCP reservations of this device's DHCP servers (dhcpd/src/dhcps_net.c):
+ * "aabbccddeeff=a.b.c.d;..." up to 8 per key */
+#define CFG_SYS_DHCP_RES1	CFG_SYS_(142,CFG_TYPE_STR)
+#define CFG_SYS_DHCP_RES2	CFG_SYS_(143,CFG_TYPE_STR)
+/* Wi-Fi networks switched off on the page: their numbers, e.g. "1,3" (empty = all on).
+ * Network 1 stays as a hidden network nobody can join (the uplink needs ra0); 2-7 are down. */
+#define CFG_SYS_NET_OFF	CFG_SYS_(144,CFG_TYPE_STR)
+/* Traffic rules of the page (init/fw_rules.c, format in init/fw_rules.h), one per key, in order */
+#define CFG_SYS_FWRULE1	CFG_SYS_(145,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE2	CFG_SYS_(146,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE3	CFG_SYS_(147,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE4	CFG_SYS_(148,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE5	CFG_SYS_(149,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE6	CFG_SYS_(150,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE7	CFG_SYS_(151,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE8	CFG_SYS_(152,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE9	CFG_SYS_(153,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE10	CFG_SYS_(154,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE11	CFG_SYS_(155,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE12	CFG_SYS_(156,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE13	CFG_SYS_(157,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE14	CFG_SYS_(158,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE15	CFG_SYS_(159,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE16	CFG_SYS_(160,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE17	CFG_SYS_(161,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE18	CFG_SYS_(162,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE19	CFG_SYS_(163,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE20	CFG_SYS_(164,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE21	CFG_SYS_(165,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE22	CFG_SYS_(166,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE23	CFG_SYS_(167,CFG_TYPE_STR)
+#define CFG_SYS_FWRULE24	CFG_SYS_(168,CFG_TYPE_STR)
+/* 802.1Q VLAN ID (3-4094) of bridged networks 2-7 with the cable uplink: the SSID is bridged
+ * with that tagged VLAN on the Ethernet port (empty = none; 1 and 2 are used by the driver) */
+#define CFG_SYS_NET2_VLAN	CFG_SYS_(169,CFG_TYPE_STR)
+#define CFG_SYS_NET3_VLAN	CFG_SYS_(170,CFG_TYPE_STR)
+#define CFG_SYS_NET4_VLAN	CFG_SYS_(171,CFG_TYPE_STR)
+#define CFG_SYS_NET5_VLAN	CFG_SYS_(172,CFG_TYPE_STR)
+#define CFG_SYS_NET6_VLAN	CFG_SYS_(173,CFG_TYPE_STR)
+#define CFG_SYS_NET7_VLAN	CFG_SYS_(174,CFG_TYPE_STR)
+/* LEDs (init/sched.c): empty or "on" = on, "off", or "HH:MM-HH:MM" = off in that daily window */
+#define CFG_SYS_LED	CFG_SYS_(175,CFG_TYPE_STR)
+/* Port forwarding of the page (init/port_fwd.c, format in include/port_fwd.h), one per key */
+#define CFG_SYS_PFWD1	CFG_SYS_(176,CFG_TYPE_STR)
+#define CFG_SYS_PFWD2	CFG_SYS_(177,CFG_TYPE_STR)
+#define CFG_SYS_PFWD3	CFG_SYS_(178,CFG_TYPE_STR)
+#define CFG_SYS_PFWD4	CFG_SYS_(179,CFG_TYPE_STR)
+#define CFG_SYS_PFWD5	CFG_SYS_(180,CFG_TYPE_STR)
+#define CFG_SYS_PFWD6	CFG_SYS_(181,CFG_TYPE_STR)
+#define CFG_SYS_PFWD7	CFG_SYS_(182,CFG_TYPE_STR)
+#define CFG_SYS_PFWD8	CFG_SYS_(183,CFG_TYPE_STR)
+#define CFG_SYS_PFWD9	CFG_SYS_(184,CFG_TYPE_STR)
+#define CFG_SYS_PFWD10	CFG_SYS_(185,CFG_TYPE_STR)
+#define CFG_SYS_PFWD11	CFG_SYS_(186,CFG_TYPE_STR)
+#define CFG_SYS_PFWD12	CFG_SYS_(187,CFG_TYPE_STR)
+#define CFG_SYS_PFWD13	CFG_SYS_(188,CFG_TYPE_STR)
+#define CFG_SYS_PFWD14	CFG_SYS_(189,CFG_TYPE_STR)
+#define CFG_SYS_PFWD15	CFG_SYS_(190,CFG_TYPE_STR)
+#define CFG_SYS_PFWD16	CFG_SYS_(191,CFG_TYPE_STR)
+/* LED functions (init/led_func.c, include/led_func.h): "<pin>;<high|low>;<function>", empty = unused */
+#define CFG_SYS_LED1	CFG_SYS_(192,CFG_TYPE_STR)
+#define CFG_SYS_LED2	CFG_SYS_(193,CFG_TYPE_STR)
+#define CFG_SYS_LED3	CFG_SYS_(194,CFG_TYPE_STR)
+/* Static routes of the page: the SDK's RT_ENTRY1..16 (init/static_rt.c, include/static_rt.h) */
 /* WireGuard client (wg/wg_ecos.c) */
 #define CFG_SYS_WG_EN	CFG_SYS_(50,CFG_TYPE_STR)
 #define CFG_SYS_WG_KEY	CFG_SYS_(51,CFG_TYPE_STR)

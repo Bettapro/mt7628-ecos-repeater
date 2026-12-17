@@ -116,6 +116,7 @@ int CFG_get(int id, void *val);
 int CFG_set(int id, void *val);
 int CFG_set_no_event(int id, void *val);
 int CFG_get_str(int id, char *val);
+int CFG_get_strn(int id, char *val, int sz);
 int CFG_set_str(int id, char *val);
 int CFG_del(int id);
 int CFG_load(int id);
