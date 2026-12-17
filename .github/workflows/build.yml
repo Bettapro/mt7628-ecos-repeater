@@ -21,8 +21,20 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get update
           sudo apt-get install -y libc6:i386 libgcc-s1:i386 zlib1g:i386 make dos2unix gcc gzip
-          curl -sLO http://archive.ubuntu.com/ubuntu/pool/universe/g/gcc-3.3/libstdc++5_3.3.6-30ubuntu2_i386.deb
+          # over HTTPS and checked against a known hash (same as tools/build.sh)
+          curl -sSLO --retry 3 https://archive.ubuntu.com/ubuntu/pool/universe/g/gcc-3.3/libstdc++5_3.3.6-30ubuntu2_i386.deb
+          echo "cfb0e2db802c863026ec32dcac2edcbe76a509853c9a91cae500ad1f7af1dda0  libstdc++5_3.3.6-30ubuntu2_i386.deb" | sha256sum -c -
           sudo dpkg -i libstdc++5_3.3.6-30ubuntu2_i386.deb
+
+      - name: Web page size
+        shell: bash
+        run: |
+          # the web server refuses (500) pages larger than the limit: stop here (same as tools/build.sh)
+          MAXPG=$(sed -n 's/^#define[[:space:]]*LVWR_ZWEB_PAGE_MAX[[:space:]]*\([0-9]*\).*/\1/p' ra305x_ap_adv/ra305x_router/init/config_options.c)
+          for f in ra305x_ap_adv/ra305x_router/websrc/web/*; do
+            if [ -f "$f" ] && [ "$(wc -c < "$f")" -gt "${MAXPG:-0}" ]; then echo "PAGE TOO LARGE: $f ($(wc -c < "$f") > $MAXPG)"; exit 1; fi
+          done
+          echo "web pages within the $MAXPG byte limit"
 
       - name: build
         shell: bash

@@ -249,13 +249,14 @@ static uint8_t txb[WG_DATA_HDR + MTU_MAX + 16 + WG_TAG];
 /* incoming: datagram in rxb, plaintext after a 20-byte IPIP header in inj */
 static uint8_t rxb[WG_DATA_HDR + MTU_MAX + 16 + WG_TAG], inj[20 + MTU_MAX + 16];
 
-static void send_udp(const uint8_t *b, size_t n)
+/* now: uptime of the current loop round (one sysinfo call per round, not per packet) */
+static void send_udp(const uint8_t *b, size_t n, long now)
 {
 	SC6(sendto, udp, b, n, 0, &peer, sizeof peer);
-	last_tx = uptime();
+	last_tx = now;
 }
 
-static void send_keepalive(void) { send_udp(txb, wg_encrypt(&wg, txb + WG_DATA_HDR, 0, txb)); }
+static void send_keepalive(long now) { send_udp(txb, wg_encrypt(&wg, txb + WG_DATA_HDR, 0, txb), now); }
 
 static void send_initiation(long now)
 {
@@ -268,7 +269,7 @@ static void send_initiation(long now)
 	timestamp(ts);
 	wg_make_initiation(&wg, msg, rnd, index, ts);
 	wipe(rnd, sizeof rnd);
-	send_udp(msg, sizeof msg);
+	send_udp(msg, sizeof msg, now);
 	init_time = now;
 }
 
@@ -334,7 +335,7 @@ static void on_udp(long now)
 				init_time = -1;
 				if (!connected) say("connected", 0);
 				connected = 1;
-				send_keepalive(); /* confirms the session to the responder */
+				send_keepalive(now); /* confirms the session to the responder */
 			}
 			break;
 		case 4:
@@ -359,7 +360,7 @@ static void on_packet(long now)
 		if (n <= 0) return;
 		/* our own injected packets show up as incoming: only outgoing ones go to the peer */
 		if (from.sll_pkttype != PACKET_OUTGOING || n < 20 || !session_usable(now)) continue;
-		send_udp(txb, wg_encrypt(&wg, txb + WG_DATA_HDR, (size_t)n, txb));
+		send_udp(txb, wg_encrypt(&wg, txb + WG_DATA_HDR, (size_t)n, txb), now);
 	}
 }
 
@@ -422,7 +423,7 @@ static int run(char **a, int n)
 			connected = 0;
 			say("session expired; peer not answering", 0);
 		}
-		if (keepalive && session_usable(now) && now - last_tx >= (long)keepalive) send_keepalive();
+		if (keepalive && session_usable(now) && now - last_tx >= (long)keepalive) send_keepalive(now);
 	}
 }
 
