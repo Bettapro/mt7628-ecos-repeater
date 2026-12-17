@@ -929,7 +929,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f = await fixture(Object.assign({}, base, {group_role: 'controller', group_managed: ''}));
     assert(['networks', 'firewall', 'clients', 'time', 'leds', 'buttons', 'admin', 'dhcp', 'restart', 'log', 'telnet'].every(k => f.els['grp-m-' + k].hidden), 'no banners outside a member');
     const gs = {role: 'controller', key: true, port: 4388, state: 'controller', set: 'wifi:1;clients', managed: '', gen: 4, hash: 'aabbccdd', gap: 0, last: '',
-      accept: 'wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint',
+      accept: 'wifi:1,2,3,4,5,6,7;clients;fw;time;dhcp',
       peers: [{mac: '00:11:22:33:44:55', ip: '192.168.1.20', name: 'kitchen', fw: '3.6.7', role: 'member', uplink: 'wifi', gen: 4, hash: 'aabbccdd', age: 3, sync: true,
         state: 'in sync (partial)', accept: 'wifi:1;time', uptime: 93780, rssi: -61, rate: 144, clients: 3, channel: 6, cpu: 12, mem_kb: 2100, pending: ''}]};
     const o = {json: {'/group_state.html': gs}, hash: '#group'};
@@ -1043,7 +1043,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     await f.els['grp-save'].listeners.click();
     p = f.posts().pop();
     assert(p.options.body.get('ROLE') === 'member' && p.options.body.get('KEY') === 'a9ba9ba9ba9ba9ba9ba9' && !p.options.body.has('SET'));
-    assert.strictEqual(p.options.body.get('ACCEPT'), '', 'everything ticked: empty ACCEPT (everything, also later categories)');
+    assert.strictEqual(p.options.body.get('ACCEPT'), '', 'the default ticked: empty ACCEPT (the default, also later categories)');
     assert(/fetches the controller/.test(f.els['grp-msg'].textContent));
     assert(f.els['grp-key'].type === 'password' && f.els['grp-key'].value === '', 'hidden and emptied once saved');
     /* the generator: 20 characters, only from the 56 easy to retype */
@@ -1073,7 +1073,17 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.posts().pop().options.body.get('SYNC'), '1');
     /* a member chooses what it accepts: part, nothing (paused), and a confirmation when it takes more */
     assert(!f.els['grp-accept'].hidden && f.els['grp-share'].hidden && !f.els['grp-share-actions'].hidden);
-    assert(f.els['grp-a-wifi'].checked && f.els['grp-a-maint'].checked && f.els['grp-a-nets'].children[6].children[0].checked);
+    /* the default: everything but admin and maintenance, which a member opts in to */
+    assert(f.els['grp-a-wifi'].checked && f.els['grp-a-dhcp'].checked && f.els['grp-a-nets'].children[6].children[0].checked);
+    assert(!f.els['grp-a-admin'].checked && !f.els['grp-a-maint'].checked, 'admin and maintenance not accepted by default');
+    assert(!/Accepts:/.test(f.els['grp-state'].textContent), 'the default is not spelled out');
+    /* opting in to admin and maintenance: sent in full, with a confirmation */
+    asked = '';
+    f.ctx.window.confirm = q => { asked = q; return true; };
+    f.els['grp-a-admin'].checked = true; f.els['grp-a-maint'].checked = true;
+    await f.els['grp-share-save'].listeners.click();
+    assert.strictEqual(f.posts().pop().options.body.get('ACCEPT'), 'wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint');
+    assert(/admin credentials, maintenance and logging/.test(asked), asked);
     ['clients', 'fw', 'admin', 'dhcp', 'maint'].forEach(c => { f.els['grp-a-' + c].checked = false; });
     f.els['grp-a-nets'].children.forEach((l, i) => { l.children[0].checked = i === 1 || i === 2; });
     await f.els['grp-share-save'].listeners.click();

@@ -11,6 +11,8 @@ glob.groupTab = function (ui) {
 var $ = ui.$, msg = ui.msg, post = ui.post, parse = ui.parse, nets = ui.nets, describe = ui.describe;
 var CATS = ui.cats, NAMES = ui.names;
 var FULL = 'wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint';
+/* what a member accepts with no choice saved (empty ACCEPT): admin and maint are opted in */
+var DEFAULT_ACCEPT = 'wifi:1,2,3,4,5,6,7;clients;fw;time;dhcp';
 var CMD_LABEL = {identify: 'Identify', sync: 'Sync', restart: 'Restart'};
 var timer = null, data = null, shareNets = [], acceptNets = [];
 
@@ -45,7 +47,10 @@ function added(before, after) {
   CATS.forEach(function (c) { if (b[c] && !a[c]) out.push(NAMES[c]); });
   return out.join(', ');
 }
-function acceptText(s) { return !s || s === FULL ? 'everything' : s === 'none' ? 'nothing (paused)' : describe(s); }
+function acceptText(s) {
+  return s === FULL ? 'everything' : !s || s === DEFAULT_ACCEPT ? 'everything but admin and maintenance'
+    : s === 'none' ? 'nothing (paused)' : describe(s);
+}
 
 /* the panes follow the role chosen in the menu, before it is saved */
 function showRole() {
@@ -182,7 +187,7 @@ function fill(d, form) {
   if (form) {
     $('grp-role').value = d.role;
     boxFill('grp-c-', shareNets, d.set);
-    boxFill('grp-a-', acceptNets, d.accept || FULL);
+    boxFill('grp-a-', acceptNets, d.accept || DEFAULT_ACCEPT);
     $('grp-key').value = '';
     keyShow(false);
     keyWarn();
@@ -193,7 +198,7 @@ function fill(d, form) {
   if (d.role === 'controller') st += ' Generation ' + d.gen + '; shares ' + describe(d.set) + '.';
   if (d.role === 'member') {
     st += d.managed ? ' Generation ' + d.gen + ' applied; from the group: ' + describe(d.managed) + '.' : ' Nothing received yet.';
-    if (d.accept && d.accept !== FULL) st += ' Accepts: ' + acceptText(d.accept) + '.';
+    if (d.accept && d.accept !== DEFAULT_ACCEPT) st += ' Accepts: ' + acceptText(d.accept) + '.';
     if (d.local) st += ' A setting received from the group was changed here: the controller’s value comes back within about a minute.';
   }
   if (d.role === 'member' && d.gap) {
@@ -241,8 +246,8 @@ async function save(b, out) {
   if (role === 'member') {
     accept = boxText('grp-a-', acceptNets);
     if ($('grp-a-wifi').checked && accept.indexOf('wifi:') < 0) return msg(out, 'Choose at least one Wi-Fi network to accept, or untick Wi-Fi networks.', 'bad');
-    if (accept === FULL) accept = '';
-    var newly = data && data.role === 'member' && data.managed ? added(data.accept || FULL, accept || FULL) : '';
+    if (accept === DEFAULT_ACCEPT) accept = '';
+    var newly = data && data.role === 'member' && data.managed ? added(data.accept || DEFAULT_ACCEPT, accept || DEFAULT_ACCEPT) : '';
     if (newly && !window.confirm('This device will replace its ' + newly + ' with the controller’s, if the controller shares them. Continue?')) return;
     body.set('ACCEPT', accept);
   }

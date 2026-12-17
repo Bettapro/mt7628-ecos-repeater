@@ -838,9 +838,12 @@ int inet_RouteDel (unsigned long dst, unsigned long gateway, unsigned long mask)
 extern struct	route ipforward_rt;
 static void ip_forward_cache_clear(void)
 {
+	/* the network thread swaps this route in ipfwd_route under splnet */
+	int s = splnet();
 	if (ipforward_rt.ro_rt) {
 		RTFREE(ipforward_rt.ro_rt);
 		ipforward_rt.ro_rt = 0;
 	}
+	splx(s);
 }
 

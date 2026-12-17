@@ -88,6 +88,9 @@ extern void DHCPD_down(void);
 #if (MODULE_FW == 1)
 extern void FW_init(void);
 extern void FW_flush(void);
+extern void FW_setrule(char *cmdbuf);
+extern void net_extra_fw_rules(void (*set)(char *));
+extern void flush_fcache(void);
 extern void fw_reload_lock(void);
 extern void fw_reload_unlock(void);
 #endif
@@ -336,8 +339,17 @@ static void mon_main(void)
 #if (MODULE_FW == 1)
 			if (cmd2 & MOD_FW)
 			{
+				int s;
 				fw_reload_lock();	/* fw_rules.c: one firewall reload at a time */
 				FW_flush();
+				/* the isolation and traffic rules of the networks come back at once:
+				 * after a WAN stop FW_init runs again only when the WAN is up, and
+				 * meanwhile a guest network would reach the LAN and the device
+				 * (no-op if Wi-Fi is not up yet; FW_init does not add them twice) */
+				s = splimp();
+				net_extra_fw_rules(FW_setrule);
+				flush_fcache();
+				splx(s);
 				fw_reload_unlock();
 			}
 #endif
@@ -469,6 +481,10 @@ static void mon_main(void)
 			if (cmd2 & MOD_FW)
 			{
 				fw_reload_lock();
+				/* the rules put back after the WAN stop are flushed again: FW_init loads
+				 * everything in the order of a fresh boot (client and packet filter rules,
+				 * then the isolation and traffic rules) */
+				FW_flush();
 				FW_init();
 				fw_reload_unlock();
 			}

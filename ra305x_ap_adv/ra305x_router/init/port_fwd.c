@@ -220,6 +220,8 @@ int pf_rule_fw_lines(const struct pf_rule *r, const struct pf_env *env, void (*s
 		return 0;
 	if (lo == hi)
 		snprintf(port, sizeof port, "port = %d", lo);
+	else if (hi == 65535)
+		snprintf(port, sizeof port, "port >= %d", lo);	/* 65536 is not a port */
 	else
 		snprintf(port, sizeof port, "port %d >< %d", lo - 1, hi + 1);	/* >< excludes both ends */
 	a.s_addr = r->ip;

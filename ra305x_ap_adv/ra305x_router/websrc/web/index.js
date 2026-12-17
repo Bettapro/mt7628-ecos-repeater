@@ -1150,7 +1150,7 @@ $('restore').addEventListener('click', async function () {
   var out = $('backup-msg'), f = ($('restore-file').files || [])[0];
   if (!state.admin_password_set) return msg(out, 'Set an admin password first (System → Access).', 'bad');
   if (!f) return msg(out, 'Choose a settings file first.', 'bad');
-  if (f.size > 16000) return msg(out, 'That file is too large to be a settings file.', 'bad');
+  if (f.size > 32000) return msg(out, 'That file is too large to be a settings file.', 'bad');
   if (!window.confirm('Replace the settings with “' + f.name + '” and restart the device?')) return;
   var body = new FormData();
   body.append('config', f, f.name);

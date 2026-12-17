@@ -210,7 +210,8 @@ static int cfg_show_prof(char *hint)
 		return -1;
 	}
 
-	if ((size=CFG_write_prof(fb, CFG_PROFILE_LEN_MAX))<=0)
+	/* CFG_write_prof may write one item past max: leave room for it */
+	if ((size=CFG_write_prof(fb, CFG_PROFILE_LEN_MAX - 1024))<=0)
 	{
 		printf("error profile!\n");
 		free(fb);

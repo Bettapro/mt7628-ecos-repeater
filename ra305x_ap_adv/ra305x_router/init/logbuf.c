@@ -38,8 +38,10 @@ void logbuf_putc(char c)
 	unsigned long i;
 	HAL_DISABLE_INTERRUPTS(old);
 	i = head++;
-	HAL_RESTORE_INTERRUPTS(old);
+	/* stored with interrupts still off: a writer preempted here left a zero byte the
+	 * memory check took for corruption */
 	ring[i & (LOG_SIZE - 1)] = c;
+	HAL_RESTORE_INTERRUPTS(old);
 }
 
 /* Total characters ever written: with logbuf_copy() the page reads the ring in pieces,

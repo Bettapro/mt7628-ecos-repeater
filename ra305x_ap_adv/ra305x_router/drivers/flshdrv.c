@@ -109,6 +109,27 @@ static int flsh_blank(const char *p, unsigned int len)
 	return 1;
 }
 
+/* 0 when the len bytes at flash address a read back as p (in 64-byte pieces) */
+static int flsh_verify(cyg_flashaddr_t a, const char *p, unsigned int len)
+{
+	char b[64];
+	cyg_flashaddr_t err_addr;
+	unsigned int n, i;
+
+	while (len) {
+		n = len < sizeof b ? len : sizeof b;
+		if (cyg_flash_read(a, b, n, &err_addr) != CYG_FLASH_ERR_OK)
+			return -1;
+		for (i = 0; i < n; i++)
+			if (b[i] != p[i])
+				return -1;
+		a += n;
+		p += n;
+		len -= n;
+	}
+	return 0;
+}
+
 int flsh_erase(unsigned int addr, unsigned int len)
 {
 	int rc = -1;
@@ -152,6 +173,11 @@ int flsh_erase(unsigned int addr, unsigned int len)
 			{
 				rc = cyg_flash_erase(baddr, block_size, &err_addr);
 				//diag_printf("rc = %d after cyg_flash_erase\n", rc);
+				if (rc != CYG_FLASH_ERR_OK) {
+					diag_printf("flsh_erase: erase of 0x%x failed (%d)\n", baddr, rc);
+					rc = -1;
+					break;
+				}
 			} else if (((addr+len) > baddr) && (addr < baddr_end))
 			{
 				int status;
@@ -174,6 +200,11 @@ int flsh_erase(unsigned int addr, unsigned int len)
 				}
 
 			        rc = cyg_flash_erase(baddr, block_size, &err_addr);
+				if (rc != CYG_FLASH_ERR_OK) {
+					diag_printf("flsh_erase: erase of 0x%x failed (%d)\n", baddr, rc);
+					rc = -1;
+					break;
+				}
 			       // diag_printf("rc = %d after cyg_flash_erase\n", rc);
 
 				/* the parts of the block kept from before are programmed back only when they
@@ -183,6 +214,8 @@ int flsh_erase(unsigned int addr, unsigned int len)
 				{	
 					writelen = addr -baddr;
 					status = cyg_flash_program((cyg_flashaddr_t)baddr, pBuffer, writelen, &err_addr);			
+					if (status == CYG_FLASH_ERR_OK && flsh_verify((cyg_flashaddr_t)baddr, pBuffer, writelen))
+						status = CYG_FLASH_ERR_PROGRAM;	/* kept data not read back */
 					if (status != CYG_FLASH_ERR_OK) {
 						diag_printf("1. flsh_erase : restore u-Boot configuration fail\n"); 
 						rc = -1; 						
@@ -195,6 +228,9 @@ int flsh_erase(unsigned int addr, unsigned int len)
 				{
 					writelen = baddr_end -(addr + len);
 					status = cyg_flash_program((cyg_flashaddr_t)(addr + len), (pBuffer + block_size - writelen), writelen, &err_addr);			
+					if (status == CYG_FLASH_ERR_OK &&
+					    flsh_verify((cyg_flashaddr_t)(addr + len), pBuffer + block_size - writelen, writelen))
+						status = CYG_FLASH_ERR_PROGRAM;	/* kept data not read back */
 					if (status != CYG_FLASH_ERR_OK) {
 						diag_printf("2. flsh_erase : restore u-Boot configuration fail\n"); 
 						rc = -1; 						

@@ -161,7 +161,8 @@ void x_log(const char *m)
 /* ---------------------------------------------------------------- entropy
  * No hardware RNG is documented for the MT7628KN. The pool hashes:
  * CP0 Count (CPU cycle counter) sampled across timer interrupts, the
- * seed saved in flash (renewed every boot), MAC, uptime and network
+ * seed saved in flash (renewed when a WireGuard key is made and after an hour of
+ * uptime with WireGuard or the group on, wg/wg_ecos.c), MAC, uptime and network
  * timing. Output: BLAKE2s(key || counter || Count), and the key is
  * ratcheted after every call so earlier output cannot be recomputed. */
 
@@ -224,6 +225,9 @@ long x_getrandom(void *b, size_t n)
 	uint32_t c;
 
 	if (!pool_ready) return -EAGAIN;
+	/* the group and WireGuard threads call this: the key, the counter and the ratchet
+	 * are one step for each caller (a few BLAKE2s blocks, microseconds) */
+	cyg_scheduler_lock();
 	while (done < n) {
 		c = cp0_count();
 		blake2s_init(&x);
@@ -241,6 +245,7 @@ long x_getrandom(void *b, size_t n)
 	blake2s_update(&x, pool_key, 32);
 	blake2s_update(&x, (const uint8_t *)"ratchet", 7);
 	blake2s_final(&x, pool_key);
+	cyg_scheduler_unlock();
 	memset(blk, 0, sizeof blk);
 	return (long)n;
 }

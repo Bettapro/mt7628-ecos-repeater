@@ -252,18 +252,53 @@ static int lan_effective_mode(int ipmode)
  * Roda na thread do monitor (MON_CMD_LAN_DHCPC): chamado direto de um
  * timeout() o DHCPC_renew nao consegue mandar nada.
  */
+/* The retries are a chain: each LAN_dhcp_retry schedules the next MON_CMD_LAN_DHCPC.
+ * A command lost on a full mon mailbox, or a timeout() refused by a full table, used to
+ * end the chain for good (no lease until a restart): the timer callback tries the
+ * mailbox again, and LAN_dhcp_watch (health thread, every 30 s) restarts a chain that
+ * should run but has nothing pending. */
+static volatile int lan_dhcp_active;	/* the chain should keep running */
+static volatile int lan_dhcp_armed;	/* a timeout is pending */
+static volatile int lan_dhcp_queued;	/* MON_CMD_LAN_DHCPC is in the mailbox */
+
+static void lan_dhcp_arm(int delay);
+
+static void lan_dhcp_kick(void *arg)
+{
+	(void)arg;
+	lan_dhcp_armed = 0;
+	/* set before the send: the mon thread may run LAN_dhcp_retry (which clears it) at once */
+	lan_dhcp_queued = 1;
+	if (mon_snd_cmd(MON_CMD_LAN_DHCPC) != 0) {
+		lan_dhcp_queued = 0;
+		lan_dhcp_arm(100);	/* mailbox full: again in 1 s */
+	}
+}
+
+static void lan_dhcp_arm(int delay)
+{
+	untimeout((timeout_fun *)lan_dhcp_kick, 0);
+	lan_dhcp_armed = timeout((timeout_fun *)lan_dhcp_kick, 0, delay) != 0;
+}
+
 void LAN_dhcp_retry(void)
 {
 	static int n;
 	int wait;
 
+	lan_dhcp_queued = 0;
+	lan_dhcp_active = 1;
 	if (DHCPC_state(LAN_NAME) == DHCPSTATE_BOUND) {
 		n = 0;
 		/* A lease can arrive before mon_start creates its mailbox, or after the rescue fallback. */
 		if (!lan_up || lan_rescue) {
 			diag_printf("LAN: applying DHCP lease\n");
-			mon_snd_cmd(MON_CMD_LAN_INIT);
+			if (mon_snd_cmd(MON_CMD_LAN_INIT)) {
+				lan_dhcp_arm(100);	/* mailbox full: this check again in 1 s */
+				return;
+			}
 		}
+		lan_dhcp_active = 0;
 		return;
 	}
 	/* one call every 10 s at first: the rescue address after the chosen wait */
@@ -285,10 +320,21 @@ void LAN_dhcp_retry(void)
 	if (n <= 3 || (n % 10) == 0)
 		diag_printf("LAN: DHCP de novo (%d)\n", n);
 	DHCPC_renew(LAN_NAME);
-	timeout((timeout_fun *)mon_snd_cmd, (void *)MON_CMD_LAN_DHCPC,
-		(n < LAN_DHCP_FAST_TRIES ? 10 : 60) * 100);
+	lan_dhcp_arm((n < LAN_DHCP_FAST_TRIES ? 10 : 60) * 100);
 }
 #endif
+
+/* health thread, every 30 s: a retry chain that should run but has no timeout pending
+ * and no command in the mailbox (both were refused) is started again */
+void LAN_dhcp_watch(void)
+{
+#ifdef	CONFIG_DHCPC
+	if (lan_dhcp_active && !lan_dhcp_armed && !lan_dhcp_queued) {
+		diag_printf("LAN: DHCP retries restarted\n");
+		lan_dhcp_arm(1);
+	}
+#endif
+}
 
 extern void DHCPC_renew(const char *intf);
 extern void DHCPC_free( char *intf);
@@ -360,8 +406,8 @@ int lan_set_ip(void)
     		diag_printf("Getting IP from DHCP server, please wait...\n");
         DHCPC_init(LAN_NAME, &dhcp_ip_set, 0);
     		DHCPC_renew(LAN_NAME);
-    		untimeout((timeout_fun *)mon_snd_cmd, (void *)MON_CMD_LAN_DHCPC);
-    		timeout((timeout_fun *)mon_snd_cmd, (void *)MON_CMD_LAN_DHCPC, 10 * 100);
+    		lan_dhcp_active = 1;
+    		lan_dhcp_arm(10 * 100);
             
             lan_up = false;
 	    primary_lan_ip_set.up = DISCONNECTED;
@@ -386,6 +432,13 @@ int lan_set_ip(void)
     else
 #endif
     {
+#ifdef	CONFIG_DHCPC
+		/* static address: no DHCP chain (or watch) any more */
+		lan_dhcp_active = 0;
+		lan_dhcp_queued = 0;
+		untimeout((timeout_fun *)lan_dhcp_kick, 0);
+		lan_dhcp_armed = 0;
+#endif
 		lan_up = true;
 	
 		CFG_get_strn(CFG_LAN_IP, ipa, sizeof ipa);

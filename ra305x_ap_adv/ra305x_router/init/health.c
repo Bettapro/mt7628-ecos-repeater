@@ -25,6 +25,7 @@
 
 extern int CFG_get_str(int id, char *val);
 extern int mon_snd_cmd(int cmd);
+extern void LAN_dhcp_watch(void);
 extern long wg_ecos_unix_time(int sync);
 extern void logbuf_set_clock(long local_base);
 extern void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
@@ -345,12 +346,20 @@ void health_tick(void)
 	 * of filling the 16-slot table, which used to count as alive). Table full for
 	 * other users: no check this time, but no restart either */
 	if (!alarm_probe_pending) {
+		static int full;	/* rounds in a row with the table full */
 		alarm_probe_pending = 1;	/* before: the probe may run before timeout() returns */
 		if (!timeout((timeout_fun *)health_alarm_probe, 0, 1)) {
 			alarm_probe_pending = 0;
-			wd_alive(WD_NETALARM);
-		}
+			/* a hung alarm thread never retires its entries, so the table stays full:
+			 * full for 10 rounds (5 minutes) in a row counts as not alive */
+			if (++full < 10)
+				wd_alive(WD_NETALARM);
+			else if (full == 10)
+				diag_printf("health: timeout table full for 5 minutes\n");
+		} else
+			full = 0;
 	}
+	LAN_dhcp_watch();	/* LAN DHCP retries still scheduled */
 	if (first) {
 		first = 0;
 		health_event("Started");

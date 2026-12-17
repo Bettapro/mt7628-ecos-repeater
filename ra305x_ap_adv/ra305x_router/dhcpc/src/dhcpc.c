@@ -98,6 +98,32 @@ static void lease_function(dhcpc_if *difp)
 }
 
 
+/* longest lease used, in seconds: 10 ms ticks of a signed 32-bit timeout() delay */
+#define DHCPC_LEASE_MAX_S	(0x7fffffffUL / 100)
+
+/* T1 and T2 in 10 ms ticks from the server's values in seconds (0: not given) and the
+ * lease (at most DHCPC_LEASE_MAX_S): defaults 1/2 and 7/8 of the lease, and always
+ * 0 < t1 <= t2 <= lease, so every delay of lease_function is positive (a T1 above T2
+ * or a T2 above the lease used to give negative delays and immediate renewals) */
+static void dhcpc_lease_times(unsigned int lease_s, unsigned int t1_s, unsigned int t2_s,
+    unsigned int *t1, unsigned int *t2)
+{
+    unsigned int expiry = lease_s * 100;
+
+    if (t2_s && t2_s <= lease_s)
+        *t2 = t2_s * 100;
+    else
+        *t2 = expiry - expiry / 8;
+    if (t1_s && t1_s <= lease_s && t1_s * 100 <= *t2)
+        *t1 = t1_s * 100;
+    else
+        *t1 = expiry / 2 <= *t2 ? expiry / 2 : *t2;
+    if (!*t1)
+        *t1 = 1;
+    if (*t2 < *t1)
+        *t2 = *t1;
+}
+
 static void new_lease(dhcpc_if *difp)
 {
     struct dhcp_lease *lease = &difp->lease;
@@ -127,10 +153,11 @@ static void new_lease(dhcpc_if *difp)
     }
 
     tag = ntohl(tag);
-    /* the expiry is kept in 10 ms ticks in 32 bits: a lease longer than about 497 days
-     * would wrap to a short one; 0xffffffff (infinite) is handled above */
-    if (tag > 0xffffffffUL / 100 - 1)
-        tag = 0xffffffffUL / 100 - 1;
+    /* the expiry is kept in 10 ms ticks, and timeout() takes a signed 32-bit delay: a
+     * lease longer than about 248 days is renewed as one of 248 days (longer ones wrapped
+     * to short or negative delays); 0xffffffff (infinite) is handled above */
+    if (tag > DHCPC_LEASE_MAX_S)
+        tag = DHCPC_LEASE_MAX_S;
     // Get lease time;
     DHCPC_DBG("get new lease time: %d secs", tag);
     lease->leased_time = tag;
@@ -145,27 +172,17 @@ static void new_lease(dhcpc_if *difp)
         return;
     }
 
-    // Get t2
-    tag = 0;
-    if (dhcpc_get_option(&difp->rxpkt, DHCP_T2, sizeof(tag), &tag) && tag != 0)
+    // Get t2 and t1 (seconds from the server, 0: not given)
     {
-        lease->t2 = ntohl(tag) * 100;
-        DHCPC_DBG("get DHCP_T2: %d secs", ntohl(tag));
-    }
-    else
-    {
-        lease->t2 = lease->expiry - lease->expiry/8;
-    }
-
-    tag = 0;
-    if (dhcpc_get_option(&difp->rxpkt, DHCP_T1, sizeof(tag), &tag) && tag != 0)
-    {
-        lease->t1 = ntohl(tag) * 100;
-        DHCPC_DBG("get DHCP_T1: %d secs", ntohl(tag));
-    }
-    else
-    {
-        lease->t1 = lease->expiry/2;
+        unsigned int t1s = 0, t2s = 0;
+        tag = 0;
+        if (dhcpc_get_option(&difp->rxpkt, DHCP_T2, sizeof(tag), &tag))
+            t2s = ntohl(tag);
+        tag = 0;
+        if (dhcpc_get_option(&difp->rxpkt, DHCP_T1, sizeof(tag), &tag))
+            t1s = ntohl(tag);
+        DHCPC_DBG("get DHCP_T1/T2: %u/%u secs", t1s, t2s);
+        dhcpc_lease_times(lease->leased_time, t1s, t2s, &lease->t1, &lease->t2);
     }
 
     if ((CFG_get(CFG_WAN_DHCP_MAN, &val) != -1) && (val == 1))

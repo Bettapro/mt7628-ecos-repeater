@@ -23,6 +23,7 @@
 #include "tls13.h"
 #include "ws.h"
 #include "crypto_ecos.h"
+#include <group.h>	/* group_cfg_lock */
 
 extern int CFG_get_str(int id, char *val);
 extern int CFG_set_str(int id, char *val);
@@ -172,8 +173,13 @@ static int sntp_ask(const char *server, const char **why)
 	n = recv(fd, pkt, sizeof pkt, 0);
 	close(fd);
 	if (n < 48 || (pkt[0] & 7) != 4) return -1;
+	/* unsynchronised server (LI 3) or Kiss-o'-Death (stratum 0): no usable time */
+	if ((pkt[0] >> 6) == 3 || pkt[1] == 0) return -1;
 	secs = (unsigned long)pkt[40] << 24 | pkt[41] << 16 | pkt[42] << 8 | pkt[43];
-	if (secs < 3900000000UL) return -1; /* before 2023: not a real answer */
+	/* before 2023: not a real answer. NTP era 1 starts on 2036-02-07 with small values;
+	 * secs - 2208988800 is still right modulo 2^32, up to 2038-01-19 where the 32-bit
+	 * time of this firmware ends (61505152 = 2^31 - (2^32 - 2208988800)) */
+	if (secs == 0 || (secs < 3900000000UL && secs >= 61505152UL)) return -1;
 	{
 		/* both values together: other threads compute the time from the pair */
 		long nu = (long)(secs - 2208988800UL), nb = uptime(), old = 0;
@@ -591,9 +597,13 @@ static void seed_renew(void)
 	x_getrandom(seed, 32);
 	wg_b64_encode32(val, seed);
 	memset(seed, 0, sizeof seed);
+	/* the group lock: a save in the middle of a group package or a page POST would
+	 * write their half-made changes */
+	group_cfg_lock();
 	CFG_set_str(CFG_SYS_RND_SEED, val);
 	CFG_commit(CFG_NO_EVENT);
 	if (CFG_save_user()) diag_printf("wg: saving key/seed failed\n");
+	group_cfg_unlock();
 }
 
 /* device key and settings; with the tunnel enabled, starts the rx and tx threads */
@@ -637,6 +647,15 @@ static void boot(void)
 		seed_renew();
 	else if (enabled)
 		seed_renew_pending = 1;
+	else {
+		/* a group node seals every message with x_getrandom nonces: its seed is renewed
+		 * too, else every boot starts the pool from the same seed and MAC */
+		char role[16];
+		role[0] = 0;
+		CFG_get_strn(CFG_SYS_GROUP_ROLE, role, sizeof role);
+		if (!strcmp(role, "controller") || !strcmp(role, "member"))
+			seed_renew_pending = 1;
+	}
 	if (!enabled) { memset(key, 0, sizeof key); set_status(WG_OFF, "Disabled"); return; }
 
 	CFG_get_str(CFG_SYS_ADMPASS, val);

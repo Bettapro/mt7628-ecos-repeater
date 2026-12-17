@@ -2444,35 +2444,38 @@ static int lst_alloc(void)
 	return 0;
 }
 
-/* Table full: the entry closest to its timeout makes room */
+/* Table full: the entry closest to its timeout among the next LST_RECLAIM_SPAN
+ * buckets (a rotating window, about 64 entries) makes room; the whole table is
+ * walked only when that window is empty. */
+#define	LST_RECLAIM_SPAN	32
+static u_int	lst_reclaim_at = 0;
+
 static void lst_reclaim(void)
 {
 	lstate_t **lp, **best = NULL;
-	int i;
+	int i, n;
 
-	for (i = 0; i < LST_HSIZE; i++)
+	for (n = 0; n < LST_HSIZE && (best == NULL || n < LST_RECLAIM_SPAN); n++) {
+		i = (lst_reclaim_at + n) & (LST_HSIZE - 1);
 		for (lp = &lst_table[i]; *lp != NULL; lp = &(*lp)->ls_next)
 			if (best == NULL || (*lp)->ls_age < (*best)->ls_age)
 				best = lp;
+	}
+	lst_reclaim_at = (lst_reclaim_at + n) & (LST_HSIZE - 1);
 	if (best != NULL) {
 		lst_unlink(best);
 		fr_lstate_full++;
 	}
 }
 
-/*
- * The rules were reloaded since ls was checked: do they still keep state for
- * its connection? The packet that opened it is rebuilt from fin and checked
- * as it was, same direction and interface.
- */
-static int lst_recheck(lstate_t *ls, int rev, ip_t *ip, fr_info_t *fin, mb_t *m)
+/* the packet that opened ls, rebuilt from fin, through the rules of one direction */
+static u_32_t lst_scan(lstate_t *ls, int rev, int out, ip_t *ip, fr_info_t *fin, mb_t *m)
 {
 	fr_info_t f;
-	u_32_t pass;
 
 	bcopy((char *)fin, (char *)&f, sizeof(f));
-	f.fin_out = ls->ls_out;
-	f.fin_ifp = ls->ls_ifp[ls->ls_out];
+	f.fin_out = out;
+	f.fin_ifp = ls->ls_ifp[out];
 	if (rev) {
 		f.fin_saddr = ls->ls_src;
 		f.fin_daddr = ls->ls_dst;
@@ -2483,9 +2486,29 @@ static int lst_recheck(lstate_t *ls, int rev, ip_t *ip, fr_info_t *fin, mb_t *m)
 			f.fin_data[1] = fin->fin_data[0];
 		}
 	}
-	f.fin_fr = ipfilter[ls->ls_out][fr_active];
-	pass = f.fin_fr ? fr_scanlist(fr_pass, ip, &f, m) : fr_pass;
-	return (pass & (FR_PASS|FR_KEEPSTATE)) == (FR_PASS|FR_KEEPSTATE);
+	f.fin_fr = ipfilter[out][fr_active];
+	return f.fin_fr ? fr_scanlist(fr_pass, ip, &f, m) : fr_pass;
+}
+
+/*
+ * The rules were reloaded since ls was checked: do they still keep state for
+ * its connection? The packet that opened it is checked as it was, same
+ * direction and interface; then through the list of the other direction on
+ * its other interface when known (the "in" list of the network it came from:
+ * a REACH that lost the destination blocks it there).
+ */
+static int lst_recheck(lstate_t *ls, int rev, ip_t *ip, fr_info_t *fin, mb_t *m)
+{
+	u_32_t pass;
+	void *other = ls->ls_ifp[!ls->ls_out];
+
+	pass = lst_scan(ls, rev, ls->ls_out, ip, fin, m);
+	if ((pass & (FR_PASS|FR_KEEPSTATE)) != (FR_PASS|FR_KEEPSTATE))
+		return 0;
+	if (other == NULL || other == LST_LOCAL)
+		return 1;
+	pass = lst_scan(ls, rev, !ls->ls_out, ip, fin, m);
+	return (pass & FR_PASS) != 0;
 }
 
 /* ICMP error about a packet of a connection with an entry (port unreachable,

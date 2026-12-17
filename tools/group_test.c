@@ -157,8 +157,11 @@ static void test_set(void)
 	assert(!strcmp(out, "time;dhcp;maint"));
 	group_set_parse("wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint", &g);
 	assert(g.cats == GROUP_C_ALL && g.nets == 0x7f);
-	/* what a member accepts: empty is everything, "none" nothing */
-	assert(group_accept_parse("", &g) == 0 && g.cats == GROUP_C_ALL && g.nets == 0x7f);
+	/* what a member accepts: empty is every network and category but admin and maint (opted
+	 * in by naming them), "none" nothing */
+	assert(group_accept_parse("", &g) == 0 && g.cats == GROUP_C_DEFAULT_ACCEPT && g.nets == 0x7f);
+	assert(!(g.cats & (GROUP_C_ADMIN | GROUP_C_MAINT)) && (g.cats & GROUP_C_WIFI) && (g.cats & GROUP_C_DHCP));
+	assert(group_accept_parse("wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint", &g) == 0 && g.cats == GROUP_C_ALL);
 	assert(group_accept_parse("none", &g) == 0 && g.cats == 0);
 	assert(group_accept_parse("bogus", &g) == -1);
 	printf("set ok\n");
@@ -536,10 +539,20 @@ static void test_accept(void)
 	m.writes = 0;
 	apply_acc(&m, "none", blob, n, &r);
 	assert(r.used.cats == 0 && m.writes == 0 && r.changed == 0);
-	/* accepting everything is the same as no choice */
+	/* no choice takes everything of this manifest (no admin or maint in it) */
 	member(&m);
 	apply_acc(&m, "", blob, n, &r);
 	assert(r.used.cats == r.got.cats && r.used.nets == r.got.nets && r.skipped == 0);
+	/* admin and maint shared: taken only by a member that names them */
+	n = build(&c, "wifi:1;admin;maint", blob);
+	member(&m);
+	apply_acc(&m, "", blob, n, &r);
+	assert(r.used.cats == GROUP_C_WIFI && !(r.changed & (GROUP_C_ADMIN | GROUP_C_MAINT)));
+	assert(!strcmp(st_get(&m, "SYS_ADMPASS"), "memberpw"));
+	member(&m);
+	apply_acc(&m, "wifi:1;admin;maint", blob, n, &r);
+	assert(r.used.cats == (GROUP_C_WIFI | GROUP_C_ADMIN | GROUP_C_MAINT));
+	assert(!strcmp(st_get(&m, "SYS_ADMPASS"), "controllerpw") && (r.changed & GROUP_C_ADMIN));
 	printf("accept ok\n");
 }
 

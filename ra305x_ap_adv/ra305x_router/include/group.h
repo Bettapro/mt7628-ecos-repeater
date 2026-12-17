@@ -15,6 +15,9 @@
 #define GROUP_C_DHCP		0x20	/* DHCP reservations */
 #define GROUP_C_MAINT		0x40	/* remote syslog, uplink watchdog, Telnet switch, daily restart */
 #define GROUP_C_ALL		0x7f
+/* what a member accepts with no choice saved: everything but the admin credentials and
+ * the maintenance settings (Telnet, remote syslog, restarts), which a member opts in to */
+#define GROUP_C_DEFAULT_ACCEPT	(GROUP_C_ALL & ~(GROUP_C_ADMIN | GROUP_C_MAINT))
 #define GROUP_C_NETOFF		0x100	/* group_apply only: a network switched on or off (no restart) */
 #define GROUP_C_UPLINK		0x200	/* group_apply only: the uplink followed a shared network */
 
@@ -29,7 +32,8 @@ struct group_set {
  * (wifi:1;clients;fw;time). 0, or -1 for a malformed text. */
 int group_set_parse(const char *s, struct group_set *g);
 void group_set_format(const struct group_set *g, char *out, int size);
-/* SYS_GROUP_ACCEPT: like group_set_parse, but empty accepts everything */
+/* SYS_GROUP_ACCEPT: like group_set_parse, but empty accepts GROUP_C_DEFAULT_ACCEPT (every
+ * network) */
 int group_accept_parse(const char *s, struct group_set *g);
 /* what both sets name (a Wi-Fi category without networks is dropped) */
 void group_set_and(const struct group_set *a, const struct group_set *b, struct group_set *out);

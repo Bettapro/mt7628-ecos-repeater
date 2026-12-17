@@ -178,6 +178,10 @@ void process_multipart(http_req *req)
 			*(startp-4) = '\0'; /* \r\n-- */
 
 		startp += strlen(boundary);
+		/* a boundary at the very end of the body (no "--" or line end after it): stop, the
+		 * next steps would read past the buffer */
+		if (startp + 2 > req->content->buf + req->content->len)
+			break;
 
 		if(*startp=='-' && *(startp+1)=='-')
 			break;  /* end */ /* Roger: This check method is right?? */

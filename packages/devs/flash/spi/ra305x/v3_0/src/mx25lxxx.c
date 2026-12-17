@@ -702,8 +702,9 @@ static int mx25lxxx_erase_sector(struct cyg_flash_dev *dev, cyg_flashaddr_t bloc
 	raspi_unprotect();
 #ifdef  CONFIG_MT7628_ASIC 
 	bbu_spic_trans(OPCODE_SE, block_base, NULL, 4, 0, 0);
-	raspi_wait_ready(950);
-	retval = CYG_FLASH_ERR_OK;
+	/* the erase is done only when the chip says so: a status read failure or a busy
+	 * chip is an erase error, not success */
+	retval = raspi_wait_ready(950) ? CYG_FLASH_ERR_ERASE : CYG_FLASH_ERR_OK;
 #else
 
 	/* Set up command buffer. */
@@ -713,9 +714,8 @@ static int mx25lxxx_erase_sector(struct cyg_flash_dev *dev, cyg_flashaddr_t bloc
 	buf[3] = block_base;
 
 	spic_write(buf, 4, 0 , 0);
-	retval = CYG_FLASH_ERR_OK;
 	/* Wait until finished write command. */
-	raspi_wait_ready(950);
+	retval = raspi_wait_ready(950) ? CYG_FLASH_ERR_ERASE : CYG_FLASH_ERR_OK;
 #endif
 	return retval;
 }

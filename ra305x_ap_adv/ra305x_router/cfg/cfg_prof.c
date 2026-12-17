@@ -126,6 +126,8 @@ unsigned int flsh_cfg_fwm_off;
 static unsigned int flsh_cfg_sz;
 /* 1: configuration loaded from the backup copy; -1: bad checksum accepted */
 static int cfg_from_backup;
+/* saves refused in a row because the backup copy could not be written before an erase */
+static int cfg_erase_nobak;
 /* cfg/cfg_backup.c: appends the record at flash offset off (len bytes) as a backup slot */
 extern int cfg_backup_write(unsigned int off, unsigned int len);
 int CFG_save_user(void);
@@ -1599,6 +1601,20 @@ int CFG_write_prof(char * file, int max)
                 break;
         }
     }
+    /* stopped at max with settings left: the copy would end in the middle of the list
+     * (a restore would silently drop the rest); the read-only items after the checksum
+     * are never written, so only a writable one left counts */
+    if (optr >= max) {
+        for (; (i < list->num) && ( p < endp ); i++, p=(cfgobj*)((unsigned int)(p+1)+ p->len ) ) {
+            cid=p->cid;
+            if ( cid >= CFG_ID_CHKSUM  || cid <= CFG_ID_HEADER )
+                continue;
+            if (!cid_ok(cid))
+                break;
+            diag_printf("CFG_write_prof: settings longer than %d bytes\n", max);
+            return -1;
+        }
+    }
     optr+=sprintf(file+optr,"\n");
 
     cfg_log("CFG_write_prof: %d items!, size=%d\n", i, optr);
@@ -2065,9 +2081,23 @@ int CFG_save(int id)
          * does and nothing is written); skipped when there is no known-good record */
         if (cfg_from_backup == 0 && cfg_flash.offset >= 0 && cfg_flash.len > 0 &&
             (unsigned int)cfg_flash.len < flsh_cfg_sz &&
-            (unsigned int)(cfg_flash.offset + cfg_flash.len) <= flsh_cfg_sz &&
-            cfg_backup_write(flsh_cfg_off + cfg_flash.offset, cfg_flash.len))
-            diag_printf("CFG: backup copy not written before the erase\n");
+            (unsigned int)(cfg_flash.offset + cfg_flash.len) <= flsh_cfg_sz) {
+            if (cfg_backup_write(flsh_cfg_off + cfg_flash.offset, cfg_flash.len)) {
+                /* the current record exists nowhere else: a power loss between the erase
+                 * and the new record would leave factory defaults. The save is refused
+                 * (the next one tries again); after 3 refusals in a row the erase goes
+                 * ahead, so a backup sector that keeps failing does not stop every save.
+                 * With a main copy loaded from the backup (1) the backup already holds
+                 * it; with no good copy at all (-1) there is nothing to keep. */
+                if (++cfg_erase_nobak < 3) {
+                    diag_printf("CFG: backup copy not written, save refused (%d)\n", cfg_erase_nobak);
+                    rc = -1;
+                    goto err;
+                }
+                diag_printf("CFG: backup copy not written before the erase\n");
+            }
+        }
+        cfg_erase_nobak = 0;
         /* scheduler not locked: the erase takes up to about a second, and with the scheduler
          * locked no DSR ran (Wi-Fi and Ethernet receive rings overflowed); the flash layer
          * has its own lock and this save holds cfg_save_mx */
@@ -2595,6 +2625,7 @@ static int cfg_drop_private(char *buf, int n)
 	return w;
 }
 
+/* the settings as text in buf; -1 if buf is too small for all of them (never a cut copy) */
 int CFG_backup_text(char *buf, int size)
 {
 	int n;
@@ -2622,7 +2653,7 @@ void CFG_reset_default()
 	 * entropy seed is kept; it authenticates nothing. New keys are made at
 	 * the next boot. */
 	seed[0] = '\0';
-	CFG_get_str(CFG_SYS_RND_SEED, seed);
+	CFG_get_strn(CFG_SYS_RND_SEED, seed, sizeof seed);	/* a longer value (console) is cut */
 	CFG_init_prof();
 	CFG_set_str(CFG_SYS_RND_SEED, seed);
 

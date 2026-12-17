@@ -668,6 +668,47 @@ int httpd_flush(http_req *req)
 	return req->conn_fp ? fflush(req->conn_fp) : 0;
 }
 
+/* 1 if the form body names field=value exactly, as one of its fields */
+static int http_form_has(const char *q, int len, const char *field)
+{
+	int n = strlen(field), i;
+
+	for (i = 0; i + n <= len; i++)
+		if ((i == 0 || q[i - 1] == '&') && !memcmp(q + i, field, n) && (i + n == len || q[i + n] == '&'))
+			return 1;
+	return 0;
+}
+
+/* POSTs that change no setting and can take seconds (Wi-Fi scan, ping and DNS, one
+ * traceroute hop): run without the settings lock, so the group thread does not wait for
+ * them. One ACTION only, so a second one cannot ride along without the lock. */
+static int http_post_unlocked(http_req *req)
+{
+	const char *q = req->query;
+	int len = req->query_len, i, actions = 0;
+
+	if (!strcmp(req->file, "wifi_scan.html"))
+		return 1;
+	if (strcmp(req->file, "system_apply.html") || !q || len <= 0)
+		return 0;
+	/* a field name written with % or + escapes is decoded later (query_init): the raw
+	 * scan below would not see it, so such a body keeps the lock */
+	for (i = 0; i < len; i++) {
+		if (i == 0 || q[i - 1] == '&') {
+			int j = i;
+			while (j < len && q[j] != '=' && q[j] != '&') {
+				if (q[j] == '%' || q[j] == '+')
+					return 0;
+				j++;
+			}
+		}
+	}
+	for (i = 0; i + 7 <= len; i++)
+		if ((i == 0 || q[i - 1] == '&') && !memcmp(q + i, "ACTION=", 7))
+			actions++;
+	return actions == 1 && (http_form_has(q, len, "ACTION=diag") || http_form_has(q, len, "ACTION=trace"));
+}
+
 /* host[:port] of a "scheme://host[:port]/..." URL compared with the Host header */
 static int http_url_host_is(const char *url, const char *host)
 {
@@ -728,7 +769,7 @@ unsigned int write_flsh_cfg_fwm_off = 0;
 /* Request body limits (Content-Length) by target, checked before reading the body */
 #define HTTPD_BODY_MAX		(16*1024)
 #define HTTPD_BODY_RULES_MAX	(32*1024)	/* fw_apply.html: up to 24 rules, URL-encoded */
-#define HTTPD_BODY_CONFIG_MAX	(24*1024)	/* config_restore.html: a file up to 16000 bytes, multipart */
+#define HTTPD_BODY_CONFIG_MAX	(40*1024)	/* config_restore.html: a file up to 32000 bytes, multipart */
 /* firmware_apply.html: the largest image ramboot accepts (RB_MAX_PAYLOAD, 1 MiB, plus
  * the 64-byte uImage header: cli/ramboot.c), plus the multipart framing */
 #define HTTPD_BODY_FW_MAX	(1024*1024 + 64 + 4096)
@@ -1124,7 +1165,7 @@ static void handle_request(struct httpmsg *msg)
 
 	/* a POST changes settings: never at the same time as the group thread applies or saves
 	 * them (init/group.c) */
-	if (req->method == METHOD_POST) {
+	if (req->method == METHOD_POST && !http_post_unlocked(req)) {
 		group_cfg_lock();
 		do_file(req);
 		group_cfg_unlock();
@@ -1464,20 +1505,10 @@ static void do_file(http_req *req)
 				WEB_printf(req, RESTART_MSG_PAGE);
 			}
 		else*/
-		/* CMD_PAGE (cgiFileMiss) sends the restart page and then runs the command here,
-		 * restarting LAN/Wi-Fi: the page must leave first, as before the output buffering */
-		/* CSRF: CMD_PAGE changes the settings, so as the compiled pages it is
-		 * accepted only with POST (Origin/Referer checked above); a GET from an
-		 * <img> on any site carries the cached credentials and neither header */
-		if (!strcmp(req->file, CMD_PAGE) && req->method != METHOD_POST) {
-			diag_printf("[HTTPD]: %s with GET refused\n", req->file);
-			err_code = HTTP_METHOD_NA;
-		} else {
-			if (!strcmp(req->file, CMD_PAGE))
-				httpd_flush_each = 1;
-			if (cgiFileMiss(req) != 0)
-				err_code = HTTP_NOT_FOUND;
-		}
+		/* the legacy CMD_PAGE (CGI_do_cmd: any setting, no checks) is gone: cgiFileMiss
+		 * answers -1 for it as for any unknown page */
+		if (cgiFileMiss(req) != 0)
+			err_code = HTTP_NOT_FOUND;
 	}
 
 err_out:

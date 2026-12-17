@@ -72,9 +72,15 @@ void user_config(int lan_updated, int wan_updated)
 		if (strcmp(username, userinfo[i].username) || strcmp(passwd, userinfo[i].passwd) ||
 			(lan_updated && userinfo[i].listenif ==0)||(wan_updated && userinfo[i].listenif == 1))
 		{
-			bzero(&(userinfo[i]), sizeof(struct userinfo_t));
-			strncpy(userinfo[i].username, username,sizeof(userinfo[i].username)-1);
-			strncpy(userinfo[i].passwd, passwd,sizeof(userinfo[i].passwd)-1);
+			/* built aside and copied in one step: the request thread checks passwords at
+			 * the same priority, and an emptied entry meant "no password" for a moment */
+			struct userinfo_t u;
+			bzero(&u, sizeof u);
+			strncpy(u.username, username, sizeof(u.username)-1);
+			strncpy(u.passwd, passwd, sizeof(u.passwd)-1);
+			cyg_scheduler_lock();
+			userinfo[i] = u;
+			cyg_scheduler_unlock();
 		}
 	}
 }
@@ -84,6 +90,8 @@ void user_config(int lan_updated, int wan_updated)
  * mistake up to 15 minutes; a successful login resets the count. */
 #define AUTH_FAIL_SLOTS	8
 static struct { unsigned int ip; int fails; time_t until; } auth_fail[AUTH_FAIL_SLOTS];
+/* set by auth_check: every slot holds an active refusal and this address has none */
+static int auth_table_full;
 
 /* slot of ip; with create a new one, never taking the slot of an address that is still
  * refused (else rotating through more addresses than slots would undo every refusal):
@@ -150,13 +158,14 @@ int auth_check( http_req *req)
 		time_t now = time(0);
 		if (s >= 0 && auth_fail[s].until > now)
 			return HTTP_FORBIDDEN;
-		/* every slot holds an active refusal (guessing from many addresses): an
-		 * address not in the table is refused too until one of them expires */
+		/* every slot holds an active refusal (guessing from many addresses): an address
+		 * not in the table is still checked, so the right password always gets in, but a
+		 * wrong one gets 403 instead of a new login prompt */
+		auth_table_full = 0;
 		if (s < 0) {
 			for (k = 0; k < AUTH_FAIL_SLOTS && auth_fail[k].until > now; k++)
 				;
-			if (k == AUTH_FAIL_SLOTS)
-				return HTTP_FORBIDDEN;
+			auth_table_full = k == AUTH_FAIL_SLOTS;
 		}
 	}
 	
@@ -205,6 +214,11 @@ int auth_check( http_req *req)
 		SysLog(LOG_AUTH|SYS_LOG_NOTICE|LOGM_HTTPD, STR_authentication_failed " (%s)", NSTR(addr));
 #endif
 		auth_failed(req->ip);
+		if (auth_table_full) {
+			/* no per-address count is possible: slow every wrong guess down instead */
+			cyg_thread_delay(200);
+			return HTTP_FORBIDDEN;
+		}
 		goto send_auth;
 	}
 	

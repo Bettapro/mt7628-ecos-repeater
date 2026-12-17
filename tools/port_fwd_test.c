@@ -156,6 +156,11 @@ int main(void)
 	nout = 0;
 	pf_rule_fw_lines(&r, &env, collect);
 	assert(nout == 1 && !strcmp(out[0], "pass out quick on br0 proto tcp/udp from any to 10.0.1.30/32 port 6999 >< 7010 keep state\n"));
+	/* a range ending at 65535: ">< 65536" would not parse */
+	parse_ok("1;;tcp;65530-65535;10.0.1.30;", &r);
+	nout = 0;
+	pf_rule_fw_lines(&r, &env, collect);
+	assert(nout == 1 && !strcmp(out[0], "pass out quick on br0 proto tcp from any to 10.0.1.30/32 port >= 65530 keep state\n"));
 	parse_ok("1;;udp;5000;10.0.1.30;", &r);
 	pf_rule_nat_line(&r, &env, line, sizeof line);
 	assert(!strcmp(line, "rdr eth1 192.168.1.221/32 port 5000 -> 10.0.1.30 port 5000 udp\n"));

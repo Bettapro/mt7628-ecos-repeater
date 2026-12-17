@@ -422,7 +422,7 @@ assert 'is_block_ifp(ip_fwd_ifp(dst))' in source_of('ipfilter/ip_state.c'), 'no 
 fnat = source_of('ipfilter/ip_fastnat.c')
 assert '(m->m_len < 40)' in fnat and 'in_cksum(m, hlen)' not in fnat, 'fast NAT: header in the first mbuf, inline header checksum'
 assert 'fw_bridged_check(ifp, &m)' in source_of('tcpip/sys/net/if_ethersubr.c').split('bif == BDG_BCAST || bif == BDG_MCAST) && ether_type_ip(eh)')[1][:400], 'broadcasts of a bridged network meet its rules'
-assert 'tag = 0xffffffffUL / 100 - 1;' in source_of('dhcpc/src/dhcpc.c')
+assert 'if (tag > DHCPC_LEASE_MAX_S)' in source_of('dhcpc/src/dhcpc.c')
 print('PASS: 3.6.9 admin credential buffers, one config save at a time, POST and group lock, group COMMAND, scan by POST, bounded lists, seed after an hour, restart minute, group deadlines/undo/backoff/replay, light state, fast NAT, bridged broadcasts, DHCP lease')
 
 # 3.6.10: restart after flash writes, no raw flash commands, DNS rebinding, bridged filter lock, NAT fast path after a reload
@@ -459,5 +459,178 @@ assert outc.index('nat->nat_flags &= ~IPN_FCRECHECK;') < outc.index('nat_check_f
 for name in ('int ip_natin(ip, fin)', 'int ip_natout(ip, fin)'):
     assert 'IPN_FCRECHECK' not in c_function(nat_src, name), name
 assert re.search(r'#define\s+IPN_FCRECHECK\s+0x00800000', source_of('ipfilter/include/ip_nat.h'))
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.10"', source_of('include/version.h'))
-print('PASS: 3.6.10 restart waits for flash writes, console spi wr/er refused, Host check without a password (DNS rebinding), bridged filter under splnet, NAT fast path only after the reloaded rules, version')
+print('PASS: 3.6.10 restart waits for flash writes, console spi wr/er refused, Host check without a password (DNS rebinding), bridged filter under splnet, NAT fast path only after the reloaded rules')
+
+# ---- 3.6.11 ----
+# 3.6.11 packet path (fork A): paste into tools/test_wifi_ui.py (uses source_of, c_function, re)
+lst_src = source_of('ipfilter/ip_state.c')
+recheck = c_function(lst_src, 'static int lst_recheck(lstate_t *ls, int rev, ip_t *ip, fr_info_t *fin, mb_t *m)')
+assert recheck.count('lst_scan(ls, rev, ') == 2 and 'lst_scan(ls, rev, !ls->ls_out, ip, fin, m)' in recheck, 'a reload re-checks both directions'
+assert recheck.index('(FR_PASS|FR_KEEPSTATE)) != (FR_PASS|FR_KEEPSTATE)') < recheck.index('other == NULL || other == LST_LOCAL') < recheck.index('lst_scan(ls, rev, !ls->ls_out'), 'the other list only on a known interface'
+assert 'f.fin_fr = ipfilter[out][fr_active];' in c_function(lst_src, 'static u_32_t lst_scan(')
+reclaim = c_function(lst_src, 'static void lst_reclaim(void)')
+assert 'LST_RECLAIM_SPAN' in reclaim and 'lst_reclaim_at = (lst_reclaim_at + n) & (LST_HSIZE - 1);' in reclaim, 'a full table is not walked whole for every new flow'
+fr_src = c_function(source_of('ipfilter/ip_fastnat.c'), 'static int fcache_routes(nat_t *nat)')
+assert fr_src.index('nat->nat_flags &= ~IPN_FASTCACHE;') < fr_src.index('rtalloc1') < fr_src.index('nat->nat_rt = rt;') < fr_src.index('rtfree(old_rt);'), 'off the fast path before the routes change, old routes released last'
+mon_fw = source_of('init/mon_task.c')
+mon_down = mon_fw[mon_fw.index('/******* Modules down *******/'):mon_fw.index('/******* Modules up *******/')]
+assert mon_down.index('FW_flush();') < mon_down.index('net_extra_fw_rules(FW_setrule);') < mon_down.index('fw_reload_unlock();'), 'isolation and traffic rules back right after a WAN stop flush'
+assert 'else if (hi == 65535)\n\t\tsnprintf(port, sizeof port, "port >= %d", lo);' in source_of('init/port_fwd.c'), 'a forwarded range up to 65535 gives a valid rule'
+fc_clear = c_function(source_of('lib/net_rt.c'), 'static void ip_forward_cache_clear(void)\n{')
+assert fc_clear.index('splnet()') < fc_clear.index('RTFREE(ipforward_rt.ro_rt);') < fc_clear.index('splx(s);'), 'route cache cleared under the network lock'
+print('PASS: 3.6.11 packet path: light state re-checked in both directions, bounded reclaim, fast NAT route change, rules back after a WAN stop, port forward to 65535, route cache lock')
+
+# 3.6.11 (fork B): group default accept, admin reload, failed saves, reply deadline, commands, login limiter, POST lock, legacy CMD, multipart, traceroute DNS
+httpd_b = source_of('httpd/src/httpd.c')
+api_b = source_of('httpd/src/http_api.c')
+hcfg_b = source_of('init/httpd_config.c')
+with tempfile.TemporaryDirectory(prefix='tomada-http-post-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    impl = (c_function(httpd_b, 'static int http_form_has(const char *q, int len, const char *field)')
+            + c_function(httpd_b, 'static int http_post_unlocked(http_req *req)')
+            + c_function(api_b, 'char *check_pattern(char *sp, int len, char *pattern)')
+            + c_function(hcfg_b, 'void process_multipart(http_req *req)'))
+    cfile.write_text((repo / 'tools/http_post_test.c').read_text().replace('/* IMPLEMENTATION */', impl))
+    subprocess.run(['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+assert 'if (req->method == METHOD_POST && !http_post_unlocked(req)) {\n\t\tgroup_cfg_lock();\n\t\tdo_file(req);\n\t\tgroup_cfg_unlock();' in httpd_b, 'slow read-only POSTs only run without the lock'
+assert 'CMD_PAGE) && req->method' not in httpd_b and 'CGI_do_cmd(req);' not in c_function(diag, 'int\tcgiFileMiss(http_req *req)'), 'the legacy CMD page is gone'
+cgifunc = c_function(diag, 'char *cgiFunc(webpage_entry* fileptr, http_req *req)')
+assert 'CGI_do_cmd(req)' not in cgifunc and 'legacy CMD request ignored' in cgifunc, 'CMD= is ignored on every page'
+worker = c_function(diag, 'static void wifi_ui_worker(cyg_addrword_t arg)')
+assert worker.index('group_cfg_lock();') < worker.index('CFG_save_user()') < worker.index('group_cfg_unlock();'), 'the Wi-Fi worker saves under the settings lock'
+assert 'static char trace_host[64];' in diag and 'now_t - trace_at < 6000' in diag, 'traceroute resolves the name once per run'
+assert 'if (startp + 2 > req->content->buf + req->content->len)' in c_function(hcfg_b, 'void process_multipart(http_req *req)')
+auth_b = source_of('websrc/auth/auth_v2/auth_check.c')
+ac = c_function(auth_b, 'int auth_check( http_req *req)')
+assert 'auth_table_full = k == AUTH_FAIL_SLOTS;' in ac and ac.count('return HTTP_FORBIDDEN;') >= 3, 'a full limiter table still lets the right password in'
+assert ac.index('auth_failed(req->ip);') < ac.index('if (auth_table_full)'), 'a wrong password from an unknown address gets 403 when the table is full'
+uc_b = c_function(auth_b, 'void user_config(int lan_updated, int wan_updated)')
+assert 'bzero(&(userinfo[i])' not in uc_b and uc_b.index('cyg_scheduler_lock();') < uc_b.index('userinfo[i] = u;') < uc_b.index('cyg_scheduler_unlock();'), 'credentials replaced in one step'
+grp_b = source_of('init/group.c')
+assert 'g->cats = GROUP_C_DEFAULT_ACCEPT;' in c_function(grp_b, 'int group_accept_parse(const char *s, struct group_set *g)')
+assert re.search(r'#define GROUP_C_DEFAULT_ACCEPT\s+\(GROUP_C_ALL & ~\(GROUP_C_ADMIN \| GROUP_C_MAINT\)\)', source_of('include/group.h'))
+gs_b = c_function(grp_b, 'static int grp_save(void)')
+assert '!g_save_failed' in gs_b and 'g_save_failed = rc != 0;' in gs_b, 'a failed group save is written again'
+pull_b = c_function(grp_b, 'static void grp_pull(struct grp_peer *ctl, char *buf)')
+assert 'g_unsaved |= r.changed;' in pull_b and 'r.changed |= g_unsaved;' in pull_b and 'HTTPD_reconf = 1;' in pull_b, 'what a failed save needed is kept; admin credentials reach the web server'
+serve_b = c_function(grp_b, 'static void grp_serve(int ls, char *buf)')
+assert 'grp_write_by(s, (unsigned char *)buf, n, cyg_current_time() + 500)' in serve_b and 'grp_cmd_take' not in grp_b, 'reply deadline; command removed once delivered'
+assert 'g_peers[k].ip == ip' in c_function(grp_b, 'static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)'), 'a command goes only to the address its member announces from'
+assert 'ioctl(s, FIONBIO, &on);' in c_function(grp_b, 'static int grp_write_by(int s, const unsigned char *b, int n, cyg_tick_count_t deadline)')
+gjs = (web / 'group.js').read_text(encoding='utf-8')
+assert "var DEFAULT_ACCEPT = 'wifi:1,2,3,4,5,6,7;clients;fw;time;dhcp';" in gjs and "if (accept === DEFAULT_ACCEPT) accept = '';" in gjs
+assert 'empty for the default (every category but admin and maint' in (web / 'llms.txt').read_text(encoding='utf-8')
+print('PASS: 3.6.11 group: admin and maint opted in, admin credentials reloaded, failed saves retried, reply deadline, commands only to their member; login limiter lets the right password in; credentials swapped in one step; scan, ping and traceroute without the settings lock; Wi-Fi worker save under the lock; legacy CMD refused; multipart bounds; traceroute DNS once')
+
+# --- fork C (3.6.11 system / flash). Paste into tools/test_wifi_ui.py, in the 3.6.11 block.
+# Uses the helpers already defined there: repo, router, tempfile, subprocess, re, Path,
+# source_of(rel) (router-relative, CRLF folded), c_function(text, signature).
+#
+# ALSO CHANGE in the 3.6.9 block (the lease cap changed from 497 to 248 days):
+#   assert 'tag = 0xffffffffUL / 100 - 1;' in source_of('dhcpc/src/dhcpc.c')
+# ->
+#   assert 'if (tag > DHCPC_LEASE_MAX_S)' in source_of('dhcpc/src/dhcpc.c')
+#
+# tools/btn_func_test.c is already built and run by the "Buttons" block: its new checks
+# (button held when the state is loaded) run there with no change to the runner.
+
+# DHCP T1/T2 (dhcpc/src/dhcpc.c), host test built with AddressSanitizer and UBSan
+dhcpc_src = source_of('dhcpc/src/dhcpc.c')
+with tempfile.TemporaryDirectory(prefix='tomada-dhcpc-lease-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/dhcpc_lease_test.c').read_text().replace('/* IMPLEMENTATION */', c_function(dhcpc_src, 'static void dhcpc_lease_times(unsigned int lease_s')))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+assert re.search(r'#define DHCPC_LEASE_MAX_S\s+\(0x7fffffffUL / 100\)', dhcpc_src) and 'if (tag > DHCPC_LEASE_MAX_S)' in dhcpc_src
+new_lease = c_function(dhcpc_src, 'static void new_lease(dhcpc_if *difp)')
+assert 'dhcpc_lease_times(lease->leased_time, t1s, t2s, &lease->t1, &lease->t2);' in new_lease and 'ntohl(tag) * 100' not in new_lease, 'T1/T2 only through the clamp'
+
+# configuration: no erase without a backup copy, no cut backup, bounded seed copy
+cfgp = source_of('cfg/cfg_prof.c')
+save = c_function(cfgp, 'int CFG_save(int id)')
+assert save.index('if (++cfg_erase_nobak < 3) {') < save.index('rc=flsh_erase(flsh_cfg_off, flsh_cfg_sz );'), 'the erase waits for the backup copy'
+refuse = save[save.index('if (++cfg_erase_nobak < 3) {'):]
+assert refuse.index('rc = -1;') < refuse.index('goto err;') < refuse.index('rc=flsh_erase'), 'a refused save fails before the erase'
+assert save.count('cfg_erase_nobak = 0;') == 1
+wprof = c_function(cfgp, 'int CFG_write_prof(char * file, int max)')
+assert 'if (optr >= max) {' in wprof and 'settings longer than %d bytes' in wprof, 'a cut list is an error'
+assert 'CFG_get_strn(CFG_SYS_RND_SEED, seed, sizeof seed);' in c_function(cfgp, 'void CFG_reset_default()') and 'CFG_get_str(CFG_SYS_RND_SEED, seed)' not in cfgp
+
+# buttons: held at load ignored (host test), restarts held off for 2 minutes
+btn_src = source_of('init/btn_func.c')
+assert 'btn_state_from(&rst, IS_SWRST_ON() != 0);' in btn_src and 'btn_state_from(&st[i], pin_raw(ne.pin) == ne.high);' in btn_src and 'rst.pressed = ' not in btn_src
+brun = c_function(btn_src, 'static void btn_run(int act, const char *what)')
+assert brun.index('cyg_current_time() < BTN_REBOOT_HOLDOFF_TICKS') < brun.index('mon_snd_cmd(MON_CMD_REBOOT);'), 'no button restart in the first 2 minutes'
+assert re.search(r'#define BTN_REBOOT_HOLDOFF_TICKS\s+\(120 \* 100\)', btn_src)
+
+# watchdog of the network alarm thread, LAN DHCP retry chain
+health_src = source_of('init/health.c')
+tick = c_function(health_src, 'void health_tick(void)')
+assert 'if (++full < 10)' in tick and 'full = 0;' in tick and 'LAN_dhcp_watch();' in tick, 'a timeout table full for 5 minutes is not alive'
+lan_src = source_of('init/lan_start.c')
+assert 'timeout((timeout_fun *)mon_snd_cmd, (void *)MON_CMD_LAN_DHCPC' not in lan_src, 'the retries go through lan_dhcp_kick'
+kick = c_function(lan_src, 'static void lan_dhcp_kick(void *arg)')
+assert 'lan_dhcp_arm(100);' in kick and 'lan_dhcp_queued = 1;' in kick
+retry = c_function(lan_src, 'void LAN_dhcp_retry(void)')
+assert 'if (mon_snd_cmd(MON_CMD_LAN_INIT)) {' in retry and retry.index('lan_dhcp_active = 0;') > retry.index('MON_CMD_LAN_INIT')
+watch = c_function(lan_src, 'void LAN_dhcp_watch(void)')
+assert 'lan_dhcp_active && !lan_dhcp_armed && !lan_dhcp_queued' in watch
+assert 'static void lan_dhcp_arm(int delay)' in lan_src, 'not "ticks": a macro of sys/param.h'
+
+# log ring: the character is stored with interrupts off
+putc = c_function(source_of('init/logbuf.c'), 'void logbuf_putc(char c)')
+assert putc.index('HAL_DISABLE_INTERRUPTS(old);') < putc.index('ring[i & (LOG_SIZE - 1)] = c;') < putc.index('HAL_RESTORE_INTERRUPTS(old);')
+
+# flash: an erase that does not finish is an error; kept data read back
+spi_src = (repo / 'packages/devs/flash/spi/ra305x/v3_0/src/mx25lxxx.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+erase = c_function(spi_src, 'static int mx25lxxx_erase_sector(struct cyg_flash_dev *dev, cyg_flashaddr_t block_base)')
+assert erase.count('retval = raspi_wait_ready(950) ? CYG_FLASH_ERR_ERASE : CYG_FLASH_ERR_OK;') == 2 and 'retval = CYG_FLASH_ERR_OK;' not in erase
+flsh_src = source_of('drivers/flshdrv.c')
+ferase = c_function(flsh_src, 'int flsh_erase(unsigned int addr, unsigned int len)')
+assert ferase.count('flsh_verify(') == 2 and 'if (rc != CYG_FLASH_ERR_OK) {' in ferase, 'program-back verified, a failed erase stops'
+assert 'static int flsh_verify(cyg_flashaddr_t a, const char *p, unsigned int len)' in flsh_src
+
+# time after the 2036 NTP rollover, seed saved under the group lock, random pool locked
+wg_src = source_of('wg/wg_ecos.c')
+assert 'secs == 0 || (secs < 3900000000UL && secs >= 61505152UL)) return -1;' in wg_src and 'if (secs < 3900000000UL) return -1;' not in wg_src
+renew = c_function(wg_src, 'static void seed_renew(void)\n{')
+assert renew.index('group_cfg_lock();') < renew.index('CFG_set_str(CFG_SYS_RND_SEED, val);') < renew.index('CFG_save_user()') < renew.index('group_cfg_unlock();')
+assert 'CFG_get_strn(CFG_SYS_GROUP_ROLE, role, sizeof role);' in wg_src, 'a group node renews its seed too'
+rnd = c_function(source_of('crypto/sys_ecos.c'), 'long x_getrandom(void *b, size_t n)')
+assert rnd.index('cyg_scheduler_lock();') < rnd.index('pool_ctr++;') < rnd.index('cyg_scheduler_unlock();') and rnd.index('blake2s_final(&x, pool_key);') < rnd.index('cyg_scheduler_unlock();')
+assert 'renewed every boot' not in source_of('crypto/sys_ecos.c')
+print('PASS: 3.6.11 system: no config erase without a backup copy, cut backup refused, bounded seed copy, buttons held at load ignored and no button restart in the first 2 minutes, alarm watchdog with a full timeout table, LAN DHCP retries never lost, DHCP T1/T2 clamped, log store with interrupts off, SPI erase errors, program-back verified, NTP era 1, seed under the group lock and on group nodes, locked random pool')
+
+# 3.6.11: backup and restore up to 32000 bytes, CLI profile bound, accept help text, version
+api_b = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+assert 'CFG_backup_text(buf, 32768)' in c_function(api_b, 'void CGI_config_backup(http_req *req)'), 'backup buffer'
+assert 'len > 32000)' in c_function(api_b, 'void CGI_config_restore(http_req *req)'), 'restore limit'
+assert re.search(r'#define\s+HTTPD_BODY_CONFIG_MAX\s+\(40\*1024\)', source_of('httpd/src/httpd.c')), 'restore body limit'
+assert 'f.size > 32000' in parts['index.js']
+assert 'CFG_write_prof(fb, CFG_PROFILE_LEN_MAX - 1024)' in source_of('cli/cmd_cfg.c'), 'room for the last item'
+assert 'are taken only when ticked here' in source_of('websrc/web/index.html')
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.11"', source_of('include/version.h'))
+print('PASS: 3.6.11 settings backup and restore up to 32000 bytes, CLI profile bound, admin and maintenance opt-in text, version')
+# Review fixes of 3.6.11
+sntp = c_function(source_of('wg/wg_ecos.c'), 'static int sntp_ask(')
+assert '(pkt[0] >> 6) == 3 || pkt[1] == 0' in sntp and 'secs == 0 ||' in sntp, 'SNTP: no LI 3, stratum 0 or zero timestamp'
+assert sntp.index('pkt[1] == 0') < sntp.index('clock_base_unix = nu;')
+flsh = c_function(source_of('drivers/flshdrv.c'), 'int flsh_erase(')
+full_branch = flsh[flsh.index('if ((addr <= baddr) && ((addr + len) >= baddr_end))'):flsh.index('} else if (((addr+len) > baddr)')]
+assert 'rc != CYG_FLASH_ERR_OK' in full_branch and 'rc = -1;' in full_branch and 'break;' in full_branch, 'flsh_erase: full block erase error stops the loop'
+post_unl = c_function(source_of('httpd/src/httpd.c'), 'static int http_post_unlocked(')
+assert "q[j] == '%' || q[j] == '+'" in post_unl and post_unl.index("q[j] == '%'") < post_unl.index('"ACTION="'), 'escaped field names keep the lock'
+assert '%41CTION=telnet&ACTION=diag' in (router.parent.parent / 'tools' / 'http_post_test.c').read_text(), 'host test of the escaped name'
+mon_fw = source_of('init/mon_task.c')
+fw_up = mon_fw[mon_fw.index('/* the rules put back after the WAN stop'):]
+assert fw_up.index('FW_flush();') < fw_up.index('FW_init();') < fw_up.index('fw_reload_unlock();'), 'FW_init after a flush: boot order of the rules'
+auth_src = source_of('websrc/auth/auth_v2/auth_check.c')
+assert re.search(r'if \(auth_table_full\) \{[^}]*cyg_thread_delay\(\d+\);[^}]*return HTTP_FORBIDDEN;', auth_src), 'limiter table full: wrong guesses are delayed'
+kick = c_function(source_of('init/lan_start.c'), 'static void lan_dhcp_kick(')
+assert kick.index('lan_dhcp_queued = 1;') < kick.index('mon_snd_cmd(MON_CMD_LAN_DHCPC)') < kick.index('lan_dhcp_queued = 0;'), 'queued set before the send, reset on failure'
+assert re.search(r'lan_dhcp_active = 0;\s*lan_dhcp_queued = 0;\s*untimeout\(', source_of('init/lan_start.c')), 'static LAN: no DHCP chain left'
+assert 'cgiFunc ignores the legacy CMD' in source_of('websrc/cgi/cgi_v2/cgi_api.c') and 'runs CGI_do_cmd for any POST' not in source_of('websrc/cgi/cgi_v2/cgi_api.c')
+print('PASS: 3.6.11 review fixes: SNTP zero/KoD/alarm refused, flsh_erase full-block error, escaped form names keep the lock, FW_init after flush, limiter table-full delay, DHCP queued flag, stale comment')

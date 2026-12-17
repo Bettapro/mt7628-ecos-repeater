@@ -3,7 +3,8 @@
  *
  * One node is the controller, the others are members. The controller chooses what it
  * shares (categories and, for Wi-Fi, which networks: SYS_GROUP_SET); each member chooses
- * what it accepts (SYS_GROUP_ACCEPT, empty = everything) and copies the settings both name,
+ * what it accepts (SYS_GROUP_ACCEPT, empty = everything but admin and maint) and copies the
+ * settings both name,
  * nothing else. Every node of the group must be on the same LAN (network 1 bridged: access
  * points on cable, repeaters of the main router, or a mix).
  *
@@ -152,7 +153,7 @@ void group_set_format(const struct group_set *g, char *out, int size)
 int group_accept_parse(const char *s, struct group_set *g)
 {
 	if (!s || !*s) {
-		g->cats = GROUP_C_ALL;
+		g->cats = GROUP_C_DEFAULT_ACCEPT;
 		g->nets = (1u << GROUP_NET_MAX) - 1;
 		return 0;
 	}
@@ -1062,6 +1063,7 @@ static unsigned char g_ref[16];		/* member: g_hash right after that package was 
 static struct grp_peer g_peers[GROUP_PEERS];
 static struct group_cmd g_cmds[GROUP_PEERS];	/* controller: commands waiting for members */
 static int g_cmd_last = -1;
+static unsigned g_unsaved;		/* member: GROUP_C_* applied in RAM whose save failed */
 static const char *g_state = "off";
 static char g_last[96];			/* last thing that happened, for the page */
 static unsigned g_gap;
@@ -1177,12 +1179,21 @@ static void grp_undo_end(int undo)
 	g_undo_lost = 0;
 }
 
-/* save what CFG_set changed (no flash write when nothing did); called with the lock held */
+/* 1 after a failed save: CFG_save clears the change count even then, so the next save must
+ * write although nothing differs from the settings in RAM */
+static int g_save_failed;
+
+/* save what CFG_set changed (no flash write when nothing did, unless the last save failed);
+ * called with the lock held */
 static int grp_save(void)
 {
-	if (!CFG_commit(CFG_NO_EVENT))
+	int rc;
+
+	if (!CFG_commit(CFG_NO_EVENT) && !g_save_failed)
 		return 0;
-	return CFG_save_user();
+	rc = CFG_save_user();
+	g_save_failed = rc != 0;
+	return rc;
 }
 
 static void grp_mac(unsigned char mac[6])
@@ -1424,6 +1435,41 @@ static int grp_write_all(int s, const unsigned char *b, int n)
 	return 0;
 }
 
+/* controller: the reply to a member, whole by the deadline or not at all. Non-blocking: a
+ * blocking send with SO_SNDTIMEO keeps going as long as the reader takes a few bytes a
+ * second, and the group thread (announcements, other members) would wait for it. */
+static int grp_write_by(int s, const unsigned char *b, int n, cyg_tick_count_t deadline)
+{
+	int on = 1, off = 0, rc = 0;
+
+	ioctl(s, FIONBIO, &on);
+	while (n > 0) {
+		int k;
+		if (cyg_current_time() > deadline) {
+			rc = -1;
+			break;
+		}
+		k = send(s, b, n, 0);
+		if (k > 0) {
+			b += k;
+			n -= k;
+		} else if (k < 0 && errno == EWOULDBLOCK) {
+			fd_set w;
+			struct timeval tv;
+			FD_ZERO(&w);
+			FD_SET(s, &w);
+			tv.tv_sec = 0;
+			tv.tv_usec = 100000;
+			select(s + 1, 0, &w, 0, &tv);
+		} else {
+			rc = -1;
+			break;
+		}
+	}
+	ioctl(s, FIONBIO, &off);
+	return rc;
+}
+
 static void grp_timeouts(int s, int sec)
 {
 	struct timeval tv;
@@ -1444,19 +1490,26 @@ static const char *grp_cmd_name(int cmd)
 	return cmd == GROUP_CMD_IDENTIFY ? "identify" : cmd == GROUP_CMD_SYNC ? "sync" : cmd == GROUP_CMD_RESTART ? "restart" : "none";
 }
 
-/* controller: the command waiting for mac, taken from the table (0 if none) */
-static int grp_cmd_take(const unsigned char mac[6])
+/* controller: the slot of the command waiting for mac (-1 if none). The request names the
+ * MAC without proof, so the command goes only to the address that member announces from
+ * (its announcements are sealed): another host of the LAN cannot fetch and so drop it.
+ * Expired commands are cleared on the way. */
+static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)
 {
 	long now = grp_now();
-	int i, cmd = GROUP_CMD_NONE;
+	int i, k, slot = -1;
 
 	for (i = 0; i < GROUP_PEERS; i++)
 		if (g_cmds[i].cmd && !memcmp(g_cmds[i].mac, mac, 6)) {
-			if (now - g_cmds[i].at <= GROUP_CMD_AGE_S)
-				cmd = g_cmds[i].cmd;
-			g_cmds[i].cmd = GROUP_CMD_NONE;
+			if (now - g_cmds[i].at > GROUP_CMD_AGE_S) {
+				g_cmds[i].cmd = GROUP_CMD_NONE;
+				continue;
+			}
+			for (k = 0; k < GROUP_PEERS; k++)
+				if (g_peers[k].seen && g_peers[k].ip == ip && !memcmp(g_peers[k].a.mac, mac, 6))
+					slot = i;
 		}
-	return cmd;
+	return slot;
 }
 
 /* controller: answer one transfer request */
@@ -1465,7 +1518,7 @@ static void grp_serve(int ls, char *buf)
 	struct sockaddr_in from;
 	unsigned char req[GROUP_REQ_LEN], nonce_m[16], nonce[12], mac[6];
 	socklen_t fl = sizeof from;
-	int s, n, cmd;
+	int s, n, cmd, slot = -1;
 
 	s = accept(ls, (struct sockaddr *)&from, &fl);
 	if (s < 0)
@@ -1484,10 +1537,14 @@ static void grp_serve(int ls, char *buf)
 	if (n >= 0)
 		memmove(buf + GROUP_REPLY_HDR + 5, buf, n);
 	if (n >= 0 && x_getrandom(nonce, sizeof nonce) >= 0) {
-		cmd = grp_cmd_take(mac);
+		slot = grp_cmd_find(mac, from.sin_addr.s_addr);
+		cmd = slot >= 0 ? g_cmds[slot].cmd : GROUP_CMD_NONE;
 		/* sealed in place: the package already sits where the payload goes */
 		n = group_reply_seal(g_key, g_gid, nonce, nonce_m, g_gen, cmd, buf + GROUP_REPLY_HDR + 5, n, (unsigned char *)buf);
-		if (!grp_write_all(s, (unsigned char *)buf, n) && cmd) {
+		/* 5 s for the whole reply; the command stays until a reply carrying it went out */
+		if (!grp_write_by(s, (unsigned char *)buf, n, cyg_current_time() + 500) && cmd) {
+			if (g_cmds[slot].cmd == cmd && !memcmp(g_cmds[slot].mac, mac, 6))
+				g_cmds[slot].cmd = GROUP_CMD_NONE;
 			snprintf(g_last, sizeof g_last, "%s sent to %02x:%02x:%02x:%02x:%02x:%02x", grp_cmd_name(cmd),
 				 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 			diag_printf("group: %s\n", g_last);
@@ -1625,6 +1682,9 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	group_gen_format(gen, ctl_hash, g_ref, g, sizeof g);
 	CFG_set_str(CFG_SYS_GROUP_GEN, g);
 	if (grp_save()) {
+		/* the values are in RAM: the next pull finds nothing different, so what they need
+		 * (restart, reloads) is kept for the save that works */
+		g_unsaved |= r.changed;
 		group_cfg_unlock();
 		g_state = "saving failed";
 		g_err = 1;
@@ -1632,9 +1692,16 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		return;
 	}
 	group_cfg_unlock();
+	r.changed |= g_unsaved;
+	g_unsaved = 0;
 	g_gen = gen;
 	g_gap = r.gap;
 	g_err = 0;
+	if (r.changed & GROUP_C_ADMIN) {
+		/* the web server keeps its own copy of the credentials (user_config) */
+		extern int HTTPD_reconf;
+		HTTPD_reconf = 1;
+	}
 	if (r.changed & GROUP_C_CLIENTS) wlan_apply_runtime();
 	if (r.changed & GROUP_C_FW) fw_rules_reload();
 	if (r.changed & GROUP_C_TIME) {

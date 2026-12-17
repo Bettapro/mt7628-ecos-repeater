@@ -126,6 +126,27 @@ int main(void)
 	s.pressed = 1;
 	run(&s, "1111", 50, 3000, ev);
 	assert(!ev[0] || !strcmp(ev, "2"));	/* at most the long mark of the old press, never a press */
+	/* 3.6.11: a button already held when the state is loaded (boot, `button test`, new pin)
+	 * is ignored until released: no factory reset or short press from a hold through boot */
+	btn_state_from(&s, 1);
+	memset(raws, '1', 140);	/* 7 s: past the 5 s factory hold */
+	raws[140] = 0;
+	strcat(raws, "000");
+	run(&s, raws, 50, BTN_FACTORY_MS, ev);
+	assert(!ev[0]);	/* no LONG_REACHED, no LONG, no SHORT */
+	run(&s, "0011100", 50, BTN_FACTORY_MS, ev);
+	assert(!strcmp(ev, "13"));	/* the next press counts */
+	btn_state_from(&s, 1);
+	run(&s, "1100", 50, 3000, ev);
+	assert(!ev[0]);	/* a short hold from boot: no restart either */
+	btn_state_from(&s, 0);
+	assert(!s.pressed && !s.held_ms);
+	run(&s, "0111100", 50, 3000, ev);
+	assert(!strcmp(ev, "13"));	/* released at load: counts at once */
+	/* a bounce at the release of a stale hold is not a new press */
+	btn_state_from(&s, 1);
+	run(&s, "11001000", 50, 3000, ev);
+	assert(!ev[0]);
 	assert(BTN_FACTORY_MS == 5000 && BTN_LONG_MS == 3000 && BTN_POLL_MS == 50);
 	puts("btn_func_test: all checks passed");
 	return 0;

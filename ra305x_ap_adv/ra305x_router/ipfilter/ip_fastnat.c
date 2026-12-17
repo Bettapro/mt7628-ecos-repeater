@@ -180,26 +180,36 @@ static int fcache_noif(nat_t *nat)
 static int fcache_routes(nat_t *nat)
 {
 	struct sockaddr_in sin = {sizeof(sin), AF_INET };
+	struct rtentry *rt, *ort, *old_rt, *old_ort;
 
 	if((nat->nat_rt == 0) || (nat->nat_ort == 0))
 		return 0;
 	if((nat->nat_rt->rt_flags & RTF_UP) && (nat->nat_ort->rt_flags & RTF_UP))
 		return 1;
-	rtfree(nat->nat_rt);
-	rtfree(nat->nat_ort);
+	/* off the fast path before the routes change: ipnat_fastpath reads them
+	 * from the Wi-Fi receive task without a lock; the old ones are released
+	 * only after the new ones are in place */
+	nat->nat_flags &= ~IPN_FASTCACHE;
+	old_rt = nat->nat_rt;
+	old_ort = nat->nat_ort;
 	sin.sin_addr = nat->nat_oip;
-	nat->nat_rt = (struct rtentry *)rtalloc1((struct sockaddr *)&sin, 0, 0UL);
+	rt = (struct rtentry *)rtalloc1((struct sockaddr *)&sin, 0, 0UL);
 	sin.sin_addr = nat->nat_inip;
-	nat->nat_ort = (struct rtentry *)rtalloc1((struct sockaddr *)&sin, 0, 0UL);
-	if(nat->nat_rt && nat->nat_ort)
-		return 1;
-	if(nat->nat_rt)
-		rtfree(nat->nat_rt);
-	if(nat->nat_ort)
-		rtfree(nat->nat_ort);
-	nat->nat_rt = 0;
-	nat->nat_ort = 0;
-	return 0;
+	ort = (struct rtentry *)rtalloc1((struct sockaddr *)&sin, 0, 0UL);
+	if(!rt || !ort)
+	{
+		if(rt)
+			rtfree(rt);
+		if(ort)
+			rtfree(ort);
+		rt = 0;
+		ort = 0;
+	}
+	nat->nat_rt = rt;
+	nat->nat_ort = ort;
+	rtfree(old_rt);
+	rtfree(old_ort);
+	return rt != 0;
 }
 
 void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)

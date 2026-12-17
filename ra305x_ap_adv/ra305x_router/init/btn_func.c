@@ -136,6 +136,19 @@ int btn_entries_check(const struct btn_entry *e, int n, unsigned long gpio1, con
 	return 0;
 }
 
+/* held_ms of a press that was already on when the state was loaded (at boot, after
+ * `button test`, a new pin): ignored until the button is released */
+#define BTN_HELD_STALE	0xffffffffU
+
+/* state from the level now: a button already pressed counts from its next press */
+static void btn_state_from(struct btn_state *s, int raw)
+{
+	memset(s, 0, sizeof *s);
+	s->pressed = (unsigned char)(raw != 0);
+	if (s->pressed)
+		s->held_ms = BTN_HELD_STALE;
+}
+
 int btn_step(struct btn_state *s, int raw, unsigned int ms, unsigned int long_ms)
 {
 	raw = raw != 0;
@@ -151,10 +164,14 @@ int btn_step(struct btn_state *s, int raw, unsigned int ms, unsigned int long_ms
 			s->long_seen = 0;
 			return BTN_EV_PRESS;
 		}
+		if (s->held_ms == BTN_HELD_STALE) {	/* held since before the state was loaded */
+			s->held_ms = 0;
+			return BTN_EV_NONE;
+		}
 		return s->long_seen ? BTN_EV_LONG : BTN_EV_SHORT;
 	}
 	s->count = 0;
-	if (s->pressed && !s->long_seen && s->held_ms >= long_ms) {
+	if (s->pressed && !s->long_seen && s->held_ms != BTN_HELD_STALE && s->held_ms >= long_ms) {
 		s->long_seen = 1;
 		return BTN_EV_LONG_REACHED;
 	}
@@ -194,6 +211,8 @@ void btn_reload(void)
 	btn_dirty = 1;
 }
 
+#define BTN_REBOOT_HOLDOFF_TICKS	(120 * 100)	/* 10 ms ticks */
+
 static int pin_raw(int p)
 {
 	return (BTN_DATA(p) & BTN_BIT(p)) != 0;
@@ -205,6 +224,12 @@ static void btn_run(int act, const char *what)
 
 	switch (act) {
 	case BTN_A_REBOOT:
+		/* not in the first 2 minutes: a pin that floats or toggles must not keep the
+		 * device in a restart loop before the page can change the setting */
+		if (cyg_current_time() < BTN_REBOOT_HOLDOFF_TICKS) {
+			diag_printf("button: %s -> restart ignored in the first 2 minutes\n", what);
+			break;
+		}
 		health_event("%s: restart", what);
 		diag_printf("button: %s -> restart\n", what);
 		mon_snd_cmd(MON_CMD_REBOOT);
@@ -266,7 +291,7 @@ static void btn_load(struct btn_entry *e, struct btn_state *st, int all)
 				cyg_scheduler_lock();
 				BTN_DIR(ne.pin) &= ~BTN_BIT(ne.pin);	/* input */
 				cyg_scheduler_unlock();
-				st[i].pressed = (unsigned char)(pin_raw(ne.pin) == ne.high);
+				btn_state_from(&st[i], pin_raw(ne.pin) == ne.high);
 			}
 		}
 		e[i] = ne;
@@ -294,10 +319,8 @@ static void btn_thread(cyg_addrword_t arg)
 			btn_dirty = 0;
 			polls = 0;
 			btn_load(e, st, paused);
-			if (paused) {	/* at boot or after `button test`: a held reset button counts from its next press */
-				memset(&rst, 0, sizeof rst);
-				rst.pressed = (unsigned char)(IS_SWRST_ON() != 0);
-			}
+			if (paused)	/* at boot or after `button test`: a held reset button counts from its next press */
+				btn_state_from(&rst, IS_SWRST_ON() != 0);
 			paused = 0;
 		}
 		ev = btn_step(&rst, IS_SWRST_ON(), BTN_POLL_MS, BTN_FACTORY_MS);

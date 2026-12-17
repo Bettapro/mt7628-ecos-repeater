@@ -273,9 +273,14 @@ static void wifi_ui_worker(cyg_addrword_t arg)
         cyg_thread_delay(100); /* Let HTTP return before disconnecting Wi-Fi. */
         wifi_ui_error = wifi_ui_restart();
         if (!wifi_ui_error && wifi_ui_save_pending) {
+            extern void group_cfg_lock(void);
+            extern void group_cfg_unlock(void);
             wifi_ui_stage="saving_config";
+            /* as every POST: never in the middle of a group package being applied */
+            group_cfg_lock();
             if (CFG_save_user()) wifi_ui_error=-3;
             else wifi_ui_saved=1;
+            group_cfg_unlock();
         }
         wifi_ui_stage = wifi_ui_error ? "failed" : "idle";
         wifi_ui_busy = 0;
@@ -2396,16 +2401,19 @@ int CGI_do_ntp_config(http_req *req)
 
 char *cgiFunc(webpage_entry* fileptr, http_req *req)
 {
-	int result = 0;
 	char * cmd;
 
+	/* the legacy CMD=... (CGI_do_cmd: any setting with any value, Wi-Fi and LAN restarted
+	 * in this thread) is refused: the page uses the *_apply.html endpoints, which check
+	 * every value */
 	cmd=WEB_query(req,"CMD");
 	if (cmd) {
-		result = CGI_do_cmd(req);
-		if ((result == CGI_RC_REBOOT) || (result == CGI_RC_UPGRADE))
-			return "count.html";
-		else if (result > 0)
-			return 0;// WEB_query(req,"GO");
+		static time_t last_cmd;
+		time_t now = time(0);
+		if (!last_cmd || now - last_cmd >= 10 || now < last_cmd) {
+			last_cmd = now ? now : 1;
+			diag_printf("[HTTPD]: legacy CMD request ignored\n");
+		}
 	}
 
 	return 0;
@@ -2413,19 +2421,8 @@ char *cgiFunc(webpage_entry* fileptr, http_req *req)
 
 int	cgiFileMiss(http_req *req)
 {
-	/* exact name and POST only (httpd.c refuses a GET): CGI_do_cmd sets any key */
-	if (!strcmp(req->file, CMD_PAGE) && req->method == METHOD_POST)
-	{
-		extern time_t time_pages_created;
-		
-		add_headers( req, HTTP_REQUEST_OK, "Ok", (char*) 0, "text/html; charset=", -1, time_pages_created, 1);
-		send_response(req);
-		WEB_printf(req, "%s", RESTART_MSG_PAGE);
-		
-		CGI_do_cmd(req);
-		return 0;
-	}
-	
+	/* the legacy CMD_PAGE (CGI_do_cmd: any setting, no checks) is not served any more */
+	(void)req;
 	return -1;
 }
 
@@ -8342,7 +8339,24 @@ void CGI_system_apply(http_req *req)
             strcpy(gw, inet_ntoa(a));
             host = gw;
         }
-        dst = (unsigned int)nstr2ip(host);
+        {
+            /* the page asks one hop per request with the same HOST: the name is resolved
+             * once and kept for a minute, not looked up again for every hop */
+            static char trace_host[64];
+            static unsigned int trace_dst;
+            static cyg_tick_count_t trace_at;
+            cyg_tick_count_t now_t = cyg_current_time();
+            if (trace_dst && !strcmp(host, trace_host) && now_t - trace_at < 6000)
+                dst = trace_dst;
+            else {
+                dst = (unsigned int)nstr2ip(host);
+                if (dst) {
+                    snprintf(trace_host, sizeof trace_host, "%s", host);
+                    trace_dst = dst;
+                    trace_at = now_t;
+                }
+            }
+        }
         if (!dst) { WEB_printf(req,"ERROR: %s: name not resolved (DNS)", host); return; }
         a.s_addr = dst;
         strcpy(dsts, inet_ntoa(a));
@@ -8940,10 +8954,10 @@ void CGI_config_backup(http_req *req)
     char *buf;
     extern int httpd_write(http_req *req, char *buf, int len);
     int n;
-    buf = malloc(16384);
+    buf = malloc(32768);
     if (!buf) { WEB_printf(req,"ERROR: insufficient memory"); return; }
-    n = CFG_backup_text(buf, 16384);
-    if (n < 0) { free(buf); WEB_printf(req,"ERROR: settings could not be read"); return; }
+    n = CFG_backup_text(buf, 32768);
+    if (n < 0) { free(buf); WEB_printf(req,"ERROR: settings could not be read or are too large for a backup"); return; }
     httpd_write(req, buf, n);	/* one write: no formatting pass per 256 bytes */
     free(buf);
 }
@@ -8961,7 +8975,7 @@ void CGI_config_restore(http_req *req)
     CFG_get_strn(CFG_SYS_ADMPASS, cur, sizeof cur);
     if (!cur[0]) { WEB_printf(req,"ERROR: set an admin password before restoring settings"); return; }
     file = WEB_upload_file(req, "config", &len);
-    if (!file || len <= 0 || len > 16000) { WEB_printf(req,"ERROR: no settings file (multipart field \"config\", up to 16000 bytes)"); return; }
+    if (!file || len <= 0 || len > 32000) { WEB_printf(req,"ERROR: no settings file (multipart field \"config\", up to 32000 bytes)"); return; }
     copy = malloc(len + 1);
     if (!copy) { WEB_printf(req,"ERROR: insufficient memory"); return; }
     memcpy(copy, file, len);
@@ -9330,7 +9344,7 @@ void CGI_group_state(http_req *req)
  * stored key), SET=<what a controller shares, as SYS_GROUP_SET>, ACCEPT=<what a member takes,
  * as SYS_GROUP_ACCEPT>; or SYNC=1 (a member fetches the package now); or, on a controller,
  * COMMAND=identify|sync|restart and MAC=<a member> (the member fetches it with the package);
- * not CMD: cgiFunc runs CGI_do_cmd for any POST with CMD (it rewrites ApCliEnable).
+ * not CMD: cgiFunc ignores the legacy CMD=... requests (CGI_do_cmd is not called).
  * A role needs an admin password: the group carries the Wi-Fi passwords. */
 void CGI_group_apply(http_req *req)
 {
@@ -9373,7 +9387,7 @@ void CGI_group_apply(http_req *req)
         }
     }
     if (set && !strcmp(role, "controller") && group_set_parse(set, &g)) { WEB_printf(req,"ERROR: SET must be categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, dhcp, maint, or none"); return; }
-    if (accept && !strcmp(role, "member") && group_accept_parse(accept, &acc)) { WEB_printf(req,"ERROR: ACCEPT must be empty (everything), none, or categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, dhcp, maint"); return; }
+    if (accept && !strcmp(role, "member") && group_accept_parse(accept, &acc)) { WEB_printf(req,"ERROR: ACCEPT must be empty (the default: everything but admin and maint), none, or categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, dhcp, maint"); return; }
     old[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_ROLE, old, sizeof old);
     if (on && key && *key) {
         group_key_derive(key, k);
