@@ -226,6 +226,14 @@ static struct chip_info chips_data[] = {
 		id: 0xc8,
 		num_block_info: 1,
 		block_info: gd25q32b_blk
+	},
+	{
+		/* GD25Q16C (2 MiB): without this entry the probe falls back to GD25Q32B (4 MiB) */
+		name: "GD25Q16C",
+		jedec_id: 0x40150000,
+		id: 0xc8,
+		num_block_info: 1,
+		block_info: mx25l160_blk
    }
 };
 
