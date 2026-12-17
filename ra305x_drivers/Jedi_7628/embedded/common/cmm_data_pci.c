@@ -1037,6 +1037,10 @@ int RtmpPCIMgmtKickOut(
 	dma_buf->pNdisPacket = pPacket;
 	dma_buf->pNextNdisPacket = NULL;
 	dma_buf->PacketPa = PCI_MAP_SINGLE(pAd, frm_buf, pkt_len, 0, RTMP_PCI_DMA_TODEVICE);
+#if defined(MT7603) || defined(MT7628)
+	if (QueIdx != Q_IDX_BCN)
+#endif
+		LVWR_TXD_SNAP(LVWR_RING_MGMT, SwIdx, frm_buf, pAd->chipCap.tx_hw_hdr_len, dma_buf->PacketPa);
 
 	pTxD->SDPtr0 = dma_buf->PacketPa;
 	pTxD->SDLen0 = pkt_len;
@@ -1291,6 +1295,10 @@ BOOLEAN RTMPFreeTXDUponTxDmaDone(
 		RTMPDescriptorEndianChange((PUCHAR)pTxD, TYPE_TXD);
 #endif
 /*		pTxD->DMADONE = 0; */
+
+		/* LV-WR01M 3.6.20: is the buffer still what was queued? (before the check below) */
+		if (QueIdx < NUM_OF_TX_RING)
+			LVWR_TXD_DONE(QueIdx, pTxRing->TxSwFreeIdx, pTxD->SDPtr0);
 
 #ifdef ECOS_DEBUG
 		UCHAR *pDMAHeaderBufVA;
@@ -1617,6 +1625,7 @@ VOID RTMPHandleMgmtRingDmaDoneInterrupt(RTMP_ADAPTER *pAd)
 #endif
 
 		pTxD->DMADONE = 0;
+		LVWR_TXD_DONE(LVWR_RING_MGMT, pMgmtRing->TxSwFreeIdx, pTxD->SDPtr0);
 #ifdef ECOS_DEBUG
 		UCHAR *pDMAHeaderBufVA;
 		if(pTxD->SDPtr0 && pTxD->SDPtr1) 
@@ -2395,6 +2404,7 @@ NDIS_STATUS MlmeHardTransmitTxRing(RTMP_ADAPTER *pAd, UCHAR QueIdx, PNDIS_PACKET
 	FreeNum = GET_TXRING_FREENO(pAd, QueIdx);
 	if (FreeNum == 0)
 	{
+		LVWR_STAT_MMFAIL();
 #ifdef __ECOS
 		RTMP_IRQ_UNLOCK(0,0);
 #endif
@@ -2413,6 +2423,7 @@ NDIS_STATUS MlmeHardTransmitTxRing(RTMP_ADAPTER *pAd, UCHAR QueIdx, PNDIS_PACKET
 
 	if (pAd->TxRing[QueIdx].Cell[SwIdx].pNdisPacket)
 	{
+		LVWR_STAT_MMFAIL();
 		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("MlmeHardTransmit Error\n"));
 #ifdef __ECOS
 	RTMP_IRQ_UNLOCK(0,0);
@@ -2691,6 +2702,7 @@ NDIS_STATUS MlmeHardTransmitTxRing(RTMP_ADAPTER *pAd, UCHAR QueIdx, PNDIS_PACKET
 #endif
 
 	pAd->TxRing[QueIdx].Cell[SwIdx].PacketPa =  PCI_MAP_SINGLE(pAd, frm_buf, frm_len, 0, RTMP_PCI_DMA_TODEVICE);
+	LVWR_TXD_SNAP(QueIdx, SwIdx, frm_buf, tx_hw_hdr_len, pAd->TxRing[QueIdx].Cell[SwIdx].PacketPa);
 
 	pTxD->LastSec0 = 1;
 	pTxD->LastSec1 = 0;

@@ -32,10 +32,307 @@
 #define BUFFER_HEAD_RESVERD 64
 
 
-PUCHAR RTMP_MemPool_Alloc (
+/***********************************************************************************
+ *	LV-WR01M 3.6.20: cache coherency of the TX buffers taken from the cluster pool.
+ *	Switches, helpers and the story: os/lvwr_txd_diag.h
+ ***********************************************************************************/
+#define LVWR_MM_OFF		2000	/* RTMPAllocateNdisPacket2: offset of the frame in its cluster */
+#define LVWR_LINE0_OFF		1984	/* first cache line of that frame */
+#define LVWR_LINES_LEN		128	/* the four lines 1984-2111 */
+
+#if LVWR_TXD_DIAG
+#define LVWR_PAGES		2048	/* 8 MB of RAM in pages of 4 KB */
+#define LVWR_CELLS		(MGMT_RING_SIZE > TX_RING_SIZE ? MGMT_RING_SIZE : TX_RING_SIZE)
+#define LVWR_SNAP_VALID		0x100
+#define LVWR_POISON		0xa5
+#define LVWR_LATE_TICKS		10	/* 100 ms from queueing to TX done */
+#define LVWR_MSG_TICKS		1000	/* 10 s between two messages of one kind */
+#define LVWR_SUMMARY_TICKS	30000	/* 5 min */
+
+/* first 16 bytes of a queued TX buffer (TMAC TXD words 0-3), one entry per ring cell: a whole
+ * cache line each, and aligned, so the table is never read or written as a part of a line */
+struct lvwr_snap_ent {
+	UINT32 txd[4];
+	UINT32 count;	/* CP0 Count when queued */
+	UINT32 pa;	/* physical address of the buffer (SDPtr0) */
+	UINT32 tick;	/* cyg_current_time() when queued */
+	UINT32 flags;	/* LVWR_SNAP_VALID | first byte of the 802.11 header */
+};
+typedef char lvwr_txd_snap_size_check[(sizeof(struct lvwr_snap_ent) == 32) ? 1 : -1];
+
+static struct lvwr_snap_ent lvwr_snap[NUM_OF_TX_RING + 1][LVWR_CELLS] __attribute__((aligned(32)));
+static UINT32 lvwr_selftest_buf[16] __attribute__((aligned(32)));
+static UINT32 lvwr_poison_map[LVWR_PAGES / 32];
+static struct lvwr_rl lvwr_rl_stale, lvwr_rl_clobber, lvwr_rl_poison;
+
+unsigned int lvwr_stat_bar[3];
+unsigned int lvwr_stat_mmfail;
+static UINT32 lvwr_st_mm, lvwr_st_stale_lines, lvwr_st_stale_ev, lvwr_st_clobber, lvwr_st_late, lvwr_st_poison, lvwr_st_snaps;
+static UINT32 lvwr_st_mm_type[4][16];
+
+static UINT32 lvwr_count(void)
+{
+	UINT32 c;
+
+	asm volatile ("mfc0 %0, $9" : "=r" (c));
+	return c;
+}
+
+static UINT32 lvwr_page(struct mbuf *m)
+{
+	return CYGARC_PHYSICAL_ADDRESS((CYG_ADDRESS)m->m_ext.ext_buf) >> 12;
+}
+
+/* D1: do the hit cache operations work when given an uncached (KSEG1) address? Decides whether
+ * HAL_DCACHE_FLUSH on the frame pointer in ecos_pci_map_single cleans anything. */
+static void lvwr_cache_selftest(void)
+{
+	volatile UINT32 *c = (volatile UINT32 *)CYGARC_CACHED_ADDRESS((CYG_ADDRESS)lvwr_selftest_buf);
+	volatile UINT32 *u = (volatile UINT32 *)CYGARC_UNCACHED_ADDRESS((CYG_ADDRESS)lvwr_selftest_buf);
+	UINT32 irq, wb_mem, inv_cached, inv_mem;
+
+	HAL_DISABLE_INTERRUPTS(irq);
+	/* write-back and invalidate: the line is dirty (0x22222222), memory still has 0x11111111 */
+	HAL_DCACHE_FLUSH(c, 32);
+	*u = 0x11111111;
+	asm volatile ("sync" : : : "memory");
+	(void)*c;
+	*c = 0x22222222;
+	HAL_DCACHE_FLUSH(u, 32);
+	asm volatile ("sync" : : : "memory");
+	wb_mem = *u;
+	HAL_DCACHE_INVALIDATE(c, 32);	/* whatever is left of the line goes */
+	/* invalidate: if it works the dirty line (0x44444444) is dropped and the cache reads 0x33333333 again */
+	HAL_DCACHE_FLUSH(c + 8, 32);
+	u[8] = 0x33333333;
+	asm volatile ("sync" : : : "memory");
+	(void)c[8];
+	c[8] = 0x44444444;
+	HAL_DCACHE_INVALIDATE(u + 8, 32);
+	asm volatile ("sync" : : : "memory");
+	inv_cached = c[8];
+	inv_mem = u[8];
+	HAL_DCACHE_INVALIDATE(c + 8, 32);
+	HAL_RESTORE_INTERRUPTS(irq);
+
+	diag_printf("lvwr: cache selftest: kseg1 hit-wb-inv %s (mem %08x), kseg1 hit-inv %s (cached %08x, mem %08x); cluster invalidate %d, inject %d\n",
+		(wb_mem == 0x22222222) ? "works" : "has no effect", wb_mem,
+		(inv_cached == 0x33333333) ? "works" : "has no effect", inv_cached, inv_mem,
+		LVWR_CLUSTER_INVALIDATE, LVWR_STALE_INJECT);
+}
+
+/* D5: one summary line every 5 minutes (called from the TX done handlers). The D1 selftest line goes out
+ * once, with the first summary (5 minutes after the start): at the first cluster allocation (Wi-Fi start)
+ * it did not reach the console log of the web page. */
+static void lvwr_summary(UINT32 now)
+{
+	static UINT32 last;
+	static int selftest_done;
+	char buf[160];
+	UINT32 t, s, len = 0;
+
+	if ((UINT32)(now - last) < LVWR_SUMMARY_TICKS)
+		return;
+	last = now;
+	if (!selftest_done) {
+		selftest_done = 1;
+		lvwr_cache_selftest();
+	}
+	diag_printf("lvwr: txd diag: bar=%u/%u/%u mm=%u mmfail=%u stale=%u/%u clobber=%u late=%u poison=%u snaps=%u\n",
+		lvwr_stat_bar[0], lvwr_stat_bar[1], lvwr_stat_bar[2], lvwr_st_mm, lvwr_stat_mmfail,
+		lvwr_st_stale_lines, lvwr_st_stale_ev, lvwr_st_clobber, lvwr_st_late, lvwr_st_poison, lvwr_st_snaps);
+	buf[0] = 0;
+	for (t = 0; t < 4; t++)
+		for (s = 0; s < 16; s++) {
+			if (lvwr_st_mm_type[t][s] == 0)
+				continue;
+			len += sprintf(buf + len, " t%ds%d=%u", t, s, lvwr_st_mm_type[t][s]);
+			if (len > 120) {
+				diag_printf("lvwr: txd diag: frames by type/subtype:%s\n", buf);
+				buf[0] = 0;
+				len = 0;
+			}
+		}
+	if (len)
+		diag_printf("lvwr: txd diag: frames by type/subtype:%s\n", buf);
+}
+
+/* D5: frame types handed to MiniportMMRequest (pData is the 802.11 frame) */
+static void lvwr_count_mm(PUCHAR pData, UINT DataLen)
+{
+	lvwr_st_mm++;
+	if (pData != NULL && DataLen > 0)
+		lvwr_st_mm_type[(pData[0] >> 2) & 3][pData[0] >> 4]++;
+}
+
+/* D2: lines of the frame area where the cached view differs from memory: stale lines of the cluster's
+ * previous life (what F1 removes). Runs before F1, so it counts the same with F1 on or off. */
+static void lvwr_stale_probe(struct mbuf *m, ULONG len)
+{
+	volatile UINT32 *c = (volatile UINT32 *)((PUCHAR)m->m_ext.ext_buf + LVWR_LINE0_OFF);
+	volatile UINT32 *u = (volatile UINT32 *)CYGARC_UNCACHED_ADDRESS((CYG_ADDRESS)c);
+	UINT32 nlines = (LVWR_MM_OFF - LVWR_LINE0_OFF + len + 31) / 32, first = 0, n, lost;
+
+	if (nlines > (m->m_ext.ext_size - LVWR_LINE0_OFF) / 32)
+		nlines = (m->m_ext.ext_size - LVWR_LINE0_OFF) / 32;
+	n = lvwr_line_diff(c, u, nlines, &first);
+	if (n == 0)
+		return;
+	lvwr_st_stale_lines += n;
+	lvwr_st_stale_ev++;
+	if (!lvwr_rl_ok(&lvwr_rl_stale, cyg_current_time(), LVWR_MSG_TICKS, &lost))
+		return;
+	c += first * 8;
+	diag_printf("lvwr: stale cache lines in cluster %08x: %u of %u, first at +%u, cached view %08x %08x %08x %08x (%u events not shown)\n",
+		(UINT32)CYGARC_PHYSICAL_ADDRESS((CYG_ADDRESS)m->m_ext.ext_buf), n, nlines, LVWR_LINE0_OFF + first * 32,
+		c[0], c[1], c[2], c[3], lost);
+}
+
+/* D4: the driver wrote 0xa5 through KSEG1 into the frame area when the cluster was freed: has anything
+ * changed it since? Whole 32-byte lines point to a write-back of a stale line, other changes to a write
+ * into a freed cluster. The stack also legitimately reuses the cluster in between: look at the text. */
+static void lvwr_poison_check(struct mbuf *m)
+{
+	volatile UINT32 *u = (volatile UINT32 *)(CYGARC_UNCACHED_ADDRESS((CYG_ADDRESS)m->m_ext.ext_buf) + LVWR_LINE0_OFF);
+	UINT32 first = 0, n, lost;
+
+	if (!lvwr_bit_take(lvwr_poison_map, LVWR_PAGES, lvwr_page(m)))
+		return;
+	n = lvwr_fill_lines((volatile unsigned char *)u, LVWR_LINES_LEN, LVWR_POISON, &first);
+	if (n == 0)
+		return;
+	lvwr_st_poison++;
+	if (!lvwr_rl_ok(&lvwr_rl_poison, cyg_current_time(), LVWR_MSG_TICKS, &lost))
+		return;
+	u += first * 8;
+	diag_printf("lvwr: poison changed in cluster %08x: %u of %u lines, first at +%u, memory %08x %08x %08x %08x (%u events not shown)\n",
+		(UINT32)CYGARC_PHYSICAL_ADDRESS((CYG_ADDRESS)m->m_ext.ext_buf), n, LVWR_LINES_LEN / 32,
+		LVWR_LINE0_OFF + first * 32, u[0], u[1], u[2], u[3], lost);
+}
+
+static void lvwr_poison_set(struct mbuf *m)
+{
+	volatile UINT32 *u = (volatile UINT32 *)(CYGARC_UNCACHED_ADDRESS((CYG_ADDRESS)m->m_ext.ext_buf) + LVWR_LINE0_OFF);
+	UINT32 i;
+
+	for (i = 0; i < LVWR_LINES_LEN / 4; i++)
+		u[i] = 0xa5a5a5a5;
+	asm volatile ("sync" : : : "memory");
+	lvwr_bit_set(lvwr_poison_map, LVWR_PAGES, lvwr_page(m));
+}
+
+/* what RTMP_MemPool_AllocEx adds for a cluster, before F1 drops its lines */
+static void lvwr_cluster_diag(struct mbuf *m, ULONG Length, BOOLEAN Alloc2)
+{
+	if (Alloc2) {
+		lvwr_stale_probe(m, Length);
+		lvwr_poison_check(m);
+	} else
+		(void)lvwr_bit_take(lvwr_poison_map, LVWR_PAGES, lvwr_page(m));
+}
+
+/* D3: the first 16 bytes of the buffer as queued (the TXD words), taken after the frame is complete */
+void lvwr_txd_snap(unsigned int ring, unsigned int cell, void *frm, unsigned int hw_len, unsigned int pa)
+{
+	struct lvwr_snap_ent *s;
+	volatile UINT32 *w = (volatile UINT32 *)frm;
+
+	if (ring > NUM_OF_TX_RING || cell >= LVWR_CELLS)
+		return;
+	s = &lvwr_snap[ring][cell];
+	s->txd[0] = w[0];
+	s->txd[1] = w[1];
+	s->txd[2] = w[2];
+	s->txd[3] = w[3];
+	s->count = lvwr_count();
+	s->tick = cyg_current_time();
+	s->pa = pa;
+	s->flags = LVWR_SNAP_VALID | ((volatile UCHAR *)frm)[hw_len];
+	lvwr_st_snaps++;
+}
+
+/* D3: at TX done, before the check of the driver: is the buffer what was queued? */
+void lvwr_txd_done(unsigned int ring, unsigned int cell, unsigned int sdptr0)
+{
+	struct lvwr_snap_ent *s;
+	volatile UINT32 *mem, *cv;
+	UINT32 now = cyg_current_time(), mask, fc, lost;
+	const char *kind;
+
+	lvwr_summary(now);
+	if (ring > NUM_OF_TX_RING || cell >= LVWR_CELLS)
+		return;
+	s = &lvwr_snap[ring][cell];
+	if ((s->flags & LVWR_SNAP_VALID) == 0)
+		return;
+	fc = s->flags & 0xff;
+	s->flags = 0;
+	if ((UINT32)(now - s->tick) >= LVWR_LATE_TICKS)
+		lvwr_st_late++;
+	mem = (volatile UINT32 *)CYGARC_UNCACHED_ADDRESS((CYG_ADDRESS)s->pa);
+	mask = lvwr_word_mask(s->txd, mem, 4);
+	if (mask == 0 && s->pa == sdptr0)
+		return;
+	lvwr_st_clobber++;
+	if (!lvwr_rl_ok(&lvwr_rl_clobber, now, LVWR_MSG_TICKS, &lost))
+		return;
+	cv = (volatile UINT32 *)CYGARC_CACHED_ADDRESS((CYG_ADDRESS)s->pa);
+	if ((fc & 0xfc) == 0x84)
+		kind = "BAR";
+	else
+		kind = (((fc >> 2) & 3) == 0) ? "mgmt" : ((((fc >> 2) & 3) == 1) ? "ctrl" : "data");
+	diag_printf("lvwr: TXD clobbered: ring %u cell %u cluster %08x off %03x frame %s (fc %02x) after %u ticks (count +%u), words %x, sdptr0 %s (%u events not shown)\n",
+		ring, cell, s->pa & ~0xfffu, s->pa & 0xfffu, kind, fc, (UINT32)(now - s->tick), lvwr_count() - s->count,
+		mask, (s->pa == sdptr0) ? "same" : "changed", lost);
+	diag_printf("lvwr:   queued %08x %08x %08x %08x\n", s->txd[0], s->txd[1], s->txd[2], s->txd[3]);
+	diag_printf("lvwr:   memory %08x %08x %08x %08x\n", mem[0], mem[1], mem[2], mem[3]);
+	diag_printf("lvwr:   cached %08x %08x %08x %08x\n", cv[0], cv[1], cv[2], cv[3]);
+}
+#endif /* LVWR_TXD_DIAG */
+
+#if LVWR_STALE_INJECT
+static UINT32 lvwr_st_inject;
+
+/* D6: what the stack leaves in a cluster, made on purpose: a dirty line of text over the frame area,
+ * written through the cached alias and never flushed */
+static void lvwr_stale_inject(struct mbuf *m)
+{
+	volatile UINT32 *c = (volatile UINT32 *)((PUCHAR)m->m_ext.ext_buf + LVWR_LINE0_OFF);
+	UINT32 pat[4], i;
+
+	NdisMoveMemory(pat, "{\"name\":\"inject\"", 16);
+	for (i = 0; i < LVWR_LINES_LEN / 4; i++)
+		c[i] = pat[i & 3];
+	lvwr_st_inject++;
+}
+#endif /* LVWR_STALE_INJECT */
+
+#if LVWR_TXD_DIAG || LVWR_STALE_INJECT
+/* A packet of RTMPAllocateNdisPacket2 (frame at offset 2000 of its cluster) is being freed */
+static void lvwr_mm_free(PECOS_PKT_BUFFER pPkt)
+{
+	struct mbuf *m = pPkt->pDataMBuf;
+
+	if (m == NULL || (m->m_flags & M_EXT) == 0 || m->m_ext.ext_size < LVWR_LINE0_OFF + LVWR_LINES_LEN)
+		return;
+	if ((CYG_ADDRESS)pPkt->pDataPtr != CYGARC_UNCACHED_ADDRESS((CYG_ADDRESS)m->m_ext.ext_buf) + LVWR_MM_OFF)
+		return;
+#if LVWR_TXD_DIAG
+	lvwr_poison_set(m);
+#endif
+#if LVWR_STALE_INJECT
+	lvwr_stale_inject(m);
+#endif
+}
+#endif
+
+
+/* Alloc2: the cluster is for RTMPAllocateNdisPacket2 (frame at offset 2000) */
+static PUCHAR RTMP_MemPool_AllocEx (
 	IN PRTMP_ADAPTER pAd,
 	IN ULONG Length,
-	IN INT Type)
+	IN INT Type,
+	IN BOOLEAN Alloc2)
 {
 	/* Note: pAd maybe NULL */
     struct mbuf *pMBuf = NULL;
@@ -74,6 +371,16 @@ PUCHAR RTMP_MemPool_Alloc (
 				//diag_printf("%s %d MCLGET fail!\n", __FUNCTION__,__LINE__);
                 return NULL;
             }
+#if LVWR_TXD_DIAG
+			lvwr_cluster_diag(pMBuf, Length, Alloc2);
+#endif
+#if LVWR_CLUSTER_INVALIDATE
+			/* LV-WR01M: the driver writes this cluster through the uncached alias, while the stack leaves
+			 * dirty lines in it (written through the cached one, freed without a cache operation): their
+			 * write-back would overwrite the frame, the TXD words first. Invalidate only, never flush. */
+			HAL_DCACHE_INVALIDATE(pMBuf->m_ext.ext_buf, pMBuf->m_ext.ext_size);
+			asm volatile ("sync" : : : "memory");
+#endif
             pMBuf->m_len = 0;
             break;
         default:
@@ -85,6 +392,14 @@ PUCHAR RTMP_MemPool_Alloc (
 		MEM_DBG_PKT_ALLOC_INC(pAd);
 
     return (PUCHAR)pMBuf;
+}
+
+PUCHAR RTMP_MemPool_Alloc (
+	IN PRTMP_ADAPTER pAd,
+	IN ULONG Length,
+	IN INT Type)
+{
+	return RTMP_MemPool_AllocEx(pAd, Length, Type, FALSE);
 }
 
 VOID RTMP_MemPool_Free (
@@ -549,10 +864,15 @@ NDIS_STATUS RTMPAllocateNdisPacket2(
 		return NDIS_STATUS_FAILURE;
 	}
 
+#if LVWR_TXD_DIAG
+	lvwr_count_mm(pData, DataLen);
+#endif
+
 	// 1. Allocate a packet /* TODO:add LEN_CCMP_HDR + LEN_CCMP_MIC for PMF*/
-	pPacket->pDataMBuf = (struct mbuf *)RTMP_MemPool_Alloc(pAd, (HeaderLen + DataLen  + LEN_CCMP_HDR + LEN_CCMP_MIC), MemPool_TYPE_MBUF);
+	pPacket->pDataMBuf = (struct mbuf *)RTMP_MemPool_AllocEx(pAd, (HeaderLen + DataLen  + LEN_CCMP_HDR + LEN_CCMP_MIC), MemPool_TYPE_MBUF, TRUE);
 	if (pPacket->pDataMBuf == NULL)
 	{
+		LVWR_STAT_MMFAIL();
 		DBGPRINT(RT_DEBUG_WARN, ("%s: Can't allocate buffer from memory pool\n"
 		, __FUNCTION__));
                 *ppPacket = NULL;
@@ -675,6 +995,9 @@ VOID RTMPFreeNdisPacket(
             case MemPool_TYPE_MBUF:
                 if (pPkt->pDataMBuf != NULL)
                 {
+#if LVWR_TXD_DIAG || LVWR_STALE_INJECT
+					lvwr_mm_free(pPkt);
+#endif
 #ifdef CONFIG_NET_CLUSTER_GROUP2
                 	if((*(UINT32 *)(pPkt->pDataMBuf->m_ext.ext_buf + 8) == 0x7628ffff) && (pPkt->pDataMBuf->m_ext.ext_size == NET_CLUSTER_GROUP2_SIZE))
                     	{RTMP_MemPool_Free_4k(pAd, (PUCHAR) pPkt->pDataMBuf, pPkt->MemPoolType);/*diag_printf("free 4k*****<<<<\n");*/}

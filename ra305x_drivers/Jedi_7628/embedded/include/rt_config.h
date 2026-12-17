@@ -244,5 +244,8 @@
 
 
 
+/* LV-WR01M 3.6.20: TX buffer cache coherency fix and diagnostics */
+#include "os/lvwr_txd_diag.h"
+
 #endif	/* __RT_CONFIG_H__ */
 

@@ -202,6 +202,7 @@ BOOLEAN RalPsIndicate(RTMP_ADAPTER *pAd, UCHAR *pAddr, UCHAR wcid, UCHAR Psm)
 				TODO:
 					For RT2870, how to handle BA when STA in PS mode?
 			*/
+			LVWR_STAT_BAR(1);
 			SendRefreshBAR(pAd, pEntry);
 #endif /* DOT11_N_SUPPORT */
 #endif /* RTMP_MAC_PCI */

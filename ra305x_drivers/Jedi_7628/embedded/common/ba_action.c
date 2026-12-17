@@ -591,6 +591,7 @@ VOID BAOriSessionAdd(
 					pBAEntry->BAWinSize, pBAEntry->ORIBATimer.TimerValue));
 
         /* Send BAR after BA session is build up */
+        LVWR_STAT_BAR(2);
         SendRefreshBAR(pAd, pEntry);
 
 		if (pBAEntry->ORIBATimer.TimerValue)

@@ -632,6 +632,7 @@ static VOID CmdPsClearRsp(struct cmd_msg *msg, char *Data, UINT16 Len)
 
 #ifdef RTMP_MAC_PCI
 #ifdef DOT11_N_SUPPORT
+   LVWR_STAT_BAR(0);
    SendRefreshBAR(ad, pEntry);
 #endif /* DOT11_N_SUPPORT */
 #endif /* RTMP_MAC_PCI */

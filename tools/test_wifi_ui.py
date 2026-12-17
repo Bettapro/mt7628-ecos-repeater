@@ -1353,3 +1353,84 @@ assert 'dhcpres' not in api_r and 'trace, devices, netoff' in api_r
 acl_r = source_of('init/wifi_acl.c')
 assert 'ipv4_quad_ok(s, strlen(s))' in c_function(acl_r, 'int dev_ip_parse(const char *s, unsigned char ip[4])') and 'dev_keys_set(old);' in c_function(acl_r, 'int dev_save(const struct dev_ent *e, int n)')
 print('PASS: 3.6.17 review fixes (one save in the Wi-Fi apply, devices list restored, strict device address)')
+
+# 3.6.20: cache coherency of the clusters the Wi-Fi driver uses as TX buffers (F1) and its diagnostics (D1-D6)
+drv = repo / 'ra305x_drivers/Jedi_7628/embedded'
+def drv_src(rel):
+    return (drv / rel).read_bytes().decode('latin1').replace('\r\n', '\n')
+
+with tempfile.TemporaryDirectory(prefix='tomada-txd-diag-') as temp:
+    binary = Path(temp) / 'txd_diag_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_TXD_HOST_TEST', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/txd_diag_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+
+# switches: each overridable, defaults = release behaviour (F1 on, diagnostics on, injector off)
+txd_h = drv_src('include/os/lvwr_txd_diag.h')
+for name, value in (('LVWR_CLUSTER_INVALIDATE', 1), ('LVWR_TXD_DIAG', 1), ('LVWR_STALE_INJECT', 0)):
+    assert f'#ifndef {name}\n#define {name} {value}\n#endif' in txd_h, name
+rt_config_h = drv_src('include/rt_config.h')
+assert rt_config_h.index('#include "os/lvwr_txd_diag.h"') > rt_config_h.index('#include "rt_os_net.h"')
+
+pool_src = drv_src('os/ecos/rt_rbus_pci_util.c')
+# F1: the whole cluster, through the cached alias, after MCLGET succeeded, invalidate only, then sync
+alloc = c_function(pool_src, 'static PUCHAR RTMP_MemPool_AllocEx (')
+assert alloc.index('MCLGET(pMBuf, M_DONTWAIT);') < alloc.index('m_freem(pMBuf);') < alloc.index('#if LVWR_CLUSTER_INVALIDATE') < alloc.index('HAL_DCACHE_INVALIDATE(pMBuf->m_ext.ext_buf, pMBuf->m_ext.ext_size);') < alloc.index('asm volatile ("sync"') < alloc.rindex('pMBuf->m_len = 0;')
+assert 'HAL_DCACHE_FLUSH' not in alloc and 'HAL_DCACHE_STORE' not in alloc, 'F1 invalidates, it never writes back'
+# D2 and D4 run before F1 (so they see the cluster as the previous owner left it)
+assert alloc.index('lvwr_cluster_diag(pMBuf, Length, Alloc2);') < alloc.index('HAL_DCACHE_INVALIDATE(')
+assert 'return RTMP_MemPool_AllocEx(pAd, Length, Type, FALSE);' in c_function(pool_src, 'PUCHAR RTMP_MemPool_Alloc (')
+alloc2 = c_function(pool_src, 'NDIS_STATUS RTMPAllocateNdisPacket2(')
+assert 'MemPool_TYPE_MBUF, TRUE);' in alloc2 and 'lvwr_count_mm(pData, DataLen);' in alloc2 and alloc2.index('LVWR_STAT_MMFAIL();') < alloc2.rindex('return NDIS_STATUS_FAILURE;')
+assert pool_src.count('RTMP_MemPool_AllocEx(') == 2 and 'RTMP_MemPool_Alloc(pAd, (HeaderLen + DataLen  + LEN_CCMP_HDR + LEN_CCMP_MIC), MemPool_TYPE_MBUF)' in pool_src, 'other allocators keep calling the wrapper'
+# the old narrow invalidates are still there (redundant with F1, harmless without it)
+assert pool_src.count('HAL_DCACHE_INVALIDATE(mtod(pPacket->pDataMBuf, PUCHAR)') == 4
+# D1: both hit operations tried with the uncached address, interrupts off, whole lines of an aligned buffer
+selftest = c_function(pool_src, 'static void lvwr_cache_selftest(void)')
+assert 'HAL_DCACHE_FLUSH(u, 32);' in selftest and 'HAL_DCACHE_INVALIDATE(u + 8, 32);' in selftest
+assert selftest.index('HAL_DISABLE_INTERRUPTS(irq);') < selftest.index('HAL_DCACHE_FLUSH(u, 32);') < selftest.index('HAL_RESTORE_INTERRUPTS(irq);')
+assert 'static UINT32 lvwr_selftest_buf[16] __attribute__((aligned(32)));' in pool_src
+assert 'selftest' not in c_function(pool_src, 'static void lvwr_cluster_diag(')
+summary_fn = c_function(pool_src, 'static void lvwr_summary(UINT32 now)')
+assert 'static int selftest_done;' in summary_fn and summary_fn.index('if ((UINT32)(now - last) < LVWR_SUMMARY_TICKS)') < summary_fn.index('last = now;') < summary_fn.index('if (!selftest_done)') < summary_fn.index('lvwr_cache_selftest();') < summary_fn.index('diag_printf("lvwr: txd diag: bar='), 'D1 selftest printed once, with the first summary (after 5 minutes), not at boot'
+# D3: 32-byte entries, aligned table; snapshot after the frame is complete, check before the driver check
+assert 'typedef char lvwr_txd_snap_size_check[(sizeof(struct lvwr_snap_ent) == 32) ? 1 : -1];' in pool_src
+assert 'static struct lvwr_snap_ent lvwr_snap[NUM_OF_TX_RING + 1][LVWR_CELLS] __attribute__((aligned(32)));' in pool_src
+pci_src = drv_src('common/cmm_data_pci.c')
+tx_ring = c_function(pci_src, 'NDIS_STATUS MlmeHardTransmitTxRing(')
+assert tx_ring.index('write_tmac_info(pAd, tmac_info, &mac_info, transmit);') < tx_ring.index('PCI_MAP_SINGLE(pAd, frm_buf, frm_len, 0') < tx_ring.index('LVWR_TXD_SNAP(QueIdx, SwIdx, frm_buf, tx_hw_hdr_len, ') < tx_ring.index('pTxD->LastSec0 = 1;')
+assert tx_ring.count('LVWR_STAT_MMFAIL();') == 2
+kick = c_function(pci_src, 'int RtmpPCIMgmtKickOut(')
+assert kick.index('PCI_MAP_SINGLE(pAd, frm_buf, pkt_len, 0') < kick.index('if (QueIdx != Q_IDX_BCN)') < kick.index('LVWR_TXD_SNAP(LVWR_RING_MGMT, SwIdx, frm_buf, pAd->chipCap.tx_hw_hdr_len, ')
+done = c_function(pci_src, 'BOOLEAN RTMPFreeTXDUponTxDmaDone(')
+assert done.count('LVWR_TXD_DONE(') == 1 and 'if (QueIdx < NUM_OF_TX_RING)\n\t\t\tLVWR_TXD_DONE(QueIdx, pTxRing->TxSwFreeIdx, pTxD->SDPtr0);' in done
+assert done.index('NICUpdateFifoStaCounters') < done.index('LVWR_TXD_DONE(') < done.index('RTMPFreeTXDUponTxDmaDone <4>')
+mgmt_done = c_function(pci_src, 'VOID RTMPHandleMgmtRingDmaDoneInterrupt(')
+assert mgmt_done.index('LVWR_TXD_DONE(LVWR_RING_MGMT, pMgmtRing->TxSwFreeIdx, pTxD->SDPtr0);') < mgmt_done.index('RTMPHandleMgmtRingDmaDoneInterrupt <4>')
+# D5: BAR sources, one call each
+for rel, call in (('mcu/andes_mt.c', 'LVWR_STAT_BAR(0);\n   SendRefreshBAR(ad, pEntry);'),
+                  ('common/ral_ps.c', 'LVWR_STAT_BAR(1);\n\t\t\tSendRefreshBAR(pAd, pEntry);'),
+                  ('common/ba_action.c', 'LVWR_STAT_BAR(2);\n        SendRefreshBAR(pAd, pEntry);')):
+    assert drv_src(rel).count(call) == 1, rel
+# D4 and D6: when a frame of RTMPAllocateNdisPacket2 is freed (frame at offset 2000 of its cluster), before the cluster goes back
+free_pkt = c_function(pool_src, 'VOID RTMPFreeNdisPacket(')
+assert free_pkt.index('lvwr_mm_free(pPkt);') < free_pkt.index('RTMP_MemPool_Free(pAd, (PUCHAR) pPkt->pDataMBuf')
+mmfree = c_function(pool_src, 'static void lvwr_mm_free(PECOS_PKT_BUFFER pPkt)')
+assert 'LVWR_MM_OFF' in mmfree and mmfree.index('lvwr_poison_set(m);') < mmfree.index('lvwr_stale_inject(m);')
+assert '#define LVWR_MM_OFF\t\t2000' in pool_src and 'pPacket->pDataPtr += 2000;' in alloc2
+inject = c_function(pool_src, 'static void lvwr_stale_inject(struct mbuf *m)')
+assert 'm->m_ext.ext_buf + LVWR_LINE0_OFF' in inject and 'CYGARC_UNCACHED' not in inject and 'HAL_DCACHE' not in inject, 'the injected line is dirty in the cache and never written back'
+poison = c_function(pool_src, 'static void lvwr_poison_set(struct mbuf *m)')
+assert 'CYGARC_UNCACHED_ADDRESS' in poison and 'HAL_DCACHE' not in poison
+# every message is rate limited (or printed once / once in 5 minutes), in English, and not hidden by the page's noise filter
+for sig in ('static void lvwr_stale_probe(', 'static void lvwr_poison_check(', 'void lvwr_txd_done('):
+    fn = c_function(pool_src, sig)
+    assert fn.index('lvwr_rl_ok(') < fn.index('diag_printf("lvwr: '), sig
+assert 'if ((UINT32)(now - last) < LVWR_SUMMARY_TICKS)\n\t\treturn;' in c_function(pool_src, 'static void lvwr_summary(UINT32 now)')
+maint_js = source_of('websrc/web/maint.js')
+noise = re.compile(re.search(r'var logNoise = /(.*)/;', maint_js).group(1))
+block = pool_src[pool_src.index('LV-WR01M 3.6.20: cache coherency'):pool_src.index('static PUCHAR RTMP_MemPool_AllocEx (')]
+msgs = re.findall(r'diag_printf\("((?:[^"\\]|\\.)*)"', block)
+assert len(msgs) == 10 and all(m.startswith('lvwr: ') for m in msgs), msgs
+assert not any(noise.search(m) for m in msgs), 'the page must not hide the lvwr: lines'
+assert all(len(m) < 200 for m in msgs)
+print('PASS: 3.6.20 TX buffer cache coherency (F1 whole-cluster invalidate after MCLGET, D1 KSEG1 self-test, D2 stale probe, D3 TXD guard, D4 poison, D5 counters, D6 injector off; helpers tested on the host)')
