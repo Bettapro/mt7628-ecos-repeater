@@ -645,7 +645,15 @@ int httpd_write(http_req *req, char *buf, int len)
 	if (len <= 0)
 		return 0;
 
+	/* The client stopped reading (send timeout): drop the rest of the answer instead of
+	 * waiting once more for every segment */
+	if (ferror(req->conn_fp))
+		return len;
 	fwrite(buf, 1, len, req->conn_fp);
+	if (ferror(req->conn_fp)) {
+		shutdown(req->conn_fd, SHUT_WR);	/* the final fflush/fclose fails at once */
+		return len;
+	}
 	if (httpd_flush_each)
 		fflush(req->conn_fp);
 	return len;
@@ -708,6 +716,12 @@ unsigned int write_flsh_cfg_fwm_off = 0;
 #define HTTPD_OUT_BUF	1460	/* output buffer of a connection: one Ethernet TCP segment */
 #define HTTPD_HEADER_MAX	8192	/* request line and headers */
 #define HTTPD_HEADER_TICKS	1000	/* 10 s to receive them, whatever the pace */
+#define HTTPD_SEND_TIMEOUT_S	10	/* a send that makes no progress for this long fails (client out of range) */
+/* Body of a POST: 10 s plus 100 ticks per 16 KB, that is a client must keep up 16 KB/s. The
+ * 1 MiB firmware image gets about 74 s on the LAN, a client sending a byte every few seconds
+ * does not keep the only worker. */
+#define HTTPD_BODY_TICKS_BASE	1000
+#define HTTPD_BODY_BYTES_PER_TICK	160
 #define HTTPD_DRAIN_TICKS	200	/* body dropped after an early error reply: at most 2 s */
 /* Request body limits (Content-Length) by target, checked before reading the body */
 #define HTTPD_BODY_MAX		(16*1024)
@@ -831,7 +845,7 @@ static void handle_request(struct httpmsg *msg)
 
 	char buf[2048];//old value[1024]
 	int r;
-	cyg_tick_count_t deadline;
+	cyg_tick_count_t deadline, body_deadline;
 
 	LEA_DBG("New http request...\n");
 	/* Initialize the request variables. */
@@ -843,6 +857,13 @@ static void handle_request(struct httpmsg *msg)
 	req->is_ssl = msg->ls->is_ssl;
 	httpd_flush_each = 0;
 	httpd_req_authed = 0;
+	{
+		struct timeval snd_to;
+
+		snd_to.tv_sec = HTTPD_SEND_TIMEOUT_S;
+		snd_to.tv_usec = 0;
+		setsockopt(req->conn_fd, SOL_SOCKET, SO_SNDTIMEO, (char *)&snd_to, sizeof(snd_to));
+	}
 
 	if (req->is_ssl == 0) {
 		req->conn_fp = fdopen( req->conn_fd, "r+");
@@ -1066,8 +1087,10 @@ static void handle_request(struct httpmsg *msg)
 			goto err;
 		}
 
+		body_deadline = cyg_current_time() + HTTPD_BODY_TICKS_BASE + total_len / HTTPD_BODY_BYTES_PER_TICK;
+
 		while (c < total_len) {
-			r = httpd_read(req, buf, MIN(sizeof(buf), total_len - c));
+			r = httpd_read_by(req, buf, MIN(sizeof(buf), total_len - c), body_deadline);
 
 			if (r <= 0) {
 				diag_printf("process METHOD_POST error	! r =%d\n", r);

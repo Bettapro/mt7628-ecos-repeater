@@ -1,5 +1,14 @@
 (function () {
 'use strict';
+/* AbortSignal.timeout does not exist before Chrome 103, Firefox 100 and Safari 16: without it
+ * every request fails and the page keeps waiting for the settings. firewall.js is loaded later. */
+if (typeof AbortSignal !== 'undefined' && typeof AbortController !== 'undefined' && !AbortSignal.timeout) {
+  AbortSignal.timeout = function (ms) {
+    var c = new AbortController();
+    setTimeout(function () { c.abort(); }, ms);
+    return c.signal;
+  };
+}
 var $ = function (id) { return document.getElementById(id); };
 /* Session: every request from the page carries X-Requested-With, so a 401 does not open the
  * browser's login dialog on every automatic refresh (on phones the
@@ -130,9 +139,18 @@ if (document.addEventListener) document.addEventListener('click', function (e) {
   if (a && a.getAttribute('href') === location.hash) tabFromHash();
 });
 
-for (var n = 1; n <= 13; n++) {
-  var o = document.createElement('option'); o.value = String(n); o.textContent = String(n); $('channel').appendChild(o);
+/* Channel menu: 1-13, or 1-11 where the saved Wi-Fi region is 0 (US, CA); the device checks the same
+ * (wifi_region_channels). No region in the settings: 1-13. */
+function channelLast() { return state.country_region === 0 ? 11 : 13; }
+function channelMenu() {
+  var sel = $('channel'), last = channelLast(), keep = sel.value;
+  sel.textContent = '';
+  for (var c = 1; c <= last; c++) {
+    var o = document.createElement('option'); o.value = String(c); o.textContent = String(c); sel.appendChild(o);
+  }
+  if (keep && +keep <= last) sel.value = keep;
 }
+channelMenu();
 
 function msg(el, text, kind) { el.textContent = text; el.className = 'msg' + (kind ? ' ' + kind : ''); }
 function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -280,9 +298,10 @@ var REACH = [['device', 'This device']].concat([1, 2, 3, 4, 5, 6, 7].map(functio
 }());
 
 function fillForms() {
+  channelMenu();
   var up = state.uplink_type === 'wifi' ? 'wifi' : 'cable';
   setupForm.querySelector('input[name=UPLINK][value=' + up + ']').checked = true;
-  $('channel').value = String(state.channel >= 1 && state.channel <= 13 ? state.channel : 6);
+  $('channel').value = String(state.channel >= 1 && state.channel <= channelLast() ? state.channel : 6);
   $('uplink').value = state.uplink && state.uplink !== 'ECOSAPClient' ? state.uplink : '';
   $('uplink-security').value = securityName(state.security);
   $('ethernet').value = /^(net[1-7]|internet)$/.test(state.ethernet || '') ? state.ethernet : 'net1';
@@ -395,7 +414,7 @@ async function fetchState() {
   return r.json();
 }
 async function refresh() {
-  if (!stateReady) return;	/* stateInit is still trying */
+  if (!stateReady || restarting) return;	/* stateInit is still trying; or the device is restarting */
   try { state = await fetchState(); renderStatus(); } catch (e) {}
 }
 /* First read of the settings, retried until the device answers (busy, timeout) */
@@ -453,7 +472,8 @@ function choose(net) {
   var sec = surveySecurity(net.sec);
   $('uplink').value = net.ssid;
   if (sec.value) $('uplink-security').value = sec.value;
-  $('channel').value = String(net.ch);
+  /* a channel outside the menu (the region does not allow it) leaves the menu as it is */
+  for (var i = 0, oc = $('channel').children; i < oc.length; i++) if (oc[i].value === String(net.ch)) $('channel').value = String(net.ch);
   $('uplink-password').value = '';
   update(); networksOpen();
   if (!sec.value) return msg($('scan-msg'), '“' + net.ssid + '” uses unsupported security (' + sec.label + ').', 'bad');
@@ -565,7 +585,82 @@ $('chan-scan').addEventListener('click', async function () {
 
 async function post(url, body, timeout) {
   var r = await fetch(url, {method: 'POST', body: body, signal: AbortSignal.timeout(timeout || 8000)});
-  return (await r.text()).trim();
+  var text = (await r.text()).trim();
+  /* an error page of the server (413, 431, 500...) is not a message for the user */
+  if (r.ok === false && !/^(OK|ERROR)/.test(text)) return 'ERROR: HTTP ' + r.status;
+  return text;
+}
+
+/* Saves that restart the device. The answer may never arrive (the Wi-Fi drops while the device
+ * restarts, or the request times out), so after a network failure the uptime of
+ * /device_state.html tells whether the device really restarted. */
+var restarting = false, restartOps = 0;	/* restarts being waited for: a save that ends must not clear the flag of another */
+function netError(err) { return err.name === 'TimeoutError' || err.name === 'TypeError' || err.name === 'AbortError'; }
+/* uptime in seconds; false if the device does not answer, Infinity if it gives none */
+async function devUptime() {
+  try {
+    var r = await fetch('/device_state.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(3000)});
+    var d = await r.json();
+    return typeof d.uptime === 'number' ? d.uptime : Infinity;
+  } catch (e) { return false; }
+}
+/* Waits for the restart: 'back' (uptime lower than before, or the device went away and answers
+ * again), 'down' (still away when the time is over), 'unchanged' (it never restarted; with
+ * probing, after about 20 s). moved: the address changes, so the device is not expected back
+ * at this one: 'down' is enough. */
+async function waitRestart(base, probing, moved) {
+  var down = false, t0 = Date.now();
+  for (var i = 0; i < 60 && Date.now() - t0 < 150000; i++) {
+    await delay(2000);
+    var up = await devUptime();
+    if (up === false) { down = true; if (moved) return 'down'; }
+    else if (down || (base !== false && up < base)) return 'back';
+    else if (probing && i >= 9) return 'unchanged';
+  }
+  return down ? 'down' : 'unchanged';
+}
+/* The text for the outcome; true when the restart is confirmed. sent: the device answered OK.
+ * o.text: what was saved; o.moved: how to find the device when its address changes (no reload);
+ * o.after: runs when confirmed; o.bad: text when it did not restart. */
+async function restartDone(out, sent, base, o) {
+  var res = 'down';
+  restarting = true; restartOps++;
+  devPrev = null; clPrev = null;	/* the counters start again with the restart */
+  try {
+    if (!o.moved || !sent) {
+      msg(out, o.text + ' Waiting for the device… keep this page open.');
+      res = await waitRestart(base, !sent, !!o.moved);
+    }
+  } finally { restarting = --restartOps > 0; }
+  if (res === 'unchanged' && !sent) {
+    msg(out, 'Not confirmed: the device did not restart. ' + (o.bad || 'The change was probably not saved: reload this page and check.'), 'bad');
+    return false;
+  }
+  if (o.after) o.after();
+  if (o.moved) msg(out, o.text + ' ' + o.moved, 'good');
+  else if (res === 'back') {
+    msg(out, 'The device restarted. Reloading the page…', 'good');
+    if (typeof location.reload === 'function') location.reload();
+  } else if (res === 'down') msg(out, o.text + ' The device is not answering yet: reconnect to its network, then reload this page.', sent ? 'good' : '');
+  else msg(out, o.text + ' The device has not gone offline yet: reload this page in about a minute.', 'good');
+  return true;
+}
+/* POST that restarts the device: btn is disabled until the end. url/body/ms as post(). */
+async function saveRestart(out, btn, url, body, o) {
+  var base, sent = false, ok = false;
+  btn.disabled = true;
+  try {
+    base = await devUptime();
+    try {
+      var text = await post(url, body, o.ms || 5000);
+      if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
+      sent = true;
+    } catch (err) {
+      if (!netError(err)) { msg(out, err.message || 'Could not save.', 'bad'); return false; }
+    }
+    ok = await restartDone(out, sent, base, o);
+  } finally { btn.disabled = false; }
+  return ok;
 }
 
 setupForm.addEventListener('submit', async function (e) {
@@ -575,7 +670,6 @@ setupForm.addEventListener('submit', async function (e) {
   var out = $('setup-msg'), rep = isRepeater(), count = +$('net-count').value, body = new URLSearchParams();
   function say(text, kind) { msg(out, text, kind); }
   function bad(field, text) { say(text, 'bad'); reveal($(field)); }
-  function busy(on) { $('apply').disabled = on; }
   var uplink = $('uplink').value, upOpen = $('uplink-security').value === 'open', upPw = $('uplink-password').value, bssid = $('uplink-bssid').value.trim();
   var cidr = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/, bridged = rep && $('ethernet').value === 'internet';
   if (rep && !ssidOK(uplink)) return bad('uplink', 'Internet: network name must be 1–32 bytes without control characters.');
@@ -620,17 +714,17 @@ setupForm.addEventListener('submit', async function (e) {
   var en = rep ? /^net([2-7])$/.exec($('ethernet').value) : null;
   if (en && (+en[1] > count || $('net' + en[1] + '-type').value !== 'nat')) return bad('ethernet', 'Ethernet “part of network ' + en[1] + '” needs network ' + en[1] + ' active and NAT.');
   if (!window.confirm('Save the Internet and network settings and restart the device?')) return;
-  busy(true);
-  try {
-    var text = await post('/setup_apply.html', body, 5000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') { busy(false); return say(err.message, 'bad'); }
-  }
-  $('uplink-password').value = '';
-  for (n = 1; n <= NET_MAX; n++) $('net' + n + '-password').value = '';
-  say('Saved. Restarting… reconnect and reload this page in about one minute.', 'good');
-  busy(false);
+  /* the address of the device changes with network 1 (NAT address, or NAT <-> bridged): no reload */
+  var ipOf = function (a) { return String(a || '').replace(/\/.*/, ''); }, cur1 = (state.networks || [])[0] || {};
+  var nat1 = body.get('TYPE1') === 'nat', moved = nat1 !== (cur1.type === 'nat') || (nat1 && ipOf(body.get('ADDRESS1')) !== ipOf(cur1.address));
+  await saveRestart(out, $('apply'), '/setup_apply.html', body, {
+    text: 'Saved. Restarting…',
+    moved: moved ? (nat1 ? 'The address changes: reconnect, then open http://' + ipOf(body.get('ADDRESS1')) + '/ in about a minute.' : 'The address changes: reconnect, find the device on the main router and open it in about a minute.') : '',
+    after: function () {
+      $('uplink-password').value = '';
+      for (var k = 1; k <= NET_MAX; k++) $('net' + k + '-password').value = '';
+    }
+  });
 });
 
 adminForm.addEventListener('submit', async function (e) {
@@ -686,11 +780,23 @@ $('startup-form').addEventListener('submit', async function (e) {
   } catch (err) { msg(out, err.message || 'Could not save the script.', 'bad'); }
 });
 
+/* copy without navigator.clipboard (only on https or localhost): hidden text box and execCommand */
+function copyText(text) {
+  var t = document.createElement('textarea'), ok = false;
+  t.value = text; t.setAttribute('readonly', ''); t.style.position = 'fixed'; t.style.opacity = '0';
+  document.body.appendChild(t);
+  try { t.select(); ok = !!document.execCommand('copy'); } catch (e) {}
+  t.remove();
+  return ok;
+}
 $('wg-copy').addEventListener('click', async function () {
   var key = (state.wireguard || {}).public_key, out = $('wg-msg');
   if (!key) return msg(out, 'The device key is not ready yet.', 'bad');
-  try { await navigator.clipboard.writeText(key); msg(out, 'Public key copied.', 'good'); }
-  catch (e) { msg(out, 'Copy failed; select the key above and copy it manually.', 'bad'); }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(key);
+    else if (!copyText(key)) throw new Error('copy');	/* plain http: no clipboard API */
+    msg(out, 'Public key copied.', 'good');
+  } catch (e) { msg(out, 'Copy failed; select the key above and copy it manually.', 'bad'); }
 });
 
 $('wg-wss').addEventListener('change', function () { $('wg-wss-fields').hidden = !this.checked; });
@@ -725,14 +831,7 @@ $('wg-form').addEventListener('submit', async function (e) {
   body.set('WSS_NAME', wname); body.set('WSS_KEY', wkey);
   body.set('DNS', dns || '1.1.1.1');
   body.set('WATCHDOG', String(+wd));
-  try {
-    var text = await post('/wg_apply.html', body, 5000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') return msg(out, err.message, 'bad');
-  }
-  $('wg-psk').value = '';
-  msg(out, 'Saved. Restarting… reload this page in about one minute.', 'good');
+  await saveRestart(out, $('wg-save'), '/wg_apply.html', body, {text: 'Saved. Restarting…', after: function () { $('wg-psk').value = ''; }});
 });
 
 async function firmware(action) {
@@ -742,40 +841,44 @@ async function firmware(action) {
   if (f.size < 192 || f.size > 1048640) return msg(out, 'This file is not a firmware image for this device.', 'bad');
   if (action === 'install' && !window.confirm('Install ' + f.name + ' to flash and restart? Do not unplug the device during installation.')) return;
   if (action === 'test' && !window.confirm('Run ' + f.name + ' in RAM? A restart returns to the installed firmware.')) return;
-  var body = new FormData(); body.append('firmware', f, f.name);
-  msg(out, 'Uploading ' + f.name + '…');
+  var body = new FormData(), sent = false, base, btns = ['fw-check', 'fw-test', 'fw-install'];
+  body.append('firmware', f, f.name);
+  function lock(on) { btns.forEach(function (id) { $(id).disabled = on; }); }
+  lock(true);
   try {
-    var text = await post('/firmware_apply.html?ACTION=' + action, body, 60000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') return msg(out, err.message, 'bad');
-  }
-  if (action === 'check') return msg(out, 'The image is valid for this device.', 'good');
-  if (action === 'test') return msg(out, 'Starting the image in RAM… reload this page in about one minute.', 'good');
-  for (var i = 0; i < 40; i++) {
-    await delay(2000);
+    msg(out, 'Uploading ' + f.name + '…');
+    base = await devUptime();
     try {
-      var s = await fetchState(), fw = s.firmware || {};
-      if (fw.state === 'failed') return msg(out, 'Installation failed: ' + fw.error + '. The installed firmware is unchanged unless the error mentions programming.', 'bad');
-      if (fw.state === 'installed') return msg(out, 'Installed. Restarting… reload this page in about one minute.', 'good');
-      msg(out, 'Installing (' + (fw.state || '…') + ')… do not unplug the device.');
-    } catch (e) { return msg(out, 'Installed or restarting… reload this page in about one minute.', 'good'); }
-  }
+      var text = await post('/firmware_apply.html?ACTION=' + action, body, 60000);
+      if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
+      sent = true;
+    } catch (err) {
+      /* Test and Install restart the device before it answers: a network failure is then
+       * judged by the uptime. Check never restarts: a failure is a failure. */
+      if (action === 'check' || !netError(err)) return msg(out, action === 'check' && netError(err) ? 'The device did not answer, so the image was not checked.' : err.message, 'bad');
+    }
+    if (action === 'check') return msg(out, 'The image is valid for this device.', 'good');
+    if (action === 'test') return await restartDone(out, sent, base, {text: 'Starting the image in RAM…', bad: 'The image did not reach the device.'});
+    for (var i = 0; sent && i < 40; i++) {
+      await delay(2000);
+      try {
+        var s = await fetchState(), fw = s.firmware || {};
+        if (fw.state === 'failed') return msg(out, 'Installation failed: ' + fw.error + '. The installed firmware is unchanged unless the error mentions programming.', 'bad');
+        if (fw.state === 'installed') break;
+        msg(out, 'Installing (' + (fw.state || '…') + ')… do not unplug the device.');
+      } catch (e) { break; }
+    }
+    await restartDone(out, sent, base, {text: sent ? 'Installed. Restarting…' : 'Installing…', bad: 'The image did not reach the device: nothing was installed.'});
+  } finally { lock(false); }
 }
-$('fw-check').addEventListener('click', function () { firmware('check'); });
-$('fw-test').addEventListener('click', function () { firmware('test'); });
-$('fw-install').addEventListener('click', function () { firmware('install'); });
+$('fw-check').addEventListener('click', function () { return firmware('check'); });
+$('fw-test').addEventListener('click', function () { return firmware('test'); });
+$('fw-install').addEventListener('click', function () { return firmware('install'); });
 
-async function system(action, question, done) {
+async function system(action, question, btn, o) {
   if (!window.confirm(question)) return;
   var body = new URLSearchParams(); body.set('ACTION', action);
-  try {
-    var text = await post('/system_apply.html', body, 5000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') return msg($('system-msg'), err.message, 'bad');
-  }
-  msg($('system-msg'), done);
+  await saveRestart($('system-msg'), btn, '/system_apply.html', body, o);
 }
 var logText = '', logTimer = null;
 var logNoise = /DHCPSTATE_|DHCP de novo|\[DOT1X\]|Dot1xNetReceive|ether_type=0x888e/;
@@ -852,13 +955,10 @@ $('radio-save').addEventListener('click', async function () {
   if (!window.confirm('Save the radio settings and restart the device?')) return;
   body.set('ACTION', 'radio'); body.set('TXPOWER', $('radio-power').value); body.set('BW', $('radio-bw').value);
   body.set('MODE', $('radio-mode').value); body.set('PROT', $('radio-prot').value); body.set('GI', $('radio-gi').value);
-  /* the channel is sent only if editable: with a Wi-Fi uplink the main router decides it */
-  if (!$('channel').disabled) body.set('CHANNEL', $('channel').value);
-  try {
-    var text = await post('/system_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, 'Saved. The device is restarting.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
+  /* the channel is sent only if editable: with a Wi-Fi uplink the main router decides it. It is
+   * the saved one: the menu belongs to the Internet card and may hold a change not saved yet */
+  if (!$('channel').disabled && state.channel >= 1 && state.channel <= channelLast()) body.set('CHANNEL', String(state.channel));
+  await saveRestart(out, $('radio-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…'});
 });
 $('reboot-mode').addEventListener('change', function () { $('reboot-time-box').hidden = this.value !== 'on'; });
 $('reboot-save').addEventListener('click', async function () {
@@ -942,11 +1042,9 @@ $('addr-save').addEventListener('click', async function () {
     body.set('IP', ip); body.set('MASK', mask); body.set('GW', gw); body.set('DNS', dns);
   }
   if (!window.confirm(mode === 'static' ? 'Save the fixed address ' + ip + ' and restart? Open http://' + ip + '/ afterwards.' : 'Use an automatic address and restart?')) return;
-  try {
-    var text = await post('/system_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, mode === 'static' ? 'Saved. The device is restarting; open http://' + ip + '/ in about a minute.' : 'Saved. The device is restarting and will ask the main router for an address.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not save the address.', 'bad'); }
+  /* the address changes: no automatic reload */
+  await saveRestart(out, $('addr-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…',
+    moved: mode === 'static' ? 'Open http://' + ip + '/ in about a minute.' : 'It will ask the main router for an address: find it there and open it in about a minute.'});
 });
 $('rescue-save').addEventListener('click', async function () {
   var out = $('rescue-msg'), body = new URLSearchParams(), addr = $('rescue-addr').value.trim();
@@ -955,11 +1053,7 @@ $('rescue-save').addEventListener('click', async function () {
   var ip = (addr || '192.168.11.1/24').replace(/\/.*/, '');
   if (!window.confirm('Use ' + ip + ' as the rescue address and restart?')) return;
   body.set('ACTION', 'rescue'); body.set('ADDRESS', addr); body.set('WAIT', $('rescue-wait').value);
-  try {
-    var text = await post('/system_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, 'Saved. The device is restarting; the rescue address will be ' + ip + '.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not save the rescue address.', 'bad'); }
+  await saveRestart(out, $('rescue-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting; the rescue address will be ' + ip + '.'});
 });
 $('telnet-save').addEventListener('click', async function () {
   var out = $('telnet-msg'), body = new URLSearchParams();
@@ -987,11 +1081,7 @@ $('region-save').addEventListener('click', async function () {
   var out = $('region-msg'), body = new URLSearchParams();
   if (!window.confirm('Save the Wi-Fi region and restart the device?')) return;
   body.set('ACTION', 'region'); body.set('COUNTRY', $('region').value);
-  try {
-    var text = await post('/system_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, 'Saved. The device is restarting.', 'good');
-  } catch (err) { msg(out, err.message || 'Could not save the region.', 'bad'); }
+  await saveRestart(out, $('region-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…'});
 });
 /* fixed-offset time zones, generated here; the European ones with summer time are in the HTML */
 var tzFixed = [[-720,''],[-660,'Samoa'],[-600,'Hawaii'],[-540,'Alaska, standard'],[-480,'Pacific, standard'],[-420,'Mountain, standard'],[-360,'Central America'],[-300,'Bogotá, Lima'],[-240,'Caracas, La Paz'],[-210,'Newfoundland, standard'],[-180,'São Paulo, Buenos Aires'],[-120,''],[-60,'Azores, standard'],[0,'UTC, Reykjavík'],[60,'West Africa'],[120,'Cairo, Johannesburg'],[180,'Moscow, Istanbul'],[210,'Tehran'],[240,'Dubai'],[270,'Kabul'],[300,'Karachi'],[330,'India'],[345,'Nepal'],[360,'Dhaka'],[390,'Yangon'],[420,'Bangkok, Jakarta'],[480,'China, Singapore, Perth'],[525,'Eucla'],[540,'Tokyo, Seoul'],[570,'Darwin'],[600,'Brisbane'],[630,'Lord Howe, standard'],[660,'Solomon Islands'],[720,'Fiji'],[765,'Chatham, standard'],[780,'Tonga'],[840,'Kiribati']];
@@ -1056,14 +1146,9 @@ $('restore').addEventListener('click', async function () {
   if (!window.confirm('Replace the settings with “' + f.name + '” and restart the device?')) return;
   var body = new FormData();
   body.append('config', f, f.name);
-  try {
-    var text = await post('/config_restore.html', body, 10000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, 'Restored. Restarting… reconnect with the restored settings in about one minute.', 'good');
-  } catch (err) {
-    if (err.name !== 'TimeoutError' && err.name !== 'TypeError') return msg(out, err.message, 'bad');
-    msg(out, 'Restarting… reconnect with the restored settings in about one minute.', 'good');
-  }
+  /* the restored settings may change the network and the address: no automatic reload */
+  await saveRestart(out, $('restore'), '/config_restore.html', body, {ms: 10000, text: 'Restored. Restarting…',
+    moved: 'Reconnect with the restored settings in about one minute.', bad: 'The settings were probably not restored: reload this page and check.'});
 });
 /* Wi-Fi network on/off (ACTION=netoff with the numbers of the networks that are off) */
 async function netSwitch(n, c) {
@@ -1090,12 +1175,13 @@ $('counters-reset').addEventListener('click', async function () {
     var text = await post('/system_apply.html', body);
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
     TH = {ifs: {}, cl: {}, clcov: {}}; thSave(); thDraw('if'); thDraw('cl');
+    devPrev = null; clPrev = null;	/* the totals restart: no rate from the old ones */
     msg(out, 'Traffic counters reset.', 'good');
     devLoad();
   } catch (err) { msg(out, err.message || 'Could not reset the counters.', 'bad'); }
 });
-$('reboot').addEventListener('click', function () { system('reboot', 'Restart the device now?', 'Restarting… reload this page in about one minute.'); });
-$('factory').addEventListener('click', function () { system('factory', 'Erase all settings and restore factory defaults? The device restarts with an open network named “Extender-<MAC>” and no admin password.', 'Restoring defaults… reconnect to the “Extender-…” network in about one minute.'); });
+$('reboot').addEventListener('click', function () { return system('reboot', 'Restart the device now?', $('reboot'), {text: 'Restarting…'}); });
+$('factory').addEventListener('click', function () { return system('factory', 'Erase all settings and restore factory defaults? The device restarts with an open network named “Extender-<MAC>” and no admin password.', $('factory'), {text: 'Restoring defaults…', moved: 'Reconnect to the “Extender-…” network in about one minute.'}); });
 
 var stateLoaded = stateInit();	/* the periodic refresh() is started by refreshStart() */
 
@@ -1482,6 +1568,15 @@ function devBytes(n) {
 }
 function devRate(b) { return b == null ? '–' : devBytes(b) + '/s'; }
 function devDelta(now, old) { var d = now - old; return d < 0 ? d + 4294967296 : d; }
+/* the user has the focus inside the table, or text selected in it: rebuilding the rows would lose both */
+function tableInUse(box) {
+  var a = document.activeElement, s = window.getSelection ? window.getSelection() : null;
+  if (!box.contains) return false;
+  if (a && a !== document.body && box.contains(a)) return true;
+  return !!(s && s.rangeCount && !s.isCollapsed && s.anchorNode && box.contains(s.anchorNode));
+}
+/* rate from two counter readings; '–' when it is not credible (counters restarted: reset, device restart) */
+function devSpeed(now, old, dt) { var d = devDelta(now, old); return thSane(d, dt) ? devRate(d / dt) : '–'; }
 /* CPU averages over 1, 5 and 15 minutes (tenths of a percent), each with its interval:
  * "1 min 7% · 5 min 4% · 15 min 2%"; without them (older firmware) the 10 s figure */
 function cpuAverages(d) {
@@ -1491,6 +1586,7 @@ function cpuAverages(d) {
   }).join(' · ');
 }
 async function devLoad() {
+  if (restarting) return;
   try {
     var r = await fetch('/device_state.html?t=' + Date.now() + ($('up-hist-box').open ? '&hist=1' : ''), {cache: 'no-store', signal: AbortSignal.timeout(4000)});
     var d = await r.json(), t = Date.now(), list = d.interfaces || [], body = $('dev-ifs');
@@ -1534,17 +1630,18 @@ async function devLoad() {
       $('dev-fw-v').textContent = d.fw_used ? Math.round(d.fw_used * 100 / d.fw_total) + '%' : '–';
       $('dev-fw-txt').textContent = d.fw_used ? devBytes(d.fw_used) + ' of ' + devBytes(d.fw_total) + ' (installed image)' : 'no valid image in flash';
     }
-    body.textContent = '';
+    var target = tableInUse(body) ? document.createElement('tbody') : body;	/* the rows are built anyway, then dropped */
+    if (target === body) body.textContent = '';
     list.forEach(function (x) {
       var old = devPrev && devPrev.ifs[x.name], dt = devPrev ? (t - devPrev.t) / 1000 : 0, tr = document.createElement('tr');
       var shortName = {eth0: 'Ethernet', ra0: 'Wi-Fi AP', apcli0: 'Uplink', eth1: 'WAN'}[x.name] || x.label;
       var now = old && dt > 0;
       [shortName + (x.up ? '' : ' (down)'),
-       now ? devRate(devDelta(x.rx, old.rx) / dt) : '–', now ? devRate(devDelta(x.tx, old.tx) / dt) : '–',
+       now ? devSpeed(x.rx, old.rx, dt) : '–', now ? devSpeed(x.tx, old.tx, dt) : '–',
        devBytes(x.rx_total ? x.rx_total[0] * 4294967296 + x.rx_total[1] : x.rx), devBytes(x.tx_total ? x.tx_total[0] * 4294967296 + x.tx_total[1] : x.tx)].forEach(function (v, i) {
         var td = document.createElement('td'); td.textContent = v; if (i) td.className = 'nowrap'; tr.appendChild(td);
       });
-      body.appendChild(tr);
+      target.appendChild(tr);
     });
     thSampleIfs(list, t);
     devPrev = {t: t, ifs: {}, ip: d.ip, netmask: d.netmask, gateway: d.gateway};
@@ -1666,7 +1763,7 @@ function listItem(ul, text, status, good, on, toggle, remove) {
 }
 function listEmpty(ul, text) { ul.textContent = ''; var li = document.createElement('li'); li.textContent = text; ul.appendChild(li); }
 
-var pfRules = [], pfLoaded = false, PF_PROTO = {tcp: 'TCP', udp: 'UDP', tcpudp: 'TCP+UDP'};
+var pfRules = [], pfLoaded = false, pfDirty = false, PF_PROTO = {tcp: 'TCP', udp: 'UDP', tcpudp: 'TCP+UDP'};
 function pfPorts(s) { var m = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(s); if (!m) return null; var a = +m[1], b = m[2] ? +m[2] : a; return a >= 1 && b <= 65535 && a <= b ? [a, b] : null; }
 function pfText(r) {
   var e = pfPorts(r.ext) || [0, 0], i = r.int ? +r.int : e[0];
@@ -1682,15 +1779,15 @@ function pfRender() {
   ul.textContent = '';
   pfRules.forEach(function (r, i) {
     listItem(ul, pfText(r), r.status || 'not saved', r.status === 'applied', r.on,
-      function () { r.on = !r.on; r.status = 'not saved'; pfRender(); msg($('pf-msg'), 'Changed: press Save to apply.'); },
-      function () { pfRules.splice(i, 1); pfRender(); msg($('pf-msg'), 'Removed from the list: press Save to apply.'); });
+      function () { r.on = !r.on; r.status = 'not saved'; pfDirty = true; pfRender(); msg($('pf-msg'), 'Changed: press Save to apply.'); },
+      function () { pfRules.splice(i, 1); pfDirty = true; pfRender(); msg($('pf-msg'), 'Removed from the list: press Save to apply.'); });
   });
 }
 async function pfLoad() {
   try {
     var d = await getJSON('/port_fwd.html');
     pfRules = (d.rules || []).map(function (r) { return {on: !!r.on, name: r.name || '', proto: r.proto, ext: r.ext, ip: r.ip, int: r.int || '', status: r.status}; });
-    pfLoaded = true;
+    pfLoaded = true; pfDirty = false;
     $('pf-where').textContent = d.available
       ? 'Forwarded from ' + (d.address || 'the Internet-side address (not known yet)') + ' to NAT network' + ((d.networks || []).length > 1 ? 's ' : ' ') + (d.networks || []).join(', ') + '.'
       : 'Not available now: forwarding needs a NAT network behind this device (a router mode, or a NAT network next to bridged ones).';
@@ -1709,7 +1806,7 @@ $('pf-add').addEventListener('click', function () {
   if ((tcp && e[0] <= 80 && e[1] >= 80) || (tcp && e[0] <= 23 && e[1] >= 23) || (udp && e[0] <= 68 && e[1] >= 67)) return msg(out, 'TCP 80 (web page), TCP 23 (Telnet) and UDP 67-68 (DHCP) stay with this device.', 'bad');
   if (pfRules.length >= 16) return msg(out, 'At most 16 rules.', 'bad');
   if (pfRules.some(function (x) { return pfOverlap(x, r); })) return msg(out, 'That external port is already forwarded.', 'bad');
-  pfRules.push(r);
+  pfRules.push(r); pfDirty = true;
   ['pf-name', 'pf-ext', 'pf-ip', 'pf-int'].forEach(function (id) { $(id).value = ''; });
   pfRender(); msg(out, 'Added to the list: press Save to apply.');
 });
@@ -1721,26 +1818,27 @@ $('pf-save').addEventListener('click', async function () {
     var text = await post('/port_fwd_apply.html', body);
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
     msg(out, pfRules.length ? 'Saved and applied: ' + pfRules.length + (pfRules.length === 1 ? ' rule.' : ' rules.') : 'Saved: no forwarding.', 'good');
+    pfDirty = false;
     await pfLoad();
   } catch (err) { msg(out, err.message || 'Could not save the rules.', 'bad'); }
 });
 
-var rtRoutes = [], rtLoaded = false;
+var rtRoutes = [], rtLoaded = false, rtDirty = false;
 function rtRender() {
   var ul = $('rt-list');
   if (!rtRoutes.length) return listEmpty(ul, 'None.');
   ul.textContent = '';
   rtRoutes.forEach(function (r, i) {
     listItem(ul, r.dest + ' via ' + r.gateway, r.status || 'not saved', r.status === 'active', r.on,
-      function () { r.on = !r.on; r.status = 'not saved'; rtRender(); msg($('rt-msg'), 'Changed: press Save to apply.'); },
-      function () { rtRoutes.splice(i, 1); rtRender(); msg($('rt-msg'), 'Removed from the list: press Save to apply.'); });
+      function () { r.on = !r.on; r.status = 'not saved'; rtDirty = true; rtRender(); msg($('rt-msg'), 'Changed: press Save to apply.'); },
+      function () { rtRoutes.splice(i, 1); rtDirty = true; rtRender(); msg($('rt-msg'), 'Removed from the list: press Save to apply.'); });
   });
 }
 async function rtLoad() {
   try {
     var d = await getJSON('/routes.html');
     rtRoutes = (d.routes || []).map(function (r) { return {on: !!r.on, dest: r.dest, gateway: r.gateway, status: r.status}; });
-    rtLoaded = true;
+    rtLoaded = true; rtDirty = false;
     rtRender();
   } catch (e) { msg($('rt-msg'), 'Could not read the routes.', 'bad'); }
 }
@@ -1755,7 +1853,7 @@ $('rt-add').addEventListener('click', function () {
   dest = [n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255].join('.') + '/' + bits;
   if (rtRoutes.length >= 16) return msg(out, 'At most 16 routes.', 'bad');
   if (rtRoutes.some(function (r) { return r.dest === dest; })) return msg(out, dest + ' is already in the list.', 'bad');
-  rtRoutes.push({on: true, dest: dest, gateway: gw});
+  rtRoutes.push({on: true, dest: dest, gateway: gw}); rtDirty = true;
   $('rt-dest').value = ''; $('rt-gw').value = '';
   rtRender(); msg(out, 'Added to the list: press Save to apply.');
 });
@@ -1767,16 +1865,18 @@ $('rt-save').addEventListener('click', async function () {
     var text = await post('/routes_apply.html', body);
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
     msg(out, rtRoutes.length ? 'Saved and applied: ' + rtRoutes.length + (rtRoutes.length === 1 ? ' route.' : ' routes.') : 'Saved: no static routes.', 'good');
+    rtDirty = false;
     await rtLoad();
   } catch (err) { msg(out, err.message || 'Could not save the routes.', 'bad'); }
 });
-/* read when the pane opens; at the start for the panes that were left open */
+/* read when the pane opens (not over changes not saved yet); at the start for the panes that were left open */
 function listsOpen() {
   if (pane('h-pfwd').open) pfLoad();
   if (pane('h-routes').open) rtLoad();
 }
-pane('h-pfwd').addEventListener('toggle', function () { if (pane('h-pfwd').open && stateReady) pfLoad(); });
-pane('h-routes').addEventListener('toggle', function () { if (pane('h-routes').open && stateReady) rtLoad(); });
+/* reopening a card keeps a list with changes not saved yet */
+pane('h-pfwd').addEventListener('toggle', function () { if (pane('h-pfwd').open && stateReady && !pfDirty) pfLoad(); });
+pane('h-routes').addEventListener('toggle', function () { if (pane('h-routes').open && stateReady && !rtDirty) rtLoad(); });
 
 /* LEDs (System tab): on, off, or off during a window */
 function ledFill() {
@@ -2043,12 +2143,15 @@ $('climits-save').addEventListener('click', function () {
   return clientLimits(+state.rssi_min || 0, +dn, +up, out, 'Saved and applied.' + (+dn || +up ? ' Limit per client: ↓ ' + (+dn ? +dn + ' Mbps' : 'none') + ', ↑ ' + (+up ? +up + ' Mbps' : 'none') + '.' : ' No speed limit.'));
 });
 async function clLoad() {
+  if (restarting) return;
   try {
     var r = await fetch('/clients.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(4000)});
     var d = await r.json(), t = Date.now(), list = d.clients || [], body = $('cl-list');
-    body.textContent = '';
+    /* Keep the table while the user is selecting text or has the focus in it; the sampling goes on */
+    var target = tableInUse(body) ? document.createElement('tbody') : body;
+    if (target === body) body.textContent = '';
     if (!list.length) {
-      var tr0 = document.createElement('tr'); clCell(tr0, 'No Wi-Fi clients connected.').colSpan = 7; body.appendChild(tr0);
+      var tr0 = document.createElement('tr'); clCell(tr0, 'No Wi-Fi clients connected.').colSpan = 7; target.appendChild(tr0);
     }
     list.forEach(function (c) {
       var tr = document.createElement('tr'), old = clPrev && clPrev.c[c.mac], dt = clPrev ? (t - clPrev.t) / 1000 : 0;
@@ -2076,8 +2179,9 @@ async function clLoad() {
       if (c.power_save) { var ps = document.createElement('span'); ps.className = 'sub'; ps.textContent = 'power saving'; tdRate.appendChild(ps); }
       var act;
       // reassociated between two polls: the driver counters restart from 0 (not a wrap)
-      if (old && dt > 0 && c.connected >= old.connected) {
-        var down = devDelta(c.tx, old.tx) / dt, up = devDelta(c.rx, old.rx) / dt;
+      var dTx = old ? devDelta(c.tx, old.tx) : 0, dRx = old ? devDelta(c.rx, old.rx) : 0;
+      if (old && dt > 0 && c.connected >= old.connected && thSane(dTx, dt) && thSane(dRx, dt)) {
+        var down = dTx / dt, up = dRx / dt;
         act = down + up >= 1 ? '↓ ' + devRate(down) + '  ↑ ' + devRate(up) : (c.idle >= 60 ? 'idle ' + clDuration(c.idle) : 'quiet');
       } else act = c.idle >= 60 ? 'idle ' + clDuration(c.idle) : '…';
       var actTd = clCell(tr, act, '↓ ' + devBytes(c.tx) + ' / ↑ ' + devBytes(c.rx));
@@ -2098,7 +2202,7 @@ async function clLoad() {
         b.addEventListener('click', function () { clAction(a[1], c.mac, c.name || c.ip || c.mac, c.name ? aclCleanName(c.name) : null); });
         actions.appendChild(b);
       });
-      body.appendChild(tr);
+      target.appendChild(tr);
     });
     thSampleCl(list, t);
     clPrev = {t: t, c: {}};
@@ -2129,7 +2233,7 @@ function refreshStart() {
   refreshTimers.push(setInterval(function () { if (!document.hidden && (currentTab === 'status' || currentTab === 'vpn')) refresh(); }, Math.max(ms, 15000)));
   /* traffic rules: their status changes with the schedule; every 60 s, only while their pane is
    * open and in view (fw.refresh skips it while a rule is being edited) */
-  refreshTimers.push(setInterval(function () { if (!document.hidden && fw && fwVisible()) fw.refresh(); }, Math.max(ms, 60000)));
+  refreshTimers.push(setInterval(function () { if (!document.hidden && !restarting && fw && fwVisible()) fw.refresh(); }, Math.max(ms, 60000)));
 }
 $('refresh-every').value = refreshEvery();
 $('refresh-every').addEventListener('change', function () {

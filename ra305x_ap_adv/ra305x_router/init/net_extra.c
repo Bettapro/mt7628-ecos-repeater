@@ -177,22 +177,37 @@ static void policy_setup(char names[][8], int count)
 {
 	char val[64];
 	unsigned long ip, mask, nh;
+	struct ifnet *src[NET_EXTRA_MAX], *eth_ifp = 0;
 	int i, any = 0;
+	/* Rebuilt from scratch on every call: a network taken off "via WireGuard"
+	 * must not keep its old interface. */
+	memset(src, 0, sizeof src);
 	val[0] = 0;
 	CFG_get_strn(CFG_SYS_WG_ADDR, val, sizeof val);
-	if (net_extra_parse(val, &ip, &mask)) return;
+	if (net_extra_parse(val, &ip, &mask)) {
+		ip_policy_nexthop = NULL;
+		memset(wg_src_ifp, 0, sizeof wg_src_ifp);
+		wg_src_eth = 0;
+		{
+			extern void *ip_fastpath_noif[];
+			memset(ip_fastpath_noif, 0, (NET_EXTRA_MAX + 1) * sizeof(void *));
+		}
+		return;
+	}
 	/* the server: first host of the tunnel subnet, or the second if that is us */
 	nh = (ip & mask) | htonl(1);
 	if (nh == ip) nh = (ip & mask) | htonl(2);
 	for (i = 0; i < count && i < NET_EXTRA_MAX; i++)
-		if (net_extra_via_wg(names[i][2] - '0' + 1) && (wg_src_ifp[i] = ifunit(names[i])))
+		if (net_extra_via_wg(names[i][2] - '0' + 1) && (src[i] = ifunit(names[i])))
 			any = 1;
 	/* the Ethernet port of a network sent through the tunnel */
 	{
 		int e = net_extra_eth_net();
-		wg_src_eth = e && net_extra_via_wg(e) ? ifunit(NET_EXTRA_ETH) : 0;
-		if (wg_src_eth) any = 1;
+		eth_ifp = e && net_extra_via_wg(e) ? ifunit(NET_EXTRA_ETH) : 0;
+		if (eth_ifp) any = 1;
 	}
+	memcpy(wg_src_ifp, src, sizeof wg_src_ifp);
+	wg_src_eth = eth_ifp;
 	/* their NAT sessions stay out of the fast path (ipfilter/ip_fastnat.c):
 	 * it would send them by the route cached in the session */
 	{
@@ -204,7 +219,7 @@ static void policy_setup(char names[][8], int count)
 		if (wg_src_eth) ip_fastpath_noif[k++] = wg_src_eth;
 	}
 	wg_nexthop = nh;
-	if (any) ip_policy_nexthop = policy_nexthop;
+	ip_policy_nexthop = any ? policy_nexthop : NULL;
 }
 #endif
 
@@ -333,12 +348,28 @@ void net_extra_lan_changed(void)
 	extern void FW_init(void);
 	extern void fw_reload_lock(void);
 	extern void fw_reload_unlock(void);
+	extern void flush_fcache(void);
 	char names[NET_EXTRA_MAX][8];
+	int s, val = 1;
 	if (!wifi_ready || !net_extra_ifnames(names, NET_EXTRA_MAX)) return;
 	diag_printf("net: LAN address changed, reloading isolation rules\n");
 	fw_reload_lock();	/* fw_rules.c: one firewall reload at a time */
-	FW_flush();
-	FW_init();
+	/* as fw_rules_reload: no packet passes while the rule list is empty, and the
+	 * connections in the NAT fast path go back through the filter */
+	CFG_get(CFG_FW_EN, &val);
+	if (val == 0) {
+		s = splimp();
+		FW_flush();
+		FW_init();
+		flush_fcache();
+		splx(s);
+	} else {
+		FW_flush();
+		FW_init();
+		s = splimp();
+		flush_fcache();
+		splx(s);
+	}
 	fw_reload_unlock();
 	{
 		/* the forwarded connections arrive at the new address */

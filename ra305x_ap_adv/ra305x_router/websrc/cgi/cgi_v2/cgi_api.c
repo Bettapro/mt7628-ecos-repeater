@@ -7850,6 +7850,27 @@ void CGI_networks_apply(http_req *req)
     mon_snd_cmd(MON_CMD_REBOOT);
 }
 
+/* 2.4 GHz channels allowed by the saved Wi-Fi region (CountryRegion of the MediaTek driver).
+ * The maximum stays 13 as in the rest of the page, also for region 5 (Japan). */
+static void wifi_region_channels(int *first, int *last)
+{
+    static const unsigned char range[8][2] = {
+        { 1, 11 }, { 1, 13 }, { 10, 11 }, { 10, 13 }, { 14, 14 }, { 1, 14 }, { 3, 9 }, { 5, 13 },
+    };
+    char v[CFG_STR_MAX_SZ + 1];
+    int r;
+
+    v[0] = '\0';
+    CFG_get_str(CFG_WLN_CountryRegion, v);
+    r = v[0] ? atoi(v) : 1;
+    if (r < 0 || r > 7)
+        r = 1;
+    *first = range[r][0];
+    *last = range[r][1] > 13 ? 13 : range[r][1];
+    if (*first > *last)
+        *first = *last;
+}
+
 /* POST /setup_apply.html: the whole Wi-Fi/network setup in one request.
  * UPLINK cable|wifi (wifi: UPLINK_SSID, UPLINK_SECURITY, UPLINK_PASSWORD,
  * optional UPLINK_BSSID); CHANNEL; ETHERNET net1|internet (Wi-Fi uplink);
@@ -7883,6 +7904,13 @@ void CGI_setup_apply(http_req *req)
     channel = WEB_query(req,"CHANNEL");
     ch = channel ? strtol(channel,&end,10) : 0;
     if (!channel || *end || ch < 1 || ch > 13) { WEB_printf(req,"ERROR: CHANNEL must be 1-13 (with a Wi-Fi uplink, the uplink's channel)"); return; }
+    if (!wifi) {
+        /* cable uplink: among the channels of the saved Wi-Fi region, as the radio save checks it
+         * (with a Wi-Fi uplink the channel follows the uplink and is only informative) */
+        int first, last;
+        wifi_region_channels(&first, &last);
+        if (ch < first || ch > last) { WEB_printf(req,"ERROR: CHANNEL must be %d-%d (Wi-Fi region)", first, last); return; }
+    }
     upssid = WEB_query(req,"UPLINK_SSID"); upsec = WEB_query(req,"UPLINK_SECURITY");
     upkey = WEB_query(req,"UPLINK_PASSWORD"); bssid = WEB_query(req,"UPLINK_BSSID");
     eth = WEB_query(req,"ETHERNET"); dhcp1 = WEB_query(req,"DHCP1"); mat = WEB_query(req,"UPLINK_MAT");
@@ -8107,27 +8135,6 @@ void CGI_wifi_scan(http_req *req)
     wifi_ui_json(req, text);
     WEB_printf(req, "}");
     free(text);
-}
-
-/* 2.4 GHz channels allowed by the saved Wi-Fi region (CountryRegion of the MediaTek driver).
- * The maximum stays 13 as in the rest of the page, also for region 5 (Japan). */
-static void wifi_region_channels(int *first, int *last)
-{
-    static const unsigned char range[8][2] = {
-        { 1, 11 }, { 1, 13 }, { 10, 11 }, { 10, 13 }, { 14, 14 }, { 1, 14 }, { 3, 9 }, { 5, 13 },
-    };
-    char v[CFG_STR_MAX_SZ + 1];
-    int r;
-
-    v[0] = '\0';
-    CFG_get_str(CFG_WLN_CountryRegion, v);
-    r = v[0] ? atoi(v) : 1;
-    if (r < 0 || r > 7)
-        r = 1;
-    *first = range[r][0];
-    *last = range[r][1] > 13 ? 13 : range[r][1];
-    if (*first > *last)
-        *first = *last;
 }
 
 /* The device this request comes from: its address in mac (ARP table) and the Wi-Fi network

@@ -155,7 +155,12 @@ int icmp_ping (unsigned int dst, int seq, int timeout)
             ip = (struct ip *) packet;
             icp = (struct icmp *) (((packet[0] & 0xf) << 2) + packet);
             
-            if ((icp->icmp_seq == pc.seq) && (icp->icmp_id == pc.id))
+            /* Only the queried host, with a header and payload that fit in the packet:
+             * show_icmp reads the timestamp from the reply */
+            if ((icp->icmp_seq == pc.seq) && (icp->icmp_id == pc.id) &&
+                from.sin_addr.s_addr == to->sin_addr.s_addr &&
+                cc >= ((packet[0] & 0xf) << 2) + 8 + (int)sizeof(cyg_tick_count_t) &&
+                (packet[0] & 0xf) == 5)
             {
                 /* LV-WR01M: the destination as an address (dst was passed as the pointer: any
                  * reply made it read memory at the IP address, an exception that restarted the
@@ -315,7 +320,7 @@ static int show_icmp(unsigned char *pkt, int len,
     diag_printf("%d bytes from %s: ", len, inet_ntoa(from->sin_addr));
     diag_printf("icmp_seq=%d", icmp->icmp_seq);
     diag_printf(", time=%dms\n", (int)(tv - *tp)*10);
-    sprintf(SavePingResult,"%d bytes from %s: icmp_seq=%d time=%dms", len, inet_ntoa(from->sin_addr), icmp->icmp_seq, (int)(tv - *tp)*10);
+    snprintf(SavePingResult, sizeof(SavePingResult), "%d bytes from %s: icmp_seq=%d time=%dms", len, inet_ntoa(from->sin_addr), icmp->icmp_seq, (int)(tv - *tp)*10);
     return (from->sin_addr.s_addr == to->sin_addr.s_addr);
 }
 

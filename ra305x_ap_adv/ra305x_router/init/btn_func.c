@@ -181,7 +181,7 @@ static volatile int btn_testing, btn_dirty = 1;
 static int btn_started;
 static cyg_handle_t btn_handle;
 static cyg_thread btn_obj;
-static unsigned char btn_stack[4096];
+static unsigned char btn_stack[8192];
 
 unsigned long btn_gpio1_mode(void)
 {

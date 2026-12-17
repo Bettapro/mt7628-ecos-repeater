@@ -122,6 +122,10 @@ int sched_tz(void);
 /* 1: network n (2..7) is off now (schedule or switched off on the page) */
 int sched_is_off(int n) { return n >= 2 && n <= 7 ? off_now[n - 2] : 0; }
 
+/* The Wi-Fi start brings every network up whatever it was: forget the state, so that the next
+ * pass of sched_net_apply switches off again the ones that are off by schedule or on the page. */
+void sched_net_reset(void) { memset(off_now, 0, sizeof off_now); }
+
 /* Networks 2..7 up or down now: switched off on the page (SYS_NET_OFF) or outside their
  * schedule. Called every 30 s and when the switches are saved. Without the time yet the
  * schedules are not applied, the switches are. */

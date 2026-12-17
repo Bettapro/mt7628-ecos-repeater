@@ -702,6 +702,8 @@ void wlan_apply_runtime(void)
 }
 
 extern int opmode;
+extern void sched_net_reset(void);
+
 int Wireless_start()
 {
 	char str[20];
@@ -855,6 +857,8 @@ int Wireless_start()
 
 	wlan_apply_runtime(); /* blocked devices, minimum signal, speed limit */
 	net_extra_apply(); /* addresses and DHCP of routed extra networks */
+	/* the networks above are all up again: the next schedule pass switches off the ones that must stay off */
+	sched_net_reset();
 	return 0;
 }
 

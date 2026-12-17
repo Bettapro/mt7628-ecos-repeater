@@ -253,3 +253,43 @@ with tempfile.TemporaryDirectory(prefix='tomada-static-rt-') as temp:
     binary = Path(temp) / 'static_rt_test'
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DSTATIC_RT_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/static_rt_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
+
+# Request query table (httpd/src/http_api.c): no write past NUM_QUERYVAR entries, with 300 or 10000 '&'
+api = (router / 'httpd/src/http_api.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+api_start = api.index('void query_init(http_req *req)')
+api_end = api.index('\n}\n', api.index('void query_set(')) + 3
+with tempfile.TemporaryDirectory(prefix='tomada-http-api-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/http_api_test.c').read_text().replace('/* IMPLEMENTATION */', api[api_start:api_end]))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+# Stability fixes of 3.5.17: assertions on the sources that no host test can build
+def c_function(text, signature):
+    begin = text.index(signature)
+    return text[begin:text.index('\n}\n', begin) + 3]
+
+def source_of(rel):
+    return (router / rel).read_bytes().decode('latin1').replace('\r\n', '\n')
+
+ping_src = source_of('lib/ping.c')
+assert 'snprintf(SavePingResult, sizeof(SavePingResult),' in ping_src and 'sprintf(SavePingResult' not in ping_src, 'the ping result is bounded'
+assert 'from.sin_addr.s_addr == to->sin_addr.s_addr' in c_function(ping_src, 'int icmp_ping ('), 'only the queried host answers a ping'
+sched_src = source_of('init/sched.c')
+assert re.search(r'void sched_net_reset\(void\) \{ memset\(off_now, 0, sizeof off_now\); \}', sched_src)
+wstart = c_function(source_of('init/lan_start.c'), 'int Wireless_start()')
+assert wstart.index('net_extra_apply();') < wstart.index('sched_net_reset();') < wstart.index('return 0;'), 'Wireless_start forgets the schedule state at its end'
+policy = c_function(source_of('init/net_extra.c'), 'static void policy_setup(')
+assert 'memset(src, 0, sizeof src)' in policy and 'memcpy(wg_src_ifp, src, sizeof wg_src_ifp)' in policy and 'wg_src_eth = eth_ifp;' in policy
+assert 'ip_policy_nexthop = any ? policy_nexthop : NULL;' in policy and policy.count('ip_policy_nexthop = NULL;') == 1, 'policy routing off when no network goes via WireGuard'
+lan_changed = c_function(source_of('init/net_extra.c'), 'void net_extra_lan_changed(void)')
+assert lan_changed.count('splimp()') == 2 and lan_changed.count('flush_fcache();') == 2 and lan_changed.count('splx(s);') == 2 and 'CFG_get(CFG_FW_EN, &val);' in lan_changed, 'firewall reload as in fw_rules_reload'
+assert 'static unsigned char btn_stack[8192];' in source_of('init/btn_func.c')
+httpd_src = source_of('httpd/src/httpd.c')
+assert 'SO_SNDTIMEO' in httpd_src and 'HTTPD_SEND_TIMEOUT_S' in httpd_src, 'send timeout on the client socket'
+httpd_write = c_function(httpd_src, 'int httpd_write(http_req *req, char *buf, int len)')
+assert httpd_write.index('if (ferror(req->conn_fp))') < httpd_write.index('fwrite(') and 'shutdown(req->conn_fd, SHUT_WR)' in httpd_write, 'after a write error the rest of the answer is dropped'
+assert 'httpd_read_by(req, buf, MIN(sizeof(buf), total_len - c), body_deadline)' in httpd_src and 'body_deadline = cyg_current_time() + HTTPD_BODY_TICKS_BASE' in httpd_src, 'overall deadline for the POST body'
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.5\.17"', source_of('include/version.h'))
+print('PASS: 3.5.17 stability fixes (ping bounds, schedule reset, policy routing reset, firewall reload, button stack, HTTP timeouts, version)')

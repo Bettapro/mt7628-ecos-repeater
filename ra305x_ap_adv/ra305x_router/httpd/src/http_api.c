@@ -189,7 +189,8 @@ void query_init(http_req *req)
 	var->name = q;
 	var++;
 	//unescape(q); /* Unescape each assignment */
-	while((q = strchr(q, '&'))){
+	/* The last slot stays empty (end of table): the remaining '&' stay in the last value */
+	while((var < req->query_tbl + NUM_QUERYVAR - 1) && (q = strchr(q, '&'))){
 		*q = '\0';
 		var->name = ++q;
 		var++;
@@ -284,8 +285,10 @@ void query_set(http_req *req, char *name, char *val)
 		idx++;
 	}
 	
-	if( idx == NUM_QUERYVAR)
+	if( idx == NUM_QUERYVAR) {
 		printf("Query table was not large enough\n");
+		return;
+	}
 		
 	var->name = name;
 	var->value = val;

@@ -281,6 +281,13 @@ int main(void) {
    Q(kv[k][0],"n");Q(kv[k][1],"wpa2");Q(kv[k][2],"pass-word-1");Q(kv[k][3],"bridge");}
   Q("VLAN7","70");assert(i==31);
   CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET7_VLAN],"70"));assert(!strcmp(cfg[CFG_WLN_WPAPSK7],"pass-word-1"));}
+ /* the channel must be among those of the saved Wi-Fi region (as the radio save checks it) */
+#define CH(v) do{int k;for(k=0;k<32;k++)if(names[k]&&!strcmp(names[k],"CHANNEL"))values[k]=(v);}while(0)
+ S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");strcpy(cfg[CFG_WLN_CountryRegion],"0");CH("12");CGI_setup_apply(&post);assert(strstr(output,"ERROR: CHANNEL must be 1-11 (Wi-Fi region)"));assert(sets==0);assert(reboots==0);
+ S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");strcpy(cfg[CFG_WLN_CountryRegion],"0");CH("11");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));
+ S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");strcpy(cfg[CFG_WLN_CountryRegion],"1");CH("13");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));
+ S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");cfg[CFG_WLN_CountryRegion][0]=0;CH("13");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));	/* no region saved: 1-13 */
+ S1("wifi");Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","wpa2");Q("UPLINK_PASSWORD","uplink-pass-1");Q("TYPE1","bridge");strcpy(cfg[CFG_WLN_CountryRegion],"0");CH("12");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));	/* Wi-Fi uplink: the channel is the uplink's, outside the region is accepted */
  /* state and the older networks_apply (keeps the VLAN IDs) */
  NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"3");strcpy(cfg[CFG_WLN_ApCliEnable],"0");strcpy(cfg[CFG_WLN_BssidNum],"2");strcpy(cfg[CFG_SYS_NET2_IP],"");strcpy(cfg[CFG_SYS_NET2_VLAN],"10");strcpy(cfg[CFG_SYS_NET3_VLAN],"");
  CGI_wifi_state(&post);assert(strstr(output,"\"via\":\"wan\",\"schedule\":\"original\",\"off_by_schedule\":0,\"vlan\":\"10\""));assert(strstr(output,"{\"id\":1,"));assert(strstr(output,"\"vlan\":\"\""));

@@ -48,6 +48,9 @@ function element(id) {
     children: [], listeners: {}, focused: false,
     appendChild(c) { this.children.push(c); return c; },
     addEventListener(name, fn) { this.listeners[name] = fn; },
+    setAttribute() {}, select() {}, remove() {},
+    /* contains(): itself or a descendant */
+    contains(n) { const has = e => e === n || (e.children || []).some(has); return has(el); },
     focus() { this.focused = true; }};
   Object.defineProperty(el, 'textContent', {get() { return el._text || ''; }, set(v) { el._text = String(v); if (v === '') el.children = []; }});
   return el;
@@ -77,23 +80,26 @@ async function fixture(state, opts = {}) {
   els['net-list'].appendChild = reg;
   els['acl-nets'].appendChild = c => { els['acl-nets'].children.push(c); return reg(c); };
   els['scan-table'].tBodies = [element('tbody')];
-  const calls = [];
+  const calls = [], loc = {hash: opts.hash || '', reloads: 0, reload() { loc.reloads++; }}, copied = [];
   let current = Object.assign({}, state), stateFails = opts.stateFails || 0;
-  const context = {TextEncoder, TextDecoder, URLSearchParams, Uint8Array, AbortSignal, console, Promise, Object, Math, Date, JSON,
+  const context = {TextEncoder, TextDecoder, URLSearchParams, Uint8Array, AbortSignal: opts.noTimeout ? {} : AbortSignal, AbortController, navigator: opts.navigator || {}, FormData: class { append(k, v) { this[k] = v; } }, console, Promise, Object, Math, Date, JSON,
     setTimeout(fn) { fn(); }, setInterval() {},
-    window: {confirm() { return opts.confirm !== false; }},
-    location: {hash: opts.hash || ''}, history: {replaceState() {}},
-    document: {hidden: false, body: {appendChild() {}}, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
+    window: {confirm() { return opts.confirm !== false; }, getSelection: opts.getSelection},
+    location: loc, history: {replaceState() {}},
+    document: {hidden: false, body: {appendChild() {}}, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
       querySelectorAll(sel) { return sel === 'details.pane' ? paneEls : []; }},
     async fetch(url, options = {}) {
       calls.push({url, options});
-      if (url.startsWith('/wifi_scan.html')) return {async json() { return {error: '', raw: survey}; }};
+      if (url.startsWith('/wifi_scan.html')) return {async json() { return {error: '', raw: opts.survey || survey}; }};
       if (url.startsWith('/log.html')) return {async text() { return opts.log(url); }};
       /* other JSON pages of a test (port forwarding, routes): opts.json[path] */
       const jsonPage = options.method !== 'POST' && Object.keys(opts.json || {}).find(k => url.startsWith(k));
-      if (jsonPage) return {async json() { return opts.json[jsonPage]; }};
+      if (jsonPage) { const v = opts.json[jsonPage]; return {async json() { return typeof v === 'function' ? v(url) : v; }}; }
       if (options.method === 'POST') {
-        return {async text() { return opts.reply || 'OK\n'; }};
+        /* opts.postFail(url): the network error to throw instead of an answer; opts.status: HTTP status of the reply */
+        const fail = opts.postFail && opts.postFail(url);
+        if (fail) throw fail;
+        return {ok: !opts.status || opts.status < 400, status: opts.status || 200, async text() { return opts.reply || 'OK\n'; }};
       }
       if (url.startsWith('/wifi_state.html')) {
         if (opts.stateHang) return new Promise(() => {});
@@ -106,7 +112,7 @@ async function fixture(state, opts = {}) {
   /* the page reads the settings from /wifi_state.html after loading: let that finish */
   await new Promise(r => setImmediate(r));
   const pane = h => els[h].closest('details.pane');
-  return {els, radios, calls, pane, posts: () => calls.filter(c => c.options.method === 'POST'),
+  return {ctx: context, els, radios, calls, pane, loc, copied, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST'),
     /* the user clicks the title of a pane: click (before), then the browser toggles it */
     toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); }};
 }
@@ -698,6 +704,190 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(new TextEncoder().encode(aclClean('è'.repeat(12))).length, 16);
   }
   console.log('PASS: Wi-Fi access lists (policy per network, allowed and blocked devices, manual add, refusals)');
+
+  /* ---- usability and efficiency fixes of the page (3.5.17) ---- */
+  /* AbortSignal.timeout missing (older browsers): the page still reads the settings */
+  f = await fixture(fbase, {noTimeout: true});
+  assert.strictEqual(f.els['net1-ssid'].value, 'Extender-A03E9C1D0E54', 'settings read without AbortSignal.timeout');
+  assert(f.calls[0].options.signal && f.calls[0].options.signal.aborted, 'polyfill signal (the fake timer fired)');
+
+  /* an HTTP error page is not a message: "HTTP <status>"; the device's own ERROR text is kept */
+  f = await fixture(base, {status: 413, reply: '<html>Request Entity Too Large</html>'});
+  await f.els['telnet-save'].listeners.click();
+  assert.strictEqual(f.els['telnet-msg'].textContent, 'HTTP 413'); assert(f.els['telnet-msg'].className.includes('bad'));
+  f = await fixture(base, {status: 500, reply: 'ERROR: boom'});
+  await f.els['telnet-save'].listeners.click(); assert.strictEqual(f.els['telnet-msg'].textContent, 'boom');
+
+  /* saves that restart the device: after a network failure the uptime says whether it restarted */
+  const upSeq = list => { let i = 0; return () => { const v = list[Math.min(i++, list.length - 1)]; if (v === 'down') throw new TypeError('Failed to fetch'); return {uptime: v}; }; };
+  const devCalls = g => g.calls.filter(c => c.url.startsWith('/device_state.html')).length;
+  const netFail = () => new TypeError('Failed to fetch');
+  const dev = seq => ({'/device_state.html': upSeq(seq)});
+  const regionSave = async o => { const g = await fixture(base, o); g.els.region.value = 'US'; await g.els['region-save'].listeners.click(); return g; };
+  let during;
+  f = await fixture(base, {json: dev([5000, 5002, 'down', 12]), postFail: () => { during = f.els['region-save'].disabled; return netFail(); }});
+  f.els.region.value = 'US'; await f.els['region-save'].listeners.click();
+  assert.strictEqual(during, true, 'Save disabled during the request');
+  assert.strictEqual(f.loc.reloads, 1, 'network failure, uptime dropped: restart confirmed, page reloaded');
+  assert(f.els['region-msg'].textContent.includes('restarted') && !f.els['region-save'].disabled);
+  f = await regionSave({json: dev([5000]), postFail: netFail});
+  assert(f.els['region-msg'].textContent.startsWith('Not confirmed') && f.els['region-msg'].className.includes('bad'), 'uptime unchanged: not confirmed');
+  assert.strictEqual(f.loc.reloads, 0); assert(!f.els['region-save'].disabled);
+  f = await regionSave({json: dev([5000, 'down']), postFail: netFail});
+  assert(f.els['region-msg'].textContent.includes('not answering') && !f.els['region-msg'].className.includes('bad') && f.loc.reloads === 0);
+  f = await regionSave({json: dev([5000, 'down', 7])});
+  assert.strictEqual(f.loc.reloads, 1, 'answer OK, device away and back: reload');
+  f = await regionSave({json: dev([5000])});
+  assert(f.els['region-msg'].textContent.includes('restarting') && f.els['region-msg'].textContent.includes('reload this page') && !f.els['region-msg'].className.includes('bad') && f.loc.reloads === 0);
+  f = await regionSave({json: dev([5000]), reply: 'ERROR: nope'});
+  assert.strictEqual(f.els['region-msg'].textContent, 'nope'); assert(f.els['region-msg'].className.includes('bad')); assert.strictEqual(devCalls(f), 1, 'no waiting after a refusal'); assert.strictEqual(f.loc.reloads, 0);
+  f = await fixture(base, {json: dev([5000, 'down', 12]), postFail: netFail});
+  await f.els.reboot.listeners.click(); assert.strictEqual(f.loc.reloads, 1);
+  f = await fixture(base, {json: dev([5000, 'down', 12])});
+  await f.els.factory.listeners.click();
+  assert(f.els['system-msg'].textContent.includes('Extender-') && f.loc.reloads === 0, 'factory defaults: new network, no reload');
+  /* the address changes (network 1): the new address is shown, the page is not reloaded */
+  f = await fixture(fbase, {json: dev([5000, 'down', 7])});
+  f.els['net1-address'].value = '10.0.5.1/24'; await submit(f);
+  assert(f.els['setup-msg'].textContent.includes('http://10.0.5.1/') && f.loc.reloads === 0 && devCalls(f) === 1);
+  f = await fixture(fbase, {json: dev([5000, 'down', 7])}); await submit(f); assert.strictEqual(f.loc.reloads, 1, 'same address: reload');
+  f = await fixture(fbase, {json: dev([5000]), postFail: netFail});
+  f.els['net1-security'].value = 'wpa2'; f.els['setup-form'].listeners.change(); f.els['net1-password'].value = '12345678';
+  await submit(f);
+  assert(f.els['setup-msg'].textContent.startsWith('Not confirmed') && f.els['net1-password'].value === '12345678', 'not saved: the password stays in the field');
+  f = await fixture(base, {json: dev([5000]), postFail: netFail});
+  f.els['wg-address'].value = '10.8.0.30/24'; f.els['wg-peer'].value = 'YrZ7dX/8XFcP54QatyBWLDXipzhGnLWtvf1iPwG9bCA='; f.els['wg-endpoint'].value = 'br.example';
+  f.els['wg-enabled'].checked = false; await f.els['wg-form'].listeners.submit({preventDefault() {}});
+  assert(f.els['wg-msg'].textContent.startsWith('Not confirmed'), 'WireGuard save uses the same helper');
+
+  /* firmware: Check never takes a network failure for success; the buttons are locked; Install is confirmed by the uptime */
+  const fbase1 = Object.assign({}, base, {admin_password_set: 1}), fwFile = g => { g.els['fw-file'].files = [{name: 'x.img', size: 900000}]; };
+  let seen;
+  f = await fixture(fbase1, {postFail: () => { seen = ['fw-check', 'fw-test', 'fw-install'].map(id => f.els[id].disabled); return netFail(); }}); fwFile(f);
+  await f.els['fw-check'].listeners.click();
+  assert(f.els['fw-msg'].className.includes('bad') && !f.els['fw-msg'].textContent.includes('valid for'), 'Check: network failure is not a success');
+  assert.deepStrictEqual(seen, [true, true, true]); assert(['fw-check', 'fw-test', 'fw-install'].every(id => !f.els[id].disabled));
+  f = await fixture(fbase1); fwFile(f); await f.els['fw-check'].listeners.click(); assert(f.els['fw-msg'].textContent.includes('valid for this device'));
+  f = await fixture(fbase1, {postFail: netFail, json: dev([5000])}); fwFile(f); await f.els['fw-install'].listeners.click();
+  assert(f.els['fw-msg'].textContent.startsWith('Not confirmed') && f.els['fw-msg'].textContent.includes('nothing was installed') && f.loc.reloads === 0, 'Install: upload never arrived');
+  f = await fixture(fbase1, {postFail: netFail, json: dev([5000, 'down', 9])}); fwFile(f); await f.els['fw-install'].listeners.click();
+  assert.strictEqual(f.loc.reloads, 1, 'Install: the device restarted');
+  f = await fixture(Object.assign({}, fbase1, {firmware: {state: 'installed'}}), {json: dev([5000, 'down', 9])}); fwFile(f); await f.els['fw-install'].listeners.click();
+  assert.strictEqual(f.loc.reloads, 1, 'Install answered OK, then restarted');
+  f = await fixture(fbase1, {postFail: netFail, json: dev([5000])}); fwFile(f); await f.els['fw-test'].listeners.click();
+  assert(f.els['fw-msg'].textContent.includes('did not reach the device') && f.els['fw-msg'].className.includes('bad'));
+
+  /* rates: not credible after "Reset counters" or a device restart ("–", not GB/s) */
+  {
+    const d = {uptime: 100, interfaces: [{name: 'eth0', up: 1, rx: 1000, tx: 2000}]}, wait = ms => new Promise(r => setTimeout(r, ms));
+    f = await fixture(fbase, {json: {'/device_state.html': () => JSON.parse(JSON.stringify(d))}});
+    const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
+    const rates = () => f.els['dev-ifs'].children.map(tr => [tr.children[1].textContent, tr.children[2].textContent]);
+    await refreshNow(); assert.deepStrictEqual(rates(), [['–', '–']], 'first reading: no rate');
+    await wait(30); d.interfaces[0].rx = 1100; d.interfaces[0].tx = 2100; await refreshNow();
+    assert(/\/s$/.test(rates()[0][0]) && /\/s$/.test(rates()[0][1]), 'normal reading: a rate');
+    await wait(30); d.interfaces[0].rx = 5; d.interfaces[0].tx = 5; await refreshNow();
+    assert.deepStrictEqual(rates(), [['–', '–']], 'counters restarted (device restart): no rate');
+    await wait(30); d.interfaces[0].rx = 500; d.interfaces[0].tx = 600; await refreshNow(); assert(/\/s$/.test(rates()[0][0]));
+    d.interfaces[0].rx = 3; d.interfaces[0].tx = 4;
+    await f.els['counters-reset'].listeners.click(); await tick();
+    assert.deepStrictEqual(rates(), [['–', '–']], 'after Reset counters: no rate');
+  }
+
+  /* the client table is kept while the user has the focus or a selection in it (the sampling goes on) */
+  {
+    const c1 = {mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '10.0.1.5', network: 1, ssid: 'home', rssi: -50, rate: 866, rx_rate: 600, connected: 100, tx: 1000, rx: 2000, idle: 0};
+    const cl = {clients: [c1]};
+    let sel = {rangeCount: 0};
+    f = await fixture(fbase, {json: {'/clients.html': () => cl}, getSelection: () => sel});
+    const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
+    const rows = () => f.els['cl-list'].children.slice();
+    await refreshNow(); const first = rows(); assert.strictEqual(first.length, 1);
+    cl.clients = [c1, Object.assign({}, c1, {mac: 'aa:bb:cc:dd:ee:02', name: 'PC'})];
+    f.doc.activeElement = first[0].children[first[0].children.length - 1].children[0];
+    await refreshNow(); assert(rows().length === 1 && rows()[0] === first[0], 'focus inside: rows kept');
+    assert.strictEqual(f.els['h-clients'].textContent, 'Wi-Fi clients (2)', 'the rest of the page is still updated');
+    f.doc.activeElement = null; sel = {rangeCount: 1, isCollapsed: false, anchorNode: first[0].children[0]};
+    await refreshNow(); assert(rows().length === 1 && rows()[0] === first[0], 'selection inside: rows kept');
+    sel = {rangeCount: 1, isCollapsed: true, anchorNode: first[0].children[0]};
+    await refreshNow(); assert(rows().length === 2 && rows()[0] !== first[0], 'nothing in use: rebuilt');
+  }
+
+  /* port forwarding and routes: reopening a card does not drop changes not saved yet */
+  {
+    const pfGets = () => f.calls.filter(c => c.url.startsWith('/port_fwd.html') && c.options.method !== 'POST').length;
+    const rtGets = () => f.calls.filter(c => c.url.startsWith('/routes.html') && c.options.method !== 'POST').length;
+    f = await fixture(fbase, {json});
+    f.toggle('h-pfwd'); await tick(); assert.strictEqual(pfGets(), 1);
+    f.els['pf-proto'].value = 'tcp'; f.els['pf-ext'].value = '9000'; f.els['pf-ip'].value = '10.0.1.9'; f.els['pf-add'].listeners.click();
+    assert.strictEqual(f.els['pf-list'].children.length, 2);
+    f.toggle('h-pfwd'); f.toggle('h-pfwd'); await tick();
+    assert.strictEqual(pfGets(), 1, 'reopened with unsaved rules: not read again'); assert.strictEqual(f.els['pf-list'].children.length, 2);
+    await f.els['pf-save'].listeners.click(); assert.strictEqual(pfGets(), 2, 'saved: read back');
+    f.toggle('h-pfwd'); f.toggle('h-pfwd'); await tick(); assert.strictEqual(pfGets(), 3, 'nothing unsaved: read again');
+    f.toggle('h-routes'); await tick(); assert.strictEqual(rtGets(), 1);
+    f.els['rt-dest'].value = '10.7.0.0/16'; f.els['rt-gw'].value = '10.0.1.254'; f.els['rt-add'].listeners.click();
+    assert.strictEqual(f.els['rt-list'].children.length, 2);
+    f.toggle('h-routes'); f.toggle('h-routes'); await tick();
+    assert.strictEqual(rtGets(), 1); assert.strictEqual(f.els['rt-list'].children.length, 2);
+    await f.els['rt-save'].listeners.click(); assert.strictEqual(rtGets(), 2);
+  }
+
+  /* copying the WireGuard key where navigator.clipboard does not exist (plain http) */
+  f = await fixture(withWg({})); await f.els['wg-copy'].listeners.click();
+  assert.deepStrictEqual(f.copied, ['copy']); assert(f.els['wg-msg'].textContent.includes('copied') && f.els['wg-msg'].className.includes('good'));
+  f = await fixture(withWg({}), {copyOk: false}); await f.els['wg-copy'].listeners.click();
+  assert(f.els['wg-msg'].textContent.includes('Copy failed') && f.els['wg-msg'].className.includes('bad'));
+  let clip = null;
+  f = await fixture(withWg({}), {navigator: {clipboard: {async writeText(v) { clip = v; }}}}); await f.els['wg-copy'].listeners.click();
+  assert.strictEqual(clip, 'cfMO='); assert.strictEqual(f.copied.length, 0, 'the clipboard API is used when there is one');
+
+  /* channel menu by Wi-Fi region; Radio sends the saved channel, not one changed in the Internet card */
+  assert.strictEqual((await fixture(Object.assign({}, fbase, {country_region: 0, country_code: 'US'}))).els.channel.children.length, 11);
+  assert.strictEqual((await fixture(Object.assign({}, fbase, {country_region: 0, country_code: 'CA'}))).els.channel.children.length, 11);
+  assert.strictEqual((await fixture(Object.assign({}, fbase, {country_region: 1, country_code: 'IT'}))).els.channel.children.length, 13);
+  assert.strictEqual((await fixture(fbase)).els.channel.children.length, 13, 'no region saved: 1-13');
+  assert.strictEqual((await fixture(Object.assign({}, fbase, {country_region: 0, country_code: 'US', channel: 13}))).els.channel.value, '6', 'saved channel outside the region');
+  f = await fixture(Object.assign({}, fbase, {channel: 6})); f.els.channel.value = '11';
+  await f.els['radio-save'].listeners.click();
+  assert.strictEqual(f.posts()[0].options.body.get('CHANNEL'), '6', 'Radio: the saved channel');
+  f = await fixture(Object.assign({}, fbase, {country_region: 0, country_code: 'US', channel: 13}));
+  await f.els['radio-save'].listeners.click();
+  assert(!f.posts()[0].options.body.has('CHANNEL'), 'Radio: a saved channel outside the region is not sent');
+
+  /* choosing a scanned network on a channel the menu does not offer leaves the menu as it is */
+  const sl = survey.split('\n'), row13 = [sl[0], sl[6].replace('6   ALMEIDA ', '13  Far13    '), sl[6]].join('\n');
+  f = await fixture(Object.assign({}, fbase, {country_region: 0, country_code: 'US'}), {survey: row13});
+  f.radios.cable.checked = false; f.radios.wifi.checked = true; f.els['setup-form'].listeners.change();
+  await f.els.scan.listeners.click.call(f.els.scan);
+  const rows13 = f.els['scan-table'].tBodies[0].children;
+  f.els.channel.value = '3';
+  rows13.find(r => r.children[0].textContent === 'Far13').listeners.click();
+  assert.strictEqual(f.els['uplink'].value, 'Far13'); assert.strictEqual(f.els.channel.value, '3', 'channel 13 is not in the 1-11 menu: unchanged');
+  rows13.find(r => r.children[0].textContent === 'ALMEIDA').listeners.click();
+  assert.strictEqual(f.els.channel.value, '6', 'a channel of the menu is selected');
+
+  /* a save that ends does not clear the restarting flag while another one is still waiting.
+   * Seen through "Refresh now": devLoad asks the device only when the page is not restarting. */
+  {
+    let n = 0, release, gate = new Promise(r => { release = r; });
+    const o = {fast: true, json: {'/device_state.html': () => (o.fast || ++n === 1) ? {uptime: 5000} : gate.then(() => ({uptime: 1}))}};
+    f = await fixture(base, o); f.els.region.value = 'US';
+    const tick = () => new Promise(r => setImmediate(r));
+    const asks = async () => { const c = devCalls(f); f.els['refresh-now'].listeners.click(); await tick(); return devCalls(f) > c; };
+    assert.strictEqual(await asks(), true, 'idle: the page asks the device');
+    o.fast = false; n = 0;
+    const first = f.els['region-save'].listeners.click();
+    await tick();
+    assert.strictEqual(await asks(), false, 'the first save waits for the restart');
+    o.fast = true; o.reply = 'ERROR: nope';
+    await f.els['radio-save'].listeners.click();
+    assert.strictEqual(f.els['radio-msg'].textContent, 'nope');
+    assert.strictEqual(await asks(), false, 'a refused save does not clear the flag of the first one');
+    o.fast = false; release(); await first;
+    o.fast = true;
+    assert.strictEqual(f.loc.reloads, 1); assert.strictEqual(await asks(), true, 'the restart is over: the page asks again');
+  }
 
   console.log('PASS: channel occupancy, port forwarding, static routes and LED cards (night setting, LED functions)');
   console.log('PASS: status rendering, mode, scan parsing and selection, tabs and collapsible panes (defaults, remembered state, links, attention, validation), client limits, Internet (cable/Wi-Fi) and networks (NAT/bridge) setup, admin, WireGuard and startup script validation, POST fields, system actions');
