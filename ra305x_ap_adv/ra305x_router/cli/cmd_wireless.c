@@ -37,6 +37,7 @@
 #include <cyg/io/eth/eth_drv.h>
 #include <cyg/io/eth/netdev.h>
 #include <string.h>
+#include "cmd_cfg_secret.h"
 
 // Put platform dependent declaration here
 // For example, linux type definition
@@ -330,7 +331,18 @@ int CmdIwpriv(int argc, char *argv[])
 				for(i = 0; i < param.u.data.length; i++)
 					diag_printf("%c",TempString[i]);
 			}
-			diag_printf("%s", TempString);
+			if (cmd == RTPRIV_IOCTL_SHOW) {
+				/* the answer may hold keys or passphrases: mask them before they reach the log */
+				char *masked = malloc(14336 + 64);
+				if (masked == NULL) {
+					diag_printf("iwpriv: out of memory\n");
+				} else {
+					cfg_mask_secret_lines(masked, 14336 + 64, TempString);
+					diag_printf("%s", masked);
+					free(masked);
+				}
+			} else
+				diag_printf("%s", TempString);
 		}
 
 		free(TempString);

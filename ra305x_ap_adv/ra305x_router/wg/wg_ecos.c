@@ -18,6 +18,8 @@
 #include "wg_proto.h"
 #include "wg_ecos.h"
 #include "wg_time.h"
+#include "wg_sntp_budget.h"
+#include <health.h>	/* wd_alive */
 #include "c25519.h"
 #include "util.h" /* dns_resolve, tcp_open, unhex32 */
 #include "sys.h"
@@ -149,17 +151,27 @@ void wg_b64_encode32(char out[45], const unsigned char in[32])
 /* ------------------------------------------------------------ clock */
 
 /* SNTP (RFC 4330) against pool.ntp.org: transmit timestamp of the reply. */
-/* One server: 0 if it answered and the time is set. */
-static int sntp_ask(const char *server, const char **why)
+/* One server: 0 if it answered and the time is set. start: tick count at the start of
+ * the attempt; the receive timeout is cut to what is left of WG_SNTP_BUDGET_TICKS. */
+static int sntp_ask(const char *server, const char **why, cyg_tick_count_t start)
 {
 	uint8_t ip[4], pkt[48];
 	struct sockaddr_in a;
-	struct timeval tv = { 3, 0 };
+	struct timeval tv;
+	long sec, usec;
 	int fd, n;
 	unsigned long nu;
 
 	*why = "name not resolved (DNS)";
 	if (dns_resolve(server, ip)) return -1;
+	/* dns_resolve (crypto/util.c) has its own timeout, up to 3 x 3 s: it cannot be cut here,
+	 * so the budget is checked again afterwards */
+	if (!wg_sntp_rcv_timeout(wg_sntp_left((unsigned long)start, (unsigned long)cyg_current_time(), WG_SNTP_BUDGET_TICKS), &sec, &usec)) {
+		*why = "time budget used up";
+		return -1;
+	}
+	tv.tv_sec = sec;
+	tv.tv_usec = usec;
 	*why = "no answer";
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
 	if (fd < 0) return -1;
@@ -195,16 +207,31 @@ static int sntp_ask(const char *server, const char **why)
 
 /* SNTP with fallback servers (a single packet to one server could leave the device
  * without the time for tens of minutes); the first failures are logged with the reason. */
-static int sntp_sync(void)
+static int sntp_sync(int feed_wd)
 {
 	static const char *const servers[] = { "pool.ntp.org", "time.google.com", "time.cloudflare.com" };
 	static int failures;
 	const char *why = "";
 	unsigned int i;
 
-	for (i = 0; i < sizeof(servers) / sizeof(servers[0]); i++)
-		if (sntp_ask(servers[i], &why) == 0)
+	/* The whole attempt is limited to WG_SNTP_BUDGET_TICKS (a server in progress may overrun
+	 * it by its DNS time). feed_wd is 1 only when called on the sched thread (via
+	 * wg_ecos_unix_time, init/sched.c): that thread feeds WD_SCHED after every server. The
+	 * WireGuard thread passes 0: it must not feed the watchdog of a sched thread that may be stuck. */
+	cyg_tick_count_t start = cyg_current_time();
+
+	for (i = 0; i < sizeof(servers) / sizeof(servers[0]); i++) {
+		int r;
+		if (wg_sntp_left((unsigned long)start, (unsigned long)cyg_current_time(), WG_SNTP_BUDGET_TICKS) <= 0) {
+			why = "time budget used up";
+			break;
+		}
+		r = sntp_ask(servers[i], &why, start);
+		if (feed_wd)
+			wd_alive(WD_SCHED);
+		if (r == 0)
 			return 0;
+	}
 	if (failures++ < 5)
 		diag_printf("time: SNTP failed (%s from %s and the others)\n", why, servers[0]);
 	return -1;
@@ -235,7 +262,7 @@ unsigned long wg_ecos_unix_time(int sync)
 	if (sync && (!clock_base_unix || uptime() - last_sync >= 6 * 3600)) {
 		int was = clock_base_unix != 0;
 		last_sync = uptime();
-		if (sntp_sync() == 0 && !was) diag_printf("time: clock synchronized\n");
+		if (sntp_sync(1) == 0 && !was) diag_printf("time: clock synchronized\n");
 	}
 	cyg_scheduler_lock();
 	bu = clock_base_unix;
@@ -711,7 +738,7 @@ static void boot(void)
 	set_status(WG_CLOCK, "Waiting for network time (SNTP) and the endpoint address");
 	for (tries = 0; ; tries++) {
 		watchdog_tick();
-		if (!clock_base_unix && sntp_sync() == 0) diag_printf("wg: clock synchronized\n");
+		if (!clock_base_unix && sntp_sync(0) == 0) diag_printf("wg: clock synchronized\n");
 		if (clock_base_unix && !dns_resolve(host, ip)) break;
 		cyg_thread_delay(tries < 6 ? 500 : 3000);
 	}

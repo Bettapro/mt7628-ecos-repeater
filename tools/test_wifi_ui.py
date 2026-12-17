@@ -98,6 +98,14 @@ form = form[:form.index('</form>')]
 assert 'id="h-internet"' in form and 'id="h-networks"' in form and form.count('type="submit"') == 1
 assert 'form="setup-form"' not in page and 'wifi-form' not in page + js_all
 assert 'details.pane>summary' in parts['index.css'] and 'prefers-color-scheme:dark' in parts['index.css']
+# 3.6.22 UI (websrc/web/index.css): tab ring only for the keyboard, no empty message gap on desktop, tab bar rule
+css = parts['index.css']
+assert 'nav.tabs button:focus:not(:focus-visible){outline:none}' in css, 'tab ring only for the keyboard'
+assert '#mod-msg:empty{min-height:0;margin:0}' in css, 'empty message slot removed on desktop'
+assert 'box-shadow:inset 0 -1px 0 var(--line)' in css, 'active tab keeps the line under the tab bar'
+# Last-Modified of the pages is the real UTC build time (both copies of webcomp.sh)
+for p in ('webpages/webcomp.sh', 'websrc/scripts/webcomp.sh'):
+    assert '28800' not in (repo / 'ra305x_ap_adv/ra305x_router' / p).read_text(errors='replace'), 'Last-Modified is the real UTC build time: ' + p
 script = js_all
 js_ids = {i for i in re.findall(r"\$\('([^']+)'\)", script) if not i.endswith('-') and not re.match(r'net\d-', i)}  # netN-* are built by the script
 assert js_ids <= parser.ids, js_ids - parser.ids
@@ -190,6 +198,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-cfgsecret-tests-') as temp:
     binary = Path(temp) / 'cfg_secret_test'
     subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/cfg_secret_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
+assert 'cfg_mask_secret_lines(' in (router / 'cli/cmd_wireless.c').read_text(errors='replace'), 'iwpriv show masks the keys and passphrases'
 
 # Wrong Wi-Fi password reports (init/wpa_fail.c)
 with tempfile.TemporaryDirectory(prefix='tomada-wpafail-tests-') as temp:
@@ -309,6 +318,26 @@ with tempfile.TemporaryDirectory(prefix='tomada-boot-tests-') as temp:
     subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
     print('PASS: startup script command-tree walk, results and isolation from the config')
 
+# Telnet login: attempt limit and discard of queued input (cli/telnet_auth.h)
+with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
+    binary = Path(temp) / 'telnet_auth_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DCMD_PROC_AUTH_HOST_TEST', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/telnet_auth_test.c')], check=True)
+    subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
+    print('PASS: telnet login attempt limit and discard of queued input (limit, closed peer, flood)')
+    cp = (router / 'cli/cmd_proc.c').read_text()
+    ta = (router / 'cli/telnet_auth.h').read_text()
+    assert re.search(r'#define\s+TELNET_AUTH_MAX_FAILS\s+3\b', ta), 'telnet closes the connection after 3 wrong passwords'
+    assert 'telnet_auth_register_fail(&telnet_conn_fails, &telnet_fails, &delay_ticks)' in cp and 'telnet_drain_input' in cp, 'cmd_proc.c uses the attempt limit and the input discard'
+    close_fn = cp[cp.index('static void telnet_close_client(void)'):]
+    close_fn = close_fn[:close_fn.index('\n}\n')]
+    for part in ('close(fd_client);', 'telnet_conn_fails = 0;', 'tn_cr = 0;', 'FD_CLR(fd_client, &fd_rd);', 'FD_SET(fd_telnet, &fd_rd);'):
+        assert part in close_fn, 'closing the telnet client: ' + part
+    fail_branch = cp[cp.index('int action = telnet_auth_register_fail'):cp.index('write(fd_client, passwordError')]
+    assert fail_branch.count('telnet_close_client();') == 2 and 'if (action == TELNET_AUTH_CLOSE)' in fail_branch, 'both the closed-peer and the limit branches close the client'
+    accept = cp[cp.index('fd_client = accept('):cp.index('FD_SET(fd_client, &fd_rd);')]
+    assert 'telnet_conn_fails = 0;' in accept and 'tn_cr = 0;' in accept and 'telnet_fails = 0;' not in accept, 'per-connection counter reset on accept, the delay counter is kept'
+    print('PASS: source assertions, telnet closes after 3 wrong passwords')
+
 # Routed networks and isolation rules (init/net_extra.c)
 with tempfile.TemporaryDirectory(prefix='tomada-net-tests-') as temp:
     binary = Path(temp) / 'net_extra_test'
@@ -420,6 +449,17 @@ with tempfile.TemporaryDirectory(prefix='tomada-wg-time-tests-') as temp:
     binary = Path(temp) / 'wg_time_test'
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(repo / 'tools/wg_time_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
+
+# time budget of one SNTP attempt (wg/wg_sntp_budget.h)
+with tempfile.TemporaryDirectory(prefix='tomada-sntp-budget-tests-') as temp:
+    binary = Path(temp) / 'sntp_budget_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(repo / 'tools/sntp_budget_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+wg_ecos_src = source_of('wg/wg_ecos.c')
+assert '#include "wg_sntp_budget.h"' in wg_ecos_src and 'wg_sntp_left(' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)'), 'sntp_sync uses the attempt budget'
+assert 'if (feed_wd)' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)') and 'wd_alive(WD_SCHED)' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)'), 'sntp_sync feeds the watchdog after each server only when asked'
+assert 'sntp_sync(1)' in wg_ecos_src and 'sntp_sync(0)' in wg_ecos_src, 'only the sched path (wg_ecos_unix_time) feeds WD_SCHED, the WireGuard thread does not'
+assert 'wg_sntp_rcv_timeout(' in c_function(wg_ecos_src, 'static int sntp_ask('), 'sntp_ask bounds the receive wait'
 
 # HTTP Date format (httpd/include/http_date.h): 1970, 2038, 2100 and 2106 with an unsigned time
 with tempfile.TemporaryDirectory(prefix='tomada-httpd-date-tests-') as temp:
@@ -1480,5 +1520,5 @@ assert 'LVWR_CLUSTER_INVALIDATE, LVWR_STALE_INJECT);' in summary_fn, 'compile sw
 # every message (including the two of the set command) stays visible in the page log
 block = pool_src[pool_src.index('LV-WR01M 3.6.20: cache coherency'):pool_src.index('static PUCHAR RTMP_MemPool_AllocEx (')]
 assert any(m.startswith('lvwr: txd log level ') for m in re.findall(r'diag_printf\("((?:[^"\\]|\\.)*)"', block))
-assert 'SYS_INTERNEL_VER_STR\t"3.6.21"' in source_of('include/version.h')
+assert re.search(r'SYS_INTERNEL_VER_STR\s+"3\.\d+\.\d+"', source_of('include/version.h'))
 print('PASS: 3.6.21 TX diagnostics log level (TxdLog 0 off, 1 error, 2 info default, 3 trace; D2/D4 only at trace, D3 counts at every level, summary hourly at info and every 5 minutes at trace, parser and gating tested on the host)')

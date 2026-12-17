@@ -40,6 +40,23 @@ int main(void)
 	cfg_mask_value(out, 8, "0123456789"); /* never beyond the buffer */
 	assert(strlen(out) < 8 && !strstr(out, "0123456789"));
 
+	/* "iwpriv <if> show" answers: keys and passphrases are masked, other lines unchanged */
+	{
+		char big[512], small[24];
+		const char *in = "SSID = myNet\nWPAPSK = hunter2hunter2\nChannel=6\nKey1Str:abcde\nDefaultKeyID\nlast line";
+		cfg_mask_secret_lines(big, sizeof big, in);
+		assert(!strcmp(big, "SSID = myNet\nWPAPSK = ****\nChannel=6\nKey1Str:****\n****\nlast line"));
+		assert(!strstr(big, "hunter2") && !strstr(big, "abcde"));
+		cfg_mask_secret_lines(big, sizeof big, "WPAPSK=\r\nSSID=x\r\n");
+		assert(!strcmp(big, "WPAPSK=****\r\nSSID=x\r\n"));
+		cfg_mask_secret_lines(big, sizeof big, "");
+		assert(big[0] == 0);
+		cfg_mask_secret_lines(small, sizeof small, "WPAPSK=hunter2hunter2\nChannel=6\nSSID=abcdefghijklmnop\n");
+		assert(strlen(small) < sizeof small && !strstr(small, "hunter2")); /* never beyond the buffer */
+		cfg_mask_secret_lines(small, 1, "abc");
+		assert(small[0] == 0);
+	}
+
 	puts("PASS: secret configuration values are masked in the CLI");
 	return 0;
 }

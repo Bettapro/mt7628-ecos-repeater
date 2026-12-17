@@ -106,4 +106,48 @@ static inline void cfg_mask_value(char *out, size_t size, const char *value)
 		snprintf(out, size, "<set, %u chars>", (unsigned)strlen(value));
 }
 
+/* Copy the multi-line text src (the answer of "iwpriv <if> show ...") to dst, replacing with ****
+ * the value of every line that names a key or passphrase (cfg_line_has_secret): the text after the
+ * first '=' or ':' (and its blanks), or the whole line if it has neither. The other lines are
+ * copied as they are. dst is always terminated; the copy stops if it is full. */
+static inline void cfg_mask_secret_lines(char *dst, size_t size, const char *src)
+{
+	size_t o = 0;
+
+	if (!dst || size == 0) return;
+	while (src && *src && o + 1 < size) {
+		const char *e = strchr(src, '\n');
+		size_t len = e ? (size_t)(e - src) : strlen(src);
+		char line[256];
+		size_t k, keep = len;
+		int masked = 0;
+
+		if (len < sizeof line) {
+			memcpy(line, src, len);
+			line[len] = 0;
+			if (cfg_line_has_secret(line)) {
+				masked = 1;
+				keep = 0;
+				for (k = 0; k < len; k++)
+					if (line[k] == '=' || line[k] == ':') {
+						keep = k + 1;
+						while (keep < len && line[keep] == ' ') keep++;
+						break;
+					}
+			}
+		} else {
+			masked = 1;	/* too long to inspect: do not print it */
+			keep = 0;
+		}
+		for (k = 0; k < keep && o + 1 < size; k++) dst[o++] = src[k];
+		if (masked)
+			for (k = 0; k < 4 && o + 1 < size; k++) dst[o++] = '*';
+		/* a CR before the line end stays after the mask */
+		if (masked && len > 0 && src[len - 1] == '\r' && o + 1 < size) dst[o++] = '\r';
+		if (e && o + 1 < size) dst[o++] = '\n';
+		src = e ? e + 1 : NULL;
+	}
+	dst[o] = 0;
+}
+
 #endif /* CMD_CFG_SECRET_H */

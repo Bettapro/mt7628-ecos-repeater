@@ -38,6 +38,7 @@
 #include <network.h>
 #include <arpa/inet.h>
 #include <cfg_def.h>
+#include "telnet_auth.h"
 #ifdef CONFIG_USBHOST
 #include "../../drivers/usbhost/include/mu_hfi_if.h"
 #include "../../drivers/usbhost/include/musb_if.h"
@@ -196,6 +197,39 @@ void my_memset(void * dst, int v, int len)
 #ifdef CMD_HISTORY
 /* wrong telnet passwords since the last successful login: growing pause before the next try */
 static int telnet_fails;
+/* wrong passwords on the current connection: the third one closes it */
+static int telnet_conn_fails;
+
+/* Close the telnet client and go back to accepting connections */
+static void telnet_close_client(void)
+{
+	close(fd_client);
+	telnet_conn_fails = 0;
+	tn_cr = 0;
+	select_timeout.tv_sec = DEFAULT_TIMEOUT_VALUE;
+	haveAuth = TELNET_WITHOUT_AUTH;
+	FD_CLR(fd_client, &fd_rd);
+	FD_SET(fd_telnet, &fd_rd);
+}
+
+/* fd_set based callbacks for telnet_drain_input() */
+static int drain_avail(void *ctx)
+{
+	fd_set fds;
+	struct timeval tv;
+	int fd = *(int *)ctx;
+
+	FD_ZERO(&fds);
+	FD_SET(fd, &fds);
+	tv.tv_sec = 0;
+	tv.tv_usec = 0;
+	return select(fd + 1, &fds, NULL, NULL, &tv);
+}
+
+static int drain_read(void *ctx, unsigned char *b, int len)
+{
+	return read(*(int *)ctx, b, len);
+}
 
 static void get_cmd(char *buf, char *promt)
 {
@@ -206,6 +240,7 @@ static void get_cmd(char *buf, char *promt)
 	char erase_line[]={0x1b, '[', '2', 'K', '\0'};
     int err;
     int readlen;
+    int drain_fd;
 
 	while(1)
     {
@@ -270,6 +305,8 @@ static void get_cmd(char *buf, char *promt)
             }
 
             write(fd_client, userName, strlen(userName));
+            telnet_conn_fails = 0;
+            tn_cr = 0;
             select_timeout.tv_sec = 2;
             haveAuth = TELNET_WITHOUT_AUTH;
             isEACOMode = FALSE;
@@ -395,15 +432,36 @@ goto_continue:
     					{
     						haveAuth = TELNET_PASS_AUTH;                            
     						telnet_fails = 0;
+						telnet_conn_fails = 0;
     						buf[0] = '\0';
     						return;
     					}
     					else
     					{
     						/* attempt limit: growing pause before the next try */
-    						telnet_fails++;
+						int delay_ticks;
+						int action = telnet_auth_register_fail(&telnet_conn_fails, &telnet_fails, &delay_ticks);
+
     						diag_printf("telnet: wrong password (%d)\n", telnet_fails);
-    						cyg_thread_delay(200 * (telnet_fails < 5 ? telnet_fails : 5));
+						cyg_thread_delay(delay_ticks);
+						/* Drop input queued during the refusal delay; serial is never closed */
+						drain_fd = ser0;
+						telnet_drain_input(&drain_fd, drain_avail, drain_read);
+						drain_fd = fd_client;
+						if (telnet_drain_input(&drain_fd, drain_avail, drain_read) < 0)
+						{
+							/* the client went away during the delay */
+							telnet_close_client();
+							size = 0;
+							continue;
+						}
+						if (action == TELNET_AUTH_CLOSE)
+						{
+							diag_printf("telnet: too many wrong passwords, connection closed\n");
+							telnet_close_client();
+							size = 0;
+							continue;
+						}
     						write(fd_client, passwordError, strlen(passwordError));
     						write(fd_client, password, strlen(password));
     						size = 0;

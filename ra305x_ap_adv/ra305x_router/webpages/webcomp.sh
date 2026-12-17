@@ -37,7 +37,7 @@ echo "#include \"webpage.h\"" >> $filename
 echo "#include \"web_config.h\"" >> $filename
 
 echo >> $filename
-echo "time_t time_pages_created =(`date +%s`+28800);"  >> $filename
+echo "time_t time_pages_created =`date +%s`;"  >> $filename
 #if	[ "$CONFIG_ZWEB" = "y" ] ; then
 	#echo "char *zweb_location = NULL;" >> $filename
 #else
