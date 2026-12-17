@@ -247,7 +247,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(fbase, {hash: '#uplink'}); assert(!f.els['tab-status'].hidden, 'an id that is not a pane selects nothing else');
   for (const [hash, tab, h] of [['#admin', 'tab-system', 'h-admin'], ['#networks', 'tab-network', 'h-networks'], ['#firewall', 'tab-network', 'h-fwr-rules'],
     ['#startup', 'tab-system', 'h-startup'], ['#wireguard', 'tab-vpn', 'h-wg'], ['#radio', 'tab-network', 'h-radio'], ['#clients', 'tab-network', 'h-clacc'],
-    ['#portfwd', 'tab-network', 'h-pfwd'], ['#routes', 'tab-network', 'h-routes'], ['#leds', 'tab-system', 'h-led']]) {
+    ['#portfwd', 'tab-network', 'h-pfwd'], ['#routes', 'tab-network', 'h-routes'], ['#leds', 'tab-system', 'h-led'], ['#buttons', 'tab-system', 'h-btn']]) {
     f = await fixture(fbase, {hash});
     assert(!f.els[tab].hidden && f.els['tab-status'].hidden && f.pane(h).open, hash);
   }
@@ -259,7 +259,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(order, [
       ['tab-status', 'h-status', 'h-uplink', 'h-device', 'h-clients', 'h-events'],
       ['tab-network', 'h-internet', 'h-networks', 'h-radio', 'h-address', 'h-dhcpres', 'h-fwr-rules', 'h-pfwd', 'h-routes', 'h-clacc'],
-      ['tab-vpn', 'h-wg'], ['tab-maint', 'h-system', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-telnet', 'h-name', 'h-led', 'h-startup']]);
+      ['tab-vpn', 'h-wg'], ['tab-maint', 'h-system', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
     /* every card is a pane whose summary holds its h2, except Overview and the connection to the
      * main router: plain cards, always open */
     assert.deepStrictEqual([...page.matchAll(/<section class="card" aria-labelledby="([^"]+)"/g)].map(m => m[1]), ['h-status', 'h-uplink']);
@@ -593,24 +593,55 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   await f.els['led-save'].listeners.click(); assert.strictEqual(f.posts()[1].options.body.get('LED'), 'off');
   f = await fixture(Object.assign({}, base, {led: 'off'})); assert.strictEqual(f.els['led-mode'].value, 'off');
 
-  /* LED functions: three rows (pin from led_pins, level, function), sent as LED1..LED3 with LED */
+  /* LED functions: only the configured LEDs are shown (compacted, order kept), Add LED up to
+   * five, Remove moves the rows below up; Save sends LED1..LED5 compacted, the rest empty */
+  const rowsShown = f => [1, 2, 3, 4, 5].filter(n => !f.els['led' + n + '-row'].hidden).length;
+  const ledPost = f => ['LED1', 'LED2', 'LED3', 'LED4', 'LED5'].map(k => f.posts()[f.posts().length - 1].options.body.get(k));
+  f = await fixture(base);
+  assert.strictEqual(rowsShown(f), 0, 'no LED configured: no rows'); assert(!f.els['led-add'].disabled);
+  await f.els['led-save'].listeners.click();
+  assert.deepStrictEqual(ledPost(f), ['', '', '', '', '']);
+  const nul = {pin: null, level: 'high', function: 'hardware'};
   f = await fixture(Object.assign({}, base, {led_pins: [37, 39, 40, 41, 42, 43, 44],
-    leds: [{pin: 44, level: 'low', function: 'activity'}, {pin: null, level: 'high', function: 'hardware'}, {pin: 11, level: 'high', function: 'uplink'}]}));
+    leds: [{pin: 44, level: 'low', function: 'activity'}, nul, {pin: 11, level: 'high', function: 'uplink'}, nul, {pin: 39, level: 'high', function: 'on'}]}));
+  assert.strictEqual(rowsShown(f), 3); assert(!f.els['led3-row'].hidden && f.els['led4-row'].hidden);
   assert.deepStrictEqual(f.els['led1-pin'].children.map(o => o.value), ['', '37', '39', '40', '41', '42', '43', '44', '11']);
   assert.strictEqual(f.els['led1-pin'].children[7].textContent, 'GPIO44 (Wi-Fi LED)');
   assert(f.els['led1-pin'].children[8].textContent.includes('not usable now'), 'a saved pin that is not usable stays visible');
   assert.deepStrictEqual([f.els['led1-pin'].value, f.els['led1-level'].value, f.els['led1-func'].value], ['44', 'low', 'activity']);
-  assert.deepStrictEqual([f.els['led2-pin'].value, f.els['led2-level'].value, f.els['led2-func'].value], ['', 'high', 'hardware']);
-  assert.deepStrictEqual([f.els['led3-pin'].value, f.els['led3-func'].value], ['11', 'uplink']);
-  f.els['led2-pin'].value = '37'; f.els['led2-level'].value = 'low'; f.els['led2-func'].value = 'signal'; f.els['led3-pin'].value = '';
+  assert.deepStrictEqual([f.els['led2-pin'].value, f.els['led2-func'].value], ['11', 'uplink'], 'gaps of the saved list are closed');
+  assert.deepStrictEqual([f.els['led3-pin'].value, f.els['led3-func'].value], ['39', 'on']);
   await f.els['led-save'].listeners.click();
-  p = f.posts()[0].options.body;
-  assert.deepStrictEqual(['ACTION', 'LED', 'LED1', 'LED2', 'LED3'].map(k => p.get(k)), ['led', 'on', '44;low;activity', '37;low;signal', '']);
-  assert.deepStrictEqual(f.els['led-msg'].className, 'msg good');
-  f.els['led2-pin'].value = '44'; await f.els['led-save'].listeners.click();
-  assert.strictEqual(f.posts().length, 1, 'one pin per LED'); assert(f.els['led-msg'].textContent.includes('already used by LED 1'));
-  f = await fixture(Object.assign({}, base, {led_pins: [39]}), {reply: 'ERROR: LED 1: GPIO 39 cannot be used (x)'});
-  assert.deepStrictEqual(f.els['led1-pin'].children.map(o => o.value), ['', '39']); assert.strictEqual(f.els['led1-func'].value, 'hardware');
+  assert.deepStrictEqual(ledPost(f), ['44;low;activity', '11;high;uplink', '39;high;on', '', '']);
+  /* remove the first: the others move up, in order; the removed pin is sent as empty */
+  f.els['led1-remove'].listeners.click();
+  assert.strictEqual(rowsShown(f), 2); assert.deepStrictEqual([f.els['led1-pin'].value, f.els['led2-pin'].value], ['11', '39']);
+  await f.els['led-save'].listeners.click();
+  assert.deepStrictEqual(ledPost(f), ['11;high;uplink', '39;high;on', '', '', '']);
+  /* add: a new empty row needs a pin; one pin per LED; at most five */
+  f.els['led-add'].listeners.click();
+  assert.strictEqual(rowsShown(f), 3); assert.deepStrictEqual([f.els['led3-pin'].value, f.els['led3-level'].value, f.els['led3-func'].value], ['', 'high', 'hardware']);
+  let n0 = f.posts().length;
+  await f.els['led-save'].listeners.click(); assert.strictEqual(f.posts().length, n0); assert(f.els['led-msg'].textContent.includes('LED 3: choose a GPIO pin'));
+  f.els['led3-pin'].value = '39'; await f.els['led-save'].listeners.click();
+  assert.strictEqual(f.posts().length, n0, 'one pin per LED'); assert(f.els['led-msg'].textContent.includes('already used by LED 2'));
+  f.els['led3-pin'].value = '37'; f.els['led3-level'].value = 'low'; f.els['led3-func'].value = 'signal';
+  f.els['led-add'].listeners.click(); f.els['led4-pin'].value = '40';
+  f.els['led-add'].listeners.click(); f.els['led5-pin'].value = '41';
+  assert.strictEqual(rowsShown(f), 5); assert(f.els['led-add'].disabled, 'Add LED is disabled at five');
+  f.els['led-add'].listeners.click(); assert.strictEqual(rowsShown(f), 5);
+  await f.els['led-save'].listeners.click(); assert(f.els['led-msg'].className.includes('good'));
+  assert.deepStrictEqual(ledPost(f), ['11;high;uplink', '39;high;on', '37;low;signal', '40;high;hardware', '41;high;hardware']);
+  /* remove in the middle: order kept, Add LED enabled again; remove all: everything empty */
+  f.els['led3-remove'].listeners.click();
+  assert.deepStrictEqual([1, 2, 3, 4].map(n => f.els['led' + n + '-pin'].value), ['11', '39', '40', '41']); assert(!f.els['led-add'].disabled);
+  [4, 3, 2, 1].forEach(n => f.els['led' + n + '-remove'].listeners.click());
+  assert.strictEqual(rowsShown(f), 0);
+  await f.els['led-save'].listeners.click(); assert.deepStrictEqual(ledPost(f), ['', '', '', '', '']);
+  f = await fixture(Object.assign({}, base, {led_pins: [39], leds: [nul, nul, nul, nul, nul]}), {reply: 'ERROR: LED 1: GPIO 39 cannot be used (x)'});
+  assert.strictEqual(rowsShown(f), 0);
+  f.els['led-add'].listeners.click();
+  assert.deepStrictEqual(f.els['led1-pin'].children.map(o => o.value), ['', '39']);
   f.els['led1-pin'].value = '39'; f.els['led1-func'].value = 'on'; await f.els['led-save'].listeners.click();
   assert.strictEqual(f.posts()[0].options.body.get('LED1'), '39;high;on'); assert(f.els['led-msg'].className.includes('bad'));
 

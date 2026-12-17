@@ -377,10 +377,17 @@
 #define CFG_SYS_PFWD14	CFG_SYS_(189,CFG_TYPE_STR)
 #define CFG_SYS_PFWD15	CFG_SYS_(190,CFG_TYPE_STR)
 #define CFG_SYS_PFWD16	CFG_SYS_(191,CFG_TYPE_STR)
-/* LED functions (init/led_func.c, include/led_func.h): "<pin>;<high|low>;<function>", empty = unused */
+/* LED functions (init/led_func.c, include/led_func.h), LED1..LED5: "<pin>;<high|low>;<function>", empty = unused */
 #define CFG_SYS_LED1	CFG_SYS_(192,CFG_TYPE_STR)
 #define CFG_SYS_LED2	CFG_SYS_(193,CFG_TYPE_STR)
 #define CFG_SYS_LED3	CFG_SYS_(194,CFG_TYPE_STR)
+#define CFG_SYS_LED4	CFG_SYS_(195,CFG_TYPE_STR)
+#define CFG_SYS_LED5	CFG_SYS_(196,CFG_TYPE_STR)
+/* Buttons (init/btn_func.c, include/btn_func.h): BTN_RST = short-press action of the reset
+ * button (empty = reboot); BTN1..BTN2 = "<pin>;<low|high>;<short action>;<long action>", empty = unused */
+#define CFG_SYS_BTN_RST	CFG_SYS_(197,CFG_TYPE_STR)
+#define CFG_SYS_BTN1	CFG_SYS_(198,CFG_TYPE_STR)
+#define CFG_SYS_BTN2	CFG_SYS_(199,CFG_TYPE_STR)
 /* Static routes of the page: the SDK's RT_ENTRY1..16 (init/static_rt.c, include/static_rt.h) */
 /* WireGuard client (wg/wg_ecos.c) */
 #define CFG_SYS_WG_EN	CFG_SYS_(50,CFG_TYPE_STR)

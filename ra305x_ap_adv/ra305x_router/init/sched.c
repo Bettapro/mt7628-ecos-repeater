@@ -156,8 +156,23 @@ void sched_net_apply(void)
 /* LEDs off now (page: System > LEDs): -1 until the first call */
 static int led_dark_now = -1;
 int sched_led_off_now(void) { return led_dark_now == 1; }
+/* button override: the setting's own state when a button switched the LEDs (-1: none) */
+static int led_btn_base = -1;
 
-/* LEDs on or off as SYS_LED says now, and the LED functions SYS_LED1..3 (init/led_func.c:
+/* LEDs off now by the setting SYS_LED alone (always, or inside its window) */
+static int sched_led_setting_dark(void)
+{
+	char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
+	long t = wg_ecos_unix_time(0);
+	int mode, from, to;
+
+	v[0] = 0;
+	CFG_get_str(CFG_SYS_LED, v);
+	if (sched_led_parse(v, &mode, &from, &to)) mode = 0;
+	return sched_led_dark(mode, from, to, t ? sched_minute(t, sched_tz()) : 0, t != 0);
+}
+
+/* LEDs on or off as SYS_LED says now, and the LED functions SYS_LED1..5 (init/led_func.c:
  * while dark GPIO39..44 are GPIO inputs and the other LED pins are driven inactive).
  * Called at boot, every 30 s (after health_tick: fresh uplink and client state), when the
  * settings are saved and when `led test` ends. */
@@ -165,21 +180,29 @@ void sched_led_apply(void)
 {
 	extern void led_func_apply(int dark);
 	extern int led_test_running(void);
-	char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
-	long t = wg_ecos_unix_time(0);
-	int mode, from, to, dark;
+	int dark;
 
 	if (led_test_running()) return;	/* `led test` owns the pins: applied again when it ends */
-	v[0] = 0;
-	CFG_get_str(CFG_SYS_LED, v);
-	if (sched_led_parse(v, &mode, &from, &to)) mode = 0;
-	dark = sched_led_dark(mode, from, to, t ? sched_minute(t, sched_tz()) : 0, t != 0);
+	dark = sched_led_setting_dark();
+	/* a button's "leds" action (init/btn_func.c) holds the opposite state until the setting
+	 * itself changes state (window start or end, or a save that changes it) */
+	if (led_btn_base >= 0 && dark != led_btn_base)
+		led_btn_base = -1;
+	if (led_btn_base >= 0)
+		dark = !led_btn_base;
 	if (dark != led_dark_now) {
 		if (led_dark_now >= 0 || dark)
 			diag_printf("sched: LEDs %s\n", dark ? "off" : "on");
 		led_dark_now = dark;
 	}
 	led_func_apply(dark);
+}
+
+/* a button's "leds" action: the LEDs the other way round from the setting, or back to it */
+void sched_led_toggle(void)
+{
+	led_btn_base = led_btn_base >= 0 ? -1 : sched_led_setting_dark();
+	sched_led_apply();
 }
 
 /* SYS_TZ_OFFSET: fixed minutes from UTC ("-180") or "EU:<minutes>" with automatic EU summer time */

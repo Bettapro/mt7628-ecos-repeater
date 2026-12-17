@@ -1,10 +1,10 @@
 #ifndef LED_FUNC_H
 #define LED_FUNC_H
 /*
- * LED functions (init/led_func.c): up to 3 entries SYS_LED1..3 = "<pin>;<high|low>;<function>"
+ * LED functions (init/led_func.c): up to 5 entries SYS_LED1..5 = "<pin>;<high|low>;<function>"
  * (empty: unused) give a GPIO an LED function; console: led test [gpio].
  */
-#define LED_ENTRIES	3
+#define LED_ENTRIES	5		/* LED1..LED5 */
 #define LED_PIN_MAX	46		/* GPIO0..46 */
 #define LED_RSSI_GOOD	-65		/* signal: on at or above this (dBm), slow blink below */
 

@@ -2352,9 +2352,29 @@ VOID PDMAResetAndRecovery(RTMP_ADAPTER *pAd)
 }
 
 
+extern volatile UINT32 rt_dma_coherent_tx, rt_dma_coherent_rx;
+
 VOID PDMAWatchDog(RTMP_ADAPTER *pAd)
 {
 	BOOLEAN NoDataOut = FALSE, NoDataIn = FALSE;
+	/* LV-WR01M: coherent errors counted by the ISR (rt_rbus_pci_drv.c): the DMA is stuck
+	 * on a descriptor it cannot use and Wi-Fi stops sending (clients and uplink). One log
+	 * line and a DMA reset; then at least 10 rounds (1 s) before the next one. */
+	static UINT32 seen_tx, seen_rx, coherent_wait;
+	UINT32 ctx = rt_dma_coherent_tx, crx = rt_dma_coherent_rx;
+
+	if (coherent_wait)
+		coherent_wait--;
+	else if (ctx != seen_tx || crx != seen_rx)
+	{
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("Wi-Fi DMA descriptor error (TX %u, RX %u): DMA reset\n",
+			ctx - seen_tx, crx - seen_rx));
+		seen_tx = ctx;
+		seen_rx = crx;
+		coherent_wait = 10;
+		pAd->TxDMAResetCount++;
+		goto reset;
+	}
 
 	/* Tx DMA unchaged detect */
 	NoDataOut = MonitorTxRing(pAd);

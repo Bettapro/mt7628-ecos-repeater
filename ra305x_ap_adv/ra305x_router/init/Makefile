@@ -3,7 +3,7 @@
 include $(TOPDIR)/.config
 # serial_communication.o left out: vendor AT-command thread on UART1 that
 # started/stopped Wi-Fi and printed the uplink password without authentication
-ALL_OBJS = lan_start.o wan_start.o main.o mon_task.o start.o mod_init.o version.o config_options.o dns_config.o httpd_config.o cpuid.o net_extra.o mdns.o logbuf.o sched.o health.o fw_rules.o port_fwd.o static_rt.o led_func.o
+ALL_OBJS = lan_start.o wan_start.o main.o mon_task.o start.o mod_init.o version.o config_options.o dns_config.o httpd_config.o cpuid.o net_extra.o mdns.o logbuf.o sched.o health.o fw_rules.o port_fwd.o static_rt.o led_func.o btn_func.o
 
 #ifdef	CONFIG_BRIDGE
 #ALL_OBJS += br_start.o 

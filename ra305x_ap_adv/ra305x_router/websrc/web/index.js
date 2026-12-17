@@ -313,6 +313,7 @@ function fillForms() {
   $('reboot-time-box').hidden = !state.reboot_at;
   if (state.reboot_at) $('reboot-time').value = state.reboot_at;
   ledFill();
+  btnFill();
   $('addr-mode').value = state.lan_static ? 'static' : 'auto';
   $('addr-fixed').hidden = !state.lan_static;
   if (state.lan_static) {
@@ -1784,52 +1785,150 @@ function ledFill() {
   if (w) { $('led-from').value = w[1]; $('led-to').value = w[2]; }
   $('led-night').hidden = !w;
   $('led-msg').textContent = state.led_off ? 'Now: off.' : '';
-  /* LED functions: pin choices are the pins usable now (led_pins), plus a saved pin that is not */
-  var pins = (state.led_pins || []).slice(), names = {39: 'Ethernet P4 LED', 40: 'Ethernet P3 LED', 41: 'Ethernet P2 LED', 42: 'Ethernet P1 LED', 43: 'Ethernet P0 LED', 44: 'Wi-Fi LED'};
-  (state.leds || []).forEach(function (l) { if (l && l.pin != null && pins.indexOf(l.pin) < 0) pins.push(l.pin); });
-  [1, 2, 3].forEach(function (n) {
-    var l = (state.leds || [])[n - 1] || {}, sel = $('led' + n + '-pin'), o = document.createElement('option');
-    sel.textContent = ''; o.value = ''; o.textContent = 'Unused'; sel.appendChild(o);
+  /* LED functions: the configured entries, compacted in rows 1..n (the others hidden); pin
+   * choices are the pins usable now (led_pins), plus a saved pin that is not */
+  var pins = (state.led_pins || []).slice(), names = {37: 'WPS LED on this board', 39: 'Ethernet P4 LED', 40: 'Ethernet P3 LED', 41: 'Ethernet P2 LED', 42: 'Ethernet P1 LED', 43: 'Ethernet P0 LED', 44: 'Wi-Fi LED'};
+  var leds = (state.leds || []).filter(function (l) { return l && l.pin != null; }).slice(0, LED_MAX);
+  leds.forEach(function (l) { if (pins.indexOf(l.pin) < 0) pins.push(l.pin); });
+  for (var n = 1; n <= LED_MAX; n++) {
+    var sel = $('led' + n + '-pin'), o = document.createElement('option');
+    sel.textContent = ''; o.value = ''; o.textContent = 'Choose a pin'; sel.appendChild(o);
     pins.forEach(function (p) {
       var po = document.createElement('option');
       po.value = String(p);
       po.textContent = 'GPIO' + p + (names[p] ? ' (' + names[p] + ')' : '') + ((state.led_pins || []).indexOf(p) < 0 ? ' - not usable now' : '');
       sel.appendChild(po);
     });
-    sel.value = l.pin == null ? '' : String(l.pin);
-    $('led' + n + '-level').value = l.level === 'low' ? 'low' : 'high';
-    $('led' + n + '-func').value = LED_FUNCS.indexOf(l.function) >= 0 ? l.function : 'hardware';
-  });
+    ledSet(n, leds[n - 1] || {});
+  }
+  ledCount = leds.length;
+  ledShow();
 }
-var LED_FUNCS = ['hardware', 'off', 'on', 'uplink', 'signal', 'clients', 'activity'];
+var LED_FUNCS = ['hardware', 'off', 'on', 'uplink', 'signal', 'clients', 'activity'], LED_MAX = 5, ledCount = 0;
+/* row n: values of entry l ({pin, level, function}; {} = a new row) */
+function ledSet(n, l) {
+  $('led' + n + '-pin').value = l.pin == null ? '' : String(l.pin);
+  $('led' + n + '-level').value = l.level === 'low' ? 'low' : 'high';
+  $('led' + n + '-func').value = LED_FUNCS.indexOf(l.function) >= 0 ? l.function : 'hardware';
+}
+function ledGet(n) {
+  var pin = $('led' + n + '-pin').value;
+  return {pin: pin === '' ? null : +pin, level: $('led' + n + '-level').value, function: $('led' + n + '-func').value};
+}
+function ledShow() {
+  for (var n = 1; n <= LED_MAX; n++) $('led' + n + '-row').hidden = n > ledCount;
+  $('led-add').disabled = ledCount >= LED_MAX;
+}
 /* "<pin>;<high|low>;<function>" of LED row n, '' when unused */
 function ledEntry(n) {
-  var pin = $('led' + n + '-pin').value;
-  return pin === '' ? '' : pin + ';' + $('led' + n + '-level').value + ';' + $('led' + n + '-func').value;
+  var l = ledGet(n);
+  return n > ledCount || l.pin == null ? '' : l.pin + ';' + l.level + ';' + l.function;
 }
+$('led-add').addEventListener('click', function () {
+  if (ledCount >= LED_MAX) return;
+  ledCount++; ledSet(ledCount, {}); ledShow();
+});
+/* Remove: the rows below move up one place (order kept); saved with Save */
+[1, 2, 3, 4, 5].forEach(function (n) {
+  $('led' + n + '-remove').addEventListener('click', function () {
+    for (var k = n; k < ledCount; k++) ledSet(k, ledGet(k + 1));
+    ledCount = Math.max(0, ledCount - 1); ledShow();
+  });
+});
 $('led-mode').addEventListener('change', function () { $('led-night').hidden = $('led-mode').value !== 'night'; });
 $('led-save').addEventListener('click', async function () {
   var out = $('led-msg'), mode = $('led-mode').value, from = $('led-from').value, to = $('led-to').value, hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
   var v = mode === 'night' ? from + '-' + to : mode, body = new URLSearchParams(), used = {}, n, pin;
   if (mode === 'night' && (!hhmm.test(from) || !hhmm.test(to))) return msg(out, 'Times: HH:MM, for example 22:00 and 07:00.', 'bad');
   if (mode === 'night' && from === to) return msg(out, 'Choose two different times.', 'bad');
-  for (n = 1; n <= 3; n++) {
+  for (n = 1; n <= ledCount; n++) {
     pin = $('led' + n + '-pin').value;
-    if (pin === '') continue;
+    if (pin === '') return msg(out, 'LED ' + n + ': choose a GPIO pin, or remove the LED.', 'bad');
     if (used[pin]) return msg(out, 'LED ' + n + ': GPIO' + pin + ' is already used by LED ' + used[pin] + '.', 'bad');
     used[pin] = n;
   }
   body.set('ACTION', 'led'); body.set('LED', v);
-  for (n = 1; n <= 3; n++) body.set('LED' + n, ledEntry(n));
+  for (n = 1; n <= LED_MAX; n++) body.set('LED' + n, ledEntry(n));
   try {
     var text = await post('/system_apply.html', body);
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
     state.led = mode === 'on' ? '' : v;
-    state.leds = [1, 2, 3].map(function (k) {
-      var e = ledEntry(k).split(';');
-      return e.length < 3 ? {pin: null, level: 'high', function: 'hardware'} : {pin: +e[0], level: e[1], function: e[2]};
-    });
+    state.leds = [];
+    for (n = 1; n <= LED_MAX; n++) state.leds.push(n <= ledCount ? ledGet(n) : {pin: null, level: 'high', function: 'hardware'});
     msg(out, mode === 'on' ? 'Saved. The LEDs are on.' : mode === 'off' ? 'Saved. The LEDs are off.' : 'Saved. The LEDs are off every day from ' + from + ' to ' + to + ' (device time).', 'good');
+  } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
+});
+
+/* Buttons (System tab): short press of the reset button, extra buttons on GPIO pins */
+var BTN_ACTS = ['none', 'reboot', 'leds', 'uplink'], BTN_MAX = 2, btnCount = 0;
+function btnFill() {
+  $('btn-rst').value = BTN_ACTS.indexOf(state.btn_rst) >= 0 ? state.btn_rst : 'reboot';
+  /* the configured buttons, compacted in rows 1..n; pin choices: usable now (btn_pins) plus a saved pin */
+  var pins = (state.btn_pins || []).slice();
+  var btns = (state.buttons || []).filter(function (b) { return b && b.pin != null; }).slice(0, BTN_MAX);
+  btns.forEach(function (b) { if (pins.indexOf(b.pin) < 0) pins.push(b.pin); });
+  for (var n = 1; n <= BTN_MAX; n++) {
+    var sel = $('btn' + n + '-pin'), o = document.createElement('option');
+    sel.textContent = ''; o.value = ''; o.textContent = 'Choose a pin'; sel.appendChild(o);
+    pins.slice().sort(function (a, b) { return a - b; }).forEach(function (p) {
+      var po = document.createElement('option');
+      po.value = String(p);
+      po.textContent = 'GPIO' + p + ((state.btn_pins || []).indexOf(p) < 0 ? ' - not usable now' : '');
+      sel.appendChild(po);
+    });
+    btnSet(n, btns[n - 1] || {});
+  }
+  btnCount = btns.length;
+  btnShow();
+}
+function btnSet(n, b) {
+  $('btn' + n + '-pin').value = b.pin == null ? '' : String(b.pin);
+  $('btn' + n + '-level').value = b.level === 'high' ? 'high' : 'low';
+  $('btn' + n + '-short').value = BTN_ACTS.indexOf(b.short) >= 0 ? b.short : 'none';
+  $('btn' + n + '-long').value = BTN_ACTS.indexOf(b.long) >= 0 ? b.long : 'none';
+}
+function btnGet(n) {
+  var pin = $('btn' + n + '-pin').value;
+  return {pin: pin === '' ? null : +pin, level: $('btn' + n + '-level').value, short: $('btn' + n + '-short').value, long: $('btn' + n + '-long').value};
+}
+function btnShow() {
+  for (var n = 1; n <= BTN_MAX; n++) $('btn' + n + '-row').hidden = n > btnCount;
+  $('btn-add').disabled = btnCount >= BTN_MAX;
+}
+/* "<pin>;<low|high>;<short>;<long>" of button row n, '' when unused */
+function btnEntry(n) {
+  var b = btnGet(n);
+  return n > btnCount || b.pin == null ? '' : b.pin + ';' + b.level + ';' + b.short + ';' + b.long;
+}
+$('btn-add').addEventListener('click', function () {
+  if (btnCount >= BTN_MAX) return;
+  btnCount++; btnSet(btnCount, {}); btnShow();
+});
+[1, 2].forEach(function (n) {
+  $('btn' + n + '-remove').addEventListener('click', function () {
+    for (var k = n; k < btnCount; k++) btnSet(k, btnGet(k + 1));
+    btnCount = Math.max(0, btnCount - 1); btnShow();
+  });
+});
+$('btn-save').addEventListener('click', async function () {
+  var out = $('btn-msg'), body = new URLSearchParams(), used = {}, ledPins = {}, n, pin;
+  (state.leds || []).forEach(function (l, i) { if (l && l.pin != null) ledPins[l.pin] = i + 1; });
+  for (n = 1; n <= btnCount; n++) {
+    pin = $('btn' + n + '-pin').value;
+    if (pin === '') return msg(out, 'Button ' + n + ': choose a GPIO pin, or remove the button.', 'bad');
+    if (used[pin]) return msg(out, 'Button ' + n + ': GPIO' + pin + ' is already used by button ' + used[pin] + '.', 'bad');
+    if (ledPins[pin]) return msg(out, 'Button ' + n + ': GPIO' + pin + ' is used by LED ' + ledPins[pin] + '.', 'bad');
+    used[pin] = n;
+  }
+  body.set('ACTION', 'button'); body.set('BTN_RST', $('btn-rst').value);
+  for (n = 1; n <= BTN_MAX; n++) body.set('BTN' + n, btnEntry(n));
+  try {
+    var text = await post('/system_apply.html', body);
+    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
+    state.btn_rst = $('btn-rst').value;
+    state.buttons = [];
+    for (n = 1; n <= BTN_MAX; n++) state.buttons.push(n <= btnCount ? btnGet(n) : {pin: null, level: 'low', short: 'none', long: 'none'});
+    msg(out, 'Saved. Applied at once.', 'good');
   } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
 });
 

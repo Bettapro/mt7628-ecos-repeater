@@ -6,6 +6,7 @@
 #include <cfg_net.h>
 #include<gpio.h>
 #include<button.h>
+#include <btn_func.h>
 
 
 //==============================================================================
@@ -26,7 +27,9 @@ void init_reset_button(struct gpio_button *buttons)
 	BUTTON_DBGPRINT("Registered [%s] at GPIO%d, timer=%dms\n ",buttons->name,reset_button_gpio,button_check_time);
 
 	enable_reset_button(reset_button_gpio);
-	timeout(&swrst_chk, 0, button_check_time);
+	/* LV-WR01M: the button thread (init/btn_func.c) reads the reset button and the extra
+	 * buttons every 50 ms: factory defaults after 5 s, configurable short press */
+	btn_start();
 }
 
 void enable_reset_button(int gpio)
@@ -159,6 +162,7 @@ int IS_SWRST_ON()
 //
 //  
 //------------------------------------------------------------------------------
+/* LV-WR01M: no longer scheduled; init/btn_func.c handles the reset button */
 void swrst_chk(void)
 {
 	static cyg_uint32 pressed_time=0;
@@ -214,9 +218,8 @@ void swrst_init(void)
 	//ENABLE_SWRST();  //mjh 注释掉
 #endif
 	
-	/* init_reset_button() may already have started a chain: keep only one. */
-	untimeout(&swrst_chk, 0);
-	timeout(&swrst_chk, 0, SWRST_CHECK_TIME);
+	/* the button thread (init/btn_func.c), started once also if init_reset_button() ran */
+	btn_start();
 }
 
 

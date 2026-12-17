@@ -47,12 +47,14 @@ extern stCLI_cmd mft_cmds[];
 static int sys_cmd_init(int argc, char* argv[]);
 extern int cmd_ramboot(int argc, char **argv);
 extern int led_cmd(int argc, char **argv);	/* init/led_func.c */
+extern int btn_cmd(int argc, char **argv);	/* init/btn_func.c */
 
 stCLI_cmd sys_cmds[] =
 {
 	{ "CMD" , &sys_cmd_init, 0, (CLI_CMD_FLAG_HIDE|CLI_CMD_FLAG_FIRST), 0, 0 },
     { "ramboot", cmd_ramboot, "Network RAM boot", 0, CLI_ROOT_CMD, 0 },
     { "led", led_cmd, "led test [gpio]: each usable pin high 2 s, low 2 s, restored (find the LED pins)", 0, CLI_ROOT_CMD, 0 },
+    { "button", btn_cmd, "button test [seconds]: print the input pins that change while you press the buttons", 0, CLI_ROOT_CMD, 0 },
 #ifdef CONFIG_CLI_CFG_CMD 
 	{ "cfg" , &cfg_cmds, "CFG cmds", CLI_CMD_FLAG_SUBCMD, CLI_ROOT_CMD, 0 },
 #endif

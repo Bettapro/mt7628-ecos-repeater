@@ -28,6 +28,13 @@
 
 #include <rt_config.h>
 
+/* LV-WR01M: TX/RX "coherent" errors (the Wi-Fi DMA found a descriptor it cannot use).
+ * While the condition lasts the status bit comes back at every Wi-Fi interrupt, and the
+ * vendor code printed a line each time: hundreds per second on the serial console, which
+ * prints with interrupts off, so the device stopped answering. The ISR only counts them;
+ * PDMAWatchDog() (cmm_mac_pci.c, MLME thread) logs one line and resets the DMA rings. */
+volatile UINT32 rt_dma_coherent_tx, rt_dma_coherent_rx;
+
 
 static void rx_done_tasklet(unsigned long data);
 #ifdef CONFIG_ANDES_SUPPORT
@@ -1613,7 +1620,7 @@ VOID rt2860_interrupt(void *dev_instance)
 				a packet, such as TX_MGMTCTX_IDX, but MAC finds some fields in
 				the transmit buffer descriptor is not correct, ex: all zeros.
 			*/
-		MTWF_LOG(DBG_CAT_ALL,DBG_SUBCAT_ALL, DBG_LVL_ERROR, (">>>TxCoherent<<<\n"));
+			rt_dma_coherent_tx++;	/* LV-WR01M: logged and handled by PDMAWatchDog() */
 			RTMPHandleRxCoherentInterrupt(pAd);
 	//+++Add by shiang for debug
 			rt2860_int_disable(pAd, TxCoherent);
@@ -1622,7 +1629,7 @@ VOID rt2860_interrupt(void *dev_instance)
 	
 		if (IntSource & RxCoherent)
 		{
-		MTWF_LOG(DBG_CAT_ALL,DBG_SUBCAT_ALL, DBG_LVL_ERROR, (">>>RxCoherent<<<\n"));
+			rt_dma_coherent_rx++;	/* LV-WR01M: logged and handled by PDMAWatchDog() */
 			RTMPHandleRxCoherentInterrupt(pAd);
 	//+++Add by shiang for debug
 			rt2860_int_disable(pAd, RxCoherent);
@@ -3279,7 +3286,7 @@ VOID rt2860_interrupt(void *dev_instance)
 				a packet, such as TX_MGMTCTX_IDX, but MAC finds some fields in
 				the transmit buffer descriptor is not correct, ex: all zeros.
 			*/
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL,DBG_LVL_ERROR, (">>>TxCoherent<<<\n"));
+			rt_dma_coherent_tx++;	/* LV-WR01M: logged and handled by PDMAWatchDog() */
 			RTMPHandleRxCoherentInterrupt(pAd);
 	//+++Add by shiang for debug
 			rt2860_int_disable(pAd, TxCoherent);
@@ -3288,7 +3295,7 @@ VOID rt2860_interrupt(void *dev_instance)
 	
 		if (IntSource & RxCoherent)
 		{
-		MTWF_LOG(DBG_CAT_ALL,DBG_SUBCAT_ALL, DBG_LVL_ERROR, (">>>RxCoherent<<<\n"));
+			rt_dma_coherent_rx++;	/* LV-WR01M: logged and handled by PDMAWatchDog() */
 			RTMPHandleRxCoherentInterrupt(pAd);
 	//+++Add by shiang for debug
 			rt2860_int_disable(pAd, RxCoherent);

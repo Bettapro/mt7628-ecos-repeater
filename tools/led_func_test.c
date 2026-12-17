@@ -17,6 +17,14 @@
 #define G_SPI	(1UL << 12)
 #define G_UART0	(1UL << 8)
 
+/* every entry unused */
+static void es_clear(struct led_entry *es)
+{
+	int i;
+	for (i = 0; i < LED_ENTRIES; i++)
+		assert(!led_entry_parse("", &es[i]));
+}
+
 static int lit_ticks(int pattern, int traffic)
 {
 	unsigned int t;
@@ -29,7 +37,7 @@ static int lit_ticks(int pattern, int traffic)
 int main(void)
 {
 	struct led_entry e, es[LED_ENTRIES];
-	struct led_inputs in;
+	struct led_inputs in = { 0, 0, 0, 0 };
 	unsigned char plan[LED_PIN_MAX + 1];
 	char buf[32], msg[96];
 	unsigned long all = G_I2S | G_GPIO0 | G_REFCLK | G_PERST | G_WDT | G_UART1 | G_SPI | G_UART0;
@@ -74,7 +82,7 @@ int main(void)
 	assert(led_pin_reject(-1, all) && led_pin_reject(47, all));
 
 	/* a set of entries: usable pins, no pin twice */
-	memset(es, 0, sizeof es);
+	es_clear(es);
 	led_entry_parse("44;low;activity", &es[0]);
 	led_entry_parse("37;low;uplink", &es[1]);
 	led_entry_parse("", &es[2]);
@@ -85,8 +93,26 @@ int main(void)
 	led_entry_parse("38;high;on", &es[2]);
 	assert(led_entries_check(es, LED_ENTRIES, G_REFCLK, msg, sizeof msg) && strstr(msg, "reset button"));
 
+	/* five entries (LED1..LED5): all five checked, a duplicate in LED 5 is refused */
+	assert(LED_ENTRIES == 5);
+	es_clear(es);
+	led_entry_parse("39;high;on", &es[0]);
+	led_entry_parse("40;high;off", &es[1]);
+	led_entry_parse("41;low;clients", &es[2]);
+	led_entry_parse("42;low;signal", &es[3]);
+	led_entry_parse("43;high;activity", &es[4]);
+	assert(!led_entries_check(es, LED_ENTRIES, 0, msg, sizeof msg));
+	led_plan(es, LED_ENTRIES, 0, &in, plan);
+	for (p = 0; p <= LED_PIN_MAX; p++)
+		assert(plan[p] == (p >= 39 && p <= 43 ? LED_PIN_DRIVE : LED_PIN_KEEP));
+	led_entry_parse("39;low;uplink", &es[4]);
+	assert(led_entries_check(es, LED_ENTRIES, 0, msg, sizeof msg) && !strcmp(msg, "LED 5: GPIO 39 is already used by LED 1"));
+	led_entry_parse("38;low;uplink", &es[4]);
+	assert(led_entries_check(es, LED_ENTRIES, 0, msg, sizeof msg) && strstr(msg, "LED 5: GPIO 38"));
+
 	/* state machine: what each function shows */
 	memset(&in, 0, sizeof in);
+
 	assert(led_func_pattern(LED_F_HARDWARE, &in) == LED_P_HW);
 	assert(led_func_pattern(LED_F_OFF, &in) == LED_P_OFF && led_func_pattern(LED_F_ON, &in) == LED_P_ON);
 	assert(led_func_pattern(LED_F_UPLINK, &in) == LED_P_OFF);		/* no Wi-Fi uplink configured */
@@ -117,7 +143,7 @@ int main(void)
 	 * inputs (also those with an entry) and the other entry pins are driven off */
 	{
 		int mode, from, to, dark;
-		memset(es, 0, sizeof es);
+		es_clear(es);
 		led_entry_parse("44;low;activity", &es[0]);
 		led_entry_parse("37;low;on", &es[1]);
 		led_entry_parse("43;high;hardware", &es[2]);
@@ -144,7 +170,7 @@ int main(void)
 		/* "off": dark at any time */
 		assert(!sched_led_parse("off", &mode, &from, &to) && sched_led_dark(mode, from, to, 0, 0));
 		/* no entries: only the night setting acts (nothing changes by day) */
-		memset(es, 0, sizeof es);
+		es_clear(es);
 		for (p = 0; p < LED_ENTRIES; p++)
 			led_entry_parse("", &es[p]);
 		led_plan(es, LED_ENTRIES, 0, &in, plan);

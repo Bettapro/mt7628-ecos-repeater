@@ -496,7 +496,7 @@
 <button type="button" id="counters-reset" class="secondary">Reset traffic counters</button>
 <button type="button" id="factory" class="danger">Restore factory defaults</button>
 </div>
-<small>Factory defaults: open network “Extender-&lt;MAC&gt;”, no admin password, Telnet disabled. The reset button does the same when held for more than about 3 seconds; a short press restarts.</small>
+<small>Factory defaults: open network “Extender-&lt;MAC&gt;”, no admin password, Telnet disabled. The reset button does the same when held for 5 seconds or more; a short press restarts (System &gt; Buttons can change that).</small>
 <p id="system-msg" class="msg" role="status" aria-live="polite"></p>
 <h3 id="h-reboot-at">Automatic restart</h3>
 <div class="grid2">
@@ -676,11 +676,11 @@
 <input id="led-to" type="time" value="07:00"></div>
 </div>
 <small>Device local time (time zone above); the window may cross midnight and waits for the device to know the time. Switched off: the Ethernet port LEDs and the Wi-Fi LED, which the chip drives. A power or system LED wired to the supply cannot be switched off. Applied at once, without a restart.</small>
-<p class="hint">LED functions: up to three LEDs on GPIO pins, each with the level that lights it and what it shows. To find which pin drives which LED, run <code>led test</code> on the console (Telnet or serial): each usable pin lights for 2 seconds in turn. Off and the time window above still switch these LEDs off.</p>
-<fieldset id="led1-row"><legend>LED 1</legend>
+<p class="hint">LED functions: up to five LEDs on GPIO pins, each with the level that lights it and what it shows. To find which pin drives which LED, run <code>led test</code> on the console (Telnet or serial): each usable pin lights for 2 seconds in turn. Off and the time window above still switch these LEDs off; a removed LED goes back to its own function.</p>
+<fieldset id="led1-row" hidden><legend>LED 1</legend>
 <div class="grid2">
 <div><label for="led1-pin">GPIO pin</label>
-<select id="led1-pin"><option value="">Unused</option></select></div>
+<select id="led1-pin"><option value="">Choose a pin</option></select></div>
 <div><label for="led1-level">Lit when the pin is</label>
 <select id="led1-level"><option value="high">High</option><option value="low">Low</option></select></div>
 </div>
@@ -694,11 +694,12 @@
 <option value="clients">Clients: on while a Wi-Fi device is connected</option>
 <option value="activity">Activity: fast blink while traffic passes</option>
 </select>
+<div class="row"><button type="button" class="mini secondary" id="led1-remove">Remove</button></div>
 </fieldset>
-<fieldset id="led2-row"><legend>LED 2</legend>
+<fieldset id="led2-row" hidden><legend>LED 2</legend>
 <div class="grid2">
 <div><label for="led2-pin">GPIO pin</label>
-<select id="led2-pin"><option value="">Unused</option></select></div>
+<select id="led2-pin"><option value="">Choose a pin</option></select></div>
 <div><label for="led2-level">Lit when the pin is</label>
 <select id="led2-level"><option value="high">High</option><option value="low">Low</option></select></div>
 </div>
@@ -712,11 +713,12 @@
 <option value="clients">Clients: on while a Wi-Fi device is connected</option>
 <option value="activity">Activity: fast blink while traffic passes</option>
 </select>
+<div class="row"><button type="button" class="mini secondary" id="led2-remove">Remove</button></div>
 </fieldset>
-<fieldset id="led3-row"><legend>LED 3</legend>
+<fieldset id="led3-row" hidden><legend>LED 3</legend>
 <div class="grid2">
 <div><label for="led3-pin">GPIO pin</label>
-<select id="led3-pin"><option value="">Unused</option></select></div>
+<select id="led3-pin"><option value="">Choose a pin</option></select></div>
 <div><label for="led3-level">Lit when the pin is</label>
 <select id="led3-level"><option value="high">High</option><option value="low">Low</option></select></div>
 </div>
@@ -730,9 +732,114 @@
 <option value="clients">Clients: on while a Wi-Fi device is connected</option>
 <option value="activity">Activity: fast blink while traffic passes</option>
 </select>
+<div class="row"><button type="button" class="mini secondary" id="led3-remove">Remove</button></div>
 </fieldset>
+<fieldset id="led4-row" hidden><legend>LED 4</legend>
+<div class="grid2">
+<div><label for="led4-pin">GPIO pin</label>
+<select id="led4-pin"><option value="">Choose a pin</option></select></div>
+<div><label for="led4-level">Lit when the pin is</label>
+<select id="led4-level"><option value="high">High</option><option value="low">Low</option></select></div>
+</div>
+<label for="led4-func">Function</label>
+<select id="led4-func">
+<option value="hardware">Hardware: the pin's own function (GPIO39-44: Ethernet and Wi-Fi LEDs)</option>
+<option value="off">Off</option>
+<option value="on">On</option>
+<option value="uplink">Uplink: on connected, slow blink connecting, off without Wi-Fi uplink</option>
+<option value="signal">Signal: on at -65 dBm or better, slow blink weaker, off not connected</option>
+<option value="clients">Clients: on while a Wi-Fi device is connected</option>
+<option value="activity">Activity: fast blink while traffic passes</option>
+</select>
+<div class="row"><button type="button" class="mini secondary" id="led4-remove">Remove</button></div>
+</fieldset>
+<fieldset id="led5-row" hidden><legend>LED 5</legend>
+<div class="grid2">
+<div><label for="led5-pin">GPIO pin</label>
+<select id="led5-pin"><option value="">Choose a pin</option></select></div>
+<div><label for="led5-level">Lit when the pin is</label>
+<select id="led5-level"><option value="high">High</option><option value="low">Low</option></select></div>
+</div>
+<label for="led5-func">Function</label>
+<select id="led5-func">
+<option value="hardware">Hardware: the pin's own function (GPIO39-44: Ethernet and Wi-Fi LEDs)</option>
+<option value="off">Off</option>
+<option value="on">On</option>
+<option value="uplink">Uplink: on connected, slow blink connecting, off without Wi-Fi uplink</option>
+<option value="signal">Signal: on at -65 dBm or better, slow blink weaker, off not connected</option>
+<option value="clients">Clients: on while a Wi-Fi device is connected</option>
+<option value="activity">Activity: fast blink while traffic passes</option>
+</select>
+<div class="row"><button type="button" class="mini secondary" id="led5-remove">Remove</button></div>
+</fieldset>
+<div class="row"><button type="button" class="secondary" id="led-add">Add LED</button></div>
 <div class="row actions"><button type="button" id="led-save">Save</button></div>
 <p id="led-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
+<details class="pane" aria-labelledby="h-btn" id="buttons"><summary><h2 id="h-btn">Buttons</h2></summary>
+<label for="btn-rst">Reset button, short press</label>
+<select id="btn-rst">
+<option value="none">Nothing</option>
+<option value="reboot">Restart</option>
+<option value="leds">LEDs off / on</option>
+<option value="uplink">Reconnect to the main router</option>
+</select>
+<small>Held for 5 seconds or more, the reset button always restores the factory defaults when it is released, whatever is chosen here. “LEDs off / on” switches the LEDs the other way round until the LED setting itself changes; “Reconnect” switches the Wi-Fi uplink off and on again.</small>
+<p class="hint">Extra buttons: up to two buttons on GPIO pins (for example the WPS button), each with the level of its pin while pressed and an action for a short press and for a press of 3 seconds or more, run when it is released. To find the pin, run <code>button test</code> on the console (Telnet or serial) and press the button a few times: the pin that changes is listed with its level.</p>
+<fieldset id="btn1-row" hidden><legend>Button 1</legend>
+<div class="grid2">
+<div><label for="btn1-pin">GPIO pin</label>
+<select id="btn1-pin"><option value="">Choose a pin</option></select></div>
+<div><label for="btn1-level">Pressed when the pin is</label>
+<select id="btn1-level"><option value="low">Low</option><option value="high">High</option></select></div>
+</div>
+<div class="grid2">
+<div><label for="btn1-short">Short press</label>
+<select id="btn1-short">
+<option value="none">Nothing</option>
+<option value="reboot">Restart</option>
+<option value="leds">LEDs off / on</option>
+<option value="uplink">Reconnect to the main router</option>
+</select></div>
+<div><label for="btn1-long">Held 3 seconds</label>
+<select id="btn1-long">
+<option value="none">Nothing</option>
+<option value="reboot">Restart</option>
+<option value="leds">LEDs off / on</option>
+<option value="uplink">Reconnect to the main router</option>
+</select></div>
+</div>
+<div class="row"><button type="button" class="mini secondary" id="btn1-remove">Remove</button></div>
+</fieldset>
+<fieldset id="btn2-row" hidden><legend>Button 2</legend>
+<div class="grid2">
+<div><label for="btn2-pin">GPIO pin</label>
+<select id="btn2-pin"><option value="">Choose a pin</option></select></div>
+<div><label for="btn2-level">Pressed when the pin is</label>
+<select id="btn2-level"><option value="low">Low</option><option value="high">High</option></select></div>
+</div>
+<div class="grid2">
+<div><label for="btn2-short">Short press</label>
+<select id="btn2-short">
+<option value="none">Nothing</option>
+<option value="reboot">Restart</option>
+<option value="leds">LEDs off / on</option>
+<option value="uplink">Reconnect to the main router</option>
+</select></div>
+<div><label for="btn2-long">Held 3 seconds</label>
+<select id="btn2-long">
+<option value="none">Nothing</option>
+<option value="reboot">Restart</option>
+<option value="leds">LEDs off / on</option>
+<option value="uplink">Reconnect to the main router</option>
+</select></div>
+</div>
+<div class="row"><button type="button" class="mini secondary" id="btn2-remove">Remove</button></div>
+</fieldset>
+<div class="row"><button type="button" class="secondary" id="btn-add">Add button</button></div>
+<div class="row actions"><button type="button" id="btn-save">Save</button></div>
+<p id="btn-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 
 <details class="pane" aria-labelledby="h-startup" id="startup"><summary><h2 id="h-startup">Startup script</h2></summary>

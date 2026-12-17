@@ -48,6 +48,7 @@
 #include <sys_status.h>
 #include <wifi_clients.h>
 #include <led_func.h>
+#include <btn_func.h>
 #include <net/route.h>
 #include <net/if.h>
 #include <stdlib.h>
@@ -375,9 +376,9 @@ void CGI_wifi_state(http_req *req)
             WEB_printf(req, ",\"led_off\":%d", sched_led_off_now());
         }
         {
-            /* LED functions SYS_LED1..3 (init/led_func.c; pin null: unused) and the pins
+            /* LED functions SYS_LED1..5 (init/led_func.c; pin null: unused) and the pins
              * usable now (GPIO39..44 and plain GPIOs that are free) */
-            static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3 };
+            static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3, CFG_SYS_LED4, CFG_SYS_LED5 };
             unsigned long g1 = led_gpio1_mode();
             struct led_entry le;
             int i, n = 0;
@@ -394,6 +395,31 @@ void CGI_wifi_state(http_req *req)
             WEB_printf(req, "],\"led_pins\":[");
             for (i = 0; i <= LED_PIN_MAX; i++)
                 if (!led_pin_reject(i, g1))
+                    WEB_printf(req, "%s%d", n++ ? "," : "", i);
+            WEB_printf(req, "]");
+        }
+        {
+            /* buttons (init/btn_func.c): short press of the reset button (empty = reboot),
+             * extra buttons SYS_BTN1..2 (pin null: unused) and the pins usable now */
+            static const int btn_ids[BTN_ENTRIES] = { CFG_SYS_BTN1, CFG_SYS_BTN2 };
+            unsigned long g1 = btn_gpio1_mode();
+            struct btn_entry be;
+            int i, n = 0, a;
+            r[0] = '\0'; CFG_get_str(CFG_SYS_BTN_RST, r);
+            a = r[0] ? btn_action_parse(r) : BTN_A_REBOOT;
+            WEB_printf(req, ",\"btn_rst\":\"%s\",\"buttons\":[", btn_action_names[a < 0 ? BTN_A_REBOOT : a]);
+            for (i = 0; i < BTN_ENTRIES; i++) {
+                r[0] = '\0'; CFG_get_str(btn_ids[i], r);
+                btn_entry_parse(r, &be);	/* invalid: unused */
+                if (be.pin < 0)
+                    WEB_printf(req, "%s{\"pin\":null,\"level\":\"low\",\"short\":\"none\",\"long\":\"none\"}", i ? "," : "");
+                else
+                    WEB_printf(req, "%s{\"pin\":%d,\"level\":\"%s\",\"short\":\"%s\",\"long\":\"%s\"}", i ? "," : "",
+                        be.pin, be.high ? "high" : "low", btn_action_names[be.short_act], btn_action_names[be.long_act]);
+            }
+            WEB_printf(req, "],\"btn_pins\":[");
+            for (i = 0; i <= BTN_PIN_MAX; i++)
+                if (!btn_pin_reject(i, g1))
                     WEB_printf(req, "%s%d", n++ ? "," : "", i);
             WEB_printf(req, "]");
         }
@@ -8480,11 +8506,11 @@ void CGI_system_apply(http_req *req)
         WEB_printf(req,"OK");
     } else if (action && !strcmp(action,"led")) {
         /* LEDs: on, off, or off inside a daily window HH:MM-HH:MM (local time); LED functions
-         * LED1..LED3 = "<pin>;<high|low>;<function>" or empty (init/led_func.c). An absent
+         * LED1..LED5 = "<pin>;<high|low>;<function>" or empty (init/led_func.c). An absent
          * field keeps its saved value; at least one is needed. Applied at once. */
         extern int sched_led_parse(const char *s, int *mode, int *from, int *to);
         extern void sched_led_apply(void);
-        static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3 };
+        static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3, CFG_SYS_LED4, CFG_SYS_LED5 };
         struct led_entry le[LED_ENTRIES];
         char *led = WEB_query(req,"LED"), *q[LED_ENTRIES], cur[CFG_STR_MAX_SZ + 1], key[8], err[96], val[24];
         int mode = 0, from, to, i, any = 0;
@@ -8500,6 +8526,18 @@ void CGI_system_apply(http_req *req)
             if (led_entry_parse(q[i] ? q[i] : cur, &le[i]) && q[i]) { WEB_printf(req,"ERROR: LED%d must be empty or <pin 0-%d>;<high|low>;<hardware|off|on|uplink|signal|clients|activity>", i + 1, LED_PIN_MAX); return; }
         }
         if (led_entries_check(le, LED_ENTRIES, led_gpio1_mode(), err, sizeof(err))) { WEB_printf(req,"ERROR: %s", err); return; }
+        {
+            /* a pin of a button (init/btn_func.c) cannot drive an LED */
+            static const int btn_ids[BTN_ENTRIES] = { CFG_SYS_BTN1, CFG_SYS_BTN2 };
+            struct btn_entry be;
+            int j;
+            for (j = 0; j < BTN_ENTRIES; j++) {
+                cur[0] = '\0'; CFG_get_str(btn_ids[j], cur);
+                btn_entry_parse(cur, &be);
+                for (i = 0; be.pin >= 0 && i < LED_ENTRIES; i++)
+                    if (le[i].pin == be.pin) { WEB_printf(req,"ERROR: LED %d: GPIO %d is used by button %d", i + 1, be.pin, j + 1); return; }
+            }
+        }
         if (led && CFG_set_str(CFG_SYS_LED, mode == 0 ? "" : led) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
         for (i = 0; i < LED_ENTRIES; i++) {
             led_entry_format(&le[i], val, sizeof(val));
@@ -8508,8 +8546,46 @@ void CGI_system_apply(http_req *req)
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         sched_led_apply();
         WEB_printf(req,"OK");
+    } else if (action && !strcmp(action,"button")) {
+        /* buttons (init/btn_func.c): BTN_RST = short-press action of the reset button
+         * (none|reboot|leds|uplink; held 5 s it always restores the factory defaults);
+         * BTN1..BTN2 = "<pin>;<low|high>;<short action>;<long action>" or empty. An absent field
+         * keeps its saved value; at least one is needed. Applied at once. */
+        extern void btn_reload(void);
+        static const int btn_ids[BTN_ENTRIES] = { CFG_SYS_BTN1, CFG_SYS_BTN2 };
+        static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3, CFG_SYS_LED4, CFG_SYS_LED5 };
+        struct btn_entry be[BTN_ENTRIES];
+        struct led_entry le;
+        char *rst = WEB_query(req,"BTN_RST"), *q[BTN_ENTRIES], cur[CFG_STR_MAX_SZ + 1], key[8], err[96], val[40];
+        int led_pins[LED_ENTRIES], i, any = rst != NULL;
+        for (i = 0; i < BTN_ENTRIES; i++) {
+            sprintf(key, "BTN%d", i + 1);
+            q[i] = WEB_query(req, key);
+            any |= q[i] != NULL;
+        }
+        if (!any) { WEB_printf(req,"ERROR: BTN_RST, BTN1 or BTN2 is needed"); return; }
+        if (rst && btn_action_parse(rst) < 0) { WEB_printf(req,"ERROR: BTN_RST must be none, reboot, leds or uplink"); return; }
+        for (i = 0; i < BTN_ENTRIES; i++) {
+            cur[0] = '\0';
+            if (!q[i]) CFG_get_str(btn_ids[i], cur);	/* a saved entry that no longer reads is dropped */
+            if (btn_entry_parse(q[i] ? q[i] : cur, &be[i]) && q[i]) { WEB_printf(req,"ERROR: BTN%d must be empty or <pin 0-%d>;<low|high>;<none|reboot|leds|uplink>;<none|reboot|leds|uplink>", i + 1, BTN_PIN_MAX); return; }
+        }
+        for (i = 0; i < LED_ENTRIES; i++) {
+            cur[0] = '\0'; CFG_get_str(led_ids[i], cur);
+            led_entry_parse(cur, &le);
+            led_pins[i] = le.pin;
+        }
+        if (btn_entries_check(be, BTN_ENTRIES, btn_gpio1_mode(), led_pins, LED_ENTRIES, err, sizeof(err))) { WEB_printf(req,"ERROR: %s", err); return; }
+        if (rst && CFG_set_str(CFG_SYS_BTN_RST, strcmp(rst, "reboot") ? rst : "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        for (i = 0; i < BTN_ENTRIES; i++) {
+            btn_entry_format(&be[i], val, sizeof(val));
+            if (CFG_set_str(btn_ids[i], val) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        }
+        if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        btn_reload();
+        WEB_printf(req,"OK");
     } else
-        WEB_printf(req,"ERROR: ACTION must be reboot, factory, name, time, log, logging, telnet, region, address, rescue, uplink_wd, diag, trace, dhcpres, netoff, counters, radio, clientlimits, client, reboot_at or led");
+        WEB_printf(req,"ERROR: ACTION must be reboot, factory, name, time, log, logging, telnet, region, address, rescue, uplink_wd, diag, trace, dhcpres, netoff, counters, radio, clientlimits, client, reboot_at, led or button");
 }
 
 /* GET /device_state.html: CPU load, memory and interface counters (JSON) */

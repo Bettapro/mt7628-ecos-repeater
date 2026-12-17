@@ -217,7 +217,13 @@ exit:
 
 #define DescMBuf_SIZE (NUM_OF_TX_RING*3)
 
-static char DescMBuf[DescMBuf_SIZE][MGMT_RING_SIZE * TXD_SIZE];
+/* LV-WR01M: on whole 32-byte cache lines (the sizes are multiples of 32). The
+ * driver uses these buffers through uncached addresses; unaligned, their first and
+ * last line was shared with ordinary variables (DescMBuf_Index, error_cnt, ...),
+ * and writing one of those back from the cache overwrote the bytes of the
+ * descriptors in that line with an old copy: the DMA then finds a bad descriptor
+ * (TxCoherent). Where they landed changed with every build. */
+static char DescMBuf[DescMBuf_SIZE][MGMT_RING_SIZE * TXD_SIZE] __attribute__((aligned(32)));
 //comment: should be care about MGMT_RING_SIZE/TX_RING_SIZE/RX_RING_SIZE value. set the biggest.
 
 static INT DescMBuf_Index = 0;
@@ -267,7 +273,8 @@ void RtmpFreeDescBuf(
 
 #define NUM_OF_FirstTxBuffer (NUM_OF_TX_RING+1+1)	//NUM_OF_FirstTxBuffer means NUM_OF_TX_RING + 1 for BMC queue use +1 for reduce.
 
-static char FirstTx_SIZE[NUM_OF_FirstTxBuffer][TX_RING_SIZE * TX_DMA_1ST_BUFFER_SIZE];
+/* LV-WR01M: whole cache lines, as DescMBuf */
+static char FirstTx_SIZE[NUM_OF_FirstTxBuffer][TX_RING_SIZE * TX_DMA_1ST_BUFFER_SIZE] __attribute__((aligned(32)));
 static INT FirstTx_Index = 0;
 void RTMP_AllocateFirstTxBuffer(
 	IN	PPCI_DEV pPciDev,
@@ -1103,6 +1110,8 @@ ra_dma_addr_t ecos_pci_map_single(void *handle, void *ptr, size_t size, int sd_i
 		TX_BLK *pTxBlk = (TX_BLK *)ptr;
 		if (pTxBlk->SrcBufLen > 0) {
 			HAL_DCACHE_FLUSH((pTxBlk->pSrcBufData), pTxBlk->SrcBufLen);
+			/* LV-WR01M: the write-backs reach memory before the DMA is started */
+			asm volatile ("sync" : : : "memory");
 			return CYGARC_PHYSICAL_ADDRESS(CYGARC_UNCACHED_ADDRESS(pTxBlk->pSrcBufData));
 		} else
 			return NULL;
@@ -1110,6 +1119,7 @@ ra_dma_addr_t ecos_pci_map_single(void *handle, void *ptr, size_t size, int sd_i
 	else
 	{
 		HAL_DCACHE_FLUSH(ptr, size);    
+		asm volatile ("sync" : : : "memory");	/* LV-WR01M: as above */
 		return CYGARC_PHYSICAL_ADDRESS(CYGARC_UNCACHED_ADDRESS(ptr));
 	}
 }

@@ -50,6 +50,10 @@ void mdns_status(const char **s, unsigned *q, unsigned *a, unsigned *n) { *s = "
 #include "led_func.c"
 static unsigned long test_gpio1 = 1UL << 18; /* GPIO1_MODE: only REFCLK (GPIO37) in GPIO mode */
 unsigned long led_gpio1_mode(void) { return test_gpio1; }
+#define BTN_FUNC_HOST_TEST
+#include "btn_func.c"
+unsigned long btn_gpio1_mode(void) { return test_gpio1; }
+void btn_reload(void) {}
 int sched_is_off(int n) { return 0; }
 int sched_led_off_now(void) { return 0; } /* LEDs on */
 int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip) { return -1; } /* no DHCP reservations */
@@ -272,9 +276,15 @@ int main(void) {
  puts("PASS: admin credentials validation, current-password check and save");
  puts("PASS: server validation, AP/repeater mapping, open/mixed security, rollback and JSON escaping");
  /* LED functions in the state: entries (invalid = unused) and the pins usable now */
- setup("ap");strcpy(cfg[CFG_SYS_LED1],"44;low;activity");strcpy(cfg[CFG_SYS_LED2],"");strcpy(cfg[CFG_SYS_LED3],"37;high;uplink");CGI_wifi_state(&post);
- assert(strstr(output,"\"leds\":[{\"pin\":44,\"level\":\"low\",\"function\":\"activity\"},{\"pin\":null,\"level\":\"high\",\"function\":\"hardware\"},{\"pin\":37,\"level\":\"high\",\"function\":\"uplink\"}],\"led_pins\":[37,39,40,41,42,43,44]"));
+ setup("ap");strcpy(cfg[CFG_SYS_LED1],"44;low;activity");strcpy(cfg[CFG_SYS_LED2],"");strcpy(cfg[CFG_SYS_LED3],"37;high;uplink");strcpy(cfg[CFG_SYS_LED4],"bad");strcpy(cfg[CFG_SYS_LED5],"39;high;on");CGI_wifi_state(&post);
+ assert(strstr(output,"\"leds\":[{\"pin\":44,\"level\":\"low\",\"function\":\"activity\"},{\"pin\":null,\"level\":\"high\",\"function\":\"hardware\"},{\"pin\":37,\"level\":\"high\",\"function\":\"uplink\"},{\"pin\":null,\"level\":\"high\",\"function\":\"hardware\"},{\"pin\":39,\"level\":\"high\",\"function\":\"on\"}],\"led_pins\":[37,39,40,41,42,43,44]"));
  setup("ap");test_gpio1=0;CGI_wifi_state(&post);assert(strstr(output,"\"leds\":[{\"pin\":null,"));assert(strstr(output,"\"led_pins\":[39,40,41,42,43,44]"));test_gpio1=1UL<<18;
- puts("PASS: LED functions in the state (entries, usable pins)");
+ puts("PASS: LED functions in the state (five entries, usable pins)");
+ /* buttons in the state: reset button action (empty = reboot), extra buttons (invalid = unused), usable pins */
+ setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"btn_rst\":\"reboot\",\"buttons\":[{\"pin\":null,\"level\":\"low\",\"short\":\"none\",\"long\":\"none\"},{\"pin\":null,"));
+ setup("ap");strcpy(cfg[CFG_SYS_BTN_RST],"leds");strcpy(cfg[CFG_SYS_BTN1],"37;low;uplink;reboot");strcpy(cfg[CFG_SYS_BTN2],"bad");CGI_wifi_state(&post);
+ assert(strstr(output,"\"btn_rst\":\"leds\",\"buttons\":[{\"pin\":37,\"level\":\"low\",\"short\":\"uplink\",\"long\":\"reboot\"},{\"pin\":null,\"level\":\"low\",\"short\":\"none\",\"long\":\"none\"}],\"btn_pins\":[37]"));
+ setup("ap");strcpy(cfg[CFG_SYS_BTN_RST],"junk");test_gpio1=0;CGI_wifi_state(&post);assert(strstr(output,"\"btn_rst\":\"reboot\""));assert(strstr(output,"\"btn_pins\":[]"));test_gpio1=1UL<<18;
+ puts("PASS: buttons in the state (reset button action, two entries, usable pins)");
  return 0;
 }

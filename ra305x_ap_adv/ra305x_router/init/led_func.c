@@ -1,5 +1,5 @@
-/* LED functions (page: System > LEDs, ACTION=led LED1..LED3; console: led test [gpio]).
- * Up to 3 entries SYS_LED1..3 = "<pin>;<high|low>;<function>" (empty: unused); high/low is
+/* LED functions (page: System > LEDs, ACTION=led LED1..LED5; console: led test [gpio]).
+ * Up to 5 entries SYS_LED1..5 = "<pin>;<high|low>;<function>" (empty: unused); high/low is
  * the level that lights the LED. Functions:
  *   hardware  the pin keeps its own function: nothing is driven (GPIO39..44: the Ethernet
  *             port LEDs P4..P0 and WLED_N, driven by the switch and the Wi-Fi MAC)
@@ -224,13 +224,13 @@ extern void sched_led_apply(void);
 #define LED_G2_GPIO(p)		(0x00010001UL << (2 * (44 - (p))))
 #define LED_IS_G2(p)		((p) >= 39 && (p) <= 44)
 
-static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3 };
+static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3, CFG_SYS_LED4, CFG_SYS_LED5 };
 
 /* pins taken from their function: state, direction and value before, GPIO2_MODE fields before */
 static unsigned char pin_state[LED_PIN_MAX + 1], pin_dir0[LED_PIN_MAX + 1], pin_val0[LED_PIN_MAX + 1];
 static unsigned long gpio2_saved;
 /* alarm side, changed under the scheduler lock: entry i drives drv_pin[i] (-1: none) */
-static signed char drv_pin[LED_ENTRIES] = { -1, -1, -1 };
+static signed char drv_pin[LED_ENTRIES] = { -1, -1, -1, -1, -1 };
 static unsigned char drv_high[LED_ENTRIES];
 static signed char drv_pattern[LED_ENTRIES];
 static void *led_ifp[3];

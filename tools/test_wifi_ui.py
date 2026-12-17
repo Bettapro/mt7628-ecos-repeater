@@ -57,7 +57,7 @@ assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', '
 assert page.count('<details class="pane"') == page.count('<summary><h2 id="h-')
 assert re.findall(r'<section class="card" aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink'] and page.count('<section') == 2, 'Overview and connection: plain cards, first in Status'
 tab_system = page[page.index('id="tab-system"'):]
-assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-telnet', 'h-name', 'h-led', 'h-startup']
+assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']
 form = page[page.index('<form id="setup-form"'):]
 form = form[:form.index('</form>')]
 assert 'id="h-internet"' in form and 'id="h-networks"' in form and form.count('type="submit"') == 1
@@ -157,16 +157,40 @@ with tempfile.TemporaryDirectory(prefix='tomada-led-tests-') as temp:
     subprocess.run([str(binary)], check=True)
 # LED setting keys: id, settings table and factory profile agree; the card points to the console test
 cfg_id = (router / 'include/cfg_id.h').read_text()
-for n, idx in ((1, 192), (2, 193), (3, 194)):
+for n, idx in ((1, 192), (2, 193), (3, 194), (4, 195), (5, 196)):
     assert re.search(rf'#define CFG_SYS_LED{n}\s+CFG_SYS_\({idx},CFG_TYPE_STR\)', cfg_id), f'CFG_SYS_LED{n}'
     assert f'CFG_STR_ENTRY_( SYS_LED{n} )' in (router / 'cfg/cfg_data.c').read_text()
     assert re.search(rf'^SYS_LED{n}=$', (router / 'config/ap_router/outline/profile.txt').read_text(), re.M)
 sys_ids = [int(i) for i in re.findall(r'CFG_SYS_\((\d+),', cfg_id)]
 assert len(sys_ids) == len(set(sys_ids)), 'CFG_SYS ids must be unique'
 led_card = page[page.index('id="h-led"'):page.index('id="h-startup"')]
-assert '<code>led test</code>' in led_card and all(f'id="led{n}-{k}"' in led_card for n in (1, 2, 3) for k in ('pin', 'level', 'func'))
+assert '<code>led test</code>' in led_card and all(f'id="led{n}-{k}"' in led_card for n in (1, 2, 3, 4, 5) for k in ('row', 'pin', 'level', 'func', 'remove')) and 'id="led-add"' in led_card and 'id="led6-' not in led_card
+assert re.search(r'#define LED_ENTRIES\s+5\b', (router / 'include/led_func.h').read_text()) and 'CFG_SYS_LED5' in (router / 'init/led_func.c').read_text(), 'five LED entries'
 assert '"led", led_cmd' in (router / 'cli/cmd_main.c').read_text() and 'led test' in (web / 'llms.txt').read_text()
 print('PASS: LED setting keys, card rows and console test documented')
+
+# Buttons (init/btn_func.c): parsing, pins, debounce and press timing; keys, card, console test, 5 s reset
+with tempfile.TemporaryDirectory(prefix='tomada-btn-tests-') as temp:
+    binary = Path(temp) / 'btn_func_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DLED_FUNC_HOST_TEST', '-DBTN_FUNC_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/btn_func_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+for key, idx in (('BTN_RST', 197), ('BTN1', 198), ('BTN2', 199)):
+    assert re.search(rf'#define CFG_SYS_{key}\s+CFG_SYS_\({idx},CFG_TYPE_STR\)', cfg_id), f'CFG_SYS_{key}'
+    assert f'CFG_STR_ENTRY_( SYS_{key} )' in (router / 'cfg/cfg_data.c').read_text()
+    assert re.search(rf'^SYS_{key}=$', (router / 'config/ap_router/outline/profile.txt').read_text(), re.M)
+btn_card = page[page.index('id="h-btn"'):page.index('id="h-startup"')]
+assert '<code>button test</code>' in btn_card and 'id="btn-rst"' in btn_card and 'id="btn-add"' in btn_card and 'id="btn-save"' in btn_card
+assert all(f'id="btn{n}-{k}"' in btn_card for n in (1, 2) for k in ('row', 'pin', 'level', 'short', 'long', 'remove')) and 'id="btn3-' not in btn_card
+assert all(f'<option value="{a}">' in btn_card for a in ('none', 'reboot', 'leds', 'uplink'))
+assert '"button", btn_cmd' in (router / 'cli/cmd_main.c').read_text() and 'btn_func.o' in (router / 'init/Makefile').read_text()
+swrst = (router / 'drivers/swrst.c').read_text(errors='replace')
+assert swrst.count('btn_start();') == 2 and 'timeout(&swrst_chk, 0, button_check_time)' not in swrst and 'untimeout(&swrst_chk' not in swrst, 'the reset button is read by the button thread only'
+assert '5 seconds or more' in page and 'about 3 seconds' not in page
+llms_txt = (web / 'llms.txt').read_text()
+assert '### Buttons' in llms_txt and 'button test' in llms_txt and 'ACTION=button' in llms_txt and 'more than 4 seconds' not in llms_txt
+cgi_src = (router / 'websrc/cgi/cgi_v2/cgi_api.c').read_text(errors='replace')
+assert '!strcmp(action,"button")' in cgi_src and '\\"btn_pins\\"' in cgi_src and 'btn_reload();' in cgi_src
+print('PASS: buttons (parsing, pins, timing, 5 s factory reset, keys, card, console test, docs)')
 
 # Startup script executor (cli/cmd_boot.c) with a fake command tree
 with tempfile.TemporaryDirectory(prefix='tomada-boot-tests-') as temp:
