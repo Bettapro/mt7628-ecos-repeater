@@ -1171,6 +1171,103 @@ with tempfile.TemporaryDirectory(prefix='tomada-health-client-') as temp:
 hc = c_function(health_src, 'static void health_clients(void *dev)')
 assert 'health_client_rejoined(cur[i].connected, up - prev_up)' in hc and hc.index('health_client_event("left", now[i], 0);') < hc.index('health_client_event("joined", now[i], cur[i].rssi);', hc.index('health_client_rejoined')), 'left then joined for a re-association'
 assert 'prev_up = up;' in hc
+# a client that joined last round and is gone now gives one "seen briefly" line (B10)
+assert 'prev_new[j]' in hc and 'health_client_brief(prev[j]);' in hc and 'now_new[i] = 1;' in hc and 'memcpy(prev_new, now_new, n);' in hc, 'left clients that joined in the previous round are collapsed'
+brief = c_function(health_src, 'static void health_client_brief(')
+assert 'health_event_amend(ev_tab, ev_count, ev_next, "Client joined: ", key, text)' in brief and brief.index('cyg_scheduler_lock();') < brief.index('health_event_amend(') < brief.index('cyg_scheduler_unlock();') and 'Client seen briefly: ' in brief, 'the joined event is rewritten under the scheduler lock'
+with tempfile.TemporaryDirectory(prefix='tomada-health-brief-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    ev_text_max = re.search(r'#define HEALTH_EVENT_TEXT_MAX	(\d+)', source_of('include/health.h')).group(1)
+    ev_def = health_src[health_src.index('#define EV_MAX'):health_src.index('static int ev_next, ev_count;') + len('static int ev_next, ev_count;')]
+    cfile.write_text((repo / 'tools/health_brief_test.c').read_text().replace('/* IMPLEMENTATION */', ev_def + chr(10) + c_function(health_src, 'static int health_event_amend(')))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-DHEALTH_EVENT_TEXT_MAX={ev_text_max}', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+# behaviour of health_wrong_psk and health_clients with stubbed kernel and driver calls (B2, B3, B10)
+with tempfile.TemporaryDirectory(prefix='tomada-health-flow-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    impl = '\n'.join([
+        c_function(health_src, 'static void health_client_event('),
+        c_function(health_src, 'static int health_client_rejoined('),
+        c_function(health_src, 'static void health_client_brief('),
+        c_function(health_src, 'static void health_clients(void *dev)'),
+        health_src[health_src.index('#define WPSK_QUIET_S'):health_src.index('static void health_resources(void)')],
+    ])
+    cfile.write_text((repo / 'tools/health_flow_test.c').read_text().replace('/* EVENTS */', ev_def + chr(10) + c_function(health_src, 'static int health_event_amend(')).replace('/* IMPLEMENTATION */', impl))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-DHEALTH_EVENT_TEXT_MAX={ev_text_max}', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+# Event text buffer (B47: 72 characters cut "dBm)" off events with a 32-character name) and rate limit of "Wrong Wi-Fi password" events (B40)
+ev_max = re.search(r'#define HEALTH_EVENT_TEXT_MAX	(\d+)', source_of('include/health.h'))
+assert ev_max and int(ev_max.group(1)) >= 80 and re.search(r'#define EV_TEXT_MAX	HEALTH_EVENT_TEXT_MAX\b', health_src) and 'char text[EV_TEXT_MAX];' in health_src, 'event text buffer holds the longest client event'
+# every buffer that copies the text of an event has the same size (the page sent 72 characters of it: B47)
+assert 'char etext[HEALTH_EVENT_TEXT_MAX];' in source_of('websrc/cgi/cgi_v2/cgi_api.c') and '#include <health.h>' in source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'CGI event buffer sized from HEALTH_EVENT_TEXT_MAX'
+for rel in ('websrc/cgi/cgi_v2/cgi_api.c', 'init/health.c', 'httpd/src/httpd.c'):
+    assert not re.search(r'char etext\[\d+\]|health_event_get\([^)]*,\s*\w+,\s*\d+\)', source_of(rel)), rel + ': event text buffer with a fixed size'
+wpsk_quiet = re.search(r'#define WPSK_QUIET_S	(\d+)', health_src)
+assert wpsk_quiet and int(wpsk_quiet.group(1)) == 300
+with tempfile.TemporaryDirectory(prefix='tomada-health-event-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/health_event_test.c').read_text().replace('/* IMPLEMENTATION */', c_function(health_src, 'static void health_client_event(') + chr(10) + health_src[health_src.index('#define WPSK_QUIET_S'):health_src.index('/* wrong Wi-Fi password reports queued')]))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-DEV_TEXT_MAX={ev_max.group(1)}', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+wp = c_function(health_src, 'static void health_wrong_psk(void)')
+assert 'health_wpsk_allow(tab, WPSK_TAB, mac, uptime_s(), &more)' in wp and wp.index('health_wpsk_allow') < wp.index('health_event('), 'wrong password events go through the rate limit'
+assert 'diag_printf("wrong Wi-Fi password' in wp and 'tab, WPSK_TAB, mac,' in wp, 'held back reports still go to the serial console'
+# held-back counts are flushed after the quiet period (B2) and a global cap bounds forged MACs (B3)
+assert 'health_wpsk_flush(tab, WPSK_TAB, uptime_s(), mac, &more)' in wp and 'health_wpsk_global(&glob, uptime_s(), 1)' in wp, 'flush and global cap are used by health_wrong_psk'
+assert wp.index('health_wpsk_global(&glob, uptime_s(), 0)') < wp.index('health_wpsk_allow') < wp.index('health_wpsk_global(&glob, uptime_s(), 1)') < wp.index('health_event(') < wp.index('health_wpsk_flush('), 'per-MAC limit, then global cap, then flush'
+assert re.search(r'#define WPSK_GLOBAL_MAX	3\b', health_src) and re.search(r'#define WPSK_GLOBAL_S	300\b', health_src)
+
+# dhcps_net.c: LIB_etherpacket_send returns true on success, so the failure message is for !rc (B46)
+dhcps_src = source_of('dhcpd/src/dhcps_net.c')
+assert re.search(r'int rc = LIB_etherpacket_send\(.*?;\s*if \(!rc\)\s*diag_printf\("dhcps %s: send of type', dhcps_src, re.S), 'dhcps send failure reported when rc is 0'
+# behaviour: the cut-out send block prints the message for a failed send and only then
+send_block = re.search(r'\n(\t\{\n\t\tint rc = LIB_etherpacket_send.*?\n\t\})\n', dhcps_src, re.S)
+assert send_block, 'dhcps send block not found'
+with tempfile.TemporaryDirectory(prefix='tomada-dhcps-send-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/dhcps_send_test.c').read_text().replace('/* IMPLEMENTATION */', send_block.group(1)))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+print('PASS: event text size, Wrong Wi-Fi password rate limit, dhcps send failure test')
+
+# B9: the driver's "AP SETKEYS DONE" messages say which client and which key (pairwise / group)
+wpa_drv = (repo / 'ra305x_drivers/Jedi_7628/embedded/common/cmm_wpa.c').read_bytes().decode('latin1')
+setkeys_lines = re.findall(r'"AP SETKEYS DONE \((\w+)\) - [^"]*client %02x:%02x:%02x:%02x:%02x:%02x,', wpa_drv)
+assert sorted(set(setkeys_lines)) == ['group', 'pairwise'], 'SETKEYS messages name the key type and print the client MAC'
+assert len(setkeys_lines) == wpa_drv.count('AP SETKEYS DONE'), 'every SETKEYS message has the key type and the client MAC'
+
+# Every CGI page that prints JSON is in is_json_page (httpd/include/http_mime.h) and the other way round (B11)
+cgi_src = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+mime_src = source_of('httpd/include/http_mime.h')
+listed = set(re.findall(r'"([A-Za-z0-9_]+\.html)"', c_function(mime_src, 'static int is_json_page(')))
+real = set()
+# A page counts as JSON if its CGI function, or a static helper it calls directly, prints a JSON start
+# (WEB_xxx(req, "{ or "[). Limit: JSON built deeper than one helper, or written from a buffer that is
+# not a literal, is not seen and would keep this test green while is_json_page misses the page (the
+# reverse direction, a listed page that prints no JSON, fails loudly).
+def prints_json(body, helpers=True):
+    if re.search(r'WEB_\w+\(req,\s*"[{\[]', body):
+        return True
+    if helpers:
+        for name in set(re.findall(r'\b([a-z_]\w*)\(', body)):
+            m = re.search(r'\nstatic [^;{]*\b' + name + r'\([^;{]*\)\s*\n?\{', cgi_src)
+            if m and prints_json(cgi_src[m.start():cgi_src.find('\n}\n', m.start())], False):
+                return True
+    return False
+for page_file in sorted(web.glob('*.html')):
+    m = re.match(r'<% CGI_(\w+)\(\); %>', page_file.read_text())
+    if not m:
+        continue
+    cgi = c_function(cgi_src, 'void CGI_' + m.group(1).lower() + '(http_req *req)')
+    if prints_json(cgi):
+        real.add(page_file.name)
+assert real and listed == real, f'is_json_page and the JSON pages differ: only in the list {sorted(listed - real)}, only in websrc {sorted(real - listed)}'
+print('PASS: is_json_page matches the JSON pages in websrc')
+
 
 # 3. one flash save per change: the controller's new generation goes into the save of the change
 grp_src = source_of('init/group.c')

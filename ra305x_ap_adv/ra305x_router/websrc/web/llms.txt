@@ -30,7 +30,7 @@ Do these in order. After each POST, check the response is OK.
 1. Inspect: GET /wifi_state.html. Note uplink_type, ethernet, networks[], admin_password_set.
 2. Secure administration first: POST /admin_apply.html USER=admin&PASSWORD=<new>&CONFIRM=<new>&CURRENT= . Then use HTTP Basic authentication with these credentials on every later request (except /llms.txt).
 3. Choose where the Internet comes from and what each Wi-Fi network is, and apply everything with one POST /setup_apply.html (see "Internet and networks" in the API reference). The device restarts (about one minute).
-   - Internet: UPLINK=cable (the Ethernet cable goes to the router or modem) or UPLINK=wifi (POST /wifi_scan.html, pick the network; use its channel as CHANNEL and its security: WPA2PSK/AES = wpa2, WPA1PSKWPA2PSK/... = mixed, NONE = open; WPA3/SAE and enterprise are unsupported).
+   - Uplink: UPLINK=cable (the Ethernet cable goes to the router or modem) or UPLINK=wifi (POST /wifi_scan.html, pick the network; use its channel as CHANNEL and its security: WPA2PSK/AES = wpa2, WPA1PSKWPA2PSK/... = mixed, NONE = open; WPA3/SAE and enterprise are unsupported).
    - Each network n (1..COUNT, up to 7; network 1 always exists) is TYPEn=nat (its own range ADDRESSn with DHCP, behind this device) or TYPEn=bridge (clients join the Internet side's network and get addresses from its router).
    Examples (password 12345678 is only an example):
    - Cable, one NAT network (the factory layout): UPLINK=cable&CHANNEL=6&COUNT=1&SSID1=Home&SECURITY1=wpa2&PASSWORD1=12345678&TYPE1=nat&ADDRESS1=192.168.11.1/24&REACH1=device

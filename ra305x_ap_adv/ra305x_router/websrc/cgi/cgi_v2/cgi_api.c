@@ -48,6 +48,7 @@
 #include <sys_status.h>
 #include <wifi_clients.h>
 #include <led_func.h>
+#include <health.h>
 #include <btn_func.h>
 #include <wifi_acl.h>
 #include <ipv4_strict.h>
@@ -8528,7 +8529,7 @@ void CGI_device_state(http_req *req)
         extern int health_uplink_hist(int i, int *rssi, int *rate);
         extern int sched_tz(void);
         unsigned long now = (unsigned long)(cyg_current_time() / 100), eup, ewhen;
-        char etext[72];
+        char etext[HEALTH_EVENT_TEXT_MAX];
         int k, rssi, rate, tz = sched_tz();
 
         WEB_printf(req, ",\"events\":[");

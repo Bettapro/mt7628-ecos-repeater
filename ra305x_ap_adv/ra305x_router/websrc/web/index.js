@@ -175,7 +175,7 @@ function bytes(n) {
   return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 }
 /* Mode from the uplink (Wi-Fi or cable) and the types of the active networks ('nat' or
- * 'bridge'): the Mode row of the overview (saved state) and the line under the Internet
+ * 'bridge'): the Mode row of the overview (saved state) and the line under the Uplink
  * choices (form, live) */
 function modeText(wifi, types) {
   var br = types.filter(function (t) { return t !== 'nat'; }).length, nat = types.length - br, ap = wifi ? 'repeater' : 'access point';
@@ -276,6 +276,7 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
       row.className = 'net-switch';
       sm.id = 'net' + n + '-on-hint';
       sm.textContent = n === 1 ? 'Off: hidden, nobody can join; the uplink and the Ethernet port keep working.' : 'Off: not broadcast at all.';
+      sm.hidden = true;
       row.appendChild(sm);
       var gb = document.createElement('button');
       gb.type = 'button'; gb.id = 'net' + n + '-guest'; gb.className = 'mini secondary'; gb.textContent = 'Make it a guest network';
@@ -361,7 +362,25 @@ function netSum(n) {
   $('net' + n + '-sum').textContent = [$('net' + n + '-ssid').value || 'no name', $('net' + n + '-security').value === 'open' ? 'open' : 'WPA2',
     nat ? 'NAT' + (addr ? ' ' + addr : '') : 'Bridge'].concat($('net' + n + '-on').checked ? [] : ['off']).join(' · ');
 }
-function netSums() { for (var n = 1; n <= NET_MAX; n++) if ($('net' + n + '-body').hidden) netSum(n); }
+/* a network is a guest network when it is NAT, has Direct Internet, may reach nothing and isolates its clients (the
+ * result of netGuest) */
+function netIsGuest(n) {
+  var any = false, count = +$('net-count').value;
+  /* the reach box of a network beyond the active count is hidden but keeps its value: it does not count */
+  REACH.forEach(function (rr) {
+    var c = $('net' + n + '-reach-' + rr[0]), m = /^net(\d)$/.exec(rr[0]);
+    if (c && c.checked && !(m && +m[1] > count)) any = true;
+  });
+  return $('net' + n + '-type').value === 'nat' && $('net' + n + '-inet').value === 'wan' && !any && $('net' + n + '-isolate').checked;
+}
+/* the "Off" hint only while the network is switched off; the guest button only while it is not a guest network yet */
+function netGuestUi() {
+  for (var n = 1; n <= NET_MAX; n++) {
+    $('net' + n + '-on-hint').hidden = $('net' + n + '-on').checked;
+    $('net' + n + '-guest').disabled = netIsGuest(n);
+  }
+}
+function netSums() { netGuestUi(); for (var n = 1; n <= NET_MAX; n++) if ($('net' + n + '-body').hidden) netSum(n); }
 /* "May reach": only the active networks, named with their live SSID; a hidden one keeps its box (and value) */
 function netReach() {
   var count = +$('net-count').value, n, m;
@@ -412,6 +431,8 @@ function netGuest(n) {
   REACH.forEach(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); if (c) c.checked = false; });
   $('net' + n + '-isolate').checked = true;
   update(); netShow(n, true); netSums();
+  /* the button just disabled itself: keep keyboard focus in the box instead of letting it fall to the body */
+  $('net' + n + '-ssid').focus();
 }
 var netCount = 0;	/* "Active networks" at the last update(); 0 before the first one */
 
@@ -527,8 +548,8 @@ function update() {
 }
 setupForm.addEventListener('change', update);
 setupForm.addEventListener('input', function () { netSums(); netReach(); });
-/* Internet and Wi-Fi networks are saved together, with the button at the end of the networks:
- * a change in Internet opens that pane */
+/* Uplink and Wi-Fi networks are saved together, with the button at the end of the networks:
+ * a change in Uplink opens that pane */
 function networksOpen() { var d = pane('h-networks'); if (d) d.open = true; }
 pane('h-internet').addEventListener('change', networksOpen);
 
@@ -798,7 +819,7 @@ function saveRestart(out, btn, url, body, o) {
 
 setupForm.addEventListener('submit', function (e) {
   e.preventDefault();
-  /* Internet and Wi-Fi networks: one save, its button and message at the end of the networks;
+  /* Uplink and Wi-Fi networks: one save, its button and message at the end of the networks;
    * a wrong field opens its pane and gets the focus */
   var out = $('setup-msg'), rep = isRepeater(), count = +$('net-count').value, body = new URLSearchParams();
   function say(text, kind) { msg(out, text, kind); }
@@ -808,9 +829,9 @@ setupForm.addEventListener('submit', function (e) {
   }
   var uplink = $('uplink').value, upOpen = $('uplink-security').value === 'open', upPw = $('uplink-password').value, bssid = $('uplink-bssid').value.trim();
   var cidr = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/, bridged = rep && $('ethernet').value === 'internet';
-  if (rep && !ssidOK(uplink)) return bad('uplink', 'Internet: network name must be 1–32 bytes without control characters.');
-  if (rep && !upOpen && (upPw ? !asciiKey(upPw) : uplink !== state.uplink)) return bad('uplink-password', 'Internet: enter the uplink password (8–63 ASCII characters).');
-  if (rep && bssid && !/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) return bad('uplink-bssid', 'Internet: BSSID aa:bb:cc:dd:ee:ff, or leave empty.');
+  if (rep && !ssidOK(uplink)) return bad('uplink', 'Uplink: network name must be 1–32 bytes without control characters.');
+  if (rep && !upOpen && (upPw ? !asciiKey(upPw) : uplink !== state.uplink)) return bad('uplink-password', 'Uplink: enter the uplink password (8–63 ASCII characters).');
+  if (rep && bssid && !/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(bssid)) return bad('uplink-bssid', 'Uplink: BSSID aa:bb:cc:dd:ee:ff, or leave empty.');
   body.set('UPLINK', rep ? 'wifi' : 'cable');
   body.set('CHANNEL', $('channel').value);
   if (rep) {
@@ -852,7 +873,7 @@ setupForm.addEventListener('submit', function (e) {
   if (rep && $('ethernet').value === 'net1' && bridged) return bad('ethernet', 'Ethernet “part of network 1” needs network 1 as NAT and no bridged network.');
   var en = rep ? /^net([2-7])$/.exec($('ethernet').value) : null;
   if (en && (+en[1] > count || $('net' + en[1] + '-type').value !== 'nat')) return bad('ethernet', 'Ethernet “part of network ' + en[1] + '” needs network ' + en[1] + ' active and NAT.');
-  if (!window.confirm('Save the Internet and network settings and restart the device?')) return;
+  if (!window.confirm('Save the uplink and network settings and restart the device?')) return;
   /* the address of the device changes with network 1 (NAT address, or NAT <-> bridged): no reload */
   var ipOf = function (a) { return String(a || '').replace(/\/.*/, ''); }, cur1 = (state.networks || [])[0] || {};
   var nat1 = body.get('TYPE1') === 'nat', moved = nat1 !== (cur1.type === 'nat') || (nat1 && ipOf(body.get('ADDRESS1')) !== ipOf(cur1.address));
@@ -1093,7 +1114,7 @@ $('radio-save').addEventListener('click', function () {
   body.set('ACTION', 'radio'); body.set('TXPOWER', $('radio-power').value); body.set('BW', $('radio-bw').value);
   body.set('MODE', $('radio-mode').value); body.set('PROT', $('radio-prot').value); body.set('GI', $('radio-gi').value);
   /* the channel is sent only if editable: with a Wi-Fi uplink the main router decides it. It is
-   * the saved one: the menu belongs to the Internet card and may hold a change not saved yet */
+   * the saved one: the menu belongs to the Uplink card and may hold a change not saved yet */
   if (!$('channel').disabled && state.channel >= 1 && state.channel <= channelLast()) body.set('CHANNEL', String(state.channel));
   return saveRestart(out, $('radio-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…'});
 });

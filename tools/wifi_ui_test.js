@@ -280,7 +280,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(model.panes.filter(p => p.open).map(p => p.h2), ['h-status', 'h-uplink']);
     assert.strictEqual(model.panes.length, order.reduce((n, t) => n + t.length - 1, 0), 'one pane per card');
     model.panes.forEach(p => assert(p.h2 && page.includes('<summary><h2 id="' + p.h2 + '"'), p.h2));
-    /* Internet and Wi-Fi networks: one form, one submit, at the end of the networks */
+    /* Uplink and Wi-Fi networks: one form, one submit, at the end of the networks */
     const fa = page.indexOf('<form id="setup-form"'), form = page.slice(fa, page.indexOf('</form>', fa));
     assert(form.includes('id="h-internet"') && form.includes('id="h-networks"') && form.includes('id="net-list"'));
     assert.strictEqual(form.match(/type="submit"/g).length, 1); assert(form.indexOf('type="submit"') > form.indexOf('id="net-list"'));
@@ -334,7 +334,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(fbase); f.pane('h-internet').open = false;
   f.radios.cable.checked = false; f.radios.wifi.checked = true; f.els['setup-form'].listeners.change(); f.els.uplink.value = '';
   await submit(f); assert.strictEqual(f.posts().length, 0);
-  assert(f.pane('h-internet').open && f.els.uplink.focused && f.els['setup-msg'].textContent.startsWith('Internet:'));
+  assert(f.pane('h-internet').open && f.els.uplink.focused && f.els['setup-msg'].textContent.startsWith('Uplink:'));
   f = await fixture(fbase); f.pane('h-networks').open = false; f.els['net1-address'].value = 'x';
   await submit(f); assert(f.pane('h-networks').open && f.els['net1-address'].focused && f.els['setup-msg'].className.includes('bad'));
   f = await fixture(fbase); f.pane('h-clacc').open = false; f.els['cl-up'].value = '500';
@@ -359,7 +359,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   p = f.posts()[0].options.body; assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['0', '0', '0']);
 
   /* Mode: from the uplink and the types of the active networks, the same words in Status and
-   * under the Internet choices (live) */
+   * under the Uplink choices (live) */
   assert(!page.includes('Admin password</dt>') && !ids.includes('st-admin'), 'no admin password row in the overview');
   {	/* Overview: Services (Mode first) on the left, stacked first on a phone; Network on the right */
     const ov = page.slice(page.indexOf('id="h-status"'), page.indexOf('</details>', page.indexOf('id="h-status"')));
@@ -578,6 +578,20 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const gbody = f.posts()[0].options.body;
     assert.deepStrictEqual(['TYPE2', 'ADDRESS2', 'INTERNET2', 'VIA2', 'REACH2', 'ISOLATE2'].map(k => gbody.get(k)), ['nat', '10.0.3.1/24', '1', 'wan', '', '1']);
     assert.deepStrictEqual(['TYPE3', 'ADDRESS3', 'INTERNET3', 'VIA3', 'REACH3', 'ISOLATE3', 'SECURITY3'].map(k => gbody.get(k)), ['nat', '10.0.4.1/24', '1', 'wan', '', '1', 'open']);
+    /* focus stays in the box after the button disables itself; a reach box of a hidden network (beyond the count) is ignored */
+    assert(f.els['net2-ssid'].focused, 'focus moved to the network name'); assert(f.els['net2-guest'].disabled && f.els['net3-guest'].disabled, 'guest networks: button off');
+    {
+      const hn = un.slice(0, 2).map(x => Object.assign({}, x));
+      hn[1] = {id: 2, enabled: 1, ssid: 'Visitors', security: 'wpa2', isolate: 1, type: 'nat', address: '10.0.3.1/24', reach: 'net5', internet: 1, via: 'wan'};
+      const hf = await fixture(Object.assign({}, fbase, {networks: hn}));
+      hf.els['net2-head'].listeners.click(); hf.els['net2-head'].listeners.click();
+      assert(hf.els['net2-reach-net5'].checked && hf.els['net-count'].value === '2');
+      assert(hf.els['net2-guest'].disabled, 'a hidden network in the reach does not keep the button enabled');
+      /* the save keeps the hidden entry (inert: the firewall only uses active networks, net_extra.c) so it returns with the count */
+      await submit(hf); assert.strictEqual(hf.posts()[0].options.body.get('REACH2'), 'net5', 'save payload keeps the hidden reach entry');
+      hf.els['net2-reach-net1'].checked = true; hf.els['setup-form'].listeners.input();
+      assert(!hf.els['net2-guest'].disabled, 'an active network in the reach enables the button');
+    }
     /* network 1: confirmation first */
     const snap = f => ['net1-type', 'net1-address', 'net1-inet'].map(k => f.els[k].value).concat([f.els['net1-isolate'].checked, f.els['net1-reach-device'].checked]).join('|');
     f = await fixture(Object.assign({}, fbase, {networks: un}), {confirms: conf, confirm: false});
@@ -635,6 +649,24 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.els['net1-guest'].listeners.click();
     assert.strictEqual(f.els['mode-line'].textContent, 'Mode: mixed: repeater for the bridged networks, router for the NAT ones');
     assert.strictEqual(f.els['net1-address'].value, '10.0.1.1/24');
+    /* the "Off" hint shows only while the network is switched off */
+    f = await fixture(Object.assign({}, fbase, {networks: [un[0], un[1], Object.assign({}, un[2], {off: 1})]}));
+    assert(f.els['net1-on-hint'].hidden && f.els['net2-on-hint'].hidden && !f.els['net3-on-hint'].hidden, 'only the switched-off network shows the hint');
+    f.els['net3-on'].checked = true; f.els['setup-form'].listeners.change(); assert(f.els['net3-on-hint'].hidden, 'switched on: hint hidden');
+    f.els['net2-on'].checked = false; f.els['setup-form'].listeners.change(); assert(!f.els['net2-on-hint'].hidden, 'switched off: hint shown');
+    /* the guest button is disabled while the network already is a guest network (NAT, Direct Internet, reaches nothing,
+     * isolated) and enabled again as soon as one of those changes */
+    const gnet = Object.assign({}, un[2], {reach: '', internet: 1, via: 'wan', isolate: 1});
+    f = await fixture(Object.assign({}, fbase, {networks: [un[0], un[1], gnet]}));
+    assert(!f.els['net1-guest'].disabled && !f.els['net2-guest'].disabled, 'not guest networks: button enabled');
+    assert(f.els['net3-guest'].disabled, 'already a guest network: button disabled');
+    f.els['net3-reach-lan'].checked = true; f.els['setup-form'].listeners.change(); assert(!f.els['net3-guest'].disabled, 'may also reach something');
+    f.els['net3-reach-lan'].checked = false; f.els['setup-form'].listeners.change(); assert(f.els['net3-guest'].disabled);
+    f.els['net3-isolate'].checked = false; f.els['setup-form'].listeners.change(); assert(!f.els['net3-guest'].disabled, 'clients not isolated');
+    f.els['net3-isolate'].checked = true; f.els['net3-inet'].value = 'none'; f.els['setup-form'].listeners.change(); assert(!f.els['net3-guest'].disabled, 'no Internet');
+    f.els['net3-inet'].value = 'wan'; f.els['net3-type'].value = 'bridge'; f.els['setup-form'].listeners.change(); assert(!f.els['net3-guest'].disabled, 'bridge');
+    f.els['net3-type'].value = 'nat'; f.els['setup-form'].listeners.change(); assert(f.els['net3-guest'].disabled);
+    f.els['net2-guest'].listeners.click(); assert(f.els['net2-guest'].disabled, 'the preset turns the button off');
   }
   function openB2(f, n) { return !f.els['net' + (n || 2) + '-body'].hidden; }
 

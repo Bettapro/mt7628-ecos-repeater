@@ -230,7 +230,7 @@ static void reply(struct net *n, const struct dhcpd *req, int type, unsigned lon
 	p.ip.ip_sum = DHCPD_checksum(&p.ip, sizeof(p.ip));
 	{
 		int rc = LIB_etherpacket_send(out, NULL, dst_mac, (char *)&p, sizeof p);
-		if (rc)
+		if (!rc)
 			diag_printf("dhcps %s: send of type %d to %s failed rc=%d\n", n->ifname, type, inet_ntoa(*(struct in_addr *)&yiaddr), rc);
 	}
 }

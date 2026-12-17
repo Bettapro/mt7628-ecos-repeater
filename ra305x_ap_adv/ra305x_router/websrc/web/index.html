@@ -47,7 +47,7 @@
 </dl></div>
 <div><h3>Network</h3>
 <dl>
-<dt>Internet</dt><dd id="st-mode">–</dd>
+<dt>Connected by</dt><dd id="st-mode">–</dd>
 <dt>Network 1</dt><dd id="st-ssid">–</dd>
 <dt>Networks</dt><dd id="st-nets">–</dd>
 <dt>Uplink mode</dt><dd id="st-upmode">–</dd>
@@ -156,10 +156,10 @@
 
 <!-- ============================== Network ============================== -->
 <div class="tab" id="tab-network" role="tabpanel">
-<!-- Internet and Wi-Fi networks: one form, one save (setup_apply) at the end of the networks -->
+<!-- Uplink and Wi-Fi networks: one form, one save (setup_apply) at the end of the networks -->
 <form id="setup-form" novalidate>
-<details class="pane" aria-labelledby="h-internet" id="internet"><summary><h2 id="h-internet">Internet</h2></summary>
-<p class="lead">Where this device gets its Internet from. Internet and Wi-Fi networks are saved together: <strong>Save &amp; restart</strong> is at the end of the next card.</p>
+<details class="pane" aria-labelledby="h-internet" id="internet"><summary><h2 id="h-internet">Uplink</h2></summary>
+<p class="lead">Where this device gets its Internet from. The uplink and the Wi-Fi networks are saved together: <strong>Save &amp; restart</strong> is at the end of the next card.</p>
 <label class="radio"><input type="radio" name="UPLINK" value="cable"><span><strong>Ethernet cable</strong><small>The cable goes to your router or modem; this device takes an address there by DHCP.</small></span></label>
 <label class="radio"><input type="radio" name="UPLINK" value="wifi"><span><strong>Wi-Fi</strong><small>Connects to an existing 2.4 GHz network. All networks of this device then use its channel.</small></span></label>
 <p id="mode-line" class="mode-line">Mode: –</p>
@@ -197,7 +197,7 @@
 <select id="net-count" class="short"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select>
 <div id="net-list"></div>
 <div class="row actions"><button type="submit" id="apply">Save &amp; restart</button></div>
-<small>Saves the Internet settings above and the Wi-Fi networks, then restarts (about one minute). Keep a way back: a NAT network's address, the rescue address <span class="rescue-now">192.168.11.1</span>, or WireGuard.</small>
+<small>Saves the uplink settings above and the Wi-Fi networks, then restarts (about one minute). Keep a way back: a NAT network's address, the rescue address <span class="rescue-now">192.168.11.1</span>, or WireGuard.</small>
 <p id="setup-msg" class="msg" role="status" aria-live="polite"></p>
 <small>Filter traffic between the NAT networks: <a href="#firewall">Traffic rules</a> below.</small>
 </details>
@@ -246,10 +246,10 @@
 <small>Automatic protection turns on when an 802.11b device is nearby. A long guard interval can help where many walls cause reflections.</small>
 </details>
 <div class="row actions"><button type="button" id="radio-save">Save &amp; restart</button></div>
-<small>The channel is also saved with the Internet settings; with a Wi-Fi uplink the main router decides it.</small>
+<small>The channel is also saved with the uplink settings; with a Wi-Fi uplink the main router decides it.</small>
 <p id="radio-msg" class="msg" role="status" aria-live="polite"></p>
 <h3 id="h-chan">Channel occupancy</h3>
-<p class="hint">Networks nearby on each 2.4 GHz channel, from a scan (also the one in the Internet card).</p>
+<p class="hint">Networks nearby on each 2.4 GHz channel, from a scan (also the one in the Uplink card).</p>
 <div class="row"><button type="button" id="chan-scan" class="secondary">Scan</button></div>
 <small>Scanning pauses the traffic for a few seconds.</small>
 <div id="chan-chart" class="chan-chart" aria-hidden="true" hidden></div>

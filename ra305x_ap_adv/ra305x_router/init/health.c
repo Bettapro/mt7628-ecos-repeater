@@ -43,10 +43,11 @@ static unsigned long uptime_s(void)
 /* ---------------- recent events ---------------- */
 
 #define EV_MAX	24
+#define EV_TEXT_MAX	HEALTH_EVENT_TEXT_MAX	/* 96: longest is "Client joined: " + 32-character name + MAC + " (-100 dBm)" = 76 */
 static struct health_event {
 	unsigned long up;	/* uptime in seconds */
 	unsigned long when;	/* UTC time (0 if unknown) */
-	char text[72];
+	char text[EV_TEXT_MAX];
 } ev_tab[EV_MAX];
 static int ev_next, ev_count;
 
@@ -87,6 +88,25 @@ int health_event_get(int i, unsigned long *up, unsigned long *when, char *text, 
 	*when = ev.when;
 	strncpy(text, ev.text, len - 1);
 	text[len - 1] = 0;
+	return 0;
+}
+
+/* Rewrite the newest of the last "count" events (next = slot after the newest) whose text starts
+ * with prefix and contains key; returns 1 if one was found. Used to turn the "joined" line of a
+ * client that left again within a round or two into one "seen briefly" line */
+static int health_event_amend(struct health_event *tab, int count, int next, const char *prefix, const char *key, const char *text)
+{
+	int i;
+
+	for (i = 0; i < count; i++) {
+		struct health_event *e = &tab[(next - 1 - i + EV_MAX) % EV_MAX];
+
+		if (!strncmp(e->text, prefix, strlen(prefix)) && strstr(e->text, key)) {
+			strncpy(e->text, text, sizeof(e->text) - 1);
+			e->text[sizeof(e->text) - 1] = 0;
+			return 1;
+		}
+	}
 	return 0;
 }
 
@@ -228,52 +248,209 @@ static void health_client_event(const char *what, const unsigned char *mac, int 
 			what, name, name[0] ? " " : "", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
+/* A client that joined in the previous round and is already gone: one "seen briefly" line instead
+ * of "joined" followed by "left" (a device that shows up for 30 s every hour filled the list) */
+static void health_client_brief(const unsigned char *mac)
+{
+	char name[33], key[18], text[EV_TEXT_MAX];
+	unsigned int ip = 0;
+	int found;
+
+	name[0] = 0;
+	dhcp_snoop_lookup(mac, &ip, name, sizeof(name));
+	snprintf(key, sizeof(key), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	snprintf(text, sizeof(text), "Client seen briefly: %s%s%s", name, name[0] ? " " : "", key);
+	cyg_scheduler_lock();
+	found = health_event_amend(ev_tab, ev_count, ev_next, "Client joined: ", key, text);
+	cyg_scheduler_unlock();
+	if (found)
+		diag_printf("event: %s\n", text);
+	else
+		health_event("%s", text);
+}
+
 static void health_clients(void *dev)
 {
 	static struct wifi_ui_client cur[WIFI_UI_MAX_CLIENTS];
 	static unsigned char prev[WIFI_UI_MAX_CLIENTS][6];
+	static unsigned char prev_new[WIFI_UI_MAX_CLIENTS];	/* joined in the previous round */
 	static int nprev = -1;
 	static unsigned long prev_up;
+	unsigned char now_new[WIFI_UI_MAX_CLIENTS];
 	unsigned char now[WIFI_UI_MAX_CLIENTS][6];
 	unsigned long up = uptime_s();
 	int i, j, n;
 
 	n = dev ? wifi_ui_get_clients(dev, cur, WIFI_UI_MAX_CLIENTS) : 0;
 	led_clients = n;
-	for (i = 0; i < n; i++)
+	for (i = 0; i < n; i++) {
 		memcpy(now[i], cur[i].mac, 6);
+		now_new[i] = 0;
+	}
 	if (nprev >= 0) {
 		for (i = 0; i < n; i++) {
 			for (j = 0; j < nprev && memcmp(now[i], prev[j], 6); j++)
 				;
 			if (j == nprev) {
 				health_client_event("joined", now[i], cur[i].rssi);
+				now_new[i] = 1;
 			} else if (health_client_rejoined(cur[i].connected, up - prev_up)) {
 				health_client_event("left", now[i], 0);
 				health_client_event("joined", now[i], cur[i].rssi);
+				now_new[i] = 1;
 			}
 		}
 		for (j = 0; j < nprev; j++) {
 			for (i = 0; i < n && memcmp(now[i], prev[j], 6); i++)
 				;
-			if (i == n)
-				health_client_event("left", prev[j], 0);
+			if (i == n) {
+				if (prev_new[j])
+					health_client_brief(prev[j]);
+				else
+					health_client_event("left", prev[j], 0);
+			}
 		}
 	}
 	memcpy(prev, now, sizeof(prev[0]) * n);
+	memcpy(prev_new, now_new, n);
 	nprev = n;
 	prev_up = up;
+}
+
+/* Wrong Wi-Fi password events are rate-limited per device: one device retrying with a wrong
+ * password reports every few seconds and would push every other event out of the table, but
+ * it must not silence a different device. The first report of a MAC goes out at once, the
+ * following ones within WPSK_QUIET_S seconds are only counted, and the next event of that MAC
+ * carries the count. A small table keeps the MACs; when it is full the entry untouched for the
+ * longest time is replaced. Returns 1 if an event is due; *report is then the number of reports
+ * held back for this MAC since its previous event */
+#define WPSK_QUIET_S	300
+#define WPSK_TAB	8
+struct wpsk_ent {
+	unsigned char mac[6];
+	unsigned char used;
+	unsigned long next_ok;	/* uptime from which an event is due again */
+	unsigned long touched;	/* uptime of the last report */
+	unsigned int skipped;
+};
+
+static int health_wpsk_allow(struct wpsk_ent *tab, int n, const unsigned char *mac, unsigned long up, unsigned int *report)
+{
+	struct wpsk_ent *e = NULL;
+	int i;
+
+	for (i = 0; i < n; i++)
+		if (tab[i].used && !memcmp(tab[i].mac, mac, 6)) {
+			e = &tab[i];
+			break;
+		}
+	if (!e) {
+		for (i = 0; i < n; i++)
+			if (!tab[i].used) {
+				e = &tab[i];
+				break;
+			}
+		if (!e) {
+			e = &tab[0];
+			for (i = 1; i < n; i++)
+				if (tab[i].touched < e->touched)
+					e = &tab[i];
+		}
+		memcpy(e->mac, mac, 6);
+		e->used = 1;
+		e->next_ok = 0;
+		e->skipped = 0;
+	}
+	e->touched = up;
+	if (up < e->next_ok) {
+		e->skipped++;
+		return 0;
+	}
+	*report = e->skipped;
+	e->skipped = 0;
+	e->next_ok = up + WPSK_QUIET_S;
+	return 1;
+}
+
+/* A MAC whose reports were held back and that has stopped: once its quiet period is over the
+ * count is due even if no new report comes. Returns 1 and fills mac and *report (then cleared)
+ * for the first such entry */
+static int health_wpsk_flush(struct wpsk_ent *tab, int n, unsigned long up, unsigned char *mac, unsigned int *report)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		if (tab[i].used && tab[i].skipped && up >= tab[i].next_ok) {
+			memcpy(mac, tab[i].mac, 6);
+			*report = tab[i].skipped;
+			tab[i].skipped = 0;
+			tab[i].next_ok = up + WPSK_QUIET_S;	/* the count is an event: the MAC is quiet again */
+			return 1;
+		}
+	return 0;
+}
+
+/* Global cap on top of the per-MAC limit: many forged MACs would each be reported once and fill
+ * the events list. At most WPSK_GLOBAL_MAX events per WPSK_GLOBAL_S seconds; the others stay on
+ * the serial console. take=0 only asks whether one is free. Returns 1 if an event may go out.
+ * The window is fixed, not sliding: up to twice the maximum can go out around its boundary */
+#define WPSK_GLOBAL_MAX	3
+#define WPSK_GLOBAL_S	300
+struct wpsk_glob {
+	unsigned long start;	/* uptime of the first event of the window */
+	unsigned int n;		/* events in the window */
+};
+
+static int health_wpsk_global(struct wpsk_glob *g, unsigned long up, int take)
+{
+	if (g->n && up - g->start >= WPSK_GLOBAL_S)
+		g->n = 0;
+	if (g->n >= WPSK_GLOBAL_MAX)
+		return 0;
+	if (take) {
+		if (!g->n)
+			g->start = up;
+		g->n++;
+	}
+	return 1;
 }
 
 /* wrong Wi-Fi password reports queued by the driver (init/wpa_fail.c) */
 static void health_wrong_psk(void)
 {
+	static struct wpsk_ent tab[WPSK_TAB];
+	static struct wpsk_glob glob;
 	unsigned char mac[6];
+	unsigned int more;
 	int bss;
 
-	while (wpa_fail_take(mac, &bss))
-		health_event("Wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d",
-			mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1);
+	while (wpa_fail_take(mac, &bss)) {
+		/* the global cap is asked first: a denied report must not use up the window of its MAC */
+		if (!health_wpsk_global(&glob, uptime_s(), 0)) {
+			diag_printf("wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d (no event, too many devices)\n",
+				mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1);
+			continue;
+		}
+		if (!health_wpsk_allow(tab, WPSK_TAB, mac, uptime_s(), &more)) {
+			diag_printf("wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d (no event)\n",
+				mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1);
+			continue;
+		}
+		health_wpsk_global(&glob, uptime_s(), 1);
+		if (more)
+			health_event("Wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d (+%u more)",
+				mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1, more);
+		else
+			health_event("Wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d",
+				mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1);
+	}
+	/* held-back counts of devices that stopped retrying; a count blocked by the global cap stays
+	 * pending and goes out in a later round */
+	while (health_wpsk_global(&glob, uptime_s(), 0) && health_wpsk_flush(tab, WPSK_TAB, uptime_s(), mac, &more)) {
+		health_wpsk_global(&glob, uptime_s(), 1);
+		health_event("Wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x (+%u more)",
+			mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], more);
+	}
 }
 
 static void health_resources(void)
