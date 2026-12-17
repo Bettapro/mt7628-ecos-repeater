@@ -305,6 +305,7 @@
 </details>
 
 <details class="pane" aria-labelledby="h-dhcpres" id="dhcpres"><summary><h2 id="h-dhcpres">DHCP reservations</h2></summary>
+<p class="banner" id="grp-m-dhcp" hidden></p>
 <p class="lead">Always the same address for a device, from this device's DHCP server. Applied at once.</p>
 <ul id="res-list" class="plain"><li>None.</li></ul>
 <div class="grid2">
@@ -513,7 +514,8 @@
 <div class="tab" id="tab-group" role="tabpanel">
 
 <details class="pane" aria-labelledby="h-group" id="group-role"><summary><h2 id="h-group">Role and passphrase</h2></summary>
-<p class="lead">Devices with this firmware on the same network can share chosen settings: you change them on the controller and the members copy them. Each member keeps all its other settings.</p>
+<p class="lead">Devices with this firmware on the same network can share chosen settings: you change them on the controller and the members copy them. Each member keeps all its other settings, and chooses which shared settings it accepts.</p>
+<form id="grp-form" novalidate>
 <label for="grp-role">Role of this device</label>
 <select id="grp-role">
 <option value="off">Not in a group</option>
@@ -526,12 +528,15 @@
 <input id="grp-key" type="password" maxlength="63" autocomplete="new-password" spellcheck="false">
 <button type="button" id="grp-key-show" class="secondary" aria-pressed="false">Show</button>
 <button type="button" id="grp-key-gen" class="secondary">Generate</button>
+<button type="button" id="grp-key-copy" class="secondary">Copy</button>
 </div>
-<small>A new secret for the group, not a password you already have: make one up or press Generate on the first device, then type the same one on every device of the group (8–63 printable characters). It encrypts what the devices send each other, including the Wi-Fi passwords. Empty: keep the one saved (the device keeps only a key made from it, so a saved passphrase cannot be shown again).</small>
+<p id="grp-key-warn" class="msg warn" hidden></p>
+<small>A new secret for the group, not a password you already have: make one up or press Generate on the first device, then type the same one on every device of the group (8–63 printable characters; 12 or more recommended). It encrypts what the devices send each other, including the Wi-Fi passwords. Empty: keep the one saved (the device keeps only a key made from it, so a saved passphrase cannot be shown again).</small>
 </div>
 <div class="row actions"><button type="button" id="grp-save">Save</button></div>
+</form>
 <p id="grp-msg" class="msg" role="status" aria-live="polite"></p>
-<small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. A role needs an admin password (System &gt; Access).</small>
+<small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. A role needs an admin password (System &gt; Access). Every device of a group needs firmware 3.6.7 or later (devices with older firmware are not heard).</small>
 </details>
 
 <details class="pane" aria-labelledby="h-grp-share" id="group-share"><summary><h2 id="h-grp-share">Shared settings</h2></summary>
@@ -539,12 +544,25 @@
 <fieldset id="grp-share" hidden><legend>Shared with the members</legend>
 <label class="check"><input type="checkbox" id="grp-c-wifi"> Wi-Fi networks</label>
 <div class="checks" id="grp-nets"></div>
-<small>Name, security, password, hidden, client isolation, on/off; for networks 2–7 also address, schedule and access to other networks. The members' other networks stay theirs.</small>
+<small>Name, security, password, hidden, client isolation, on/off; for networks 2–7 also address, schedule, access to other networks and VLAN (used only with a cable uplink and the network bridged). The members' other networks stay theirs.</small>
 <label class="check"><input type="checkbox" id="grp-c-clients"> Client access (blocked and allowed devices, minimum signal, speed limits)</label>
 <label class="check"><input type="checkbox" id="grp-c-fw"> Traffic rules</label>
-<label class="check"><input type="checkbox" id="grp-c-time"> Time zone and LED mode</label>
+<label class="check"><input type="checkbox" id="grp-c-time"> Time, LEDs and buttons (time zone, LED mode and functions, button actions)</label>
 <label class="check"><input type="checkbox" id="grp-c-admin"> Admin user name and password</label>
+<label class="check"><input type="checkbox" id="grp-c-dhcp"> DHCP reservations</label>
+<label class="check"><input type="checkbox" id="grp-c-maint"> Maintenance and logging (remote syslog, restart without the main router, Telnet on/off, daily restart: each member a few minutes later)</label>
 <small>Never shared: Internet connection (uplink), address, name, Wi-Fi channel and radio, WireGuard, port forwarding, routes, startup script.</small>
+</fieldset>
+<fieldset id="grp-accept" hidden><legend>Accepted from the controller</legend>
+<label class="check"><input type="checkbox" id="grp-a-wifi"> Wi-Fi networks</label>
+<div class="checks" id="grp-a-nets"></div>
+<label class="check"><input type="checkbox" id="grp-a-clients"> Client access</label>
+<label class="check"><input type="checkbox" id="grp-a-fw"> Traffic rules</label>
+<label class="check"><input type="checkbox" id="grp-a-time"> Time, LEDs and buttons</label>
+<label class="check"><input type="checkbox" id="grp-a-admin"> Admin user name and password</label>
+<label class="check"><input type="checkbox" id="grp-a-dhcp"> DHCP reservations</label>
+<label class="check"><input type="checkbox" id="grp-a-maint"> Maintenance and logging</label>
+<small>This device applies only what the controller shares and is ticked here; the rest stays its own. Nothing ticked pauses the group on this device. Ticking a category again replaces those settings with the controller's.</small>
 </fieldset>
 <div class="row actions" id="grp-share-actions" hidden><button type="button" id="grp-share-save">Save</button></div>
 <p id="grp-share-msg" class="msg" role="status" aria-live="polite"></p>
@@ -557,9 +575,10 @@
 </details>
 
 <details class="pane" aria-labelledby="h-grp-peers" id="group-devices"><summary><h2 id="h-grp-peers">Devices in the group</h2></summary>
-<div class="scroll"><table id="grp-table" hidden><thead><tr><th>Device</th><th>Role</th><th>Address</th><th>Uplink</th><th>Firmware</th><th>Generation</th><th>State</th></tr></thead><tbody id="grp-peers"></tbody></table></div>
+<div class="scroll"><table id="grp-table" hidden><thead><tr><th>Device</th><th>Role</th><th>Address</th><th>Uplink</th><th>Clients</th><th>Channel</th><th>Load</th><th>Up</th><th>Firmware</th><th>Accepts</th><th>State</th><th>Actions</th></tr></thead><tbody id="grp-peers"></tbody></table></div>
 <p id="grp-none">–</p>
-<small>The devices of the group this one hears, refreshed every 10 s while this tab is open. Announcements: UDP 4388 broadcast; transfer: TCP 4388, encrypted with the passphrase.</small>
+<p id="grp-peers-msg" class="msg" role="status" aria-live="polite"></p>
+<small>The devices of the group this one hears, refreshed every 10 s while this tab is open. On the controller, Identify blinks a member's LEDs for 30 s, Sync makes it fetch the settings now, Restart restarts it; a member takes the command within a few seconds. Announcements: UDP 4388 broadcast on the LAN; transfer: TCP 4388, encrypted with the passphrase.</small>
 </details>
 </div>
 
@@ -576,6 +595,7 @@
 </details>
 
 <details class="pane" aria-labelledby="h-reboot-at" id="autorestart"><summary><h2 id="h-reboot-at">Automatic restart</h2></summary>
+<p class="banner" id="grp-m-restart" hidden></p>
 <div class="grid2">
 <div><label for="reboot-mode">Every day</label>
 <select id="reboot-mode">
@@ -662,6 +682,7 @@
 <div class="row actions"><button type="button" id="logging-save">Save</button></div>
 <p id="logging-msg" class="msg" role="status" aria-live="polite"></p>
 <h3>Remote syslog</h3>
+<p class="banner" id="grp-m-log" hidden></p>
 <label for="log-server">Server</label>
 <input id="log-server" maxlength="21" autocomplete="off" spellcheck="false" placeholder="10.8.0.1:514">
 <small>Sends the log lines over UDP, for example to the WireGuard server. IPv4 address with an optional :port (default 514); empty turns it off.</small>
@@ -696,6 +717,7 @@
 </details>
 
 <details class="pane" aria-labelledby="h-telnet" id="telnet"><summary><h2 id="h-telnet">Telnet</h2></summary>
+<p class="banner" id="grp-m-telnet" hidden></p>
 <p class="lead">Console of the device over the network, with the admin credentials.</p>
 <label for="telnet-mode">Telnet console (TCP 23)</label>
 <select id="telnet-mode">
@@ -860,6 +882,7 @@
 </details>
 
 <details class="pane" aria-labelledby="h-btn" id="buttons"><summary><h2 id="h-btn">Buttons</h2></summary>
+<p class="banner" id="grp-m-buttons" hidden></p>
 <label for="btn-rst">Reset button, short press</label>
 <select id="btn-rst">
 <option value="none">Nothing</option>

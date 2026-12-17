@@ -44,12 +44,14 @@ page = (web / 'index.html').read_text(encoding='utf-8')
 parser = FormParser()
 parser.feed(page)
 # the main page is split: markup (index.html), style (index.css), code (index.js, and
-# firewall.js loaded by index.js on the first opening of the Traffic rules pane)
-parts = {name: (web / name).read_text(encoding='utf-8') for name in ('index.html', 'index.css', 'index.js', 'firewall.js')}
+# firewall.js and group.js loaded by index.js on the first opening of the Traffic rules pane
+# and of the Group tab)
+parts = {name: (web / name).read_text(encoding='utf-8') for name in ('index.html', 'index.css', 'index.js', 'firewall.js', 'group.js')}
 assert '<script' not in page.replace('<script src="/index.js"></script>', ''), 'no inline script in index.html'
 assert '<style' not in page and '<link rel="stylesheet" href="/index.css">' in page
 assert re.search(r'<script src="/index.js"></script>\s*</body>\s*</html>\s*$', page), 'index.js runs at the end of body, after the markup'
 assert "s.src = '/firewall.js'" in parts['index.js'] and 'firewall.js' not in page, 'firewall.js is loaded only by the Traffic rules pane'
+assert "s.src = '/group.js'" in parts['index.js'] and 'group.js' not in page, 'group.js is loaded only by the Group tab'
 assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of the Network tab of the main page'
 # tabs and cards: no Security or Wireless tab; every card a collapsible pane titled by its h2;
 # Access first in System; Internet and Wi-Fi networks one form with a single submit
@@ -65,7 +67,7 @@ form = form[:form.index('</form>')]
 assert 'id="h-internet"' in form and 'id="h-networks"' in form and form.count('type="submit"') == 1
 assert 'form="setup-form"' not in page and 'wifi-form' not in page + parts['index.js']
 assert 'details.pane>summary' in parts['index.css'] and 'prefers-color-scheme:dark' in parts['index.css']
-script = parts['index.js'] + parts['firewall.js']
+script = parts['index.js'] + parts['firewall.js'] + parts['group.js']
 js_ids = {i for i in re.findall(r"\$\('([^']+)'\)", script) if not i.endswith('-') and not re.match(r'net\d-', i)}  # netN-* are built by the script
 assert js_ids <= parser.ids, js_ids - parser.ids
 assert parser.modes == {'cable', 'wifi'}
@@ -224,6 +226,9 @@ assert 'show_icmp(packet, cc, &from, to);' in ping_src and 'show_icmp(packet, pa
 assert 'char outpack[256] __attribute__((aligned(8)));' in ping_src and 'pinger_outpack_aligned' in ping_src
 print('PASS: ping and traceroute probes (aligned packet buffer, reply handled without reading memory at the IP address)')
 
+# this repository (patches, tools, .gitignore): next to the source tree, or /router in the build container
+repo_dirs = [d for d in (repo.parent, Path('/router')) if (d / 'patches').is_dir()]
+
 # Startup script executor (cli/cmd_boot.c) with a fake command tree
 with tempfile.TemporaryDirectory(prefix='tomada-boot-tests-') as temp:
     binary = Path(temp) / 'cli_boot_test'
@@ -262,7 +267,33 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DGROUP_HOST_TEST', f'-I{router}/init', f'-I{router}/include', f'-I{router}/crypto', '-o', str(binary),
                     str(repo / 'tools/group_test.c'), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c')], check=True)
     subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
-    print('PASS: group of nodes (shared settings and networks, member writes only the manifest, networks without gaps, sealed announcements and transfer, replay, when to fetch)')
+    print('PASS: group of nodes (shared settings and networks, what a member accepts, uplink following the shared network, member writes only the manifest, networks without gaps, sealed announcements and transfer, replay, when to fetch, commands, LAN check)')
+    # the PC tool (tools/group_peer.py of this repository, outside the upstream tree) and the
+    # firmware make the same bytes from the same values and open each other's messages
+    peer = next((d / 'tools/group_peer.py' for d in repo_dirs if (d / 'tools/group_peer.py').is_file()), None)
+    if peer is None:
+        print('SKIP: group interop with tools/group_peer.py (the repository is not next to the source tree)')
+    else:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('group_peer', peer)
+        gp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gp)
+        sealed = subprocess.run([str(binary), 'seal'], check=True, stdout=subprocess.PIPE, text=True).stdout
+        out = dict(line.split(' ', 1) for line in sealed.splitlines() if line)
+        key = gp.derive_key('interop test passphrase')
+        gid = gp.group_id(key)
+        blob = b'#GROUP_SET=fw;time\nSYS_TZ_OFFSET=60\n'
+        mac, nm = bytes.fromhex('021122334455'), b'\x22' * 16
+        fields = dict(fw='3.6.7', uplink=2, uptime=3600, accept=(0x09, 0x05), flags=8, rssi=-61, rate=144, clients=3, channel=6, cpu=12, mem_kb=1234)
+        assert gp.announce(key, gid, 2, 7, b'\xab' * 16, mac, 'node-b', nonce=b'\x11' * 12, **fields).hex() == out['ann'], 'same announcement'
+        assert gp.reply(key, gid, nm, 42, blob, 3, nonce=b'\x33' * 12).hex() == out['reply'], 'same reply'
+        assert gp.request(gid, nm, mac).hex() == out['req'], 'same request'
+        d = gp.parse_announce(key, gid, bytes.fromhex(out['ann']))
+        assert d['role'] == 'member' and d['accept'] == 'wifi:1,3;time' and d['rssi'] == -61 and d['mem_kb'] == 1234 and d['fw'] == '3.6.7'
+        assert gp.open_reply(key, gid, nm, bytes.fromhex(out['reply'])) == (42, 3, blob)
+        ann = gp.announce(key, gid, 2, 7, b'\xab' * 16, mac, 'node-b', **fields)
+        subprocess.run([str(binary), 'open', ann.hex(), gp.reply(key, gid, nm, 42, blob, 3).hex()], check=True, stdout=subprocess.PIPE)
+        print('PASS: group interop with tools/group_peer.py (same announcement, request and reply bytes; each side opens the other)')
 
 # Request query table (httpd/src/http_api.c): no write past NUM_QUERYVAR entries, with 300 or 10000 '&'
 api = (router / 'httpd/src/http_api.c').read_bytes().decode('latin1').replace('\r\n', '\n')
@@ -314,7 +345,8 @@ assert len(re.findall(r'CFG_SYS_\(21[0-4],', cfg_ids)) == 5, 'indexes 210-214 us
 assert 'group_start();' in source_of('init/main.c') and ' group.o' in source_of('init/Makefile') and 'CFLAGS_group.o' in source_of('init/Makefile')
 group_src = source_of('init/group.c')
 keys = c_function(group_src, 'static int grp_keys(')
-assert all(w not in keys for w in ('ApCli', 'SYS_NAME', 'SYS_GROUP', 'PFWD', 'WG_', 'VLAN', 'REBOOT', 'Channel', 'SYS_LED1')), 'never shared'
+lists = group_src[group_src.index('static const char *const grp_clients[]'):group_src.index('static int grp_list_keys(')]
+assert all(w not in keys + lists for w in ('ApCli', 'SYS_NAME', 'SYS_GROUP', 'PFWD', 'WG_', 'Channel', 'SYS_RESTART', 'SYS_NTP')), 'never shared'
 assert 'if (n >= 2)' in keys, 'network 1 address settings are not shared'
 assert c_function(group_src, 'static void grp_serve(').count('grp_on_lan(from.sin_addr.s_addr)') == 1 and 'n > 0 && grp_on_lan(from.sin_addr.s_addr)' in group_src, 'only the LAN talks to the group'
 start = c_function(group_src, 'void group_start(void)')
@@ -325,5 +357,18 @@ assert apply_cgi.index('CFG_SYS_ADMPASS') < apply_cgi.index('group_key_derive'),
 assert '\\"group_managed\\"' in diag and 'CGI_group_state' in source_of('include/cgi_api.h')
 print('PASS: 3.6.4 group of nodes in the firmware (keys 210-214, start, never-shared settings, endpoints, admin password)')
 print('PASS: 3.6.5 Overview and connection panes')
-assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.6"', source_of('include/version.h'))
-print('PASS: 3.6.6 version')
+# 3.6.7: protocol LVG2, what a member accepts (key 215), commands, save lock
+assert re.search(r'#define CFG_SYS_GROUP_ACCEPT\s+CFG_SYS_\(215,CFG_TYPE_STR\)', cfg_ids) and len(re.findall(r'CFG_SYS_\(215,', cfg_ids)) == 1
+assert 'CFG_STR_ENTRY_( SYS_GROUP_ACCEPT )' in source_of('cfg/cfg_data.c') and '\nSYS_GROUP_ACCEPT=\n' in source_of('config/ap_router/outline/profile.txt')
+assert "{ 'L', 'V', 'G', '2' }" in group_src, 'protocol v2 magic'
+commit = c_function(diag, 'static int cfg_commit_save(void)')
+assert commit.index('group_cfg_lock();') < commit.index('CFG_commit') and 'group_cfg_unlock();' in commit, 'page saves and group saves do not overlap'
+assert 'group_reboot_minutes()' in sched_src, 'members restart some minutes after the shared time'
+for d in repo_dirs:
+    gi = (d / '.gitignore').read_text().splitlines()
+    assert '*.grp' in gi and '/log/' in gi, 'group packages (passwords) stay out of git'
+    break
+else:
+    print('SKIP: .gitignore check (the repository is not next to the source tree)')
+assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.6\.7"', source_of('include/version.h'))
+print('PASS: 3.6.7 group: protocol LVG2, accept key 215, commands, save lock, restart offset, package files outside git, version')

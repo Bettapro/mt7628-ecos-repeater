@@ -1,30 +1,37 @@
-/* Group of nodes with shared settings (page: System > Group; API /group_state.html and
- * /group_apply.html; keys SYS_GROUP_ROLE, _KEY, _SET, _GEN, _MANAGED).
+/* Group of nodes with shared settings (page: Group tab, group.js; API /group_state.html and
+ * /group_apply.html; keys SYS_GROUP_ROLE, _KEY, _SET, _GEN, _MANAGED, _ACCEPT).
  *
  * One node is the controller, the others are members. The controller chooses what it
- * shares (categories and, for Wi-Fi, which networks: SYS_GROUP_SET) and the members copy
- * those settings and nothing else. Every node of the group must be on the same LAN
- * (network 1 bridged: access points on cable, repeaters of the main router, or a mix).
+ * shares (categories and, for Wi-Fi, which networks: SYS_GROUP_SET); each member chooses
+ * what it accepts (SYS_GROUP_ACCEPT, empty = everything) and copies the settings both name,
+ * nothing else. Every node of the group must be on the same LAN (network 1 bridged: access
+ * points on cable, repeaters of the main router, or a mix).
  *
- *   announcement  UDP broadcast to port GROUP_PORT every GROUP_ANNOUNCE_S seconds:
- *                 "LVG1" | group id (8) | nonce (12) | sealed(type 1, role, uplink,
- *                 generation, hash of the package, MAC, uptime, name, firmware)
+ *   announcement  UDP broadcast to the LAN, port GROUP_PORT, every GROUP_ANNOUNCE_S seconds:
+ *                 "LVG2" | group id (8) | nonce (12) | sealed(type 1, role, uplink,
+ *                 generation, hash of the package, MAC, uptime, name, firmware, accepted
+ *                 categories and networks, flags, uplink signal and rate, Wi-Fi clients,
+ *                 channel, CPU, free memory, MAC of a member with a command waiting)
  *   transfer      the member connects to the controller's TCP port GROUP_PORT and sends
- *                 "LVG1" | group id | 2 | nonce_m (16); the controller answers
- *                 "LVG1" | group id | nonce | length | sealed(generation | package),
- *                 with nonce_m as associated data: an old answer cannot be replayed
+ *                 "LVG2" | group id | 2 | nonce_m (16) | MAC (6); the controller answers
+ *                 "LVG2" | group id | nonce | length | sealed(generation | command | package),
+ *                 with nonce_m as associated data: an old answer, and the command in it,
+ *                 cannot be replayed
  *   package       "#GROUP_SET=<set>" (the manifest) then NAME=value for every shared
  *                 setting. Per-network items of ';' lists are NAME#n (WLN_AuthMode#3);
  *                 NET_ON#n and NET_OFF#n say whether network n exists and is switched on.
  *
  * Sealing is ChaCha20-Poly1305 (crypto/aead.c) with a key derived from the group
  * passphrase (BLAKE2s, crypto/blake2s.c); the key is stored, not the passphrase.
- * A member writes only the settings its manifest names that differ, so the rest of its
- * configuration stays its own; settings the controller stops sharing keep their last
+ * A member writes only the settings of the manifest it accepts that differ, so the rest of
+ * its configuration stays its own; settings the controller stops sharing keep their last
  * values and become local again. The controller's generation goes up when its package
  * changes (checked every GROUP_ANNOUNCE_S seconds); a member fetches the package when the
  * generation is higher than the one it applied, or, at most every GROUP_RESYNC_S seconds,
- * when its own package differs (a shared setting changed on the member).
+ * when the controller's package or the member's accepted part changed (a shared setting
+ * changed on the member). Commands (Identify, Sync now, Restart) wait on the controller: its
+ * announcement names the member, which fetches the package and finds the command inside.
+ * The protocol changed in 3.6.7 ("LVG1" to "LVG2"): every node needs 3.6.7 or later.
  *
  * Built for the host with -DGROUP_HOST_TEST (tools/group_test.c): only the functions
  * without sockets, threads and settings storage. */
@@ -57,10 +64,10 @@ int ioctl(int, unsigned long, ...);
 #define GROUP_PEERS		8
 #define GROUP_STACK		10240	/* group_apply, the settings save and the socket calls */
 
-static const unsigned char grp_magic[4] = { 'L', 'V', 'G', '1' };
+static const unsigned char grp_magic[4] = { 'L', 'V', 'G', '2' };
 
-static const char *const grp_cat_names[] = { "wifi", "clients", "fw", "time", "admin" };
-#define GRP_CATS	5
+static const char *const grp_cat_names[] = { "wifi", "clients", "fw", "time", "admin", "dhcp", "maint" };
+#define GRP_CATS	7
 
 /* per-network items of ';' lists, and the value of a missing item */
 static const struct { const char *name, *pad; } grp_lists[] = {
@@ -142,18 +149,55 @@ void group_set_format(const struct group_set *g, char *out, int size)
 	snprintf(out, size, "%s", buf[0] ? buf : "none");
 }
 
+int group_accept_parse(const char *s, struct group_set *g)
+{
+	if (!s || !*s) {
+		g->cats = GROUP_C_ALL;
+		g->nets = (1u << GROUP_NET_MAX) - 1;
+		return 0;
+	}
+	return group_set_parse(s, g);
+}
+
+void group_set_and(const struct group_set *a, const struct group_set *b, struct group_set *out)
+{
+	struct group_set r;
+
+	r.cats = a->cats & b->cats;
+	r.nets = r.cats & GROUP_C_WIFI ? a->nets & b->nets : 0;
+	if (!r.nets)
+		r.cats &= ~GROUP_C_WIFI;
+	*out = r;
+}
+
 /* every shared setting name of a set (with the NAME#n items); cb returns nonzero to stop */
 typedef int (*grp_key_cb)(void *ctx, const char *name, unsigned cat);
 
+/* the settings of a category without networks; NULL-terminated */
+static const char *const grp_clients[] = { "SYS_WIFI_BLOCK", "SYS_WIFI_BLOCK2", "SYS_WIFI_BLOCK3",
+	"SYS_WIFI_BLOCK4", "SYS_WIFI_BLOCK5", "SYS_WIFI_ALLOW1", "SYS_WIFI_ALLOW2",
+	"SYS_WIFI_ALLOW3", "SYS_WIFI_ALLOW4", "SYS_WIFI_ALLOW5", "SYS_WIFI_ALLOWNET",
+	"SYS_RSSI_MIN", "SYS_RATE_DOWN", "SYS_RATE_UP", NULL };
+/* LED and button pins: every node of a group is the same board */
+static const char *const grp_time[] = { "SYS_TZ_OFFSET", "SYS_LED", "SYS_LED1", "SYS_LED2", "SYS_LED3",
+	"SYS_LED4", "SYS_LED5", "SYS_BTN_RST", "SYS_BTN1", "SYS_BTN2", NULL };
+static const char *const grp_admin[] = { "SYS_USERS", "SYS_ADMPASS", NULL };
+static const char *const grp_dhcp[] = { "SYS_DHCP_RES1", "SYS_DHCP_RES2", NULL };
+/* a member restarts some minutes after SYS_REBOOT_AT (group_reboot_offset) */
+static const char *const grp_maint[] = { "SYS_LOG_SERVER", "SYS_UPLINK_WD", "SYS_TELNET_OFF", "SYS_REBOOT_AT", NULL };
+
+static int grp_list_keys(const char *const *list, unsigned cat, grp_key_cb cb, void *ctx)
+{
+	for (; *list; list++)
+		if (cb(ctx, *list, cat))
+			return 1;
+	return 0;
+}
+
 static int grp_keys(const struct group_set *g, grp_key_cb cb, void *ctx)
 {
-	static const char *const net_keys[] = { "IP", "REACH", "INTERNET", "VIA", "SCHED" };
-	static const char *const clients[] = { "SYS_WIFI_BLOCK", "SYS_WIFI_BLOCK2", "SYS_WIFI_BLOCK3",
-		"SYS_WIFI_BLOCK4", "SYS_WIFI_BLOCK5", "SYS_WIFI_ALLOW1", "SYS_WIFI_ALLOW2",
-		"SYS_WIFI_ALLOW3", "SYS_WIFI_ALLOW4", "SYS_WIFI_ALLOW5", "SYS_WIFI_ALLOWNET",
-		"SYS_RSSI_MIN", "SYS_RATE_DOWN", "SYS_RATE_UP" };
-	static const char *const timek[] = { "SYS_TZ_OFFSET", "SYS_LED" };
-	static const char *const admin[] = { "SYS_USERS", "SYS_ADMPASS" };
+	/* VLAN applies only with a cable uplink and the network bridged: ignored elsewhere */
+	static const char *const net_keys[] = { "IP", "REACH", "INTERNET", "VIA", "SCHED", "VLAN" };
 	char name[32];
 	int n, i;
 
@@ -175,25 +219,26 @@ static int grp_keys(const struct group_set *g, grp_key_cb cb, void *ctx)
 			if (cb(ctx, name, GROUP_C_WIFI)) return 1;
 			/* network 1's own address settings follow the device's mode: never shared */
 			if (n >= 2)
-				for (i = 0; i < 5; i++) {
+				for (i = 0; i < (int)(sizeof net_keys / sizeof net_keys[0]); i++) {
 					sprintf(name, "SYS_NET%d_%s", n, net_keys[i]);
 					if (cb(ctx, name, GROUP_C_WIFI)) return 1;
 				}
 		}
-	if (g->cats & GROUP_C_CLIENTS)
-		for (i = 0; i < (int)(sizeof clients / sizeof clients[0]); i++)
-			if (cb(ctx, clients[i], GROUP_C_CLIENTS)) return 1;
+	if ((g->cats & GROUP_C_CLIENTS) && grp_list_keys(grp_clients, GROUP_C_CLIENTS, cb, ctx))
+		return 1;
 	if (g->cats & GROUP_C_FW)
 		for (i = 1; i <= 24; i++) {
 			sprintf(name, "SYS_FWRULE%d", i);
 			if (cb(ctx, name, GROUP_C_FW)) return 1;
 		}
-	if (g->cats & GROUP_C_TIME)
-		for (i = 0; i < 2; i++)
-			if (cb(ctx, timek[i], GROUP_C_TIME)) return 1;
-	if (g->cats & GROUP_C_ADMIN)
-		for (i = 0; i < 2; i++)
-			if (cb(ctx, admin[i], GROUP_C_ADMIN)) return 1;
+	if ((g->cats & GROUP_C_TIME) && grp_list_keys(grp_time, GROUP_C_TIME, cb, ctx))
+		return 1;
+	if ((g->cats & GROUP_C_ADMIN) && grp_list_keys(grp_admin, GROUP_C_ADMIN, cb, ctx))
+		return 1;
+	if ((g->cats & GROUP_C_DHCP) && grp_list_keys(grp_dhcp, GROUP_C_DHCP, cb, ctx))
+		return 1;
+	if ((g->cats & GROUP_C_MAINT) && grp_list_keys(grp_maint, GROUP_C_MAINT, cb, ctx))
+		return 1;
 	return 0;
 }
 
@@ -363,12 +408,43 @@ int group_build(const struct group_set *g, group_get_fn get, char *out, int size
 
 /* ---------------- a member applies a package ---------------- */
 
-int group_apply(const char *blob, int len, group_get_fn get, group_set_fn set, struct group_apply_result *r)
+/* the member's Wi-Fi uplink repeats shared network n (same name before the package): it
+ * follows that network's new name, password and security */
+static int grp_uplink_follow(int n, char lists[GRP_LISTS][256], group_get_fn get, group_set_fn set)
+{
+	char name[32], val[260], cur[260];
+	static const char *const ap[] = { "WLN_ApCliSsid", "WLN_ApCliWPAPSK", "WLN_ApCliAuthMode", "WLN_ApCliEncrypType" };
+	int i, pass, changed = 0;
+
+	/* pass 0: does the name or the password differ; pass 1: write them, and the security */
+	for (pass = 0; pass < 2; pass++) {
+		for (i = 0; i < (pass ? 4 : 2); i++) {
+			if (i < 2) {
+				sprintf(name, i ? "WLN_WPAPSK%d" : "WLN_SSID%d", n);
+				if (get(name, val, sizeof val) < 0) val[0] = 0;
+			} else
+				grp_item(val, sizeof val, lists[i - 2], n - 1, grp_lists[i - 2].pad);
+			if (get(ap[i], cur, sizeof cur) < 0) cur[0] = 0;
+			if (!strcmp(cur, val))
+				continue;
+			if (!pass)
+				changed = 1;
+			else if (set(ap[i], val) < 0)
+				return -1;
+		}
+		if (!changed)
+			return 0;
+	}
+	return 1;
+}
+
+int group_apply(const char *blob, int len, const struct group_set *accept, group_get_fn get, group_set_fn set,
+		struct group_apply_result *r)
 {
 	char line[300], cur[260], lists[GRP_LISTS][256], orig[GRP_LISTS][256];
 	unsigned on_mask = 0, on_val = 0, off_mask = 0, off_val = 0;
 	const char *p = blob, *end = blob + len;
-	int first = 1, i;
+	int first = 1, i, follow = 0;
 
 	memset(r, 0, sizeof *r);
 	for (i = 0; i < GRP_LISTS; i++) {
@@ -397,6 +473,26 @@ int group_apply(const char *blob, int len, group_get_fn get, group_set_fn set, s
 				return -1;
 			if (!line[11])	/* the manifest always says what it shares */
 				return -1;
+			if (accept)
+				group_set_and(&r->got, accept, &r->used);
+			else
+				r->used = r->got;
+			if (r->used.cats & GROUP_C_WIFI) {
+				/* which accepted network the Wi-Fi uplink repeats, before anything changes */
+				char ap[64], en[8];
+				int n;
+				if (get("WLN_ApCliEnable", en, sizeof en) < 0) en[0] = 0;
+				if (get("WLN_ApCliSsid", ap, sizeof ap) < 0) ap[0] = 0;
+				for (n = 1; atoi(en) && ap[0] && n <= GROUP_NET_MAX && !follow; n++) {
+					char name[16];
+					if (!(r->used.nets & (1u << (n - 1))))
+						continue;
+					sprintf(name, "WLN_SSID%d", n);
+					if (get(name, cur, sizeof cur) < 0) cur[0] = 0;
+					if (!strcmp(cur, ap))
+						follow = n;
+				}
+			}
 			continue;
 		}
 		if (!l)
@@ -407,9 +503,12 @@ int group_apply(const char *blob, int len, group_get_fn get, group_set_fn set, s
 			continue;
 		}
 		*val++ = 0;
-		cat = grp_key_cat(&r->got, line);
+		cat = grp_key_cat(&r->used, line);
 		if (!cat) {
-			r->ignored++;
+			if (grp_key_cat(&r->got, line))
+				r->skipped++;	/* shared, not accepted here */
+			else
+				r->ignored++;
 			continue;
 		}
 		hash = strchr(line, '#');
@@ -496,6 +595,13 @@ int group_apply(const char *blob, int len, group_get_fn get, group_set_fn set, s
 			r->changed |= GROUP_C_WIFI;
 		}
 	}
+	if (follow && (r->changed & GROUP_C_WIFI)) {
+		int k = grp_uplink_follow(follow, lists, get, set);
+		if (k < 0)
+			return -1;
+		if (k)
+			r->changed |= GROUP_C_UPLINK;
+	}
 	return 0;
 }
 
@@ -574,27 +680,42 @@ static void grp_hex(char *out, const unsigned char *in, int n)
 	out[2 * n] = 0;
 }
 
-int group_gen_parse(const char *s, unsigned long *gen, unsigned char hash[16])
+int group_gen_parse(const char *s, unsigned long *gen, unsigned char hash[16], unsigned char ref[16])
 {
-	char *end;
+	char *end, h[33];
 	*gen = 0;
 	memset(hash, 0, 16);
+	if (ref)
+		memset(ref, 0, 16);
 	if (!s || !*s)
 		return -1;
 	*gen = strtoul(s, &end, 10);
-	if (end == s || *end != ':' || grp_unhex(hash, 16, end + 1)) {
-		*gen = 0;
-		memset(hash, 0, 16);
-		return -1;
-	}
+	if (end == s || *end != ':' || strlen(end + 1) < 32)
+		goto bad;
+	memcpy(h, end + 1, 32);
+	h[32] = 0;
+	end += 33;
+	if (grp_unhex(hash, 16, h) || (*end && (*end != ':' || grp_unhex(ref ? ref : (unsigned char *)h, 16, end + 1))))
+		goto bad;
 	return 0;
+bad:
+	*gen = 0;
+	memset(hash, 0, 16);
+	if (ref)
+		memset(ref, 0, 16);
+	return -1;
 }
 
-void group_gen_format(unsigned long gen, const unsigned char hash[16], char *out, int size)
+void group_gen_format(unsigned long gen, const unsigned char hash[16], const unsigned char *ref, char *out, int size)
 {
-	char h[33];
+	char h[33], r[33];
 	grp_hex(h, hash, 16);
-	snprintf(out, size, "%lu:%s", gen, h);
+	if (!ref) {
+		snprintf(out, size, "%lu:%s", gen, h);
+		return;
+	}
+	grp_hex(r, ref, 16);
+	snprintf(out, size, "%lu:%s:%s", gen, h, r);
 }
 
 static void put32(unsigned char *p, unsigned long v)
@@ -606,6 +727,17 @@ static void put32(unsigned char *p, unsigned long v)
 static unsigned long get32(const unsigned char *p)
 {
 	return (unsigned long)p[0] << 24 | (unsigned long)p[1] << 16 | (unsigned long)p[2] << 8 | p[3];
+}
+
+static void put16(unsigned char *p, unsigned v)
+{
+	p[0] = (unsigned char)(v >> 8);
+	p[1] = (unsigned char)v;
+}
+
+static unsigned get16(const unsigned char *p)
+{
+	return (unsigned)p[0] << 8 | p[1];
 }
 
 int group_announce_seal(const unsigned char key[32], const unsigned char gid[8], const unsigned char nonce[12],
@@ -626,6 +758,16 @@ int group_announce_seal(const unsigned char key[32], const unsigned char gid[8],
 	put32(pl + 29, a->uptime);
 	strncpy((char *)pl + 33, a->name, 32);
 	strncpy((char *)pl + 65, a->fw, 12);
+	pl[77] = a->accept_cats;
+	pl[78] = a->accept_nets;
+	pl[79] = a->flags;
+	pl[80] = (unsigned char)a->rssi;
+	put16(pl + 81, a->rate);
+	pl[83] = a->clients;
+	pl[84] = a->channel;
+	pl[85] = a->cpu;
+	put16(pl + 86, a->mem_kb);
+	memcpy(pl + 88, a->cmd_mac, 6);
 	aead_seal(pl, key, nonce, out, 12, pl, GROUP_ANN_PLAIN);
 	return GROUP_ANN_LEN;
 }
@@ -652,22 +794,57 @@ int group_announce_open(const unsigned char key[32], const unsigned char gid[8],
 	a->name[32] = 0;
 	memcpy(a->fw, pl + 65, 12);
 	a->fw[12] = 0;
+	a->accept_cats = pl[77];
+	a->accept_nets = pl[78];
+	a->flags = pl[79];
+	a->rssi = (signed char)pl[80];
+	a->rate = (unsigned short)get16(pl + 81);
+	a->clients = pl[83];
+	a->channel = pl[84];
+	a->cpu = pl[85];
+	a->mem_kb = (unsigned short)get16(pl + 86);
+	memcpy(a->cmd_mac, pl + 88, 6);
 	return 0;
 }
 
-void group_request(const unsigned char gid[8], const unsigned char nonce_m[16], unsigned char out[GROUP_REQ_LEN])
+const char *group_peer_state(const struct group_announce *p, const unsigned char ctl_hash[16], const struct group_set *ctl_set)
+{
+	struct group_set acc, both;
+
+	if (p->role != GROUP_ROLE_MEMBER)
+		return "controller";
+	if (p->flags & GROUP_F_PAUSED)
+		return "paused";
+	if (p->flags & GROUP_F_ERROR)
+		return "error";
+	if (memcmp(p->hash, ctl_hash, 16))
+		return "waiting";
+	if (p->flags & GROUP_F_LOCAL)
+		return "changed here";
+	acc.cats = p->accept_cats;
+	acc.nets = p->accept_nets;
+	group_set_and(ctl_set, &acc, &both);
+	return both.cats == ctl_set->cats && both.nets == (ctl_set->cats & GROUP_C_WIFI ? ctl_set->nets : 0)
+		? "in sync" : "in sync (partial)";
+}
+
+void group_request(const unsigned char gid[8], const unsigned char nonce_m[16], const unsigned char mac[6],
+		   unsigned char out[GROUP_REQ_LEN])
 {
 	memcpy(out, grp_magic, 4);
 	memcpy(out + 4, gid, 8);
 	out[12] = 2;
 	memcpy(out + 13, nonce_m, 16);
+	memcpy(out + 29, mac, 6);
 }
 
-int group_request_check(const unsigned char gid[8], const unsigned char *in, int n, unsigned char nonce_m[16])
+int group_request_check(const unsigned char gid[8], const unsigned char *in, int n, unsigned char nonce_m[16],
+			unsigned char mac[6])
 {
 	if (n != GROUP_REQ_LEN || memcmp(in, grp_magic, 4) || memcmp(in + 4, gid, 8) || in[12] != 2)
 		return -1;
 	memcpy(nonce_m, in + 13, 16);
+	memcpy(mac, in + 29, 6);
 	return 0;
 }
 
@@ -679,19 +856,21 @@ static void grp_reply_ad(unsigned char ad[28], const unsigned char gid[8], const
 }
 
 int group_reply_seal(const unsigned char key[32], const unsigned char gid[8], const unsigned char nonce[12],
-		     const unsigned char nonce_m[16], unsigned long gen, const char *blob, int len, unsigned char *out)
+		     const unsigned char nonce_m[16], unsigned long gen, int cmd, const char *blob, int len,
+		     unsigned char *out)
 {
 	unsigned char ad[28], *pl = out + GROUP_REPLY_HDR;
 
 	memcpy(out, grp_magic, 4);
 	memcpy(out + 4, gid, 8);
 	memcpy(out + 12, nonce, 12);
-	put32(out + 24, (unsigned long)(len + 4));
+	put32(out + 24, (unsigned long)(len + 5));
+	memmove(pl + 5, blob, len);	/* first: blob may sit where the header goes */
 	put32(pl, gen);
-	memmove(pl + 4, blob, len);
+	pl[4] = (unsigned char)cmd;
 	grp_reply_ad(ad, gid, nonce_m);
-	aead_seal(pl, key, nonce, ad, sizeof ad, pl, len + 4);
-	return GROUP_REPLY_HDR + len + 4 + 16;
+	aead_seal(pl, key, nonce, ad, sizeof ad, pl, len + 5);
+	return GROUP_REPLY_HDR + len + 5 + 16;
 }
 
 int group_reply_len(const unsigned char gid[8], const unsigned char *hdr)
@@ -700,13 +879,13 @@ int group_reply_len(const unsigned char gid[8], const unsigned char *hdr)
 	if (memcmp(hdr, grp_magic, 4) || memcmp(hdr + 4, gid, 8))
 		return -1;
 	len = get32(hdr + 24);
-	if (len < 4 || len > GROUP_BLOB_MAX + 4)
+	if (len < 5 || len > GROUP_BLOB_MAX + 5)
 		return -1;
 	return (int)len;
 }
 
 int group_reply_open(const unsigned char key[32], const unsigned char gid[8], const unsigned char nonce_m[16],
-		     unsigned char *in, int n, unsigned long *gen, char **blob, int *len)
+		     unsigned char *in, int n, unsigned long *gen, int *cmd, char **blob, int *len)
 {
 	unsigned char ad[28], nonce[12];
 	int l = group_reply_len(gid, in);
@@ -718,19 +897,51 @@ int group_reply_open(const unsigned char key[32], const unsigned char gid[8], co
 	if (aead_open(in + GROUP_REPLY_HDR, key, nonce, ad, sizeof ad, in + GROUP_REPLY_HDR, l + 16))
 		return -1;
 	*gen = get32(in + GROUP_REPLY_HDR);
-	*blob = (char *)in + GROUP_REPLY_HDR + 4;
-	*len = l - 4;
+	*cmd = in[GROUP_REPLY_HDR + 4];
+	*blob = (char *)in + GROUP_REPLY_HDR + 5;
+	*len = l - 5;
 	return 0;
 }
 
+int group_cmd_pick(const struct group_cmd *t, int n, int last, long now)
+{
+	int k;
+
+	for (k = 1; k <= n; k++) {
+		int i = ((last < 0 ? -1 : last) + k) % n;
+		if (t[i].cmd && now - t[i].at <= GROUP_CMD_AGE_S)
+			return i;
+	}
+	return -1;
+}
+
+int group_cmd_parse(const char *s)
+{
+	if (!s) return GROUP_CMD_NONE;
+	if (!strcmp(s, "identify")) return GROUP_CMD_IDENTIFY;
+	if (!strcmp(s, "sync")) return GROUP_CMD_SYNC;
+	if (!strcmp(s, "restart")) return GROUP_CMD_RESTART;
+	return GROUP_CMD_NONE;
+}
+
 int group_should_pull(unsigned long ctl_gen, const unsigned char ctl_hash[16], unsigned long applied_gen,
-		      const unsigned char local_hash[16], long now, long last_pull)
+		      const unsigned char applied_hash[16], int local_changed, long now, long last_pull)
 {
 	if (now - last_pull < 5)	/* never in a loop, even when applying fails */
 		return 0;
 	if (ctl_gen > applied_gen)
 		return 1;
-	return memcmp(ctl_hash, local_hash, 16) && now - last_pull >= GROUP_RESYNC_S;
+	return (memcmp(ctl_hash, applied_hash, 16) || local_changed) && now - last_pull >= GROUP_RESYNC_S;
+}
+
+int group_reboot_offset(const unsigned char mac[6])
+{
+	return (mac[3] ^ mac[4] ^ mac[5]) % 10 + 1;
+}
+
+int group_on_lan(unsigned long ip, unsigned long lan_ip, unsigned long mask)
+{
+	return lan_ip && ((ip ^ lan_ip) & mask) == 0;
 }
 
 #ifndef GROUP_HOST_TEST
@@ -743,6 +954,12 @@ extern void wlan_apply_runtime(void);
 extern void sched_net_apply(void);
 extern void sched_led_apply(void);
 extern void fw_rules_reload(void);
+extern void btn_reload(void);
+extern void DHCPD_reservations_reload(void);
+extern void led_func_apply(int dark);
+extern int led_test_running(void);
+extern void health_group_inputs(int *rssi, int *rate, int *clients, int *channel);
+extern void cpuload_averages(unsigned int *m1, unsigned int *m5, unsigned int *m15);
 
 struct grp_peer {
 	struct group_announce a;
@@ -753,18 +970,43 @@ struct grp_peer {
 static int g_role, g_have_key;
 static int g_have_set;			/* member: a package was applied (SYS_GROUP_MANAGED set) */
 static unsigned char g_key[32], g_gid[8];
-static struct group_set g_set;		/* controller: what it shares; member: what it was sent */
+static struct group_set g_set;		/* controller: what it shares; member: what it applied */
+static struct group_set g_accept;	/* member: what it accepts (SYS_GROUP_ACCEPT) */
+static struct group_set g_got;		/* member: the manifest of the last package (not kept) */
 static unsigned long g_gen;		/* controller: published; member: last applied */
-static unsigned char g_hash[16];	/* of the package this node's settings make now */
+static unsigned char g_hash[16];	/* of the package this node's settings make now (member: accepted part) */
+static unsigned char g_ctl_hash[16];	/* member: of the controller's package applied */
+static unsigned char g_ref[16];		/* member: g_hash right after that package was applied */
 static struct grp_peer g_peers[GROUP_PEERS];
+static struct group_cmd g_cmds[GROUP_PEERS];	/* controller: commands waiting for members */
+static int g_cmd_last = -1;
 static const char *g_state = "off";
 static char g_last[96];			/* last thing that happened, for the page */
 static unsigned g_gap;
-static volatile int g_wake, g_sync;
-static long g_reboot_at;
+static int g_err;			/* member: the last transfer or apply failed */
+static volatile int g_wake, g_sync, g_ann_now;
+static long g_reboot_at, g_ident_until;
 static int g_started;
 static cyg_handle_t g_handle;
 static cyg_thread g_obj;
+static cyg_mutex_t g_cfg_mx;
+static int g_cfg_mx_ok;
+
+void group_cfg_lock(void)
+{
+	cyg_scheduler_lock();
+	if (!g_cfg_mx_ok) {
+		cyg_mutex_init(&g_cfg_mx);
+		g_cfg_mx_ok = 1;
+	}
+	cyg_scheduler_unlock();
+	cyg_mutex_lock(&g_cfg_mx);
+}
+
+void group_cfg_unlock(void)
+{
+	cyg_mutex_unlock(&g_cfg_mx);
+}
 
 static long grp_now(void)
 {
@@ -789,12 +1031,21 @@ static int grp_set(const char *name, const char *val)
 	return CFG_set_str(id, (char *)val) < 0 ? -1 : 0;
 }
 
-/* save what CFG_set changed (no flash write when nothing did) */
+/* save what CFG_set changed (no flash write when nothing did); called with the lock held */
 static int grp_save(void)
 {
 	if (!CFG_commit(CFG_NO_EVENT))
 		return 0;
 	return CFG_save_user();
+}
+
+static void grp_mac(unsigned char mac[6])
+{
+	char *m = net_get_maca(LAN_NAME);
+	if (m)
+		memcpy(mac, m, 6);
+	else
+		memset(mac, 0, 6);
 }
 
 static void grp_load_cfg(void)
@@ -821,11 +1072,12 @@ static void grp_load_cfg(void)
 			g_set.cats = g_set.nets = 0;
 	}
 	v[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_ACCEPT, v, sizeof v);
+	if (group_accept_parse(v, &g_accept))
+		group_accept_parse("", &g_accept);
+	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_GEN, v, sizeof v);
-	{
-		unsigned char h[16];
-		group_gen_parse(v, &g_gen, h);
-	}
+	group_gen_parse(v, &g_gen, g_ctl_hash, g_ref);
 }
 
 /* the package of this node's settings now, into buf (GROUP_BLOB_MAX); length or -1 */
@@ -834,12 +1086,12 @@ static int grp_package(char *buf)
 	return group_build(&g_set, grp_get, buf, GROUP_BLOB_MAX);
 }
 
-/* controller: a new generation when the package changed; member: the hash of what it holds */
+/* controller: a new generation when the package changed; member: the hash of its accepted part */
 static void grp_refresh(char *buf)
 {
 	unsigned char h[16], stored[16];
 	unsigned long gen;
-	char v[64];
+	char v[100];
 	int n;
 
 	if (g_role == GROUP_ROLE_MEMBER && !g_have_set) {
@@ -857,26 +1109,36 @@ static void grp_refresh(char *buf)
 		return;
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_GEN, v, sizeof v);
-	group_gen_parse(v, &gen, stored);
+	group_gen_parse(v, &gen, stored, NULL);
 	if (!memcmp(stored, h, 16) && gen) {
 		g_gen = gen;
 		return;
 	}
 	g_gen = gen + 1;
-	group_gen_format(g_gen, h, v, sizeof v);
+	group_gen_format(g_gen, h, NULL, v, sizeof v);
+	group_cfg_lock();
 	CFG_set_str(CFG_SYS_GROUP_GEN, v);
 	if (grp_save())
 		diag_printf("group: saving the generation failed\n");
+	group_cfg_unlock();
 	snprintf(g_last, sizeof g_last, "generation %lu published", g_gen);
 	diag_printf("group: generation %lu published\n", g_gen);
+}
+
+static int grp_local_changed(void)
+{
+	return g_role == GROUP_ROLE_MEMBER && g_have_set && memcmp(g_hash, g_ref, 16);
 }
 
 static void grp_announce(int s)
 {
 	struct group_announce a;
 	struct sockaddr_in to;
+	struct mallinfo mi;
 	unsigned char out[GROUP_ANN_LEN], nonce[12];
-	char v[64], *mac;
+	unsigned int m1, m5, m15;
+	int rssi, rate, clients, channel;
+	char v[64];
 
 	memset(&a, 0, sizeof a);
 	a.role = (unsigned char)g_role;
@@ -884,12 +1146,37 @@ static void grp_announce(int s)
 	CFG_get_strn(CFG_WLN_ApCliEnable, v, sizeof v);
 	a.uplink = atoi(v) ? 2 : 1;
 	a.gen = g_gen;
-	memcpy(a.hash, g_hash, 16);
-	mac = net_get_maca(LAN_NAME);
-	if (mac) memcpy(a.mac, mac, 6);
+	memcpy(a.hash, g_role == GROUP_ROLE_MEMBER ? g_ctl_hash : g_hash, 16);
+	grp_mac(a.mac);
 	a.uptime = (unsigned long)grp_now();
 	CFG_get_strn(CFG_SYS_MDNS_NAME, a.name, sizeof a.name);
 	snprintf(a.fw, sizeof a.fw, "%s", SYS_INTERNEL_VER_STR);
+	if (g_role == GROUP_ROLE_MEMBER) {
+		a.accept_cats = (unsigned char)g_accept.cats;
+		a.accept_nets = (unsigned char)g_accept.nets;
+		a.flags = (grp_local_changed() ? GROUP_F_LOCAL : 0) | (g_gap ? GROUP_F_GAP : 0)
+			| (g_err ? GROUP_F_ERROR : 0) | (!g_accept.cats ? GROUP_F_PAUSED : 0);
+	} else {
+		int i = group_cmd_pick(g_cmds, GROUP_PEERS, g_cmd_last, grp_now());
+		if (i >= 0) {
+			memcpy(a.cmd_mac, g_cmds[i].mac, 6);
+			g_cmd_last = i;
+		}
+	}
+	health_group_inputs(&rssi, &rate, &clients, &channel);
+	if (!channel) {
+		v[0] = 0;
+		CFG_get_strn(CFG_WLN_Channel, v, sizeof v);
+		channel = atoi(v);
+	}
+	a.rssi = (signed char)rssi;
+	a.rate = (unsigned short)(rate > 65535 ? 65535 : rate);
+	a.clients = (unsigned char)(clients > 255 ? 255 : clients);
+	a.channel = (unsigned char)channel;
+	cpuload_averages(&m1, &m5, &m15);
+	a.cpu = (unsigned char)(m1 / 10 > 100 ? 100 : m1 / 10);
+	mi = mallinfo();
+	a.mem_kb = (unsigned short)(mi.fordblks / 1024 > 65535 ? 65535 : mi.fordblks / 1024);
 	if (x_getrandom(nonce, sizeof nonce) < 0)
 		return;
 	group_announce_seal(g_key, g_gid, nonce, &a, out);
@@ -897,20 +1184,22 @@ static void grp_announce(int s)
 	to.sin_len = sizeof to;
 	to.sin_family = AF_INET;
 	to.sin_port = htons(GROUP_PORT);
-	to.sin_addr.s_addr = INADDR_BROADCAST;
+	/* the LAN of network 1 only, not every interface */
+	to.sin_addr.s_addr = SYS_lan_brstip ? SYS_lan_brstip : INADDR_BROADCAST;
 	sendto(s, out, sizeof out, 0, (struct sockaddr *)&to, sizeof to);
 }
 
 static void grp_heard(const unsigned char *in, int n, unsigned long ip)
 {
 	struct group_announce a;
-	char *mac = net_get_maca(LAN_NAME);
+	unsigned char mac[6];
 	int i, free_i = -1, old_i = 0;
 	long now = grp_now();
 
 	if (group_announce_open(g_key, g_gid, in, n, &a))
 		return;
-	if (mac && !memcmp(a.mac, mac, 6))
+	grp_mac(mac);
+	if (!memcmp(a.mac, mac, 6))
 		return;		/* our own broadcast */
 	for (i = 0; i < GROUP_PEERS; i++) {
 		if (g_peers[i].seen && !memcmp(g_peers[i].a.mac, a.mac, 6))
@@ -986,16 +1275,36 @@ static void grp_timeouts(int s, int sec)
 /* only the LAN of network 1 talks to the group: never the Internet side in NAT modes */
 static int grp_on_lan(unsigned int ip)
 {
-	return SYS_lan_ip && ((ip ^ SYS_lan_ip) & SYS_lan_mask) == 0;
+	return group_on_lan(ip, SYS_lan_ip, SYS_lan_mask);
+}
+
+static const char *grp_cmd_name(int cmd)
+{
+	return cmd == GROUP_CMD_IDENTIFY ? "identify" : cmd == GROUP_CMD_SYNC ? "sync" : cmd == GROUP_CMD_RESTART ? "restart" : "none";
+}
+
+/* controller: the command waiting for mac, taken from the table (0 if none) */
+static int grp_cmd_take(const unsigned char mac[6])
+{
+	long now = grp_now();
+	int i, cmd = GROUP_CMD_NONE;
+
+	for (i = 0; i < GROUP_PEERS; i++)
+		if (g_cmds[i].cmd && !memcmp(g_cmds[i].mac, mac, 6)) {
+			if (now - g_cmds[i].at <= GROUP_CMD_AGE_S)
+				cmd = g_cmds[i].cmd;
+			g_cmds[i].cmd = GROUP_CMD_NONE;
+		}
+	return cmd;
 }
 
 /* controller: answer one transfer request */
 static void grp_serve(int ls, char *buf)
 {
 	struct sockaddr_in from;
-	unsigned char req[GROUP_REQ_LEN], nonce_m[16], nonce[12];
+	unsigned char req[GROUP_REQ_LEN], nonce_m[16], nonce[12], mac[6];
 	socklen_t fl = sizeof from;
-	int s, n;
+	int s, n, cmd;
 
 	s = accept(ls, (struct sockaddr *)&from, &fl);
 	if (s < 0)
@@ -1005,16 +1314,21 @@ static void grp_serve(int ls, char *buf)
 		return;
 	}
 	grp_timeouts(s, 3);
-	if (grp_read_all(s, req, sizeof req) || group_request_check(g_gid, req, sizeof req, nonce_m)) {
+	if (grp_read_all(s, req, sizeof req) || group_request_check(g_gid, req, sizeof req, nonce_m, mac)) {
 		close(s);
 		return;
 	}
 	grp_refresh(buf);		/* the generation that goes with the package sent */
-	n = grp_package(buf + GROUP_REPLY_HDR + 4);
+	n = grp_package(buf + GROUP_REPLY_HDR + 5);
 	if (n >= 0 && x_getrandom(nonce, sizeof nonce) >= 0) {
+		cmd = grp_cmd_take(mac);
 		/* sealed in place: the package already sits where the payload goes */
-		n = group_reply_seal(g_key, g_gid, nonce, nonce_m, g_gen, buf + GROUP_REPLY_HDR + 4, n, (unsigned char *)buf);
-		grp_write_all(s, (unsigned char *)buf, n);
+		n = group_reply_seal(g_key, g_gid, nonce, nonce_m, g_gen, cmd, buf + GROUP_REPLY_HDR + 5, n, (unsigned char *)buf);
+		if (!grp_write_all(s, (unsigned char *)buf, n) && cmd) {
+			snprintf(g_last, sizeof g_last, "%s sent to %02x:%02x:%02x:%02x:%02x:%02x", grp_cmd_name(cmd),
+				 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+			diag_printf("group: %s\n", g_last);
+		}
 	}
 	close(s);
 }
@@ -1054,15 +1368,40 @@ static int grp_connect(unsigned long ip)
 	return s;
 }
 
+/* member: a command found in the controller's reply */
+static void grp_run_cmd(int cmd)
+{
+	unsigned char rnd = 0;
+
+	switch (cmd) {
+	case GROUP_CMD_IDENTIFY:
+		g_ident_until = grp_now() + GROUP_IDENTIFY_S;
+		diag_printf("group: identify (LEDs blinking for %d s)\n", GROUP_IDENTIFY_S);
+		break;
+	case GROUP_CMD_SYNC:
+		diag_printf("group: sync now, asked by the controller\n");
+		break;
+	case GROUP_CMD_RESTART:
+		x_getrandom(&rnd, 1);
+		if (!g_reboot_at)
+			g_reboot_at = grp_now() + 3 + rnd % 3;
+		diag_printf("group: restart, asked by the controller\n");
+		break;
+	default:
+		return;
+	}
+	snprintf(g_last + strlen(g_last), sizeof g_last - strlen(g_last), "; %s asked by the controller", grp_cmd_name(cmd));
+}
+
 /* member: fetch the package from the controller and apply it */
 static void grp_pull(struct grp_peer *ctl, char *buf)
 {
 	struct group_apply_result r;
 	struct in_addr ia;
-	unsigned char req[GROUP_REQ_LEN], nonce_m[16], hash[16];
+	unsigned char req[GROUP_REQ_LEN], nonce_m[16], mac[6], ctl_hash[16];
 	unsigned long gen;
-	char *blob, v[96];
-	int s, len, blen;
+	char *blob, v[96], g[100];
+	int s, len, blen, cmd, n;
 
 	ia.s_addr = ctl->ip;
 	if (x_getrandom(nonce_m, sizeof nonce_m) < 0)
@@ -1070,48 +1409,69 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	s = grp_connect(ctl->ip);
 	if (s < 0) {
 		g_state = "controller not reachable";
+		g_err = 1;
 		snprintf(g_last, sizeof g_last, "controller %s not reachable on TCP %d", inet_ntoa(ia), GROUP_PORT);
 		return;
 	}
-	group_request(g_gid, nonce_m, req);
+	grp_mac(mac);
+	group_request(g_gid, nonce_m, mac, req);
 	if (grp_write_all(s, req, sizeof req) || grp_read_all(s, (unsigned char *)buf, GROUP_REPLY_HDR)
 	    || (len = group_reply_len(g_gid, (unsigned char *)buf)) < 0
 	    || grp_read_all(s, (unsigned char *)buf + GROUP_REPLY_HDR, len + 16)
-	    || group_reply_open(g_key, g_gid, nonce_m, (unsigned char *)buf, GROUP_REPLY_HDR + len + 16, &gen, &blob, &blen)) {
+	    || group_reply_open(g_key, g_gid, nonce_m, (unsigned char *)buf, GROUP_REPLY_HDR + len + 16, &gen, &cmd, &blob, &blen)) {
 		close(s);
 		g_state = "transfer failed";
+		g_err = 1;
 		snprintf(g_last, sizeof g_last, "transfer from %s failed", inet_ntoa(ia));
 		diag_printf("group: transfer from %s failed\n", inet_ntoa(ia));
 		return;
 	}
 	close(s);
-	if (group_apply(blob, blen, grp_get, grp_set, &r)) {
+	group_hash(blob, blen, ctl_hash);
+	group_cfg_lock();
+	if (group_apply(blob, blen, &g_accept, grp_get, grp_set, &r)) {
 		CFG_commit(CFG_NO_EVENT);	/* nothing half-applied stays pending for the next save */
+		group_cfg_unlock();
 		g_state = "package refused";
+		g_err = 1;
 		snprintf(g_last, sizeof g_last, "package of generation %lu refused (malformed)", gen);
 		diag_printf("group: package of generation %lu refused\n", gen);
+		grp_run_cmd(cmd);
 		return;
 	}
-	group_hash(blob, blen, hash);
-	group_set_format(&r.got, v, sizeof v);
+	/* blob is not needed any more: buf holds the member's own accepted part now */
+	group_set_format(&r.used, v, sizeof v);
 	CFG_set_str(CFG_SYS_GROUP_MANAGED, v);
-	{
-		char g[64];
-		group_gen_format(gen, hash, g, sizeof g);
-		CFG_set_str(CFG_SYS_GROUP_GEN, g);
-	}
+	g_set = r.used;
+	g_got = r.got;
+	g_have_set = 1;
+	n = grp_package(buf);
+	if (n >= 0)
+		group_hash(buf, n, g_ref);
+	else
+		memset(g_ref, 0, 16);
+	memcpy(g_hash, g_ref, 16);
+	memcpy(g_ctl_hash, ctl_hash, 16);
+	group_gen_format(gen, ctl_hash, g_ref, g, sizeof g);
+	CFG_set_str(CFG_SYS_GROUP_GEN, g);
 	if (grp_save()) {
+		group_cfg_unlock();
 		g_state = "saving failed";
+		g_err = 1;
 		diag_printf("group: saving the settings of generation %lu failed\n", gen);
 		return;
 	}
-	g_set = r.got;
-	g_have_set = 1;
+	group_cfg_unlock();
 	g_gen = gen;
 	g_gap = r.gap;
+	g_err = 0;
 	if (r.changed & GROUP_C_CLIENTS) wlan_apply_runtime();
 	if (r.changed & GROUP_C_FW) fw_rules_reload();
-	if (r.changed & GROUP_C_TIME) sched_led_apply();
+	if (r.changed & GROUP_C_TIME) {
+		sched_led_apply();
+		btn_reload();
+	}
+	if (r.changed & GROUP_C_DHCP) DHCPD_reservations_reload();
 	if ((r.changed & GROUP_C_NETOFF) && !(r.changed & GROUP_C_WIFI)) {
 		wlan_apply_runtime();
 		sched_net_apply();
@@ -1122,12 +1482,17 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		/* Wi-Fi networks change at boot; not every member at the same moment */
 		g_reboot_at = grp_now() + 5 + rnd % 26;
 	}
-	if (r.changed)
-		snprintf(g_last, sizeof g_last, "generation %lu applied (%s)%s", gen, v, r.changed & GROUP_C_WIFI ? ", restarting" : "");
+	if (!r.used.cats)
+		snprintf(g_last, sizeof g_last, "generation %lu: nothing accepted (paused)", gen);
+	else if (r.changed & GROUP_C_ALL)
+		snprintf(g_last, sizeof g_last, "generation %lu applied (%s)%s%s", gen, v,
+			 r.changed & GROUP_C_UPLINK ? ", uplink follows" : "", r.changed & GROUP_C_WIFI ? ", restarting" : "");
 	else
 		snprintf(g_last, sizeof g_last, "generation %lu: nothing to change", gen);
-	diag_printf("group: generation %lu from %s: %s\n", gen, inet_ntoa(ia),
-		    r.changed & GROUP_C_WIFI ? "applied, restarting for the Wi-Fi networks" : r.changed ? "applied" : "nothing to change");
+	diag_printf("group: generation %lu from %s: %s%s\n", gen, inet_ntoa(ia),
+		    r.changed & GROUP_C_WIFI ? "applied, restarting for the Wi-Fi networks" : r.changed ? "applied" : "nothing to change",
+		    r.changed & GROUP_C_UPLINK ? " (the uplink follows the shared network)" : "");
+	grp_run_cmd(cmd);
 }
 
 static int grp_udp_open(void)
@@ -1171,6 +1536,24 @@ static int grp_tcp_listen(void)
 	return s;
 }
 
+/* Identify: the LEDs off and on every half second (the night setting's pins), then as set */
+static void grp_identify_tick(long now)
+{
+	static int phase, active;
+
+	if (g_ident_until && now < g_ident_until && !led_test_running()) {
+		phase = !phase;
+		led_func_apply(phase);
+		active = 1;
+		return;
+	}
+	g_ident_until = 0;
+	if (active) {
+		active = 0;
+		sched_led_apply();
+	}
+}
+
 static void group_thread(cyg_addrword_t arg)
 {
 	static unsigned char in[GROUP_ANN_LEN + 8];
@@ -1192,17 +1575,19 @@ static void group_thread(cyg_addrword_t arg)
 			g_reboot_at = 0;
 			mon_snd_cmd(MON_CMD_REBOOT);
 		}
+		grp_identify_tick(now);
 		if (g_wake || now - last_cfg >= GROUP_ANNOUNCE_S) {
 			int was = g_role;
 			g_wake = 0;
 			grp_load_cfg();
 			if (was != g_role) {
 				memset(g_peers, 0, sizeof g_peers);
+				memset(g_cmds, 0, sizeof g_cmds);
 				last_ann = -1000;
 				last_pull = -1000;
 			}
 			if (g_role != GROUP_ROLE_OFF && g_have_key) {
-				if (!buf && !(buf = malloc(GROUP_REPLY_HDR + 4 + GROUP_BLOB_MAX + 16))) {
+				if (!buf && !(buf = malloc(GROUP_REPLY_HDR + 5 + GROUP_BLOB_MAX + 16))) {
 					g_state = "insufficient memory";
 					cyg_thread_delay(GROUP_ANNOUNCE_S * 100);
 					continue;
@@ -1216,7 +1601,7 @@ static void group_thread(cyg_addrword_t arg)
 			if (ts >= 0) { close(ts); ts = -1; }
 			if (buf) { free(buf); buf = NULL; }
 			g_state = g_role == GROUP_ROLE_OFF ? "off" : "no group passphrase";
-			cyg_thread_delay(100);
+			cyg_thread_delay(g_ident_until ? 50 : 100);
 			continue;
 		}
 		if (us < 0 && (us = grp_udp_open()) < 0) {
@@ -1230,7 +1615,8 @@ static void group_thread(cyg_addrword_t arg)
 			continue;
 		}
 		if (g_role != GROUP_ROLE_CONTROLLER && ts >= 0) { close(ts); ts = -1; }
-		if (now - last_ann >= GROUP_ANNOUNCE_S) {
+		if (g_ann_now || now - last_ann >= GROUP_ANNOUNCE_S) {
+			g_ann_now = 0;
 			grp_announce(us);
 			last_ann = now;
 		}
@@ -1241,8 +1627,9 @@ static void group_thread(cyg_addrword_t arg)
 			FD_SET(ts, &r);
 			if (ts > maxfd) maxfd = ts;
 		}
-		tv.tv_sec = 1;
-		tv.tv_usec = 0;
+		/* half a second while the LEDs blink for Identify */
+		tv.tv_sec = g_ident_until ? 0 : 1;
+		tv.tv_usec = g_ident_until ? 500000 : 0;
 		if (select(maxfd + 1, &r, 0, 0, &tv) > 0) {
 			if (FD_ISSET(us, &r)) {
 				struct sockaddr_in from;
@@ -1260,25 +1647,31 @@ static void group_thread(cyg_addrword_t arg)
 			continue;
 		}
 		{
-			int c;
+			int c, local;
+			unsigned char mac[6];
 			struct grp_peer *ctl = grp_controller(&c);
 			now = grp_now();
 			if (!ctl) {
 				g_state = "no controller heard";
 				continue;
 			}
-			if (g_sync || group_should_pull(ctl->a.gen, ctl->a.hash, g_have_set ? g_gen : 0, g_hash, now, last_pull)) {
+			grp_mac(mac);
+			if (!memcmp(ctl->a.cmd_mac, mac, 6) && now - last_pull >= 5)
+				g_sync = 1;	/* a command waits for this member */
+			local = grp_local_changed();
+			if (g_sync || group_should_pull(ctl->a.gen, ctl->a.hash, g_have_set ? g_gen : 0, g_ctl_hash, local, now, last_pull)) {
 				g_sync = 0;
 				last_pull = now;
 				grp_pull(ctl, buf);
 				grp_refresh(buf);
+				local = grp_local_changed();
 			}
-			if (!memcmp(ctl->a.hash, g_hash, 16))
-				g_state = c > 1 ? "in sync (two controllers heard)" : "in sync";
-			else if (g_gap && g_gen == ctl->a.gen)
-				g_state = "in sync, some networks could not follow";
+			if (!g_accept.cats && g_have_set)
+				g_state = "paused (accepts nothing)";
+			else if (!memcmp(ctl->a.hash, g_ctl_hash, 16) && g_have_set && !local)
+				g_state = g_gap ? "in sync, some networks could not follow" : c > 1 ? "in sync (two controllers heard)" : "in sync";
 			else if (strncmp(g_state, "controller not", 14) && strncmp(g_state, "transfer", 8) && strncmp(g_state, "package", 7) && strncmp(g_state, "saving", 6))
-				g_state = "waiting";
+				g_state = local ? "changed here, waiting to be replaced" : "waiting";
 		}
 	}
 }
@@ -1315,6 +1708,50 @@ void group_sync_now(void)
 	g_sync = 1;
 }
 
+int group_command(const unsigned char mac[6], int cmd)
+{
+	long now = grp_now();
+	int i, slot = -1;
+
+	if (g_role != GROUP_ROLE_CONTROLLER || !g_started || cmd == GROUP_CMD_NONE)
+		return -1;
+	for (i = 0; i < GROUP_PEERS; i++) {
+		if (g_cmds[i].cmd && !memcmp(g_cmds[i].mac, mac, 6)) {
+			slot = i;
+			break;
+		}
+		if (slot < 0 && (!g_cmds[i].cmd || now - g_cmds[i].at > GROUP_CMD_AGE_S))
+			slot = i;
+	}
+	if (slot < 0)
+		return -1;
+	memcpy(g_cmds[slot].mac, mac, 6);
+	g_cmds[slot].at = now;
+	g_cmds[slot].cmd = (unsigned char)cmd;
+	g_ann_now = 1;		/* announced at once: the member fetches it within a second */
+	snprintf(g_last, sizeof g_last, "%s waiting for %02x:%02x:%02x:%02x:%02x:%02x", grp_cmd_name(cmd),
+		 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	return 0;
+}
+
+int group_reboot_minutes(void)
+{
+	struct group_set s;
+	unsigned char mac[6];
+	char v[96];
+
+	v[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_ROLE, v, sizeof v);
+	if (strcmp(v, "member"))
+		return 0;
+	v[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_MANAGED, v, sizeof v);
+	if (!v[0] || group_set_parse(v, &s) || !(s.cats & GROUP_C_MAINT))
+		return 0;
+	grp_mac(mac);
+	return group_reboot_offset(mac);
+}
+
 static int grp_json_str(char *out, int size, const char *s)
 {
 	int n = 0;
@@ -1335,7 +1772,9 @@ static int grp_json_str(char *out, int size, const char *s)
 int group_state_json(char *buf, int size)
 {
 	static const char *const roles[] = { "off", "controller", "member" };
-	char v[96], h[33], ctl_hash[16];
+	char v[96], h[33];
+	unsigned char ctl_hash[16];
+	struct group_set ctl_set;
 	struct grp_peer *ctl;
 	long now = grp_now();
 	int n = 0, i, first = 1, c;
@@ -1343,7 +1782,13 @@ int group_state_json(char *buf, int size)
 	if (!g_started)
 		grp_load_cfg();		/* no thread: show the stored settings */
 	ctl = grp_controller(&c);
-	memcpy(ctl_hash, g_role == GROUP_ROLE_CONTROLLER ? g_hash : ctl ? ctl->a.hash : g_hash, 16);
+	if (g_role == GROUP_ROLE_CONTROLLER) {
+		memcpy(ctl_hash, g_hash, 16);
+		ctl_set = g_set;
+	} else {
+		memcpy(ctl_hash, ctl ? ctl->a.hash : g_ctl_hash, 16);
+		ctl_set = g_got;
+	}
 #define ADD(...) do { if (n < size) n += snprintf(buf + n, size - n, __VA_ARGS__); } while (0)
 #define STR(s) do { if (n < size) n += grp_json_str(buf + n, size - n, s); } while (0)
 	ADD("{\"role\":\"%s\",\"key\":%s,\"port\":%d,\"state\":", roles[g_role], g_have_key ? "true" : "false", GROUP_PORT);
@@ -1359,16 +1804,29 @@ int group_state_json(char *buf, int size)
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_MANAGED, v, sizeof v);
 	ADD(",\"managed\":\"%s\"", g_role == GROUP_ROLE_MEMBER ? v : "");
-	grp_hex(h, g_hash, 4);
-	ADD(",\"gen\":%lu,\"hash\":\"%s\",\"gap\":%u,\"last\":", g_gen, h, g_gap);
+	v[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_ACCEPT, v, sizeof v);
+	{
+		struct group_set s;
+		if (group_accept_parse(v, &s)) group_accept_parse("", &s);
+		group_set_format(&s, v, sizeof v);
+	}
+	ADD(",\"accept\":\"%s\"", v);
+	grp_hex(h, g_role == GROUP_ROLE_MEMBER ? g_ctl_hash : g_hash, 4);
+	ADD(",\"gen\":%lu,\"hash\":\"%s\",\"gap\":%u,\"local\":%s,\"last\":", g_gen, h, g_gap, grp_local_changed() ? "true" : "false");
 	STR(g_last);
 	ADD(",\"peers\":[");
 	for (i = 0; i < GROUP_PEERS; i++) {
 		struct grp_peer *p = &g_peers[i];
+		struct group_set acc;
 		struct in_addr ia;
 		long age;
+		int k, pending = 0;
 		if (!p->seen || (age = now - p->seen) > GROUP_PEER_AGE_S * 4)
 			continue;
+		for (k = 0; k < GROUP_PEERS; k++)
+			if (g_cmds[k].cmd && !memcmp(g_cmds[k].mac, p->a.mac, 6) && now - g_cmds[k].at <= GROUP_CMD_AGE_S)
+				pending = g_cmds[k].cmd;
 		ia.s_addr = p->ip;
 		grp_hex(h, p->a.hash, 4);
 		ADD("%s{\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"ip\":\"%s\",\"name\":", first ? "" : ",",
@@ -1376,9 +1834,16 @@ int group_state_json(char *buf, int size)
 		STR(p->a.name);
 		ADD(",\"fw\":");
 		STR(p->a.fw);
-		ADD(",\"role\":\"%s\",\"uplink\":\"%s\",\"gen\":%lu,\"hash\":\"%s\",\"age\":%ld,\"sync\":%s}",
+		ADD(",\"role\":\"%s\",\"uplink\":\"%s\",\"gen\":%lu,\"hash\":\"%s\",\"age\":%ld,\"sync\":%s,\"state\":\"%s\"",
 		    p->a.role == GROUP_ROLE_CONTROLLER ? "controller" : "member", p->a.uplink == 2 ? "wifi" : "cable",
-		    p->a.gen, h, age, !memcmp(p->a.hash, ctl_hash, 16) ? "true" : "false");
+		    p->a.gen, h, age, !memcmp(p->a.hash, ctl_hash, 16) ? "true" : "false",
+		    group_peer_state(&p->a, ctl_hash, &ctl_set));
+		acc.cats = p->a.accept_cats;
+		acc.nets = p->a.accept_nets;
+		group_set_format(&acc, v, sizeof v);
+		ADD(",\"accept\":\"%s\",\"uptime\":%lu,\"rssi\":%d,\"rate\":%u,\"clients\":%u,\"channel\":%u,\"cpu\":%u,\"mem_kb\":%u,\"pending\":\"%s\"}",
+		    p->a.role == GROUP_ROLE_MEMBER ? v : "", p->a.uptime, p->a.rssi, p->a.rate, p->a.clients, p->a.channel,
+		    p->a.cpu, p->a.mem_kb, pending ? grp_cmd_name(pending) : "");
 		first = 0;
 	}
 	ADD("]}");

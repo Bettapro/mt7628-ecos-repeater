@@ -7402,11 +7402,18 @@ static int admin_ui_text(const char *s, int min, int max, int allow_colon)
 static int cfg_save_failed;
 static int cfg_commit_save(void)
 {
+    /* one save at a time: the group thread (init/group.c) also commits and saves */
+    extern void group_cfg_lock(void);
+    extern void group_cfg_unlock(void);
     int rc;
-    if (!CFG_commit(CFG_NO_EVENT) && !cfg_save_failed)
+    group_cfg_lock();
+    if (!CFG_commit(CFG_NO_EVENT) && !cfg_save_failed) {
+        group_cfg_unlock();
         return 0;
+    }
     rc = CFG_save_user();
     cfg_save_failed = rc != 0;
+    group_cfg_unlock();
     return rc;
 }
 
@@ -9368,28 +9375,44 @@ void CGI_routes_apply(http_req *req)
 void CGI_group_state(http_req *req)
 {
     extern int httpd_write(http_req *req, char *buf, int len);
-    char *buf = malloc(3072);
+    char *buf = malloc(4608);	/* 8 peers with their uplink, load and accepted settings */
     int n;
     if (!buf) { WEB_printf(req,"{\"error\":\"insufficient memory\"}"); return; }
-    n = group_state_json(buf, 3072);
+    n = group_state_json(buf, 4608);
     httpd_write(req, buf, n);
     free(buf);
 }
 
 /* POST /group_apply.html ROLE=off|controller|member, KEY=<group passphrase> (empty: keep the
- * stored key), SET=<what a controller shares, as SYS_GROUP_SET>; or SYNC=1 (a member fetches
- * the package now). A role needs an admin password: the group carries the Wi-Fi passwords. */
+ * stored key), SET=<what a controller shares, as SYS_GROUP_SET>, ACCEPT=<what a member takes,
+ * as SYS_GROUP_ACCEPT>; or SYNC=1 (a member fetches the package now); or, on a controller,
+ * CMD=identify|sync|restart and MAC=<a member> (the member fetches it with the package).
+ * A role needs an admin password: the group carries the Wi-Fi passwords. */
 void CGI_group_apply(http_req *req)
 {
     static const char hexd[] = "0123456789abcdef";
     char cur[80], old[32], v[96], hex[65];
     char *role = WEB_query(req,"ROLE"), *key = WEB_query(req,"KEY"), *set = WEB_query(req,"SET"), *sync = WEB_query(req,"SYNC");
-    struct group_set g;
+    char *accept = WEB_query(req,"ACCEPT"), *cmd = WEB_query(req,"CMD");
+    struct group_set g, acc;
     unsigned char k[32];
     int i, on;
 
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     if (sync && !strcmp(sync, "1")) { group_sync_now(); WEB_printf(req,"OK"); return; }
+    if (cmd) {
+        char *mac = WEB_query(req,"MAC");
+        unsigned int b[6];
+        unsigned char m[6];
+        int c = group_cmd_parse(cmd);
+        if (!c) { WEB_printf(req,"ERROR: CMD must be identify, sync or restart"); return; }
+        if (!mac || strlen(mac) != 17 || sscanf(mac, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) { WEB_printf(req,"ERROR: MAC must be aa:bb:cc:dd:ee:ff"); return; }
+        for (i = 0; i < 6; i++) m[i] = (unsigned char)b[i];
+        if (group_command(m, c)) { WEB_printf(req,"ERROR: only a running controller sends commands"); return; }
+        diag_printf("group: %s for %s waiting\n", cmd, mac);
+        WEB_printf(req,"OK");
+        return;
+    }
     if (!role || (strcmp(role,"off") && strcmp(role,"controller") && strcmp(role,"member"))) { WEB_printf(req,"ERROR: ROLE must be off, controller or member"); return; }
     on = strcmp(role, "off") != 0;
     if (on) {
@@ -9405,7 +9428,8 @@ void CGI_group_apply(http_req *req)
             if (strlen(v) != 64) { WEB_printf(req,"ERROR: KEY must be the group passphrase, 8-63 printable ASCII characters"); return; }
         }
     }
-    if (set && !strcmp(role, "controller") && group_set_parse(set, &g)) { WEB_printf(req,"ERROR: SET must be categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, or none"); return; }
+    if (set && !strcmp(role, "controller") && group_set_parse(set, &g)) { WEB_printf(req,"ERROR: SET must be categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, dhcp, maint, or none"); return; }
+    if (accept && !strcmp(role, "member") && group_accept_parse(accept, &acc)) { WEB_printf(req,"ERROR: ACCEPT must be empty (everything), none, or categories separated by ';': wifi:<networks 1-7 separated by ','>, clients, fw, time, admin, dhcp, maint"); return; }
     old[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_ROLE, old, sizeof old);
     if (on && key && *key) {
         group_key_derive(key, k);
@@ -9423,6 +9447,17 @@ void CGI_group_apply(http_req *req)
     if (set && !strcmp(role, "controller")) {
         group_set_format(&g, v, sizeof v);
         if (CFG_set_str(CFG_SYS_GROUP_SET, v) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+    }
+    if (accept && !strcmp(role, "member")) {
+        char was[96];
+        if (*accept) group_set_format(&acc, v, sizeof v); else v[0] = '\0';
+        was[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_ACCEPT, was, sizeof was);
+        if (strcmp(was, v)) {
+            if (CFG_set_str(CFG_SYS_GROUP_ACCEPT, v) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            /* fetched again at once: the accepted part is applied, MANAGED follows it */
+            CFG_set_str(CFG_SYS_GROUP_GEN, "");
+            group_sync_now();
+        }
     }
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     diag_printf("group: role %s saved\n", role);

@@ -106,9 +106,11 @@ async function fixture(state, opts = {}) {
       if (url.startsWith('/wifi_state.html')) return {status: 200, async json() { return wifiState; }};
       return {status: 200, async json() { return {}; }, async text() { return ''; }};
     }};
-  /* <script src="/firewall.js"> appended by index.js: run it in the same page */
+  /* <script src="/firewall.js"> appended by index.js: run it in the same page (group.js of
+     the Group tab is not loaded here: it fails, and the tab shows its own message) */
   body.appendChild = function (s) {
     element('x').appendChild.call(body, s);
+    if (s.src === '/group.js') return s.onerror && s.onerror();
     scripts.push(s.src);
     if (s.src !== '/firewall.js' || fwFails-- > 0) return s.onerror && s.onerror();
     vm.runInContext(firewallJs, context);

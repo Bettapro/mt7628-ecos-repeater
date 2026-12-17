@@ -74,6 +74,7 @@ function reveal(el) {
  * window.firewallTab(ui) with this page's helpers (the fetch above, with its session handling,
  * is the global fetch it uses) and gets {show, refresh}. */
 var fw = null, fwLoading = false, fwShowing = false;
+var grp = null, grpLoading = false;	/* the Group tab (/group.js), see grpTab */
 function fwVisible() { var d = pane('h-fwr-rules'); return currentTab === 'network' && !!d && d.open; }
 function fwShow() {	/* one reading at a time (tab selection and pane toggle may come together) */
   if (fwShowing) return;
@@ -586,6 +587,7 @@ $('chan-scan').addEventListener('click', async function () {
 });
 
 async function post(url, body, timeout) {
+  if (!grpGuard(url, body)) return 'ERROR: Not saved.';
   var r = await fetch(url, {method: 'POST', body: body, signal: AbortSignal.timeout(timeout || 8000)});
   var text = (await r.text()).trim();
   /* an error page of the server (413, 431, 500...) is not a message for the user */
@@ -1884,34 +1886,22 @@ function listsOpen() {
 pane('h-pfwd').addEventListener('toggle', function () { if (pane('h-pfwd').open && stateReady && !pfDirty) pfLoad(); });
 pane('h-routes').addEventListener('toggle', function () { if (pane('h-routes').open && stateReady && !rtDirty) rtLoad(); });
 
-/* Group of devices (Group tab): role and passphrase; on the controller what it shares (SET:
- * "wifi:1,3;clients;fw;time;admin" or "none"); the sync state and the other devices heard.
- * /group_state.html is read when the tab is shown and every 10 s while it stays shown. On a
- * member, the panes whose settings come from the group say so (state.group_managed). */
-var GRP_CATS = ['clients', 'fw', 'time', 'admin'], grpTimer = null, grpData = null, grpNet = [];
-var GRP_NAMES = {clients: 'client access', fw: 'traffic rules', time: 'time zone and LED mode', admin: 'admin credentials'};
-(function () {
-  for (var n = 1; n <= 7; n++) {
-    var l = document.createElement('label'), c = document.createElement('input');
-    l.className = 'check'; c.type = 'checkbox'; c.id = 'grp-n' + n;
-    l.appendChild(c); l.appendChild(document.createTextNode(' ' + n)); $('grp-nets').appendChild(l); grpNet.push(c);
-  }
-})();
+/* Group of devices: what a member applies from the group (state.group_managed, for example
+ * "wifi:1,3;clients;fw;time;admin;dhcp;maint") is said on the panes it concerns, and a save of
+ * one of them on a member asks first (grpGuard, from post). The Group tab's code (/group.js) is
+ * loaded the first time the tab is shown, like firewall.js: groupTab(ui) gets this page's
+ * helpers and returns {tab}, called at each tab change and once the settings are read. */
+var GRP_CATS = ['clients', 'fw', 'time', 'admin', 'dhcp', 'maint'];
+var GRP_NAMES = {clients: 'client access', fw: 'traffic rules', time: 'time, LEDs and buttons', admin: 'admin credentials', dhcp: 'DHCP reservations', maint: 'maintenance and logging'};
 function grpParse(s) {
-  var r = {wifi: [], clients: false, fw: false, time: false, admin: false};
+  var r = {wifi: []};
+  GRP_CATS.forEach(function (c) { r[c] = false; });
   (s || '').split(';').forEach(function (t) {
     var m = /^wifi(?::([1-7](?:,[1-7])*))?$/.exec(t);
     if (m) r.wifi = m[1] ? m[1].split(',').map(Number) : [1];
     else if (GRP_CATS.indexOf(t) >= 0) r[t] = true;
   });
   return r;
-}
-function grpSetText() {
-  var nets = [], parts = [];
-  for (var n = 1; n <= 7; n++) if (grpNet[n - 1].checked) nets.push(n);
-  if ($('grp-c-wifi').checked && nets.length) parts.push('wifi:' + nets.join(','));
-  GRP_CATS.forEach(function (c) { if ($('grp-c-' + c).checked) parts.push(c); });
-  return parts.length ? parts.join(';') : 'none';
 }
 function grpNets(list) { return (list.length > 1 ? 'Wi-Fi networks ' : 'Wi-Fi network ') + list.join(', '); }
 function grpDescribe(s) {
@@ -1920,168 +1910,58 @@ function grpDescribe(s) {
   GRP_CATS.forEach(function (c) { if (g[c]) out.push(GRP_NAMES[c]); });
   return out.length ? out.join(', ') : 'nothing';
 }
-/* what a new SET shares that the old one did not */
-function grpAdded(before, after) {
-  var a = grpParse(before), b = grpParse(after), out = [];
-  var nets = b.wifi.filter(function (n) { return a.wifi.indexOf(n) < 0; });
-  if (nets.length) out.push(grpNets(nets));
-  GRP_CATS.forEach(function (c) { if (b[c] && !a[c]) out.push(GRP_NAMES[c]); });
-  return out.join(', ');
-}
 function grpBanners() {
   var member = state.group_role === 'member' && !!state.group_managed, g = grpParse(member ? state.group_managed : '');
   var tail = ' A change made here is replaced at the next sync.';
-  [['networks', g.wifi.length, 'From the group: ' + grpNets(g.wifi) + ' (name, security, password, on/off) come from the controller: change them there. The other networks stay this device’s.' + tail],
+  [['networks', g.wifi.length, 'From the group: ' + grpNets(g.wifi) + ' (name, security, password, on/off, VLAN) come from the controller: change them there. The other networks stay this device’s.' + tail],
     ['clients', g.clients, 'From the group: blocked and allowed devices, minimum signal and speed limits come from the controller: change them there.' + tail],
     ['firewall', g.fw, 'From the group: the traffic rules come from the controller: change them there.' + tail],
     ['time', g.time, 'From the group: the time zone comes from the controller (name and region stay this device’s).' + tail],
-    ['leds', g.time, 'From the group: the LED mode comes from the controller (LED and button functions stay this device’s).' + tail],
-    ['admin', g.admin, 'From the group: user name and password come from the controller: change them there.' + tail]].forEach(function (b) {
+    ['leds', g.time, 'From the group: the LED mode and the LED functions come from the controller.' + tail],
+    ['buttons', g.time, 'From the group: the button actions come from the controller.' + tail],
+    ['admin', g.admin, 'From the group: user name and password come from the controller: change them there.' + tail],
+    ['dhcp', g.dhcp, 'From the group: the DHCP reservations come from the controller: change them there.' + tail],
+    ['restart', g.maint, 'From the group: the daily restart and the restart without the main router come from the controller (this device restarts a few minutes after the time set there).' + tail],
+    ['log', g.maint, 'From the group: the remote syslog server comes from the controller.' + tail],
+    ['telnet', g.maint, 'From the group: Telnet on or off comes from the controller.' + tail]].forEach(function (b) {
     var el = $('grp-m-' + b[0]);
     el.hidden = !(member && b[1]);
     el.textContent = b[2];
   });
 }
-/* the panes follow the role chosen in the menu, before it is saved */
-function grpShowRole() {
-  var role = $('grp-role').value, member = grpData && grpData.role === 'member';
-  $('grp-cfg').hidden = role === 'off';
-  $('grp-share').hidden = $('grp-share-actions').hidden = role !== 'controller';
-  $('grp-sync').hidden = role !== 'member' || !member;
-  for (var n = 1; n <= 7; n++) grpNet[n - 1].disabled = !$('grp-c-wifi').checked;
-  $('grp-share-info').textContent = role === 'controller' ? 'The members copy exactly what is ticked here, and nothing else. A setting you untick stays on the members as their own.'
-    : role === 'member' ? (member && grpData.managed ? 'This device is a member: it receives ' + grpDescribe(grpData.managed) + ' from the controller.' : 'This device is a member: nothing received yet.') + ' What is shared is chosen on the controller.'
-    : 'Only the controller of a group chooses what is shared. Choose the role in Role and passphrase.';
+/* the category a save changes: by page, or by ACTION of /system_apply.html */
+var GRP_SAVES = {'/setup_apply.html': 'wifi', '/admin_apply.html': 'admin', '/fw_apply.html': 'fw'};
+var GRP_ACTIONS = {time: 'time', led: 'time', button: 'time', netoff: 'wifi', clientlimits: 'clients', client: 'clients', wifiaccess: 'clients',
+  dhcpres: 'dhcp', log: 'maint', telnet: 'maint', uplink_wd: 'maint', reboot_at: 'maint'};
+function grpGuard(url, body) {
+  if (state.group_role !== 'member' || !state.group_managed) return true;
+  var cat = GRP_SAVES[url] || (url === '/system_apply.html' && body && typeof body.get === 'function' ? GRP_ACTIONS[body.get('ACTION')] : '');
+  var g = grpParse(state.group_managed);
+  if (!cat || !(cat === 'wifi' ? g.wifi.length : g[cat])) return true;
+  return window.confirm('From the group: ' + (cat === 'wifi' ? grpNets(g.wifi) : GRP_NAMES[cat]) + '. The controller replaces a change made here at its next sync (within about a minute): change it on the controller instead. Save here anyway?');
 }
-$('grp-role').addEventListener('change', grpShowRole);
-$('grp-c-wifi').addEventListener('change', grpShowRole);
-/* passphrase: shown or hidden; a generated one is shown, to be copied to the other devices */
-function grpKeyShow(on) {
-  $('grp-key').type = on ? 'text' : 'password';
-  $('grp-key-show').textContent = on ? 'Hide' : 'Show';
-  $('grp-key-show').setAttribute('aria-pressed', String(on));
-}
-$('grp-key-show').addEventListener('click', function () { grpKeyShow($('grp-key').type === 'password'); });
-/* 20 characters from 56 letters and digits (no 0/o/O, 1/l/I): about 116 bits, easy to retype */
-var GRP_KEY_CHARS = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-function grpKeyGenerate(rand) {
-  var out = '', b = new Uint8Array(1);
-  while (out.length < 20) {
-    rand(b);
-    if (b[0] < 224) out += GRP_KEY_CHARS.charAt(b[0] % 56);	/* 224 = 4 * 56: no bias */
-  }
-  return out;
-}
-$('grp-key-gen').addEventListener('click', function () {
-  var c = window.crypto || window.msCrypto;
-  if (!c || !c.getRandomValues) return msg($('grp-msg'), 'This browser has no secure random generator: make a passphrase up.', 'bad');
-  $('grp-key').value = grpKeyGenerate(function (b) { c.getRandomValues(b); });
-  grpKeyShow(true);
-  msg($('grp-msg'), 'Passphrase generated: note it, type it on the other devices of the group, then Save.');
-});
-function grpCell(tr, text) { var td = document.createElement('td'); td.textContent = text; tr.appendChild(td); return td; }
-function grpFill(d, form) {
-  grpData = d;
-  if (form) {
-    var g = grpParse(d.set);
-    $('grp-role').value = d.role;
-    $('grp-c-wifi').checked = g.wifi.length > 0;
-    for (var n = 1; n <= 7; n++) grpNet[n - 1].checked = g.wifi.indexOf(n) >= 0;
-    GRP_CATS.forEach(function (c) { $('grp-c-' + c).checked = g[c]; });
-    $('grp-key').value = '';
-    grpKeyShow(false);
-    $('grp-key').placeholder = d.key ? 'saved (unchanged)' : 'required';
-  }
-  grpShowRole();
-  var st = d.role === 'off' ? 'Not in a group.' : 'State: ' + d.state + '.';
-  if (d.role === 'controller') st += ' Generation ' + d.gen + '; shares ' + grpDescribe(d.set) + '.';
-  if (d.role === 'member') st += d.managed ? ' Generation ' + d.gen + ' applied; from the group: ' + grpDescribe(d.managed) + '.' : ' Nothing received yet.';
-  if (d.role === 'member' && d.gap) {
-    var gap = [];
-    for (var k = 1; k <= 7; k++) if (d.gap & (1 << (k - 1))) gap.push(k);
-    st += ' ' + grpNets(gap) + ': not switched on or off as on the controller, because the networks here are numbered without gaps.';
-  }
-  if (d.last) st += ' Last: ' + d.last + '.';
-  $('grp-state').textContent = st;
-  var tb = $('grp-peers'), peers = d.role === 'off' ? [] : d.peers;
-  tb.textContent = '';
-  $('grp-table').hidden = !peers.length;
-  $('grp-none').hidden = peers.length > 0;
-  $('grp-none').textContent = d.role === 'off' ? 'Not in a group.' : 'No other device of the group heard yet.';
-  peers.forEach(function (p) {
-    var tr = document.createElement('tr'), badge = document.createElement('span');
-    grpCell(tr, p.name || p.mac).title = p.mac;
-    grpCell(tr, p.role);
-    grpCell(tr, p.ip);
-    grpCell(tr, p.uplink === 'wifi' ? 'Wi-Fi' : 'cable');
-    grpCell(tr, p.fw);
-    grpCell(tr, String(p.gen));
-    badge.className = 'fwr-badge ' + (p.sync ? 'good' : 'warn');
-    badge.textContent = p.sync ? 'in sync' : 'not in sync';
-    grpCell(tr, '').appendChild(badge);
-    if (p.age > 35) tr.lastChild.appendChild(document.createTextNode(' not heard for ' + p.age + ' s'));
-    tb.appendChild(tr);
-  });
-}
-async function grpLoad(form) {
-  try { grpFill(await getJSON('/group_state.html'), form); }
-  catch (e) { msg($('grp-msg'), 'Could not read the group state.', 'bad'); }
-}
-/* from showTab and once the settings are read: the form is filled the first time only, so
- * switching tabs keeps choices not saved yet */
 function grpTab() {
-  clearInterval(grpTimer);
-  grpTimer = null;
-  if (currentTab !== 'group' || !stateReady) return;
-  grpLoad(!grpData);
-  grpTimer = setInterval(function () { if (!document.hidden && currentTab === 'group') grpLoad(false); }, 10000);
-}
-/* both Save buttons send the whole choice: role, passphrase if typed, and on a controller SET */
-async function grpSave(b, out) {
-  var body = new URLSearchParams(), role = $('grp-role').value, key = $('grp-key').value, set = '';
-  if (role !== 'off' && !state.admin_password_set) return msg(out, 'Set an admin password first (System > Access): the group carries the Wi-Fi passwords.', 'bad');
-  if (role !== 'off' && key && !asciiKey(key)) return msg(out, 'Passphrase: 8–63 printable ASCII characters.', 'bad');
-  if (role !== 'off' && !key && !(grpData && grpData.key)) return msg(out, 'Enter the group passphrase in Role and passphrase (make one up, the same on every device of the group).', 'bad');
-  body.set('ROLE', role);
-  if (key && role !== 'off') body.set('KEY', key);
-  if (role === 'controller') {
-    set = grpSetText();
-    if ($('grp-c-wifi').checked && set.indexOf('wifi:') < 0) return msg(out, 'Choose at least one Wi-Fi network, or untick Wi-Fi networks.', 'bad');
-    var added = grpData && grpData.role === 'controller' && grpData.peers.length ? grpAdded(grpData.set, set) : '';
-    if (added && !window.confirm('The members will replace their ' + added + ' with this device’s. Continue?')) return;
-    body.set('SET', set);
+  if (grp) return grp.tab();
+  if (currentTab !== 'group' || !stateReady || grpLoading) return;
+  grpLoading = true;
+  var s = document.createElement('script');
+  function failed() {
+    grpLoading = false;
+    if (s.parentNode) s.parentNode.removeChild(s);
+    msg($('grp-msg'), 'Could not load the Group tab: select another tab and this one again to retry.', 'bad');
   }
-  b.disabled = true;
-  try {
-    var text = await post('/group_apply.html', body, 15000);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    state.group_role = role;
-    if (role !== 'member') state.group_managed = '';
-    grpBanners();
-    msg(out, role === 'off' ? 'Saved: not in a group. Settings received from a group stay as this device’s own.'
-      : role === 'controller' ? 'Saved. The members copy: ' + grpDescribe(set) + '.'
-      : 'Saved. This device fetches the controller’s settings within a few seconds.', 'good');
-    await delay(1500);
-    await grpLoad(true);
-  } catch (err) { msg(out, err.message || 'Could not save.', 'bad'); }
-  b.disabled = false;
+  s.onload = function () {
+    if (typeof glob.groupTab !== 'function') return failed();
+    grpLoading = false;
+    grp = glob.groupTab({$: $, msg: msg, post: post, getJSON: getJSON, delay: delay, asciiKey: asciiKey, copyText: copyText, pane: pane,
+      parse: grpParse, nets: grpNets, describe: grpDescribe, banners: grpBanners, names: GRP_NAMES, cats: GRP_CATS,
+      state: function () { return state; }, visible: function () { return currentTab === 'group' && stateReady; }});
+    grp.tab();
+  };
+  s.onerror = failed;
+  s.src = '/group.js';
+  document.body.appendChild(s);
 }
-$('grp-save').addEventListener('click', function () { return grpSave($('grp-save'), $('grp-msg')); });
-$('grp-share-save').addEventListener('click', function () { return grpSave($('grp-share-save'), $('grp-share-msg')); });
-$('grp-sync').addEventListener('click', async function () {
-  var b = $('grp-sync'), out = $('grp-sync-msg'), body = new URLSearchParams();
-  body.set('SYNC', '1');
-  b.disabled = true;
-  try {
-    var text = await post('/group_apply.html', body);
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, 'Fetching the controller’s settings…');
-    await delay(3000);
-    await grpLoad(false);
-    msg(out, '');
-  } catch (err) { msg(out, err.message || 'Could not start the sync.', 'bad'); }
-  b.disabled = false;
-});
 
 /* LEDs (System tab): on, off, or off during a window */
 function ledFill() {

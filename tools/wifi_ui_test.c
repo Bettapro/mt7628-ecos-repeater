@@ -37,6 +37,8 @@ static void cyg_thread_create(int priority,void (*f)(cyg_addrword_t),cyg_addrwor
 static void cyg_thread_resume(cyg_handle_t h) {}
 static int save_fail;
 static int CFG_save_user(void) { return save_fail ? -1 : 0; }
+void group_cfg_lock(void) {}
+void group_cfg_unlock(void) {}
 const char sys_cust_ver[]="test-1";
 const unsigned int sys_build_time=1700000000;
 static long long cyg_current_time(void) { return 12345; }

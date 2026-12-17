@@ -278,7 +278,11 @@ static void sched_thread(cyg_addrword_t arg)
 		v[0] = 0;
 		CFG_get_str(CFG_SYS_REBOOT_AT, v);
 		if (v[0] && cyg_current_time() > 60000) {
+			/* a group member restarts some minutes after the shared time (init/group.c) */
+			extern int group_reboot_minutes(void);
 			int at = sched_hhmm(v);
+			if (at >= 0)
+				at = (at + group_reboot_minutes()) % 1440;
 			if (at >= 0 && at == now) {
 				diag_printf("sched: scheduled restart (%s local)\n", v);
 				mon_snd_cmd(MON_CMD_REBOOT);

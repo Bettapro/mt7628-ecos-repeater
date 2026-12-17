@@ -128,12 +128,23 @@ static void health_alarm_probe(void *arg)
 
 /* state for the LED functions (init/led_func.c), from the last round */
 static int led_uplink_up, led_rssi, led_clients;
+static int grp_rate, grp_channel;	/* uplink rate and channel, for the group (init/group.c) */
 
 void health_led_inputs(int *uplink_up, int *rssi, int *clients)
 {
 	*uplink_up = led_uplink_up;
 	*rssi = led_rssi;
 	*clients = led_clients;
+}
+
+/* uplink signal, rate and channel (0 without a Wi-Fi uplink) and Wi-Fi clients from the last
+ * round, for the group announcement (init/group.c) */
+void health_group_inputs(int *rssi, int *rate, int *clients, int *channel)
+{
+	*rssi = led_rssi;
+	*rate = grp_rate;
+	*clients = led_clients;
+	*channel = grp_channel;
 }
 
 static void health_uplink(void *dev, unsigned long up)
@@ -148,12 +159,14 @@ static void health_uplink(void *dev, unsigned long up)
 	CFG_get_str(CFG_WLN_ApCliEnable, v);
 	if (atoi(v) == 0) {		/* no Wi-Fi uplink (cable): nothing to watch */
 		was_up = -1;
-		led_uplink_up = led_rssi = 0;
+		led_uplink_up = led_rssi = grp_rate = grp_channel = 0;
 		return;
 	}
 	linked = dev ? wifi_ui_get_uplink(dev, &u) : 0;
 	led_uplink_up = linked;
 	led_rssi = linked ? u.rssi : 0;
+	grp_rate = linked ? (int)u.rate_mbps : 0;
+	grp_channel = linked ? u.channel : 0;
 	hist_rssi[hist_next] = linked ? u.rssi : 0;
 	hist_rate[hist_next] = linked ? (unsigned short)u.rate_mbps : 0;
 	hist_next = (hist_next + 1) % HIST_MAX;

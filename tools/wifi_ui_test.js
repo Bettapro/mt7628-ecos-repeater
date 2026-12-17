@@ -2,6 +2,8 @@ const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const page = fs.readFileSync(process.argv[2], 'utf8');
 /* the page's code is in index.js next to index.html (loaded by <script src="/index.js"> at the end of body) */
 const code = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.js'), 'utf8');
+/* the Group tab's code, loaded by index.js when the tab is shown (run in the page's context) */
+const groupCode = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'group.js'), 'utf8');
 const ids = [...page.matchAll(/id="([^"]+)"/g)].map(m => m[1]);
 /* Cards are panes (<details class="pane" [open]><summary><h2 id>): from the markup, each pane
  * (open in the markup or not, its tab and h2) and for each id its innermost pane and its tab,
@@ -80,13 +82,13 @@ async function fixture(state, opts = {}) {
   els['net-list'].appendChild = reg;
   els['acl-nets'].appendChild = c => { els['acl-nets'].children.push(c); return reg(c); };
   els['scan-table'].tBodies = [element('tbody')];
-  const calls = [], loc = {hash: opts.hash || '', reloads: 0, reload() { loc.reloads++; }}, copied = [];
+  const calls = [], loc = {hash: opts.hash || '', reloads: 0, reload() { loc.reloads++; }}, copied = [], scripts = [];
   let current = Object.assign({}, state), stateFails = opts.stateFails || 0;
   const context = {TextEncoder, TextDecoder, URLSearchParams, Uint8Array, AbortSignal: opts.noTimeout ? {} : AbortSignal, AbortController, navigator: opts.navigator || {}, FormData: class { append(k, v) { this[k] = v; } }, console, Promise, Object, Math, Date, JSON,
     setTimeout(fn) { fn(); }, setInterval() {}, clearInterval() {},
     window: {confirm() { return opts.confirm !== false; }, getSelection: opts.getSelection},
     location: loc, history: {replaceState() {}},
-    document: {hidden: false, body: {appendChild() {}}, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
+    document: {hidden: false, body: {appendChild(s) { if (s && s.src === '/group.js') { scripts.push(s.src); vm.runInContext(groupCode, context); s.onload(); } }}, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
       querySelectorAll(sel) { return sel === 'details.pane' ? paneEls : []; }},
     async fetch(url, options = {}) {
       calls.push({url, options});
@@ -112,7 +114,7 @@ async function fixture(state, opts = {}) {
   /* the page reads the settings from /wifi_state.html after loading: let that finish */
   await new Promise(r => setImmediate(r));
   const pane = h => els[h].closest('details.pane');
-  return {ctx: context, els, radios, calls, pane, loc, copied, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST'),
+  return {ctx: context, els, radios, calls, pane, loc, copied, scripts, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST'),
     /* the user clicks the title of a pane: click (before), then the browser toggles it */
     toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); }};
 }
@@ -906,33 +908,71 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f = await fixture(Object.assign({}, base, {group_role: 'member', group_managed: 'wifi:1,3;fw', admin_password_set: 1}));
     assert(!f.els['grp-m-networks'].hidden && /Wi-Fi networks 1, 3 /.test(f.els['grp-m-networks'].textContent), 'member: managed networks named');
     assert(!f.els['grp-m-firewall'].hidden && f.els['grp-m-clients'].hidden && f.els['grp-m-time'].hidden && f.els['grp-m-leds'].hidden && f.els['grp-m-admin'].hidden);
+    assert(['dhcp', 'restart', 'log', 'telnet', 'buttons'].every(k => f.els['grp-m-' + k].hidden));
+    /* a save of a pane the group manages asks first; refused: nothing sent */
+    f.ctx.window.confirm = () => false;
+    f.els['telnet-mode'].value = 'off';
+    await f.els['telnet-save'].listeners.click();
+    assert(f.posts().length === 1, 'telnet is not managed here: saved without asking');
+    f = await fixture(Object.assign({}, base, {group_role: 'member', group_managed: 'time;dhcp;maint', admin_password_set: 1}));
+    assert(['time', 'leds', 'buttons', 'dhcp', 'restart', 'log', 'telnet'].every(k => !f.els['grp-m-' + k].hidden), 'member: time, LEDs, buttons, DHCP and maintenance banners');
+    assert(/restarts a few minutes after/.test(f.els['grp-m-restart'].textContent));
+    let guardQ = '';
+    f.ctx.window.confirm = q => { guardQ = q; return false; };
+    f.els['telnet-mode'].value = 'off';
+    await f.els['telnet-save'].listeners.click();
+    assert(!f.posts().length && /From the group: maintenance and logging\. The controller replaces/.test(guardQ), guardQ);
+    assert.strictEqual(f.els['telnet-msg'].textContent, 'Not saved.');
+    f.ctx.window.confirm = () => true;
+    await f.els['telnet-save'].listeners.click();
+    assert.strictEqual(f.posts().pop().options.body.get('ACTION'), 'telnet', 'confirmed: saved');
     f = await fixture(Object.assign({}, base, {group_role: 'controller', group_managed: ''}));
-    assert(['networks', 'firewall', 'clients', 'time', 'leds', 'admin'].every(k => f.els['grp-m-' + k].hidden), 'no banners outside a member');
+    assert(['networks', 'firewall', 'clients', 'time', 'leds', 'buttons', 'admin', 'dhcp', 'restart', 'log', 'telnet'].every(k => f.els['grp-m-' + k].hidden), 'no banners outside a member');
     const gs = {role: 'controller', key: true, port: 4388, state: 'controller', set: 'wifi:1;clients', managed: '', gen: 4, hash: 'aabbccdd', gap: 0, last: '',
-      peers: [{mac: '00:11:22:33:44:55', ip: '192.168.1.20', name: 'kitchen', fw: '3.6.0', role: 'member', uplink: 'cable', gen: 4, hash: 'aabbccdd', age: 3, sync: true}]};
+      accept: 'wifi:1,2,3,4,5,6,7;clients;fw;time;admin;dhcp;maint',
+      peers: [{mac: '00:11:22:33:44:55', ip: '192.168.1.20', name: 'kitchen', fw: '3.6.7', role: 'member', uplink: 'wifi', gen: 4, hash: 'aabbccdd', age: 3, sync: true,
+        state: 'in sync (partial)', accept: 'wifi:1;time', uptime: 93780, rssi: -61, rate: 144, clients: 3, channel: 6, cpu: 12, mem_kb: 2100, pending: ''}]};
     const o = {json: {'/group_state.html': gs}, hash: '#group'};
     /* read when the Group tab is shown, not before */
     f = await fixture(Object.assign({}, base, {admin_password_set: 1}), Object.assign({}, o, {hash: ''}));
     await tick(); await tick();
-    assert(!f.calls.some(c => c.url.startsWith('/group_state.html')), 'not read outside the Group tab');
+    assert(!f.calls.some(c => c.url.startsWith('/group_state.html')) && !f.scripts.length, 'not read (and group.js not loaded) outside the Group tab');
     f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
     await tick(); await tick();
     assert(!f.els['tab-group'].hidden && f.els['tab-system'].hidden, '#group opens the Group tab');
+    assert.deepStrictEqual(f.scripts, ['/group.js'], 'group.js loaded once, with the tab');
     assert.strictEqual(f.els['grp-role'].value, 'controller');
     assert(f.els['grp-c-wifi'].checked && f.els['grp-c-clients'].checked && !f.els['grp-c-fw'].checked);
     assert(f.els['grp-nets'].children[0].children[0].checked && !f.els['grp-nets'].children[2].children[0].checked);
     assert(/Generation 4; shares Wi-Fi network 1, client access\./.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
     const row = f.els['grp-peers'].children[0];
-    assert.deepStrictEqual(row.children.slice(0, 6).map(c => c.textContent), ['kitchen', 'member', '192.168.1.20', 'cable', '3.6.0', '4']);
+    assert.deepStrictEqual(row.children.slice(0, 10).map(c => c.textContent),
+      ['kitchen', 'member', '192.168.1.20', 'Wi-Fi -61 dBm, 144 Mbps', '3', '6', '12% CPU, 2100 KB free', '1 d 2 h', '3.6.7', 'Wi-Fi network 1, time, LEDs and buttons']);
     assert.strictEqual(row.children[0].title, '00:11:22:33:44:55');
-    assert.strictEqual(row.children[6].children[0].textContent, 'in sync');
+    assert(row.children[10].children[0].textContent === 'in sync (partial)' && /good/.test(row.children[10].children[0].className));
+    /* actions: open the member's page; on the controller Identify, Sync, Restart */
+    const acts = row.children[11].children;
+    assert(acts[0].href === 'http://192.168.1.20/' && acts[0].textContent === 'Open' && acts[0].rel === 'noopener');
+    const btns = acts.filter(a => a.type === 'button');
+    assert.deepStrictEqual(btns.map(b => b.textContent), ['Identify', 'Sync', 'Restart']);
+    await btns[0].listeners.click();
+    let cp = f.posts().pop();
+    assert(cp.url === '/group_apply.html' && cp.options.body.get('CMD') === 'identify' && cp.options.body.get('MAC') === '00:11:22:33:44:55');
+    assert(/Identify sent to kitchen/.test(f.els['grp-peers-msg'].textContent));
+    f.ctx.window.confirm = () => false;
+    const nPosts = f.posts().length;
+    await btns[2].listeners.click();
+    assert.strictEqual(f.posts().length, nPosts, 'Restart asks first');
+    f.ctx.window.confirm = () => true;
+    await btns[2].listeners.click();
+    assert.strictEqual(f.posts().pop().options.body.get('CMD'), 'restart');
     assert(!f.els['grp-table'].hidden && f.els['grp-none'].hidden);
     assert(!f.els['grp-share'].hidden && !f.els['grp-share-actions'].hidden && f.els['grp-sync'].hidden && !f.els['grp-cfg'].hidden);
-    assert(/copy exactly what is ticked/.test(f.els['grp-share-info'].textContent));
+    assert(/copy what is ticked here \(each only the part it accepts\)/.test(f.els['grp-share-info'].textContent));
     /* networks 1 and 3 and the traffic rules, no more client access; another tab and back keeps the choice */
     f.els['grp-c-fw'].checked = true; f.els['grp-c-clients'].checked = false;
     f.els['grp-nets'].children[2].children[0].checked = true;
-    assert(/function grpTab\(\) \{[\s\S]*?grpLoad\(!grpData\);/.test(code) && code.replace(/\r\n/g, '\n').includes('  fwOpen();\n  grpTab();\n}'), 'read at each tab change; the form filled the first time only');
+    assert(code.includes("s.src = '/group.js'") && /function tab\(\) \{[\s\S]*?load\(!data\);/.test(groupCode) && code.replace(/\r\n/g, '\n').includes('  fwOpen();\n  grpTab();\n}'), 'read at each tab change; the form filled the first time only');
     let asked = '';
     f.ctx.window.confirm = q => { asked = q; return true; };
     await f.els['grp-share-save'].listeners.click();
@@ -941,7 +981,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(p.options.body.get('ROLE'), 'controller');
     assert.strictEqual(p.options.body.get('SET'), 'wifi:1,3;fw');
     assert(!p.options.body.has('KEY'), 'an empty passphrase keeps the saved one');
-    assert(/replace their Wi-Fi network 3, traffic rules with/.test(asked), asked);
+    assert(/replace their Wi-Fi network 3, traffic rules with this device’s \(each member only if it accepts them\)/.test(asked), asked);
     assert(/members copy: Wi-Fi networks 1, 3, traffic rules\./.test(f.els['grp-share-msg'].textContent), f.els['grp-share-msg'].textContent);
     /* Wi-Fi ticked without a network */
     f.els['grp-nets'].children.forEach(l => { l.children[0].checked = false; });
@@ -949,9 +989,14 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     await f.els['grp-share-save'].listeners.click();
     assert(f.posts().length === before && /at least one Wi-Fi network/.test(f.els['grp-share-msg'].textContent));
     /* nothing shared at all (after a save the form shows what the device answers again) */
-    ['wifi', 'clients', 'fw', 'time', 'admin'].forEach(c => { f.els['grp-c-' + c].checked = false; });
+    ['wifi', 'clients', 'fw', 'time', 'admin', 'dhcp', 'maint'].forEach(c => { f.els['grp-c-' + c].checked = false; });
     await f.els['grp-share-save'].listeners.click();
     assert.strictEqual(f.posts().pop().options.body.get('SET'), 'none');
+    /* the new categories (the form shows the device's answer again after a save) */
+    ['wifi', 'clients', 'fw', 'time', 'admin', 'dhcp', 'maint'].forEach(c => { f.els['grp-c-' + c].checked = false; });
+    f.els['grp-c-dhcp'].checked = true; f.els['grp-c-maint'].checked = true; f.els['grp-c-time'].checked = true;
+    await f.els['grp-share-save'].listeners.click();
+    assert.strictEqual(f.posts().pop().options.body.get('SET'), 'time;dhcp;maint');
     /* a new member: passphrase required and checked, generated, shown and hidden */
     o.json['/group_state.html'] = Object.assign({}, gs, {role: 'off', key: false, peers: [], state: 'off'});
     f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
@@ -959,6 +1004,10 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(f.els['grp-cfg'].hidden && f.els['grp-state'].textContent === 'Not in a group.');
     assert(f.els['grp-table'].hidden && !f.els['grp-none'].hidden && f.els['grp-none'].textContent === 'Not in a group.');
     assert(/Only the controller/.test(f.els['grp-share-info'].textContent) && f.els['grp-share'].hidden && f.els['grp-share-actions'].hidden);
+    /* choosing Controller opens Shared settings */
+    f.pane('h-grp-share').open = false;
+    f.els['grp-role'].value = 'controller'; f.els['grp-role'].listeners.change();
+    assert(f.pane('h-grp-share').open && !f.els['grp-share'].hidden && f.els['grp-accept'].hidden, 'a new controller sees what it shares');
     f.els['grp-role'].value = 'member'; f.els['grp-role'].listeners.change();
     assert(!f.els['grp-cfg'].hidden && f.els['grp-share'].hidden && /nothing received yet/.test(f.els['grp-share-info'].textContent));
     await f.els['grp-save'].listeners.click();
@@ -966,6 +1015,12 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.els['grp-key'].value = 'short';
     await f.els['grp-save'].listeners.click();
     assert(/8–63 printable/.test(f.els['grp-msg'].textContent) && !f.posts().length);
+    /* weak: a warning, not a refusal */
+    f.els['grp-key'].value = 'pass word1'; f.els['grp-key'].listeners.input();
+    assert(!f.els['grp-key-warn'].hidden && /short: 12 characters/.test(f.els['grp-key-warn'].textContent) && /easy to mistype/.test(f.els['grp-key-warn'].textContent));
+    f.els['grp-key'].value = 'abcdefghjkmnpq'; f.els['grp-key'].listeners.input();
+    assert(f.els['grp-key-warn'].hidden);
+    f.els['grp-key'].value = 'short';
     f.ctx.window.crypto = undefined;
     f.els['grp-key-gen'].listeners.click();
     assert(/no secure random generator/.test(f.els['grp-msg'].textContent) && f.els['grp-key'].value === 'short');
@@ -974,7 +1029,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.els['grp-key-gen'].listeners.click();
     assert.strictEqual(f.els['grp-key'].value, 'a9ba9ba9ba9ba9ba9ba9');
     assert(f.els['grp-key'].type === 'text' && f.els['grp-key-show'].textContent === 'Hide', 'a generated passphrase is shown');
-    assert(/note it, type it on the other devices/.test(f.els['grp-msg'].textContent));
+    assert(f.els['grp-key-warn'].hidden, 'a generated passphrase is not weak');
+    assert(/copy or note it, type it on the other devices/.test(f.els['grp-msg'].textContent));
+    /* copy: clipboard API, or the hidden text box on plain http */
+    await f.els['grp-key-copy'].listeners.click();
+    assert(f.copied.includes('copy') && /copied/.test(f.els['grp-msg'].textContent));
     f.els['grp-key-show'].listeners.click();
     assert(f.els['grp-key'].type === 'password' && f.els['grp-key-show'].textContent === 'Show');
     f.els['grp-key-show'].listeners.click();
@@ -982,10 +1041,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     await f.els['grp-save'].listeners.click();
     p = f.posts().pop();
     assert(p.options.body.get('ROLE') === 'member' && p.options.body.get('KEY') === 'a9ba9ba9ba9ba9ba9ba9' && !p.options.body.has('SET'));
+    assert.strictEqual(p.options.body.get('ACCEPT'), '', 'everything ticked: empty ACCEPT (everything, also later categories)');
     assert(/fetches the controller/.test(f.els['grp-msg'].textContent));
     assert(f.els['grp-key'].type === 'password' && f.els['grp-key'].value === '', 'hidden and emptied once saved');
     /* the generator: 20 characters, only from the 56 easy to retype */
-    const genSrc = /var GRP_KEY_CHARS = [^\n]*\n(?:\/\*[^\n]*\n)?function grpKeyGenerate\(rand\) \{[\s\S]*?\n\}\n/.exec(code.replace(/\r\n/g, '\n'))[0];
+    const genSrc = /var GRP_KEY_CHARS = [^\n]*\n(?:\/\*[^\n]*\n)?function grpKeyGenerate\(rand\) \{[\s\S]*?\n\}\n/.exec(groupCode.replace(/\r\n/g, '\n'))[0];
     const gen = vm.runInNewContext(genSrc + 'grpKeyGenerate', {Uint8Array})(b => { b[0] = Math.floor(Math.random() * 256); });
     assert(/^[a-km-np-zA-HJ-NP-Z2-9]{20}$/.test(gen), gen);
     /* a refused save shows the device's reason */
@@ -1005,13 +1065,40 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
     await tick(); await tick();
     assert(/from the group: Wi-Fi networks 2, 3\. Wi-Fi network 3: not switched on or off/.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
-    assert(/receives Wi-Fi networks 2, 3 from the controller/.test(f.els['grp-share-info'].textContent), f.els['grp-share-info'].textContent);
+    assert(/applies Wi-Fi networks 2, 3 from the controller/.test(f.els['grp-share-info'].textContent), f.els['grp-share-info'].textContent);
     assert(!f.els['grp-sync'].hidden);
     await f.els['grp-sync'].listeners.click();
     assert.strictEqual(f.posts().pop().options.body.get('SYNC'), '1');
+    /* a member chooses what it accepts: part, nothing (paused), and a confirmation when it takes more */
+    assert(!f.els['grp-accept'].hidden && f.els['grp-share'].hidden && !f.els['grp-share-actions'].hidden);
+    assert(f.els['grp-a-wifi'].checked && f.els['grp-a-maint'].checked && f.els['grp-a-nets'].children[6].children[0].checked);
+    ['clients', 'fw', 'admin', 'dhcp', 'maint'].forEach(c => { f.els['grp-a-' + c].checked = false; });
+    f.els['grp-a-nets'].children.forEach((l, i) => { l.children[0].checked = i === 1 || i === 2; });
+    await f.els['grp-share-save'].listeners.click();
+    p = f.posts().pop();
+    assert(p.options.body.get('ROLE') === 'member' && p.options.body.get('ACCEPT') === 'wifi:2,3;time', p.options.body.get('ACCEPT'));
+    o.json['/group_state.html'] = Object.assign({}, o.json['/group_state.html'], {accept: 'wifi:2,3;time', local: true});
+    f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
+    await tick(); await tick();
+    assert(/Accepts: Wi-Fi networks 2, 3, time, LEDs and buttons\./.test(f.els['grp-state'].textContent) && /changed here/.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
+    assert(!f.els['grp-a-fw'].checked && f.els['grp-a-time'].checked);
+    asked = '';
+    f.ctx.window.confirm = q => { asked = q; return false; };
+    f.els['grp-a-fw'].checked = true;
+    await f.els['grp-share-save'].listeners.click();
+    assert(/replace its traffic rules with the controller’s/.test(asked) && f.posts().length === 0, asked);
+    f.ctx.window.confirm = () => true;
+    ['wifi', 'clients', 'fw', 'time', 'admin', 'dhcp', 'maint'].forEach(c => { f.els['grp-a-' + c].checked = false; });
+    await f.els['grp-share-save'].listeners.click();
+    assert.strictEqual(f.posts().pop().options.body.get('ACCEPT'), 'none');
+    assert(/paused on this device/.test(f.els['grp-share-msg'].textContent));
+    /* Enter in the passphrase saves (the pane is a form) */
+    let prevented = false;
+    await f.els['grp-form'].listeners.submit({preventDefault() { prevented = true; }});
+    assert(prevented && f.posts().pop().url === '/group_apply.html');
   }
 
   console.log('PASS: channel occupancy, port forwarding, static routes and LED cards (night setting, LED functions)');
-  console.log('PASS: Group tab (banners on a member, role, passphrase shown and generated, what the controller shares, state and devices heard)');
+  console.log('PASS: Group tab (group.js loaded with the tab, banners and save confirmation on a member, role, passphrase shown, generated, copied and checked, what the controller shares and a member accepts, state, devices heard with their data and commands)');
   console.log('PASS: status rendering, mode, scan parsing and selection, tabs and collapsible panes (defaults, remembered state, links, attention, validation), client limits, Internet (cable/Wi-Fi) and networks (NAT/bridge) setup, admin, WireGuard and startup script validation, POST fields, system actions');
 })().catch(e => { console.error(e); process.exitCode = 1; });
