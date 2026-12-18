@@ -102,7 +102,7 @@ web_c/web_c.d: $(WEBPAGE_SRC) $(TOPDIR)/include/autoconf.h
 		$(MAKE) web -C $(TOPDIR)/config/$(shell cat $(TOPDIR)/.prjname) ; \
 	fi
 
-web_c/web_c.o: webcomp_sin $(WEB_DIR)/* $(TOPDIR)/include/autoconf.h
+web_c/web_c.o: webcomp_sin webcomp.sh webcomp_sin.c $(WEB_DIR)/* $(TOPDIR)/include/autoconf.h
 	echo "make web pages library"
 	cd $(WEB_DIR) ; $(DOS2UNIX) *.* ; cd ..
 	find $(WEB_DIR) -name "*.*" | sort > web_list

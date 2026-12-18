@@ -3,7 +3,8 @@ source ../.config
 
 web_dir=$1
 pageflag=
-flag_type="NO_AUTH CACHE"
+# GZIP: not an entry flag; webcomp_sin adds a gzip copy of the page (WEBP_GZIP entry)
+flag_type="NO_AUTH CACHE GZIP"
 
 printhead()
 {

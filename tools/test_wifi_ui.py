@@ -107,6 +107,15 @@ assert 'box-shadow:inset 0 -1px 0 var(--line)' in css, 'active tab keeps the lin
 # Last-Modified of the pages is the real UTC build time (both copies of webcomp.sh)
 for p in ('webpages/webcomp.sh', 'websrc/scripts/webcomp.sh'):
     assert '28800' not in (repo / 'ra305x_ap_adv/ra305x_router' / p).read_text(errors='replace'), 'Last-Modified is the real UTC build time: ' + p
+# BS055: a change to the page compiler scripts must regenerate the pages; the host tool binary is not tracked
+for p in ('webpages/Makefile', 'websrc/scripts/Makefile'):
+    mk = (repo / 'ra305x_ap_adv/ra305x_router' / p).read_text()
+    assert re.search(r'^web_c/web_c\.o:[^\n]*\bwebcomp\.sh\b[^\n]*\bwebcomp_sin\.c\b', mk, re.M), 'web_c.o depends on webcomp.sh and webcomp_sin.c: ' + p
+    assert re.search(r'^webcomp_sin: webcomp_sin\.c', mk, re.M), 'webcomp_sin is rebuilt when its source changes: ' + p
+for f in ('webcomp.sh', 'webcomp_sin.c', 'Makefile', 'web.cfg'):
+    assert (repo / 'ra305x_ap_adv/ra305x_router/webpages' / f).read_bytes() == (repo / 'ra305x_ap_adv/ra305x_router/websrc/scripts' / f).read_bytes(), 'webpages copy equals websrc/scripts: ' + f
+assert re.search(r'^ra305x_ap_adv/ra305x_router/webpages/webcomp_sin$', (repo / '.gitignore').read_text(), re.M), 'webcomp_sin binary is ignored'
+assert 'cmp -s' in (repo / 'ra305x_ap_adv/ra305x_router/config/ap_router/Makefile').read_text(), 'scripts are copied by content'
 script = js_all
 js_ids = {i for i in re.findall(r"\$\('([^']+)'\)", script) if not i.endswith('-') and not re.match(r'net\d-', i)}  # netN-* are built by the script
 assert js_ids <= parser.ids, js_ids - parser.ids

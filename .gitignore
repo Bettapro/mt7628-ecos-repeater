@@ -66,3 +66,6 @@ ramtest.log
 # local folders inside the repository (images, logs, published releases)
 _misc/build/
 _misc/release/
+
+# host tool built from webcomp_sin.c by the webpages Makefile
+ra305x_ap_adv/ra305x_router/webpages/webcomp_sin

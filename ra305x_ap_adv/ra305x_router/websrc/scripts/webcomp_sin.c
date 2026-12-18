@@ -372,7 +372,7 @@ static int compile( char *infile, char *prefix, char *outdir, char *indexfile, c
 		printf("before proc_fake: proc_blk_len:%d\n", proc_blk_len);
 		
 		/* print page main function begin*/
-		fprintf(c1_outfp, "\n\nvoid web_%s(http_req *req, char *datap)\n{\n", basic_name);
+		fprintf(c1_outfp, "\n\nvoid web_%s(http_req *req, void *datap)\n{\n", basic_name);
 		//fprintf(h_outfp, "unsigned char %s[] = {\n", basic_name);
 		
 		if(process_inline_c) {

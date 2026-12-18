@@ -111,9 +111,10 @@ web:
 		rm -rf ./tmp ; \
 	fi
 	
+# copy by content, new date only on change: an old file with a newer date must not be kept (stale webcomp_sin)
 scripts:
 	mkdir -p $(DST)
-	cp -af $(SRC)/scripts/* $(DST)
+	for f in $(SRC)/scripts/* ; do cmp -s $$f $(DST)/`basename $$f` || cp -f $$f $(DST) ; done
 	
 .PHONY: all webpages outline upnp cgi auth web scripts
 

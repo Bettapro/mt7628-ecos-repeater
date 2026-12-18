@@ -62,7 +62,7 @@ rm -rf /work
 mkdir /work
 tar -xf "$SRC_TAR" -C /work
 cd /work
-# the tar gives all files the same date: the prebuilt host tool tracked in upstream would not be rebuilt (stale, no GZIP support)
+# safety net: the Makefiles now rebuild webcomp_sin when its source changes, but a stale prebuilt binary (upstream, no GZIP support) must never be used
 rm -f ra305x_ap_adv/ra305x_router/webpages/webcomp_sin
 echo "building commit $HASH (this repository is based on upstream ${UPSTREAM_COMMIT%"${UPSTREAM_COMMIT#???????}"})"
 # blocking tests: a failed test stops the build
