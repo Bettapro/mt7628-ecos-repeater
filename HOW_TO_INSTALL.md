@@ -173,5 +173,5 @@ Last resort: an SPI programmer (CH341A with a SOIC8 clip) and the `flash_full.bi
 
 ## References
 
-- Technical details, flash layout, procedures and open items: [NOTE.md](NOTE.md). Work log of every version: [_misc/notes/](_misc/notes/README.md).
+- Technical details, flash layout and procedures: [NOTE.md](NOTE.md). Open items: [_misc/backlog/](_misc/backlog/README.md). Work log of every version: [_misc/notes/](_misc/notes/README.md).
 - Historical patches 0001-0044: local archive outside the repository; the firmware is built with `_misc/tools/build.sh` (see NOTE.md).

@@ -2,7 +2,7 @@
 
 One file per version, moved unchanged from `NOTE.md` (owner request of 10/12/2026; backlog item B62). 
 Each file is the work diary of that release: what changed, build data, what was and was not tried on the device. 
-The current material (hardware, flash layout, procedures, backlog, lessons learned) stays in [`NOTE.md`](../../NOTE.md).
+The current material (hardware, flash layout, procedures, lessons learned) stays in [`NOTE.md`](../../NOTE.md); the open items are in [`_misc/backlog/`](../backlog/README.md).
 
 Publishing a version adds `_misc/notes/<version>.md` and one row here.
 

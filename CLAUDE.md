@@ -4,7 +4,7 @@ Alternative firmware for the **LV-WR01M-V1.1** Wi-Fi repeater: MT7628KN SoC with
 
 Origin: [eloirotava/mt7628-ecos-repeater](https://github.com/eloirotava/mt7628-ecos-repeater) at commit `3e0ff01e62e8d7c523c480586062c09d0e64c4fc`. Upstream is **archived**: no PRs or upstream proposals.
 
-This folder is the project's **only git repository** (branch `lv-wr01m`): firmware at the root, tools in `_misc/tools/`, history notes in `_misc/notes/`. Work sessions are opened here. Inside the repo, ignored by git: `_misc/build/` and `_misc/release/`. Other local material (`patches/`, `backup/`, `log/`, `vendor/`, `photo/`) is a local archive outside the repository, not referenced by path.
+This folder is the project's **only git repository** (branch `lv-wr01m`): firmware at the root, tools in `_misc/tools/`, history notes in `_misc/notes/`, backlog in `_misc/backlog/`. Work sessions are opened here. Inside the repo, ignored by git: `_misc/build/` and `_misc/release/`. Other local material (`patches/`, `backup/`, `log/`, `vendor/`, `photo/`) is a local archive outside the repository, not referenced by path.
 
 History: upstream 3e0ff01 + the historical patches 0001..0044 = commits "Patch 0001..0044". The patches are archive only: do not regenerate them or add new ones.
 
@@ -15,7 +15,7 @@ They take precedence over the general AZ guidelines.
 ### Language
 - **Code, comments, log messages, web page texts, `_misc/tools/`:** in English.
 - **Documentation:** English only (`CLAUDE.md`, `NOTE.md`, `_misc/notes/*.md`, `HOW_TO_INSTALL.md`). There are no Italian `*.it.md` versions: do not create them.
-- **Commits:** in English. Subject: short, a noun or past participle (e.g. `Version 3.6.22: closed backlog items`). When a commit closes backlog items, the body lists only those items, one line each with the ID (`- B12: ...`). No references to Claude and no `Co-Authored-By` in any commit.
+- **Commits:** in English. Subject: short, a noun or past participle (e.g. `Version 3.6.22: closed backlog items`). When a commit closes backlog items, the body lists only those items, one line each with the ID (`- BW012: ...`). No references to Claude and no `Co-Authored-By` in any commit.
 
 ### Code
 - On the lines you touch, follow the file's style: SDK C with tabs and braces as in the file; page JavaScript ES5, no frameworks.
@@ -47,7 +47,7 @@ There is only one device, and a flash error can make it unusable.
   1. copy the image to `_misc/release/`;
   2. add its hash to `_misc/release/SHA256SUMS.txt` and verify it with `sha256sum -c`;
   3. create `_misc/notes/<version>.md` with the notes (text and data of section "4. Publish", including the range of included commits, abbreviated hashes) and add the row to the index `_misc/notes/README.md` (version, date, title); no sections are added to `NOTE.md`;
-  4. update the open items ("Open items (backlog)" in `NOTE.md`): remove what the version resolves, add what was noticed and not done.
+  4. update the backlog (`_misc/backlog/`): delete the file and the index row of each item the version resolves, add a file and an index row for what was noticed and not done (next free ID number, see the index).
 - **Honest verification:** in each version's notes write what was tested on the device and what was not.
 
 ## Structure
@@ -58,6 +58,7 @@ There is only one device, and a flash error can make it unusable.
 | `tools/` | upstream tools and tests (`test_wifi_ui.py`, `*_test.c`, `*_test.js`) | yes |
 | `_misc/tools/` | clean build (`build.sh`), serial, TFTP, flash backup, test in RAM, U-Boot commands | yes |
 | `_misc/notes/` | `<version>.md` (diary of each version) and `README.md` (index) | yes |
+| `_misc/backlog/` | open items: `README.md` (index) and one `<ID>.md` per item | yes |
 | *(local archive)* `patches/` | historical archive 0001..0044 | outside the repo, no path |
 | `_misc/release/` | published images, `SHA256SUMS.txt`, screenshots | ignored by git |
 | `_misc/build/` | build output (`.img`, `.elf` with symbols, logs), `ramtest.log` | ignored by git |
@@ -90,7 +91,7 @@ See "Release and git". `_misc/notes/<version>.md` and the row in `_misc/notes/RE
 
 ## Technical notes to remember
 
-- **Work to do:** before proposing or starting changes, read "Open items (backlog)" in `NOTE.md`.
+- **Work to do:** before proposing or starting changes, read the backlog index `_misc/backlog/README.md`.
 - **MIPS 24KEc, little-endian:** unaligned accesses raise an exception and the device reboots.
   - Beware of fields added to structures holding packet buffers (bug 3.5.4-3.5.15 in `lib/ping.c`).
   - DMA areas must be 32-byte aligned: shared cache lines cause the `TxCoherent` hang (fixed in 3.5.12).
@@ -103,7 +104,7 @@ See "Release and git". `_misc/notes/<version>.md` and the row in `_misc/notes/RE
   - **Performance commands:** `os` then `cpuload` (CPU load), `mbuf` (network buffers, "Failed to get"), `iwpriv ra0 show stainfo=all` (clients and entry towards the main router, MODE `4001`), `iwpriv ra0 show reptinfo` (repeater MAC entries), `iwpriv apcli0 show stat` (global radio counters, not just apcli0).
   - **`iwpriv ra0 show wtbl` without `=<index>` reboots the device** (`strlen(NULL)` in `cmm_info.c:5515`): always write `wtbl=N`. The AID from `stainfo` does not always match the WTBL index. WTBL counters are reset at every rate-adaptation cycle: they are snapshots.
 - **Driver `FailedCount`** counts transmission attempts that failed and were then retransmitted, not lost frames (`hw_ctrl/cmm_asic_mt.c:1497-1530`). The "after retry" label in `ap_cfg.c` belongs to a branch not compiled for MT7628.
-- **Speed tests:** first check with `netsh wlan show interfaces` that the PC is connected to the repeater (BSSID `00:e0:20:...`): Windows goes back to the main network on its own, for example after a repeater reboot. Reference of 9/12/2026: main network 38/13 Mbps; through the repeater 19.4/5.7 after a reboot, 2-4 Mbps upload before (backlog in `NOTE.md`).
+- **Speed tests:** first check with `netsh wlan show interfaces` that the PC is connected to the repeater (BSSID `00:e0:20:...`): Windows goes back to the main network on its own, for example after a repeater reboot. Reference of 9/12/2026: main network 38/13 Mbps; through the repeater 19.4/5.7 after a reboot, 2-4 Mbps upload before (backlog in `_misc/backlog/`).
 - **Wi-Fi driver:** source in `ra305x_drivers/Jedi_7628/`, built with the firmware (not just a binary).
 - **NAT networks:** in repeater mode there is no DNS relay on the device. Clients get DNS from upstream and the isolation rules must leave it reachable (see `_misc/notes/3.6.16.md`).
 - **Wi-Fi driver commands:** `wlan_drv_set("raN", "Key=value")`. Access lists (`AccessPolicy`, `ACLAddEntry`, `ACLClearAll`) recheck connected clients on every change: turn the policy off while rebuilding a list (`wlan_apply_runtime`).
