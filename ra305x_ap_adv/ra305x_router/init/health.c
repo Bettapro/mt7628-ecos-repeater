@@ -509,9 +509,15 @@ void health_clock_sync(void)
 	health_clock();
 }
 
+/* called from main() right after the restart record is read, before the Wi-Fi driver and
+ * client_watch start: "Started" is the first entry of the event log, never after a client join */
+void health_started(void)
+{
+	health_event("Started (%s)", restart_reason_text(restart_reason_last(0)));
+}
+
 void health_tick(void)
 {
-	static int first = 1;
 	unsigned long up = uptime_s();
 	void *dev = ra0_dev();
 
@@ -536,10 +542,6 @@ void health_tick(void)
 			full = 0;
 	}
 	LAN_dhcp_watch();	/* LAN DHCP retries still scheduled */
-	if (first) {
-		first = 0;
-		health_event("Started (%s)", restart_reason_text(restart_reason_last(0)));
-	}
 	health_clock();
 	health_uplink(dev, up);
 	health_clients(dev);
