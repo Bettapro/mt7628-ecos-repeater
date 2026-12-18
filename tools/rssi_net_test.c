@@ -27,7 +27,7 @@ int wlan_net_off(int n) { (void)n; return 0; }
 
 int main(void)
 {
-	char out[ACL_NETS * 4 + 1];
+	char out[ACL_NETS * 4 + 1], out2[ACL_NETS * 4 + 1];
 	int n;
 
 	/* list: one value per network, empty field or 0 = off, short list = off for the rest */
@@ -65,6 +65,19 @@ int main(void)
 	assert(rssi_net_parse("-75;0;0;0;0;0;5", out, sizeof(out)) < 0);
 	assert(rssi_net_parse("-75;0;0;a;0;0;0", out, sizeof(out)) < 0 && rssi_net_parse("-;0;0;0;0;0;0", out, sizeof(out)) < 0);
 	assert(rssi_net_parse("-75;0;0;0;0;0;0", out, 28) < 0);			/* output too small */
+	/* one network saved with the network: only its field changes, the others keep their value */
+	assert(rssi_net_set("-70;0;-77;0;0;0;0", "", 2, -85, out, sizeof(out)) == 0 && !strcmp(out, "-70;-85;-77;0;0;0;0"));
+	assert(rssi_net_set("-70;-85;-77;0;0;0;0", "", 1, 0, out, sizeof(out)) == 0 && !strcmp(out, "0;-85;-77;0;0;0;0"));
+	assert(rssi_net_set("-70;0;0;0;0;0;0", "", 7, -90, out, sizeof(out)) == 0 && !strcmp(out, "-70;0;0;0;0;0;-90"));
+	/* empty list: the older global value stays on the other networks */
+	assert(rssi_net_set("", "-80", 3, -65, out, sizeof(out)) == 0 && !strcmp(out, "-80;-80;-65;-80;-80;-80;-80"));
+	assert(rssi_net_set("", "", 1, -60, out, sizeof(out)) == 0 && !strcmp(out, "-60;0;0;0;0;0;0"));
+	assert(rssi_net_set(NULL, NULL, 4, 0, out, sizeof(out)) == 0 && !strcmp(out, "0;0;0;0;0;0;0"));
+	/* the result is a list rssi_net_parse accepts */
+	assert(rssi_net_set("-70;0;-77;0;0;0;0", "", 5, -75, out, sizeof(out)) == 0 && rssi_net_parse(out, out2, sizeof(out2)) == 0 && !strcmp(out, out2));
+	assert(rssi_net_set("", "", 0, -70, out, sizeof(out)) < 0 && rssi_net_set("", "", 8, -70, out, sizeof(out)) < 0);
+	assert(rssi_net_set("", "", 1, -59, out, sizeof(out)) < 0 && rssi_net_set("", "", 1, -91, out, sizeof(out)) < 0);
+	assert(rssi_net_set("", "", 1, -70, out, 28) < 0);
 	printf("rssi_net_test: ok\n");
 	return 0;
 }

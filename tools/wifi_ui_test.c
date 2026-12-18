@@ -538,5 +538,14 @@ int main(void) {
  }
  puts("PASS: static routes (the saved lines come back after a failed write, new entries deleted from the last, list replaced, bad list refused)");
 #endif
+ /* device name (one name for SYS_NAME and SYS_MDNS_NAME): letters, digits, '-', 1-63, not at the ends */
+ {
+  char longname[80];
+  assert(device_name_valid("extender") && device_name_valid("A") && device_name_valid("a-b-9") && device_name_valid("9lives"));
+  assert(!device_name_valid(NULL) && !device_name_valid("") && !device_name_valid("-a") && !device_name_valid("a-") && !device_name_valid("a b") && !device_name_valid("a_b") && !device_name_valid("a.b") && !device_name_valid("caf\xc3\xa9"));
+  memset(longname, 'a', 63); longname[63] = 0; assert(device_name_valid(longname));
+  memset(longname, 'a', 64); longname[64] = 0; assert(!device_name_valid(longname));
+  puts("PASS: device name validation");
+ }
  return 0;
 }

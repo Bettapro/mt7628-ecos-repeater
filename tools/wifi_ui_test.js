@@ -292,10 +292,15 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert.strictEqual(f.els['wg-watchdog'].value, '0');
   f.els['wg-watchdog'].value = '3'; await f.els['wg-form'].listeners.submit({preventDefault() {}}); assert.strictEqual(f.posts().length, 0); assert(f.els['wg-msg'].textContent.includes('Watchdog'));
   f.els['wg-watchdog'].value = '30'; await f.els['wg-form'].listeners.submit({preventDefault() {}}); assert.strictEqual(f.posts()[0].options.body.get('WATCHDOG'), '30');
-  f = await fixture(Object.assign({}, base, {mdns_name: 'extender'}));
-  assert.strictEqual(f.els['mdns-name'].value, 'extender');
-  f.els['mdns-name'].value = '-bad'; await f.els['mdns-save'].listeners.click(); assert.strictEqual(f.posts().length, 0);
-  f.els['mdns-name'].value = 'tomada'; await f.els['mdns-save'].listeners.click();
+  f = await fixture(Object.assign({}, base, {device_name: 'extender'}));
+  assert.strictEqual(f.els['device-name'].value, 'extender');
+  assert.strictEqual(f.els['hdr-name'].textContent, 'extender', 'device name in the header'); assert.strictEqual(f.doc.title, 'extender', 'device name in the tab title');
+  for (const bad of ['-bad', 'bad-', '', 'a b', 'a_b', 'a.b', 'café', 'a'.repeat(64)]) { f.els['device-name'].value = bad; await f.els['mdns-save'].listeners.click(); assert.strictEqual(f.posts().length, 0, 'refused: ' + bad); }
+  const h = await fixture(Object.assign({}, base, {device_name: 'x'}));
+  for (const ok of ['a', '9lives', 'a-b', 'a'.repeat(63)]) { h.els['device-name'].value = ok; await h.els['mdns-save'].listeners.click(); assert.strictEqual(h.posts().pop().options.body.get('NAME'), ok, 'accepted: ' + ok); }
+  for (const none of [{}, {device_name: ''}, {device_name: '-x-'}]) { const g = await fixture(Object.assign({}, base, none)); assert.strictEqual(g.els['hdr-name'].textContent, 'MT7628KN Wi-Fi Extender', 'default header'); assert.strictEqual(g.doc.title, 'MT7628KN Wi-Fi Extender', 'default title'); }
+  f.els['device-name'].value = '-bad'; await f.els['mdns-save'].listeners.click();
+  f.els['device-name'].value = 'tomada'; await f.els['mdns-save'].listeners.click();
   p = f.posts()[0]; assert.strictEqual(p.url, '/system_apply.html'); assert.strictEqual(p.options.body.get('ACTION'), 'name'); assert.strictEqual(p.options.body.get('NAME'), 'tomada');
   f = await fixture(base); f.els['restore-file'].files = [{name: 'x.txt', size: 100}];
   await f.els.restore.listeners.click(); assert.strictEqual(f.posts().length, 0); assert(f.els['backup-msg'].textContent.includes('admin password'));
@@ -337,9 +342,9 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(form.includes('id="h-internet"') && form.includes('id="h-networks"') && form.includes('id="net-list"'));
     assert.strictEqual(form.match(/type="submit"/g).length, 1); assert(form.indexOf('type="submit"') > form.indexOf('id="net-list"'));
     assert(!page.includes('form="setup-form"') && !page.includes('wifi-form') && !page.includes('apply-internet'));
-    /* minimum signal in the radio card, speed limits and who may connect in Client access, the device list in Devices */
+    /* minimum signal in each network, speed limits and who may connect in Client access, the device list in Devices */
     const inPane = id => model.panes[model.where[id].pane].h2;
-    assert.strictEqual(inPane('cl-rssi-list'), 'h-radio'); assert.strictEqual(inPane('cl-down'), 'h-clacc');
+    assert.strictEqual(inPane('net-list'), 'h-networks'); assert(!ids.includes('cl-rssi-list') && !ids.includes('rssi-save') && !ids.includes('h-rssi'), 'no list of menus in the radio card'); assert.strictEqual(inPane('cl-down'), 'h-clacc');
     ['acl-nets', 'acl-save'].forEach(id => assert.strictEqual(inPane(id), 'h-clacc', id));
     ['dv-list', 'dv-mac', 'dv-name', 'dv-ip', 'dv-access', 'dv-nets', 'dv-add', 'dv-save', 'dv-msg'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
     ['allowed-list', 'blocked-list', 'acl-mac', 'acl-allow', 'res-list', 'res-save', 'h-dhcpres'].forEach(id => assert(!ids.includes(id), 'removed: ' + id));
@@ -392,27 +397,32 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(fbase); f.pane('h-clacc').open = false; f.els['cl-up'].value = '500';
   await f.els['climits-save'].listeners.click(); assert(f.posts().length === 0 && f.pane('h-clacc').open && f.els['cl-up'].focused);
 
-  /* Client limits: one POST for the three values; each part sends the saved value of the others */
-  const lbase = Object.assign({}, base, {rssi_net: [-70, 0, -77, 0, 0, 0, 0], rate_down: 10, rate_up: 5});
-  const menu = (fx, n) => fx.els['cl-rssi-list'].children[n - 1].children[1];
+  /* Minimum signal: a menu in the editor of each network, saved with the networks (RSSI<n>); the speed-limit save
+   * sends the list as read, so no network loses its value */
+  const lbase = Object.assign({}, fbase, {rssi_net: [-70, 0, -77, 0, 0, 0, 0], rate_down: 10, rate_up: 5});
+  const menu = (fx, n) => fx.els['net' + n + '-rssi'];
   f = await fixture(lbase);
   assert.strictEqual(f.els['cl-down'].value, '10'); assert.strictEqual(f.els['cl-up'].value, '5');
-  assert(f.els['cl-rssi-list'].children.length === 7, 'one menu per network');
   assert.deepStrictEqual([1, 2, 3, 4].map(n => menu(f, n).value), ['-70', '0', '-77', '0']);
   assert.deepStrictEqual(menu(f, 2).children.map(o => o.value), ['0', '-60', '-65', '-70', '-75', '-80', '-85', '-90']);
   assert(menu(f, 3).children.map(o => o.value).includes('-77'), 'a value saved from the older global key stays selectable');
-  f.els['cl-down'].value = '20';	/* not saved yet: not sent by the radio card */
-  menu(f, 2).value = '-85'; await f.els['rssi-save'].listeners.click();
+  assert(f.els['net2-box'].hidden && f.els['net3-box'].hidden, 'a network that is not active hides its menu with its editor');
+  assert(!f.els['net1-box'].hidden, 'an active network shows it');
+  f.els['net-count'].value = '2'; f.els['setup-form'].listeners.change();
+  assert(!f.els['net2-box'].hidden && f.els['net3-box'].hidden);
+  f.els['net2-ssid'].value = 'house'; f.els['net2-security'].value = 'open'; f.els['net2-type'].value = 'bridge'; f.els['setup-form'].listeners.change();
+  menu(f, 2).value = '-85'; await submit(f);
   p = f.posts()[0].options.body;
-  assert.deepStrictEqual([p.get('ACTION'), p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['clientlimits', '-70;-85;-77;0;0;0;0', '10', '5']);
-  assert(f.els['rssi-msg'].textContent.includes('Saved') && f.els['climits-msg'].textContent === '');
+  assert.strictEqual(p.get('RSSI1'), '-70'); assert.strictEqual(p.get('RSSI2'), '-85'); assert.strictEqual(p.get('RSSI3'), null, 'inactive networks send nothing');
+  f = await fixture(lbase);
+  f.els['cl-down'].value = '20'; menu(f, 2).value = '-85';	/* not saved yet: not sent by the speed-limit button */
   await f.els['climits-save'].listeners.click();
-  p = f.posts()[1].options.body;
-  assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['-70;-85;-77;0;0;0;0', '20', '5'], 'the signals saved before are kept');
+  p = f.posts()[0].options.body;
+  assert.deepStrictEqual([p.get('ACTION'), p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['clientlimits', '-70;0;-77;0;0;0;0', '20', '5'], 'the saved signals are kept');
   assert(f.els['climits-msg'].textContent.includes('20 Mbps'));
   f = await fixture(lbase); f.els['cl-up'].value = '0'; await f.els['climits-save'].listeners.click();
   p = f.posts()[0].options.body; assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['-70;0;-77;0;0;0;0', '10', '0']);
-  f = await fixture(base); await f.els['rssi-save'].listeners.click();
+  f = await fixture(base); await f.els['climits-save'].listeners.click();
   p = f.posts()[0].options.body; assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['0;0;0;0;0;0;0', '0', '0']);
 
   /* Mode: from the uplink and the types of the active networks, the same words in Status and
@@ -772,7 +782,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const settle = () => new Promise(r => setImmediate(r));
     const lz = (extra, st) => fixture(Object.assign({}, fbase, st || {}), Object.assign({lazy: true}, extra));
     const tabMod = {network: '/network.js', vpn: '/vpn.js', system: '/system.js', maintenance: '/maint.js'};
-    const wgState = {wireguard: withWg({}).wireguard, admin_password_set: 1, mdns_name: 'extender'};
+    const wgState = {wireguard: withWg({}).wireguard, admin_password_set: 1, device_name: 'extender'};
     /* (a) not with the Status tab; each tab loads its own file, once; the fields are filled when the module runs */
     f = await lz({}, wgState);
     assert.deepStrictEqual(f.scripts, [], 'no module with the Status tab');
@@ -784,7 +794,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       assert.deepStrictEqual(f.scripts, seen, t + ' loads ' + src + ' and nothing else');
       assert.strictEqual(f.els['mod-msg'].textContent, '', t + ': no message once loaded');
     }
-    assert.strictEqual(f.els['wg-port'].value, '51820', 'vpn.js filled the VPN card'); assert.strictEqual(f.els['mdns-name'].value, 'extender', 'system.js filled the name card');
+    assert.strictEqual(f.els['wg-port'].value, '51820', 'vpn.js filled the VPN card'); assert.strictEqual(f.els['device-name'].value, 'extender', 'system.js filled the name card');
     assert.strictEqual(f.els['net1-ssid'].value, 'Extender-A03E9C1D0E54', 'network.js filled the networks');
     await f.tab('status'); await f.tab('network'); await f.tab('vpn'); await f.tab('maintenance'); await f.tab('system');
     assert.deepStrictEqual(f.scripts, seen, 'each module is loaded once');
@@ -833,11 +843,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(f.scripts, [], 'settings never read: no module'); assert.strictEqual(f.els['mod-msg'].textContent, '');
 
     /* (f) the fields of System and Maintenance are filled by their module as before (Network and VPN: (a)) */
-    f = await lz({}, {log_server: '10.0.0.9', drv_log: 3, reboot_at: '04:30', uplink_wd: 20, mdns_name: 'nodo'});
+    f = await lz({}, {log_server: '10.0.0.9', drv_log: 3, reboot_at: '04:30', uplink_wd: 20, device_name: 'nodo'});
     await f.tab('maintenance'); await f.tab('system');
     assert.strictEqual(f.els['log-server'].value, '10.0.0.9'); assert.strictEqual(f.els['drv-log'].value, '3'); assert.strictEqual(f.els['reboot-mode'].value, 'on');
     assert.strictEqual(f.els['reboot-time'].value, '04:30'); assert(!f.els['reboot-time-box'].hidden); assert.strictEqual(f.els['uplink-wd'].value, '20');
-    assert.strictEqual(f.els['mdns-name'].value, 'nodo');
+    assert.strictEqual(f.els['device-name'].value, 'nodo');
 
     /* a load error is not shown on the tabs that need no module (the message belongs to the tab that failed) */
     f = await lz({loadFail: {'/maint.js': 2}}); await f.tab('maintenance');

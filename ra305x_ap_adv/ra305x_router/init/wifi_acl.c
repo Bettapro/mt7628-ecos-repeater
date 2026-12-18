@@ -707,3 +707,19 @@ int rssi_net_parse(const char *in, char *out, int len)
 	}
 	return 0;
 }
+
+int rssi_net_set(const char *list, const char *global, int net, int value, char *out, int len)
+{
+	int k, o = 0;
+
+	if (net < 1 || net > ACL_NETS || !out || len < ACL_NETS * 4 + 1)
+		return -1;
+	if (value != 0 && (value < -90 || value > -60))
+		return -1;
+	for (k = 1; k <= ACL_NETS; k++) {
+		int v = k == net ? value : rssi_net_get(list, global, k);
+
+		o += snprintf(out + o, len - o, "%s%d", k > 1 ? ";" : "", v);
+	}
+	return 0;
+}

@@ -285,6 +285,17 @@ static int wifi_ui_key(const char *s)
 
 static void wifi_ui_json(http_req *req, const char *s);
 
+/* a valid device name: 1-63 ASCII letters, digits or '-', not at the ends (a host name for DHCP and mDNS) */
+static int device_name_valid(const char *name)
+{
+    int i, n = name ? (int)strlen(name) : 0;
+    if (n < 1 || n > 63 || name[0] == '-' || name[n - 1] == '-') return 0;
+    for (i = 0; i < n; i++)
+        if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z') || (name[i] >= '0' && name[i] <= '9') || name[i] == '-')) return 0;
+    return 1;
+}
+/* END device name */
+
 /* the devices list (init/wifi_acl.c) as [{"mac":"..","name":"..","ip":"..","access":"default|allow|block","nets":[1,3]},...]
  * (nets [] = every network) */
 static void wifi_ui_devices_json(http_req *req)
@@ -566,6 +577,9 @@ void CGI_wifi_state(http_req *req)
     }
     val[0] = '\0'; CFG_get_str(CFG_SYS_MDNS_NAME, val);
     WEB_printf(req, ",\"mdns_name\":"); wifi_ui_json(req, val);
+    /* the device name: the mDNS name if it is valid, else SYS_NAME if valid, else empty (the page shows its default) */
+    if (!device_name_valid(val)) { val[0] = '\0'; CFG_get_str(CFG_SYS_NAME, val); if (!device_name_valid(val)) val[0] = '\0'; }
+    WEB_printf(req, ",\"device_name\":"); wifi_ui_json(req, val);
     {
         extern unsigned long wg_ecos_unix_time(int sync);
         extern int sched_tz(void);
@@ -7585,7 +7599,9 @@ void CGI_setup_apply(http_req *req)
 {
     extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
     char key[16], *v, *uplink, *upssid, *upsec, *upkey, *bssid, *channel, *eth, *dhcp1, *mat, *end;
-    char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *type[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *sched[NET_MAX], *vlan[NET_MAX];
+    char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *type[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *sched[NET_MAX], *vlan[NET_MAX], *rssi[NET_MAX];
+    char rlist[256], rglob[16], rtmp[ACL_NETS * 4 + 1];
+    int rssi_any = 0;
     unsigned long ip[NET_MAX], mask[NET_MAX];
     char auth[256], enc[256], nofw[256], tmp[256], cur[256], curup[64], curupkey[80], countstr[4];
     char lanip[20], lanmask[20], dstart[20], dend[20];
@@ -7643,6 +7659,12 @@ void CGI_setup_apply(http_req *req)
         sprintf(key, "ISOLATE%d", n + 1); iso[n] = WEB_query(req, key);
         sprintf(key, "VIA%d", n + 1); via[n] = WEB_query(req, key);
         sprintf(key, "SCHED%d", n + 1); sched[n] = WEB_query(req, key);
+        sprintf(key, "RSSI%d", n + 1); rssi[n] = WEB_query(req, key);
+        if (rssi[n] && *rssi[n]) {
+            long rv = strtol(rssi[n], &end, 10);
+            if (*end || (rv != 0 && (rv < -90 || rv > -60))) { WEB_printf(req,"ERROR: RSSI%d must be 0 (off) or -90 to -60 dBm", n + 1); return; }
+            rssi_any = 1;
+        } else rssi[n] = NULL;
         if (sched[n] && *sched[n]) {
             extern int sched_parse(const char *s, int *from, int *to);
             int f, t;
@@ -7769,6 +7791,9 @@ void CGI_setup_apply(http_req *req)
     CFG_get_str(CFG_WLN_AuthMode, auth);
     CFG_get_str(CFG_WLN_EncrypType, enc);
     CFG_get_str(CFG_WLN_NoForwarding, nofw);
+    rlist[0] = rglob[0] = 0;
+    CFG_get_str(CFG_SYS_RSSI_NET, rlist);
+    CFG_get_str(CFG_SYS_RSSI_MIN, rglob);
     for (n = 0; n < count; n++) {
         net_list_set(tmp, auth, n, strcmp(sec[n],"open") ? "WPA2PSK" : "OPEN", "OPEN"); strcpy(auth, tmp);
         net_list_set(tmp, enc, n, strcmp(sec[n],"open") ? "AES" : "NONE", "NONE"); strcpy(enc, tmp);
@@ -7777,9 +7802,17 @@ void CGI_setup_apply(http_req *req)
         if (pw[n]) SET(net_key_ids[n], strcmp(sec[n],"open") ? pw[n] : "");
         if (n) SET(net_ip_ids[n - 1], nat[n] ? addr[n] : "");
         if (n) SET(net_sched_ids[n - 1], sched[n] ? sched[n] : "");
+        if (rssi[n]) {
+            rssi_net_set(rlist, rglob, n + 1, atoi(rssi[n]), rtmp, sizeof(rtmp)); /* value checked above */
+            strcpy(rlist, rtmp);
+        }
         SET(n ? net_inet_ids[n - 1] : CFG_SYS_NET1_INTERNET, nat[n] && inet[n] ? inet[n] : "1");
         SET(n ? net_reach_ids[n - 1] : CFG_SYS_NET1_REACH, nat[n] && reach[n] ? reach[n] : (n ? "" : "device"));
         SET(n ? net_via_ids[n - 1] : CFG_SYS_NET1_VIA, nat[n] && via[n] ? via[n] : "wan");
+    }
+    if (rssi_any) {
+        SET(CFG_SYS_RSSI_NET, rlist);
+        SET(CFG_SYS_RSSI_MIN, "");
     }
     /* VLAN IDs: networks past COUNT get none */
     for (n = 1; n < NET_MAX; n++) SET(net_vlan_ids[n - 1], n < count && vlan[n] ? vlan[n] : "");
@@ -7998,15 +8031,15 @@ void CGI_system_apply(http_req *req)
         WEB_printf(req,"OK");
         CGI_reset_default();
     } else if (action && !strcmp(action,"name")) {
-        /* mDNS host name (<name>.local): letters, digits and '-', 1-63; empty turns it off */
+        /* device name: DHCP host name (SYS_NAME) and mDNS name (<name>.local) together; letters, digits and '-', 1-63 */
         char *name = WEB_query(req,"NAME");
-        int i, n = name ? (int)strlen(name) : -1;
-        if (n < 0 || n > 63 || (n && (name[0] == '-' || name[n - 1] == '-'))) { WEB_printf(req,"ERROR: NAME must be 1-63 letters, digits or '-' (not at the ends), or empty"); return; }
-        for (i = 0; i < n; i++)
-            if (!isalnum((unsigned char)name[i]) && name[i] != '-') { WEB_printf(req,"ERROR: NAME must be 1-63 letters, digits or '-' (not at the ends), or empty"); return; }
-        if (CFG_set_str(CFG_SYS_MDNS_NAME, name) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (!device_name_valid(name)) { WEB_printf(req,"ERROR: NAME must be 1-63 letters, digits or '-' (not at the ends)"); return; }
+        if (CFG_set_str(CFG_SYS_NAME, name) < 0 || CFG_set_str(CFG_SYS_MDNS_NAME, name) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
+        /* the DHCP host name is sent when the uplink address is requested: restart to apply it */
         WEB_printf(req,"OK");
+        restart_reason_set(RR_REQUESTED, 0);
+        mon_snd_cmd(MON_CMD_REBOOT);
     } else if (action && !strcmp(action,"time")) {
         /* local time offset from UTC in minutes, for the network schedule */
         /* also accepts "EU:<minutes>" (0, 60, 120): automatic EU summer time */

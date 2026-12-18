@@ -297,6 +297,12 @@ assert '!strcmp(action,"wifiaccess")' in cgi_src and 'acl_lockout(' in cgi_src a
 sys_apply = cgi_src[cgi_src.index('void CGI_system_apply(http_req *req)'):]
 assert 'devices_ui_client(req);' in sys_apply and 'devices_ui_list(req);' in sys_apply and 'devices_ui_nets(req);' in sys_apply
 assert '!strcmp(action,"devices")' in sys_apply and '!strcmp(action,"client")' in sys_apply and '"dhcpres"' not in cgi_src, 'ACTION=devices added, ACTION=dhcpres removed'
+# one device name (B66): the name action sets both keys, refuses invalid names, restarts; the JSON exposes it
+name_act = sys_apply[sys_apply.index('!strcmp(action,"name")'):sys_apply.index('!strcmp(action,"time")')]
+assert 'device_name_valid(name)' in name_act and 'CFG_set_str(CFG_SYS_NAME, name)' in name_act and 'CFG_set_str(CFG_SYS_MDNS_NAME, name)' in name_act, 'one name sets SYS_NAME and SYS_MDNS_NAME'
+assert name_act.index('device_name_valid') < name_act.index('CFG_set_str'), 'invalid names are refused before any key is written'
+assert 'MON_CMD_REBOOT' in name_act, 'the DHCP host name applies after a restart'
+assert '\\"device_name\\":' in cgi_src and 'id="device-name"' in page and 'id="mdns-name"' not in page and 'id="hdr-name"' in page
 save_dev = cgi_src[cgi_src.index('static int devices_ui_save('):cgi_src.index('static void devices_ui_list(')]
 assert save_dev.index('acl_lockout(') < save_dev.index('dev_save(') < save_dev.index('cfg_commit_save()') < save_dev.index('wlan_apply_runtime();') < save_dev.index('DHCPD_reservations_reload();'), 'one validation, one save, then the Wi-Fi apply and the DHCP reload'
 # the DHCP servers read the fixed addresses of the devices list
@@ -318,6 +324,8 @@ assert 'rssi_net_get(rnet, v, n + 1)' in lan_c and 'CFG_SYS_RSSI_NET' in lan_c a
 assert 'CFG_SYS_(229,CFG_TYPE_STR)' in cfg_id and 'CFG_STR_ENTRY_( SYS_RSSI_NET )' in (router / 'cfg/cfg_data.c').read_text() and re.search(r'^SYS_RSSI_NET=$', (router / 'config/ap_router/outline/profile.txt').read_text(), re.M)
 cgi_c = (router / 'websrc/cgi/cgi_v2/cgi_api.c').read_text(errors='replace')
 assert 'rssi_net_parse(rs, rb, sizeof(rb))' in cgi_c and '\\"rssi_net\\":[' in cgi_c and 'rssi_min' not in cgi_c
+assert 'rssi_net_set(rlist, rglob, n + 1, atoi(rssi[n])' in cgi_c and 'RSSI%d must be 0 (off) or -90 to -60 dBm' in cgi_c and 'SET(CFG_SYS_RSSI_NET, rlist)' in cgi_c, 'setup_apply merges RSSI<n> into the list'
+assert 'cl-rssi' not in (web / 'index.html').read_text() and "'-rssi'" in (web / 'network.js').read_text() and "body.set('RSSI' + n" in (web / 'network.js').read_text(), 'minimum signal menu per network'
 print('PASS: minimum signal per network (list parsing, older global value, range, apply per raN, keys, CGI)')
 assert re.search(r'if \(r\.changed & GROUP_C_CLIENTS\) \{\s+wlan_apply_runtime\(\);\s+DHCPD_reservations_reload\(\);', grp_c), 'a member applies the Wi-Fi access and reloads the fixed addresses'
 assert '#define GROUP_C_ALL\t\t0x5f' in grp_h, 'bit 0x20 (old DHCP category) unused'

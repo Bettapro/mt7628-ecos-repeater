@@ -103,11 +103,11 @@ $('tz-save').addEventListener('click', function () {
   }).then(null, function (err) { msg(out, err.message || 'Could not save the offset.', 'bad'); });
 });
 $('mdns-save').addEventListener('click', function () {
-  var out = $('mdns-msg'), name = $('mdns-name').value.trim(), body = new URLSearchParams();
-  if (name && !/^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(name)) return msg(out, 'Name: letters, digits and “-” (not at the ends), up to 63; or empty.', 'bad');
+  var out = $('mdns-msg'), name = $('device-name').value.trim(), body = new URLSearchParams();
+  if (!/^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(name)) return msg(out, 'Name: 1-63 letters, digits or “-” (not at the ends).', 'bad');
   body.set('ACTION', 'name'); body.set('NAME', name);
   return postOK('/system_apply.html', body).then(function () {
-    msg(out, name ? 'Saved. The device answers as ' + name + '.local now.' : 'Saved. mDNS is off.', 'good');
+    msg(out, 'Saved. The device restarts and answers as ' + name + '.local.', 'good');
   }).then(null, function (err) { msg(out, err.message || 'Could not save the name.', 'bad'); });
 });
 /* LEDs (System tab): on, off, or off during a window */
@@ -262,7 +262,7 @@ $('btn-save').addEventListener('click', function () {
 
 function fillSystem() {
   $('admin-user').value = state.admin_user || 'admin';
-  $('mdns-name').value = state.mdns_name || '';
+  $('device-name').value = state.device_name || '';
   tzSelect(state.tz_setting || String(state.tz_offset != null ? state.tz_offset : -180));
   $('telnet-mode').value = state.telnet_off ? 'off' : 'on';
   ledFill();

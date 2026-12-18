@@ -106,5 +106,8 @@ int rssi_net_get(const char *list, const char *global, int net);
 /* checks the page's list (exactly ACL_NETS fields, each 0 or -90..-60) and writes it to out
  * (room for ACL_NETS * 4 + 1) in the stored form. 0 or -1 */
 int rssi_net_parse(const char *in, char *out, int len);
+/* the stored list with only network net (1-7) set to value (0 or -90..-60); the other networks keep
+ * their value (rssi_net_get, so an empty list starts from global). out has room for ACL_NETS * 4 + 1. 0 or -1 */
+int rssi_net_set(const char *list, const char *global, int net, int value, char *out, int len);
 
 #endif

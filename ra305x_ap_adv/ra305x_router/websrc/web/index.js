@@ -292,6 +292,10 @@ function renderStatus() {
     try { built = bd.toLocaleString(undefined, {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}); }
     catch (e) { built = bd.toISOString().slice(0, 16).replace('T', ' ') + ' UTC'; }
   }
+  /* the device name in the header and the tab title; the default when none is set */
+  var devName = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(state.device_name || '') ? state.device_name : 'MT7628KN Wi-Fi Extender';
+  $('hdr-name').textContent = devName;
+  document.title = devName;
   $('subtitle').textContent = 'Firmware ' + (state.version || '?') + (built ? ' · built ' + built : '');
   $('st-mode').textContent = (rep ? 'Wi-Fi' : 'Ethernet cable' + (state.wan_address ? ' (' + state.wan_address + ')' : '')) + (state.ethernet === 'net1' ? ' · Ethernet port in network 1' : '');
   $('st-ssid').textContent = (state.ssid || '–') + (state.device_security === 'open' ? ' (open)' : ' (WPA2)');

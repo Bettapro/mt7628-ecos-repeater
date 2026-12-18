@@ -205,7 +205,7 @@ $('backup').addEventListener('click', function () {
     if (!/^#PROFILE/.test(text)) throw new Error(text.replace(/^ERROR:\s*/, '') || 'Could not read the settings.');
     var a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], {type: 'text/plain'}));
-    a.download = (state.mdns_name || 'extender') + '-settings.txt';
+    a.download = (state.device_name || 'extender') + '-settings.txt';
     document.body.appendChild(a); a.click(); a.remove();
     msg(out, 'Settings downloaded. Keep the file private: it contains passwords.', 'good');
   }).then(null, function (err) { msg(out, err.message || 'Could not download the settings.', 'bad'); });

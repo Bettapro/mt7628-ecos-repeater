@@ -14,7 +14,7 @@
 <aside class="side">
 <header>
 <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect width='64' height='64' rx='14' fill='#1f5fbf'/><rect x='22' y='9' width='5' height='11' rx='2.5' fill='#fff'/><rect x='37' y='9' width='5' height='11' rx='2.5' fill='#fff'/><path d='M14 34a25 25 0 0 1 36 0M20.5 41a16 16 0 0 1 23 0M27 48a7 7 0 0 1 10 0' fill='none' stroke='#fff' stroke-width='4.5' stroke-linecap='round'/><circle cx='32' cy='54' r='3.2' fill='#fff'/></svg>
-<div class="hdr-text"><h1>MT7628KN Wi-Fi Extender<span id="hdr-pill" class="pill" hidden>–</span></h1>
+<div class="hdr-text"><h1><span id="hdr-name">MT7628KN Wi-Fi Extender</span><span id="hdr-pill" class="pill" hidden>–</span></h1>
 <p id="subtitle">Firmware information unavailable</p></div>
 </header>
 
@@ -260,11 +260,6 @@
 <p id="chan-legend" class="hint" hidden>Bar height: networks on the channel (a 40 MHz network counts on both its channels). Colour: strongest signal, <span class="good">weak</span>, <span class="warn">medium</span> or <span class="bad">strong</span>. <strong>▲</strong> current channel, <strong>★</strong> least used of 1, 6 and 11.</p>
 <p id="chan-summary" class="msg" role="status" aria-live="polite"></p>
 <p id="chan-detail" class="hint"></p>
-<h3 id="h-rssi">Minimum client signal</h3>
-<div id="cl-rssi-list"></div>
-<small>One menu per network. Applied at once, without a restart. Below its value on a network, new connections to that network are refused; a connected client is disconnected 5 dB below it, so it can move to the main router.</small>
-<div class="row actions"><button type="button" id="rssi-save">Save</button></div>
-<p id="rssi-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 
 <details class="pane" aria-labelledby="h-address" id="address"><summary><h2 id="h-address">Device address</h2></summary>
@@ -736,11 +731,11 @@
 </select>
 <small id="tz-hint">Used by network schedules. -180 is Brasília time.</small>
 <div class="row actions"><button type="button" id="tz-save">Save time zone</button></div>
-<h3>Name on the network</h3>
-<label for="mdns-name">mDNS name</label>
-<input id="mdns-name" maxlength="63" autocomplete="off" spellcheck="false" placeholder="extender">
-<small id="mdns-hint">Reachable as http://&lt;name&gt;.local/ from computers and phones on its networks. Letters, digits and “-”; empty turns it off.</small>
-<div class="row actions"><button type="button" id="mdns-save">Save name</button></div>
+<h3>Device name</h3>
+<label for="device-name">Device name</label>
+<input id="device-name" maxlength="63" autocomplete="off" spellcheck="false" placeholder="extender">
+<small id="mdns-hint">Identifies the device on this page, on the main router (DHCP) and as http://&lt;name&gt;.local/. Changing it changes the .local address too, and restarts the device. Letters, digits and “-”, up to 63.</small>
+<div class="row actions"><button type="button" id="mdns-save">Save name and restart</button></div>
 <p id="mdns-msg" class="msg" role="status" aria-live="polite"></p>
 <h3 id="h-region">Wi-Fi region</h3>
 <label for="region">Country (2.4 GHz channels allowed)</label>

@@ -25,6 +25,7 @@ channelMenu();
 
 function currentUplink() { var r = setupForm.querySelector('input[name=UPLINK]:checked'); return r ? r.value : 'cable'; }
 function isRepeater() { return currentUplink() === 'wifi'; } /* has a Wi-Fi uplink */
+var RSSI_STEPS = [-60, -65, -70, -75, -80, -85, -90]; /* minimum client signal menu, dBm */
 var NET_MAX = 7; /* 8 beacons on the radio, one kept for a Wi-Fi uplink */
 var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6, 7].map(function (n) { return ['net' + n, 'Network ' + n]; }), [['lan', 'Local network on the Internet side'], ['wg', 'WireGuard']]);
 (function () {
@@ -113,6 +114,8 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     });
     fs = keep;
     check('net' + n + '-isolate', 'Clients cannot see each other');
+    select('net' + n + '-rssi', 'Refuse clients weaker than', [['0', 'Off']].concat(RSSI_STEPS.map(function (v) { return [String(v), v + ' dBm']; })));
+    var rh = document.createElement('small'); rh.textContent = 'New connections below this signal are refused; a connected client is disconnected 5 dB below it, so it can move to the main router. Saved with the network.'; add(rh);
     if (n > 1) {
       input('net' + n + '-sched', 'On only between (local time, optional)', {maxLength: 11, spellcheck: false, autocomplete: 'off', placeholder: '08:00-22:00'});
       var sh = document.createElement('small'); sh.id = 'net' + n + '-sched-hint'; add(sh);
@@ -482,6 +485,7 @@ setupForm.addEventListener('submit', function (e) {
       body.set('REACH' + n, REACH.map(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); return c && c.checked ? rr[0] : ''; }).filter(Boolean).join(','));
     }
     body.set('ISOLATE' + n, $('net' + n + '-isolate').checked ? '1' : '0');
+    body.set('RSSI' + n, $('net' + n + '-rssi').value);
     if (n > 1) {
       var sc = $('net' + n + '-sched').value.trim();
       if (sc && !/^([01]\d|2[0-3]):[0-5]\d-(([01]\d|2[0-3]):[0-5]\d|24:00)$/.test(sc)) return bad('net' + n + '-sched', 'Network ' + n + ': schedule HH:MM-HH:MM, for example 08:00-22:00, or empty.');
@@ -826,47 +830,31 @@ $('acl-save').addEventListener('click', function () {
     msg(out, nets.length ? 'Saved. Applied at once: network ' + nets.join(', ') + ' refuses the devices not allowed.' : 'Saved. Every network is open to everyone except the blocked devices.', 'good');
   }).then(null, function (err) { msg(out, err.message || 'Could not save.', 'bad'); });
 });
-/* Minimum signal per network: one menu for each of the NET_MAX networks, built here under the
- * single menu of the page (hidden); the signal saved is sent back by the other save button */
-var rssiMenus = [];
-var RSSI_STEPS = [-60, -65, -70, -75, -80, -85, -90];
+/* Minimum signal per network: the menu of each network (net<n>-rssi) is saved with the networks (setup_apply, RSSI<n>);
+ * the list kept here is sent back whole by the speed-limit save, so no network loses its value */
 function rssiSaved() {
   var s = state.rssi_net || [], r = [], n;
   for (n = 0; n < NET_MAX; n++) r.push(+s[n] || 0);
   return r;
 }
 function rssiFill() {
-  var host = $('cl-rssi-list'), n, row, sel, i, v, saved = rssiSaved();
-  if (!rssiMenus.length) {
-    for (n = 1; n <= NET_MAX; n++) {
-      row = document.createElement('div');
-      var lab = document.createElement('label');
-      lab.textContent = 'Network ' + n + ': refuse clients weaker than';
-      sel = document.createElement('select');
-      sel.id = 'cl-rssi-' + n;
-      lab.htmlFor = sel.id;
-      row.appendChild(lab); row.appendChild(sel);
-      host.appendChild(row);
-      rssiMenus.push({row: row, sel: sel});
-    }
-  }
-  for (n = 0; n < NET_MAX; n++) {
-    sel = rssiMenus[n].sel;
+  var saved = rssiSaved(), n, sel, i, v, opts;
+  for (n = 1; n <= NET_MAX; n++) {
+    sel = $('net' + n + '-rssi');
+    opts = [0].concat(RSSI_STEPS);
+    if (opts.indexOf(saved[n - 1]) < 0) opts.push(saved[n - 1]);
     sel.textContent = '';
-    var opts = [0].concat(RSSI_STEPS);
-    if (opts.indexOf(saved[n]) < 0) opts.push(saved[n]);
     for (i = 0; i < opts.length; i++) {
       v = document.createElement('option');
       v.value = String(opts[i]);
       v.textContent = opts[i] ? opts[i] + ' dBm' : 'Off';
       sel.appendChild(v);
     }
-    sel.value = String(saved[n]);
+    sel.value = String(saved[n - 1]);
   }
 }
-/* Client limits: one request sets the minimum signal (Wi-Fi radio pane) and the speed limits
- * (Client access pane) together; each pane saves its own part and sends the saved value of the
- * other, so nothing else changes */
+/* Client limits: the request carries the minimum signal list too (kept from the last read); only the
+ * speed limits change here */
 function clientLimits(rssi, dn, up, out, done) {
   var body = new URLSearchParams();
   body.set('ACTION', 'clientlimits'); body.set('RSSI', rssi.join(';')); body.set('DOWN', String(dn)); body.set('UP', String(up));
@@ -875,10 +863,6 @@ function clientLimits(rssi, dn, up, out, done) {
     msg(out, done, 'good');
   }).then(null, function (err) { msg(out, err.message || 'Could not save.', 'bad'); });
 }
-$('rssi-save').addEventListener('click', function () {
-  var v = rssiMenus.map(function (r) { return +r.sel.value || 0; });
-  return clientLimits(v, +state.rate_down || 0, +state.rate_up || 0, $('rssi-msg'), v.some(function (x) { return x; }) ? 'Saved and applied: on each network, clients weaker than its minimum are refused.' : 'Saved and applied: no minimum signal.');
-});
 $('climits-save').addEventListener('click', function () {
   var out = $('climits-msg'), dn = $('cl-down').value.trim() || '0', up = $('cl-up').value.trim() || '0';
   if (!/^\d{1,3}$/.test(dn) || +dn > 200) { msg(out, 'Speed limits: whole numbers from 0 (none) to 200 Mbps.', 'bad'); return reveal($('cl-down')); }
