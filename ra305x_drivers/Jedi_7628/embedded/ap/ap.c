@@ -1417,6 +1417,11 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 			pEntry->BTMDisassocCount--;
 #endif /* CONFIG_HOTSPOT_R2 */
 
+#if defined(MT_PS) && (defined(MT7603) || defined(MT7628))
+		/* 2b. LV-WR01M 3.6.23: waiting too long for the retrieve mailbox (atomic check and transition in MtPsCrQTimeout) */
+		MtPsCrQTimeout(pAd, pEntry->wcid, cyg_current_time());
+#endif
+
 		/* 3. garbage collect the ps_queue if the STA has being idle for a while */
 		if ((pEntry->PsMode == PWR_SAVE) && (tr_entry->ps_state == APPS_RETRIEVE_DONE || tr_entry->ps_state == APPS_RETRIEVE_IDLE))
 		{

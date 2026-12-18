@@ -415,8 +415,6 @@ static VOID CmdPsRetrieveStartRspFromCR(RTMP_ADAPTER *pAd, char *Data, UINT16 Le
 	STA_TR_ENTRY *tr_entry;
 	NDIS_STATUS token_status;
 	unsigned char q_idx;
-	struct tx_swq_fifo *ps_fifo_swq;
-	UINT deq_qid;
 
    EvtPsRetrieveStart = (P_EXT_EVENT_AP_PS_RETRIEVE_T)Data;
    WlanIdx = le2cpu32(EvtPsRetrieveStart->u4Param1);
@@ -489,30 +487,8 @@ static VOID CmdPsRetrieveStartRspFromCR(RTMP_ADAPTER *pAd, char *Data, UINT16 Le
 	}
 
 NEXT:
-	ps_fifo_swq = &pAd->apps_cr_q;
-	deq_qid = ps_fifo_swq->deqIdx;
-	while (ps_fifo_swq->swq[deq_qid] != 0) {
-		WlanIdx = ps_fifo_swq->swq[deq_qid];
-		pEntry = &pAd->MacTab.Content[WlanIdx];
-   tr_entry = &pAd->MacTab.tr_entry[WlanIdx];
-
-		if (pEntry->PsMode == PWR_ACTIVE) {
-			ps_fifo_swq->swq[deq_qid]  = 0;
-			INC_RING_INDEX(ps_fifo_swq->deqIdx, TX_SWQ_FIFO_LEN);	
-			tr_entry->ps_state = APPS_RETRIEVE_IDLE;
-			MtHandleRxPsPoll(pAd, &pEntry->Addr[0], WlanIdx, TRUE);
-			deq_qid = ps_fifo_swq->deqIdx;
-		} else {
-			if (MtStartPSRetrieve(pAd, ps_fifo_swq->swq[deq_qid]) == TRUE) {
-				ps_fifo_swq->swq[deq_qid]  = 0;
-				INC_RING_INDEX(ps_fifo_swq->deqIdx, TX_SWQ_FIFO_LEN);	
-				tr_entry->ps_state = APPS_RETRIEVE_START_PS;
-			} else {
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, ("=======> Error %s(%d) wcid=%d,  tr_entry->ps_state=%d\n", __FUNCTION__, __LINE__, ps_fifo_swq->swq[deq_qid], tr_entry->ps_state)); 
-			}
-			break;			
-		}
-	}
+	/* the queue of clients waiting for the mailbox is served here and by the one second tick */
+	MtPsCrQDrain(pAd);
 }
 #endif /* MT7603 || MT7628 */
 

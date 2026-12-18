@@ -5197,11 +5197,11 @@ static INT dump_mac_table(RTMP_ADAPTER *pAd, UINT32 ent_type, BOOLEAN bReptCli)
 #endif /* DOT11_N_SUPPORT */
 
 #ifdef CONFIG_HOTSPOT_R2
-	printk("\n%-19s%-5s%-5s%-4s%-4s%-4s%-7s%-10s%-6s%-4s%-6s%-6s%-6s%-7s%-7s%-7s\n",
-		         "MAC", "MODE", "AID", "BSS", "PSM", "WMM", "MIMOPS", "RSSI0/1/2", "PhMd", "BW", "MCS", "SGI", "STBC", "Idle", "Rate", "QosMap");
+	printk("\n%-19s%-5s%-5s%-4s%-4s%-4s%-7s%-10s%-6s%-4s%-6s%-6s%-6s%-7s%-7s%-7s%-5s%-7s%-9s%-5s\n",
+		         "MAC", "MODE", "AID", "BSS", "PSM", "WMM", "MIMOPS", "RSSI0/1/2", "PhMd", "BW", "MCS", "SGI", "STBC", "Idle", "Rate", "QosMap", "PsQ", "PsDrop", "PsRtFail", "PsTo");
 #else
-	printk("\n%-19s%-5s%-5s%-4s%-4s%-4s%-7s%-10s%-6s%-4s%-6s%-6s%-6s%-7s%-7s\n",
-		         "MAC", "MODE", "AID", "BSS", "PSM", "WMM", "MIMOPS", "RSSI0/1/2", "PhMd", "BW", "MCS", "SGI", "STBC", "Idle", "Rate");
+	printk("\n%-19s%-5s%-5s%-4s%-4s%-4s%-7s%-10s%-6s%-4s%-6s%-6s%-6s%-7s%-7s%-5s%-7s%-9s%-5s\n",
+		         "MAC", "MODE", "AID", "BSS", "PSM", "WMM", "MIMOPS", "RSSI0/1/2", "PhMd", "BW", "MCS", "SGI", "STBC", "Idle", "Rate", "PsQ", "PsDrop", "PsRtFail", "PsTo");
 #endif /* CONFIG_HOTSPOT_R2 */
 
 	for (i=0; i<MAX_LEN_OF_MAC_TABLE; i++)
@@ -5256,6 +5256,13 @@ static INT dump_mac_table(RTMP_ADAPTER *pAd, UINT32 ent_type, BOOLEAN bReptCli)
 #ifdef CONFIG_HOTSPOT_R2
 		printk("%-7d", (int)pEntry->QosMapSupport);
 #endif
+#ifdef MT_PS
+		{
+			STA_TR_ENTRY *ps_tr = &pAd->MacTab.tr_entry[pEntry->wcid];
+
+			printk("%-5d%-7u%-9u%-5u", (int)ps_tr->ps_queue.Number, ps_tr->ps_drop_cnt, ps_tr->ps_retr_fail_cnt, ps_tr->ps_to_cnt);
+		}
+#endif /* MT_PS */
 		printk("%-10d, %d, %d%%\n", pEntry->DebugFIFOCount, pEntry->DebugTxCount,
 					(pEntry->DebugTxCount) ? ((pEntry->DebugTxCount-pEntry->DebugFIFOCount)*100/pEntry->DebugTxCount) : 0);
 #ifdef CONFIG_HOTSPOT_R2

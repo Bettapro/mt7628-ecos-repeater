@@ -171,6 +171,10 @@ VOID APMlmePeriodicExec(
 	{
 		/* one second timer */
 	    MacTableMaintenance(pAd);
+#if defined(MT_PS) && (defined(MT7603) || defined(MT7628))
+		/* retry the clients waiting for the PS retrieve mailbox: the firmware event alone is not enough */
+		MtPsCrQDrain(pAd);
+#endif
 
 #ifdef CONFIG_FPGA_MODE
 	if (pAd->fpga_ctl.fpga_tr_stop)

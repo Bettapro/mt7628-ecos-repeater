@@ -164,6 +164,118 @@ BOOLEAN  MtStartPSRetrieve(RTMP_ADAPTER *pAd, USHORT wcid)
 
 	return TRUE;
 }
+
+#ifdef MT_PS
+/*
+	LV-WR01M 3.6.23: serves apps_cr_q, the clients waiting for the firmware mailbox (CR 0x817c).
+	Called by the firmware retrieve event (rx task) and by the one second tick (timer task):
+	different threads, so every access to the FIFO is under irq_lock (the scheduler lock).
+	The lock is dropped before MtHandleRxPsPoll, which takes other locks. At most one try
+	on the mailbox per call. When it is busy the client goes behind the others: the mailbox
+	is global, so this does not free it, but a bad entry cannot stay at the head forever.
+*/
+VOID MtPsCrQDrain(RTMP_ADAPTER *pAd)
+{
+	struct tx_swq_fifo *q = &pAd->apps_cr_q;
+	static struct lvwr_rl ps_rl;
+	MAC_TABLE_ENTRY *pEntry;
+	STA_TR_ENTRY *tr_entry;
+	ULONG irqflags;
+	UINT wcid, lost;
+
+	while (1) {
+		RTMP_IRQ_LOCK(&pAd->irq_lock, irqflags);
+		wcid = lvwr_ps_fifo_head(q->swq, TX_SWQ_FIFO_LEN, &q->deqIdx, q->enqIdx);
+		if (wcid == 0) {
+			RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+			break;
+		}
+		if (wcid >= MAX_LEN_OF_MAC_TABLE) {
+			lvwr_ps_fifo_pop(q->swq, TX_SWQ_FIFO_LEN, &q->deqIdx);
+			RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+			continue;
+		}
+		pEntry = &pAd->MacTab.Content[wcid];
+		tr_entry = &pAd->MacTab.tr_entry[wcid];
+
+		if (pEntry->PsMode == PWR_ACTIVE) {
+			lvwr_ps_fifo_pop(q->swq, TX_SWQ_FIFO_LEN, &q->deqIdx);
+			tr_entry->ps_state = APPS_RETRIEVE_IDLE;
+			tr_entry->ps_cr_since = 0;
+			RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+			MtHandleRxPsPoll(pAd, &pEntry->Addr[0], wcid, TRUE);
+			continue;
+		}
+
+		if (MtStartPSRetrieve(pAd, wcid) == TRUE) {
+			lvwr_ps_fifo_pop(q->swq, TX_SWQ_FIFO_LEN, &q->deqIdx);
+			tr_entry->ps_state = APPS_RETRIEVE_START_PS;
+			tr_entry->ps_cr_since = 0;
+			RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+			break;
+		}
+
+		/* mailbox busy: one try per call, move the client behind the others */
+		lvwr_ps_fifo_rotate(q->swq, TX_SWQ_FIFO_LEN, &q->deqIdx, &q->enqIdx);
+		tr_entry->ps_retr_fail_cnt++;
+		RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+		if (lvwr_rl_ok(&ps_rl, cyg_current_time(), 3000, &lost))	/* 30 s at 100 Hz */
+			printk("lvwr: ps retrieve failed wcid=%d %02X:%02X:%02X:%02X:%02X:%02X ps_state=%d (%u more)\n",
+				wcid, PRINT_MAC(pEntry->Addr), tr_entry->ps_state, lost);
+		break;
+	}
+}
+
+/* Takes a client out of apps_cr_q (leaves a hole, MtPsCrQDrain skips it) */
+VOID MtPsCrQRemove(RTMP_ADAPTER *pAd, UINT wcid)
+{
+	ULONG irqflags;
+
+	RTMP_IRQ_LOCK(&pAd->irq_lock, irqflags);
+	lvwr_ps_fifo_remove(pAd->apps_cr_q.swq, TX_SWQ_FIFO_LEN, wcid);
+	RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+}
+
+/*
+	Timer task: a client that waits in APPS_RETRIEVE_CR_PADDING for too long leaves apps_cr_q.
+	Test and transition are one step under irq_lock (the RX task may drain the client meanwhile).
+	Returns LVWR_PS_TO_LEGACY (still asleep: state DONE, the GC of MacTableMaintenance clears
+	the queue), LVWR_PS_TO_ACTIVE (woke up while waiting: IDLE and poll, as the drain does)
+	or LVWR_PS_TO_NONE. Log and MtHandleRxPsPoll run after the unlock.
+*/
+INT MtPsCrQTimeout(RTMP_ADAPTER *pAd, UINT wcid, ULONG now)
+{
+	MAC_TABLE_ENTRY *pEntry;
+	STA_TR_ENTRY *tr_entry;
+	ULONG irqflags;
+	INT act;
+
+	if (wcid >= MAX_LEN_OF_MAC_TABLE)
+		return LVWR_PS_TO_NONE;
+	pEntry = &pAd->MacTab.Content[wcid];
+	tr_entry = &pAd->MacTab.tr_entry[wcid];
+
+	RTMP_IRQ_LOCK(&pAd->irq_lock, irqflags);
+	act = lvwr_ps_cr_timeout_action(tr_entry->ps_state == APPS_RETRIEVE_CR_PADDING,
+				pEntry->PsMode == PWR_ACTIVE, (unsigned int)now, (unsigned int)tr_entry->ps_cr_since,
+				LVWR_PS_CR_TIMEOUT);
+	if (act != LVWR_PS_TO_NONE) {
+		lvwr_ps_fifo_remove(pAd->apps_cr_q.swq, TX_SWQ_FIFO_LEN, wcid);
+		tr_entry->ps_cr_since = 0;
+		tr_entry->ps_to_cnt++;
+		tr_entry->ps_state = (act == LVWR_PS_TO_ACTIVE) ? APPS_RETRIEVE_IDLE : APPS_RETRIEVE_DONE;
+	}
+	RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+
+	if (act == LVWR_PS_TO_NONE)
+		return act;
+	printk("lvwr: ps retrieve timeout wcid=%d %02X:%02X:%02X:%02X:%02X:%02X, %s\n",
+		wcid, PRINT_MAC(pEntry->Addr), act == LVWR_PS_TO_ACTIVE ? "client awake" : "handled as legacy power save");
+	if (act == LVWR_PS_TO_ACTIVE)
+		MtHandleRxPsPoll(pAd, &pEntry->Addr[0], wcid, TRUE);
+	return act;
+}
+#endif /* MT_PS */
 #endif /*MT7603 || MT7628 */
 
 
@@ -412,6 +524,10 @@ BOOLEAN MtPsIndicate(RTMP_ADAPTER *pAd, UCHAR *pAddr, UCHAR wcid, UCHAR Psm)
 	MAC_TABLE_ENTRY *pEntry;
 	UCHAR old_psmode;
 	STA_TR_ENTRY *tr_entry;
+#if defined(MT_PS) && (defined(MT7603) || defined(MT7628))
+	ULONG irqflags;
+	BOOLEAN fifo_full = FALSE;
+#endif
 
 	if (wcid >= MAX_LEN_OF_MAC_TABLE)
 	{
@@ -462,6 +578,8 @@ BOOLEAN MtPsIndicate(RTMP_ADAPTER *pAd, UCHAR *pAddr, UCHAR wcid, UCHAR Psm)
 		{ 
 #ifdef MT_PS
 #if defined(MT7603) || defined(MT7628) //Use write CRs replace PS cmd
+			/* apps_cr_q is also served by the timer task (MtPsCrQDrain) */
+			RTMP_IRQ_LOCK(&pAd->irq_lock, irqflags);
 			if (MtStartPSRetrieve(pAd, wcid) == TRUE) {
 			tr_entry->ps_state = APPS_RETRIEVE_START_PS;
 			} else {
@@ -475,18 +593,25 @@ BOOLEAN MtPsIndicate(RTMP_ADAPTER *pAd, UCHAR *pAddr, UCHAR wcid, UCHAR Psm)
 					ps_fifo_swq->swq[enq_idx] = wcid;
 					INC_RING_INDEX(ps_fifo_swq->enqIdx, TX_SWQ_FIFO_LEN);
 					tr_entry->ps_state = APPS_RETRIEVE_CR_PADDING;
+					tr_entry->ps_cr_since = lvwr_ps_stamp(cyg_current_time());
 				} else {
-					INT idx;
 					tr_entry->ps_state = APPS_RETRIEVE_DONE;
-					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, ("%s: ERROR!! ps_fifo_swq->deqIdx=%d, ps_fifo_swq->enqIdx=%d\n", __FUNCTION__,ps_fifo_swq->deqIdx,ps_fifo_swq->enqIdx));
-					for (idx =0; idx < TX_SWQ_FIFO_LEN;idx++)
-					{
-						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, (",[%d] =%d\n", idx, ps_fifo_swq->swq[idx]));
-						if ((idx % 16) == 0)
-							MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, ("\n"));
-					}
-					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, ("\n"));
+					fifo_full = TRUE;
 				}				
+			}
+			RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+			if (fifo_full) {	/* the dump is slow: outside the lock */
+				INT idx;
+				struct tx_swq_fifo *ps_fifo_dump = &pAd->apps_cr_q;
+
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, ("%s: ERROR!! ps_fifo_dump->deqIdx=%d, ps_fifo_dump->enqIdx=%d\n", __FUNCTION__,ps_fifo_dump->deqIdx,ps_fifo_dump->enqIdx));
+				for (idx =0; idx < TX_SWQ_FIFO_LEN;idx++)
+				{
+					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, (",[%d] =%d\n", idx, ps_fifo_dump->swq[idx]));
+					if ((idx % 16) == 0)
+						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, ("\n"));
+				}
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR | DBG_FUNC_PS, ("\n"));
 			}
 #else /* !MT7603 && MT7628 */
 			RTEnqueueInternalCmd(pAd, CMDTHREAD_PS_RETRIEVE_START, pEntry, sizeof(MAC_TABLE_ENTRY));

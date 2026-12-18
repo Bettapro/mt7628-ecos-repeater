@@ -1495,6 +1495,53 @@ with tempfile.TemporaryDirectory(prefix='tomada-txd-diag-') as temp:
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_TXD_HOST_TEST', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/txd_diag_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
 
+# 3.6.23: power save retrieve queue (apps_cr_q): host test of the pure helpers, and the places that use them
+with tempfile.TemporaryDirectory(prefix='tomada-ps-fifo-') as temp:
+    binary = Path(temp) / 'ps_fifo_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_PS_HOST_TEST', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/ps_fifo_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+ps_data_path = drv_src('ap/ap_data.c')
+ps_igmp = drv_src('common/igmp_snoop.c')
+ps_mt_c = drv_src('common/mt_ps.c')
+ps_andes_c = drv_src('mcu/andes_mt.c')
+# D: limit on the sum of tx_queue (the packets of a sleeping MT7628 client stay there); multicast keeps its own limit
+assert '#define LVWR_PS_QUEUE_MAX					48' in drv_src('include/rtmp_def.h')
+for src in (ps_data_path, ps_igmp):
+    assert 'QID_AC_VO].Number, LVWR_PS_QUEUE_MAX)' in src and '> MAX_PACKETS_IN_PS_QUEUE' not in src
+    assert 'tr_entry->ps_drop_cnt++;' in src
+assert 'MAX_PACKETS_IN_MCAST_PS_QUEUE' in ps_data_path
+assert 'ps_drop_cnt' not in drv_src('common/ps.c') and 'ps_drop_cnt' not in drv_src('common/cmm_data.c')
+# A: counters, shown by stainfo=all, cleared at association; the failed retrieve message is rate limited
+rtmp_h = drv_src('include/rtmp.h')
+assert 'UINT ps_drop_cnt;' in rtmp_h and 'UINT ps_retr_fail_cnt;' in rtmp_h and 'UINT ps_to_cnt;' in rtmp_h and 'ULONG ps_cr_since;' in rtmp_h
+assert rtmp_h.index('UINT8 PsDeQWaitCnt;') < rtmp_h.index('UINT ps_drop_cnt;') < rtmp_h.index('}STA_TR_ENTRY;'), 'new fields at the end of STA_TR_ENTRY'
+assert 'ps_tr->ps_drop_cnt' in drv_src('common/cmm_info.c') and '"PsRtFail", "PsTo"' in drv_src('common/cmm_info.c')
+assert 'tr_entry->ps_drop_cnt = 0;' in drv_src('ap/ap_assoc.c')
+assert 'tr_entry->ps_cr_since = 0;' in drv_src('ap/ap_assoc.c')
+# B: one drain function, called by the firmware event and by the one second tick; the FIFO is only touched under irq_lock
+drain = c_function(ps_mt_c, 'VOID MtPsCrQDrain(RTMP_ADAPTER *pAd)')
+assert 'MtPsCrQDrain(pAd);' in c_function(ps_andes_c, 'static VOID CmdPsRetrieveStartRspFromCR(')
+assert 'apps_cr_q' not in c_function(ps_andes_c, 'static VOID CmdPsRetrieveStartRspFromCR(')
+ap_mlme = drv_src('ap/ap_mlme.c')
+assert ap_mlme.index('MacTableMaintenance(pAd);') < ap_mlme.index('MtPsCrQDrain(pAd);')
+assert drain.count('MtStartPSRetrieve(') == 1 and drain.count('lvwr_ps_fifo_rotate(') == 1 and 'lvwr_rl_ok(' in drain
+assert drain.index('RTMP_IRQ_LOCK(') < drain.index('MtStartPSRetrieve(') < drain.index('lvwr_ps_fifo_rotate(') < drain.rindex('RTMP_IRQ_UNLOCK(')
+assert drain.index('RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);\n\t\t\tMtHandleRxPsPoll(') < drain.index('MtHandleRxPsPoll(')
+indicate = c_function(ps_mt_c, 'BOOLEAN MtPsIndicate(')
+assert indicate.index('RTMP_IRQ_LOCK(&pAd->irq_lock, irqflags);') < indicate.index('MtStartPSRetrieve(') < indicate.index('RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);')
+# C: timeout of the wait for the mailbox, handled by the maintenance tick as legacy power save
+assert '#define LVWR_PS_CR_TIMEOUT\t\t1000' in drv_src('include/os/lvwr_ps_diag.h')
+maint = c_function(drv_src('ap/ap.c'), 'VOID MacTableMaintenance(')
+assert 'MtPsCrQTimeout(pAd, pEntry->wcid, cyg_current_time());' in maint and maint.index('MtPsCrQTimeout(') < maint.index('/* 3. garbage collect the ps_queue')
+tmo = c_function(ps_mt_c, 'INT MtPsCrQTimeout(')
+assert tmo.index('RTMP_IRQ_LOCK(') < tmo.index('lvwr_ps_cr_timeout_action(') < tmo.index('lvwr_ps_fifo_remove(') < tmo.index('APPS_RETRIEVE_DONE') < tmo.index('RTMP_IRQ_UNLOCK(') < tmo.index('printk(') < tmo.index('MtHandleRxPsPoll(')
+# D2: disassociation takes the wcid out of apps_cr_q
+assert 'MtPsCrQRemove(pAd, wcid);' in c_function(drv_src('mgmt/mgmt_entrytb.c'), 'BOOLEAN MacTableDeleteEntry(')
+assert 'MTWF_LOG' not in indicate[indicate.index('RTMP_IRQ_LOCK('):indicate.index('RTMP_IRQ_UNLOCK(')]
+assert 'tr_entry->ps_cr_since = lvwr_ps_stamp(cyg_current_time());' in indicate
+assert 'lvwr_ps_fifo_remove(' in c_function(ps_mt_c, 'VOID MtPsCrQRemove(')
+print('PASS: 3.6.23 power save retrieve queue (counters, drain with rotation, timeout, per-client limit)')
+
 # switches: each overridable, defaults = release behaviour (F1 on, diagnostics on, injector off)
 txd_h = drv_src('include/os/lvwr_txd_diag.h')
 for name, value in (('LVWR_CLUSTER_INVALIDATE', 1), ('LVWR_TXD_DIAG', 1), ('LVWR_STALE_INJECT', 0)):

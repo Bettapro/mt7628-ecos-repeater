@@ -2374,6 +2374,13 @@ typedef struct _STA_TR_ENTRY{
  	clear: when a PS data is sent or two period passed.
  */
 	UINT8 PsDeQWaitCnt;
+#ifdef MT_PS
+	/* LV-WR01M 3.6.23: power save counters, shown by "iwpriv ra0 show stainfo=all" */
+	UINT ps_drop_cnt;	/* packets dropped by the ps_queue limit */
+	UINT ps_retr_fail_cnt;	/* retrieve requests refused by the firmware mailbox */
+	UINT ps_to_cnt;		/* waits for the mailbox that timed out */
+	ULONG ps_cr_since;	/* time (ticks) the client entered APPS_RETRIEVE_CR_PADDING, 0 = not waiting */
+#endif /* MT_PS */
 }STA_TR_ENTRY;
 
 
@@ -9091,6 +9098,11 @@ BOOLEAN RtmpPsIndicate(RTMP_ADAPTER *pAd, UCHAR *pAddr, UCHAR wcid, UCHAR Psm);
 #if defined(MT7603) || defined(MT7628)
 INT  MtPSDummyCR(RTMP_ADAPTER *pAd);
 BOOLEAN MtStartPSRetrieve(RTMP_ADAPTER *pAd, USHORT wcid);
+#ifdef MT_PS
+VOID MtPsCrQDrain(RTMP_ADAPTER *pAd);
+VOID MtPsCrQRemove(RTMP_ADAPTER *pAd, UINT wcid);
+INT MtPsCrQTimeout(RTMP_ADAPTER *pAd, UINT wcid, ULONG now);
+#endif
 #endif
 VOID MtHandleRxPsPoll(RTMP_ADAPTER *pAd, UCHAR *pAddr, USHORT wcid, BOOLEAN isActive);
 BOOLEAN MtPsIndicate(RTMP_ADAPTER *pAd, UCHAR *pAddr, UCHAR wcid, UCHAR Psm);

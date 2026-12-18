@@ -674,6 +674,11 @@ BOOLEAN MacTableDeleteEntry(RTMP_ADAPTER *pAd, USHORT wcid, UCHAR *pAddr)
 	if (pEntry) {
 		MtPsRedirectDisableCheck(pAd, wcid);
 		tr_entry->ps_state = APPS_RETRIEVE_IDLE;
+#if defined(MT7603) || defined(MT7628)
+		/* LV-WR01M 3.6.23: no stale wcid in apps_cr_q (the tick would retry it) */
+		MtPsCrQRemove(pAd, wcid);
+		tr_entry->ps_cr_since = 0;
+#endif
 	}
 #endif /* MT_PS */	
 
