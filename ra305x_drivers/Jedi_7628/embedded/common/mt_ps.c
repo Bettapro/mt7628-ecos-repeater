@@ -219,7 +219,8 @@ VOID MtPsCrQDrain(RTMP_ADAPTER *pAd)
 		lvwr_ps_fifo_rotate(q->swq, TX_SWQ_FIFO_LEN, &q->deqIdx, &q->enqIdx);
 		tr_entry->ps_retr_fail_cnt++;
 		RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
-		if (lvwr_rl_ok(&ps_rl, cyg_current_time(), 3000, &lost))	/* 30 s at 100 Hz */
+		/* only at driver debug level Warnings or higher; checked first so Errors does not use the limiter */
+		if (RTDebugLevel >= RT_DEBUG_WARN && lvwr_rl_ok(&ps_rl, cyg_current_time(), 3000, &lost))	/* 30 s at 100 Hz */
 			printk("lvwr: ps retrieve failed wcid=%d %02X:%02X:%02X:%02X:%02X:%02X ps_state=%d (%u more)\n",
 				wcid, PRINT_MAC(pEntry->Addr), tr_entry->ps_state, lost);
 		break;

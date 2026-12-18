@@ -1541,6 +1541,8 @@ assert 'apps_cr_q' not in c_function(ps_andes_c, 'static VOID CmdPsRetrieveStart
 ap_mlme = drv_src('ap/ap_mlme.c')
 assert ap_mlme.index('MacTableMaintenance(pAd);') < ap_mlme.index('MtPsCrQDrain(pAd);')
 assert drain.count('MtStartPSRetrieve(') == 1 and drain.count('lvwr_ps_fifo_rotate(') == 1 and 'lvwr_rl_ok(' in drain
+assert 'if (RTDebugLevel >= RT_DEBUG_WARN && lvwr_rl_ok(' in drain and drain.index('RTDebugLevel >= RT_DEBUG_WARN') < drain.index('lvwr_rl_ok(') < drain.index('ps retrieve failed')
+assert 'RT_DEBUG_WARN' not in c_function(ps_mt_c, 'INT MtPsCrQTimeout(') and 'ps retrieve timeout' in ps_mt_c and 'ps_retr_fail_cnt++;' in drain
 assert drain.index('RTMP_IRQ_LOCK(') < drain.index('MtStartPSRetrieve(') < drain.index('lvwr_ps_fifo_rotate(') < drain.rindex('RTMP_IRQ_UNLOCK(')
 assert drain.index('RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);\n\t\t\tMtHandleRxPsPoll(') < drain.index('MtHandleRxPsPoll(')
 indicate = c_function(ps_mt_c, 'BOOLEAN MtPsIndicate(')
