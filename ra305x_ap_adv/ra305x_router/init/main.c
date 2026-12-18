@@ -129,10 +129,6 @@ int main(void)
 		int rr_detail, rr = restart_reason_last(&rr_detail);
 		diag_printf("restart reason: %s (%d)\n", restart_reason_text(rr), rr_detail);
 	}
-	{
-		extern void health_started(void);
-		health_started(); /* first event of the log: before the Wi-Fi driver and client_watch */
-	}
 	//board_init();
 
 #ifdef CONFIG_CPULOAD

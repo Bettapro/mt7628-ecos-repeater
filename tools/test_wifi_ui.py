@@ -1109,9 +1109,6 @@ main_src = source_of('init/main.c')
 assert main_src.index('restart_reason_take(0);') < main_src.index('logbuf_capture();') < main_src.index('CFG_start(1);'), 'the record is read first thing in main()'
 health_src = source_of('init/health.c')
 assert 'health_event("Started (%s)", restart_reason_text(restart_reason_last(0)));' in health_src and 'health_event("Started");' not in health_src, 'the Started event carries the reason'
-assert 'void health_started(void)' in health_src and health_src.count('"Started (%s)"') == 1 and health_src.index('"Started (%s)"') < health_src.index('void health_tick(void)'), 'Started is logged by health_started(), not by health_tick()'
-assert main_src.index('health_started();') < main_src.index('CFG_start(1);') < main_src.index('WLAN_start(1);') < main_src.index('client_watch_start();'), 'Started is logged before the Wi-Fi driver and client_watch start (first event of the log)'
-assert main_src.index('restart_reason_last(&rr_detail)') < main_src.index('health_started();'), 'the restart reason is read before Started is logged'
 assert health_src.index('restart_reason_set(RR_UPLINK, 0);') < health_src.index('mon_snd_cmd(MON_CMD_REBOOT);', health_src.index('restart_reason_set(RR_UPLINK, 0);')) and health_src.index('health_event("Restarting: %s", d);') < health_src.index('restart_reason_set(RR_UPLINK, 0);'), 'uplink restart announces its reason'
 sched_src = source_of('init/sched.c')
 assert re.search(r'restart_reason_set\(RR_SCHEDULED, 0\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', sched_src), 'scheduled restart announces its reason'
