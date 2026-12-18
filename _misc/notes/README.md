@@ -80,6 +80,7 @@ Publishing a version adds `_misc/notes/<version>.md` and one row here.
 | [3.6.19](3.6.19.md) | 15/12/2026 | event limits, guest button, uplink follow-ups (3.6.18, patch 0037) and `index.js` split into one file per tab (patch 0038) |
 | [3.6.20](3.6.20.md) | 16/12/2026 | cache-coherency fix for frames built by the Wi-Fi driver (TX descriptor overwritten by stale web-page text), TX diagnostics (patch 0042) |
 | [3.6.21](3.6.21.md) | 16/12/2026 | runtime log level `TxdLog` for the TX descriptor diagnostics, quieter default output (patch 0043) |
+| [3.6.22](3.6.22.md) | 18/12/2026 | client join/leave events from the driver, minimum signal per network, single device name, desktop sidebar, reboot saves only explicit changes, devices list limit 48 (open: TCP hang seen on the test unit, do not install on production) |
 
 ## Sections not tied to a version
 
