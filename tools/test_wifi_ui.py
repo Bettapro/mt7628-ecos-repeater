@@ -1495,6 +1495,22 @@ with tempfile.TemporaryDirectory(prefix='tomada-txd-diag-') as temp:
     subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_TXD_HOST_TEST', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/txd_diag_test.c')], check=True)
     subprocess.run([str(binary)], check=True)
 
+# 3.6.23: speed limit per client also for the Wi-Fi networks in NAT mode: host test of the shared token bucket and the decision
+rl_inc = repo / 'ra305x_ap_adv/ra305x_router/include'
+with tempfile.TemporaryDirectory(prefix='tomada-nat-rl-') as temp:
+    binary = Path(temp) / 'nat_ratelimit_test'
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_RL_HOST_TEST', f'-I{rl_inc}', '-o', str(binary), str(repo / 'tools/nat_ratelimit_test.c')], check=True)
+    subprocess.run([str(binary)], check=True)
+rl_eth = (repo / 'ra305x_ap_adv/ra305x_router/tcpip/sys/net/if_ethersubr.c').read_bytes().decode('latin1')
+rl_bdg = (repo / 'ra305x_ap_adv/ra305x_router/tcpip/sys/net/bridge.c').read_bytes().decode('latin1')
+# both hooks only for interfaces that are not in the bridge; down in ether_output_frame, up before ip_fastpath
+assert rl_eth.count('lvwr_rl_nat_drop(ifp,') == 2
+assert rl_eth.count('!(do_bridge && BDG_USED(ifp)) &&') >= 2
+rl_out = rl_eth[rl_eth.index('\nether_output_frame(ifp, m)'):]
+assert rl_out.index('bdg_forward(m, eh, ifp)') < rl_out.index('lvwr_rl_nat_drop(ifp, mtod(m, struct ether_header *)->ether_dhost, 0,') < rl_out.index('altq_etherclassify')
+assert rl_eth.index('lvwr_rl_nat_drop(ifp, eh->ether_shost, 1,') < rl_eth.index('(*ip_fastpath)(ifp, &m)')
+assert '#include <lvwr_ratelimit.h>' in rl_bdg and rl_bdg.count('lvwr_rl_account(') == 1 and re.search(r'^int\nlvwr_rl_nat_drop\(', rl_bdg, re.M)
+assert 'do_bridge && BDG_USED(ifp)' in rl_bdg[rl_bdg.index('lvwr_rl_nat_drop(struct'):]
 # 3.6.23: power save retrieve queue (apps_cr_q): host test of the pure helpers, and the places that use them
 with tempfile.TemporaryDirectory(prefix='tomada-ps-fifo-') as temp:
     binary = Path(temp) / 'ps_fifo_test'

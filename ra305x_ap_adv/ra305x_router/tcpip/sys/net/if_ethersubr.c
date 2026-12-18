@@ -141,6 +141,7 @@ u_char	etherbroadcastaddr[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 #define IFP2AC(IFP) ((struct arpcom *)IFP)
 
 int (*ip_fastpath)() = NULL; //Added by Eddy
+extern int lvwr_rl_nat_drop(struct ifnet *, const u_char *, int, int);	/* bridge.c */
 
 #ifdef CONFIG_QOS
 	int (*qos_tfq)() = NULL;
@@ -419,6 +420,14 @@ ether_output_frame(ifp, m)
 		if (m != NULL)
 			m_freem(m);
                 
+		return (0);
+	}
+	/* LV-WR01M: speed limit per client of a Wi-Fi network in NAT mode (not in the bridge),
+	 * towards the client; also covers the fast path NAT, which sends through if_output */
+	if (!(do_bridge && BDG_USED(ifp)) && m->m_len >= ETHER_HDR_LEN &&
+	    lvwr_rl_nat_drop(ifp, mtod(m, struct ether_header *)->ether_dhost, 0,
+	    m->m_pkthdr.len - ETHER_HDR_LEN)) {
+		m_freem(m);
 		return (0);
 	}
 #endif
@@ -1255,6 +1264,17 @@ if(!strcmp(ifp->if_name,"mon"))
 						m_freem(m);
 						return;
 					}	
+#endif
+
+
+#ifdef BRIDGE
+		/* LV-WR01M: speed limit per client of a Wi-Fi network in NAT mode (not in the
+		 * bridge), from the client; before the fast path NAT, which consumes the frame */
+		if (!(do_bridge && BDG_USED(ifp)) &&
+		    lvwr_rl_nat_drop(ifp, eh->ether_shost, 1, m->m_pkthdr.len)) {
+			m_freem(m);
+			return;
+		}
 #endif
 
 

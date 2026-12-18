@@ -837,83 +837,46 @@ int fw_one_pass = 0;
 
 /*
  * Speed limit per Wi-Fi client (SYS_RATE_DOWN / SYS_RATE_UP, page: Network > Wi-Fi clients).
- * Token bucket per client MAC address: towards the client when the bridge forwards a
- * unicast frame to a raN interface (destination address), from the client when the frame
- * came from raN (source address). Over the limit the frame is dropped and TCP slows down
- * by itself. Burst: 100 ms of traffic at the limit, at least 3 full frames. A rate of 0
- * turns that direction off. The device's own traffic is not limited.
+ * The token bucket is in lvwr_ratelimit.h, shared with the Wi-Fi networks in NAT mode
+ * (if_ethersubr.c). Here: towards the client when the bridge forwards a unicast frame to a raN
+ * interface (destination address), from the client when the frame came from raN (source address).
  */
-#define RL_MAX	32
 extern unsigned long long cyg_current_time(void);
 extern void cyg_scheduler_lock(void);
 extern void cyg_scheduler_unlock(void);
-static struct rl_entry {
-	u_char mac[6];
-	u_char used;
-	u_long seen;		/* rl_clock at the last frame: the least recent entry is replaced */
-	u_long last[2];		/* tick (10 ms) of the last refill: 0 towards the client, 1 from it */
-	long tok[2];		/* bytes that can still pass */
-	u_long drops[2];	/* frames dropped */
-} rl_tab[RL_MAX];
-static u_long rl_clock;
-static int rl_hint;		/* entry of the last frame */
-static u_long rl_rate[2];	/* bytes per 10 ms tick, 0 = no limit */
-
-static long
-rl_burst(int dir)
-{
-	long b = (long)rl_rate[dir] * 10;
-	return b < 3 * 1518 ? 3 * 1518 : b;
-}
+#define LVWR_RL_LOCK()		cyg_scheduler_lock()
+#define LVWR_RL_UNLOCK()	cyg_scheduler_unlock()
+#include <lvwr_ratelimit.h>
 
 /* limits in Mbps (0 = off); the counters start again */
 void
 bdg_ratelimit_set(u_int down_mbps, u_int up_mbps)
 {
-	cyg_scheduler_lock();
-	rl_rate[0] = (u_long)down_mbps * 1250;	/* 1 Mbps = 1250 bytes per 10 ms */
-	rl_rate[1] = (u_long)up_mbps * 1250;
-	bzero(rl_tab, sizeof(rl_tab));
-	cyg_scheduler_unlock();
+	lvwr_rl_set(down_mbps, up_mbps);
 }
 
 /* frames dropped for a client towards it and from it; 0 if the client is known */
 int
 bdg_ratelimit_drops(const u_char *mac, u_long *down, u_long *up)
 {
-	int i, rc = -1;
-
-	*down = *up = 0;
-	cyg_scheduler_lock();
-	for (i = 0; i < RL_MAX; i++)
-		if (rl_tab[i].used && !bcmp(rl_tab[i].mac, mac, 6)) {
-			*down = rl_tab[i].drops[0];
-			*up = rl_tab[i].drops[1];
-			rc = 0;
-			break;
-		}
-	cyg_scheduler_unlock();
-	return rc;
+	return lvwr_rl_drops_get(mac, down, up);
 }
 
 /* interface of a Wi-Fi network of the device (ra0..ra6, not apcli0 or eth) */
 static int
 rl_is_wifi(struct ifnet *ifp)
 {
-	const char *n = ifp ? ifp->if_name : NULL;
-	return n != NULL && n[0] == 'r' && n[1] == 'a' && (n[2] == 0 || (n[2] >= '0' && n[2] <= '9'));
+	return lvwr_rl_name_is_wifi(ifp ? ifp->if_name : NULL);
 }
 
 /* 1 if the frame goes over the client's limit and has to be dropped */
 static int
 bdg_ratelimit_drop(struct ifnet *src, struct ifnet *dst, struct ether_header *eh, int len)
 {
+	int dir;
 	const u_char *mac;
-	struct rl_entry *e = NULL;
-	u_long now, elapsed;
-	int dir, i, pick = -1, drop = 0;
 
-	if (!(rl_rate[0] | rl_rate[1]))		/* no limit set (the default): nothing to do */
+	if (!(lvwr_rl_rate[0] | lvwr_rl_rate[1]))	/* no limit set (the default): nothing to do */
 		return 0;
 	if (rl_is_wifi(dst)) {
 		dir = 0;
@@ -923,50 +886,22 @@ bdg_ratelimit_drop(struct ifnet *src, struct ifnet *dst, struct ether_header *eh
 		mac = eh->ether_shost;
 	} else
 		return 0;
-	if (!rl_rate[dir] || (mac[0] & 1))
+	return lvwr_rl_account(mac, dir, len, (u_long)cyg_current_time());
+}
+
+/*
+ * Wi-Fi network in NAT mode (not in the bridge), called from if_ethersubr.c for the frames
+ * the bridge does not see, fast path NAT included: dir 0 = towards the client (mac = destination
+ * address, ether_output_frame), 1 = from it (mac = source address, ether_input). len without the
+ * Ethernet header, as in bdg_forward. 1 = drop the frame; the caller frees it.
+ */
+int
+lvwr_rl_nat_drop(struct ifnet *ifp, const u_char *mac, int dir, int len)
+{
+	if (!lvwr_rl_rate[dir])			/* limit off (the default): one test */
 		return 0;
-	now = (u_long)cyg_current_time();
-	cyg_scheduler_lock();
-	/* frames come in bursts from the same client: try the last entry used first */
-	if (rl_tab[rl_hint].used && !bcmp(rl_tab[rl_hint].mac, mac, 6))
-		e = &rl_tab[rl_hint];
-	else
-		for (i = 0; i < RL_MAX; i++) {
-			if (rl_tab[i].used && !bcmp(rl_tab[i].mac, mac, 6)) {
-				e = &rl_tab[i];
-				break;
-			}
-			if (pick < 0 || !rl_tab[i].used ||
-			    (rl_tab[pick].used && (long)(rl_tab[i].seen - rl_tab[pick].seen) < 0))
-				pick = i;
-		}
-	if (e == NULL) {
-		e = &rl_tab[pick];
-		bzero(e, sizeof(*e));
-		bcopy(mac, e->mac, 6);
-		e->used = 1;
-		e->tok[0] = rl_burst(0);
-		e->tok[1] = rl_burst(1);
-		e->last[0] = e->last[1] = now;
-	}
-	elapsed = now - e->last[dir];
-	if (elapsed) {
-		if (elapsed > 100 || e->tok[dir] + (long)(elapsed * rl_rate[dir]) > rl_burst(dir))
-			e->tok[dir] = rl_burst(dir);
-		else
-			e->tok[dir] += (long)(elapsed * rl_rate[dir]);
-		e->last[dir] = now;
-	}
-	if (e->tok[dir] >= len)
-		e->tok[dir] -= len;
-	else {
-		drop = 1;
-		e->drops[dir]++;
-	}
-	e->seen = ++rl_clock;
-	rl_hint = e - rl_tab;
-	cyg_scheduler_unlock();
-	return drop;
+	return lvwr_rl_nat(ifp->if_name, do_bridge && BDG_USED(ifp), mac, dir, len,
+	    (u_long)cyg_current_time());
 }
 
 struct mbuf *
