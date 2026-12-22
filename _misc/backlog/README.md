@@ -66,7 +66,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [EU069](EU069.md) | `window.confirm` -> `<dialog>` with clear risk text and... | Page (UI) | P3 |
 | [EU070](EU070.md) | Forms: `aria-describedby` for help, `label for=`... | Page (UI) | P4 |
 | [BU071](BU071.md) | Repaint: client rows rebuilt every 10 s can move a button... | Page (UI) | P3 |
-| [EU096](EU096.md) | Sidebar header and footer take too much vertical space | Page (UI) | P4 |
 | [EU097](EU097.md) | Graphic state of networks that are off in the traffic table | Page (UI) | P4 |
 | [IU099](IU099.md) | Forced colours: selected button of the network Type control... | Page (UI) | P4 |
 | [IU072](IU072.md) | Polling: Status does 3 fetches every 10 s (`device_state`... | Performance (measure first) | P3 |
@@ -80,7 +79,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [EW081](EW081.md) | After an uplink drop all AP clients are disassociated and... | Wi-Fi behaviour | P2 |
 | [IW084](IW084.md) | Beacon queue recovery (`BcnPkt not idle`, `flush result`)... | Wi-Fi behaviour | P3 |
 | [IW085](IW085.md) | "ICV Error" bursts about every 2 h at hh:16 (main router... | Wi-Fi behaviour | P4 |
-| [ES087](ES087.md) | On-device smoke script using `_misc/tools/devproxy.py`... | Tooling/tests | P2 |
 | [IS088](IS088.md) | CPU 15-minute average 27% while 1 and 5 min were 1%... | Observation | P3 |
 | [IS089](IS089.md) | Periodic SNTP step ("clock corrected by 3 s" every few... | Observation | P4 |
 | [IN090](IN090.md) | Bridge `-- loop` messages (low priority, observed once)... | Observation | P4 |
