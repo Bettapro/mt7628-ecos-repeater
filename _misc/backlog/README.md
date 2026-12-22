@@ -1,6 +1,6 @@
 # Open items (backlog)
 
-Updated 22/12/2026, after 3.6.23 (code review, a production Status reading, fixes not yet released and partly tested on the test unit).
+Updated 23/12/2026, after development on a branch: changes not released and not tested on a device.
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
@@ -15,8 +15,8 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [VW003](VW003.md) | Refusals | Client events (done in 3.6.22, driver event; what is left) | P3 | to test |
 | [IW005](IW005.md) | What the client-event listener should feed | Client events (done in 3.6.22, driver event; what is left) | P4 | partly done |
 | [BU007](BU007.md) | Submit guard and Traffic rules | Built, not yet tested | P3 | to do |
-| [BS008](BS008.md) | Leftovers of the 3.6.18 review | Built, not yet tested | P3 | partly done |
-| [VU009](VU009.md) | Page split not covered by host tests | Built, not yet tested | P4 | to do |
+| [BS008](BS008.md) | Leftovers of the 3.6.18 review | Built, not yet tested | P3 | to test |
+| [VU009](VU009.md) | Page split not covered by host tests | Built, not yet tested | P4 | to test |
 | [BS124](BS124.md) | Configuration list in RAM grows without a size check | Built, not yet tested | P2 | to test |
 | [BN125](BN125.md) | DHCP server: unchecked message type and host name written over a literal | Built, not yet tested | P2 | to test |
 | [BW126](BW126.md) | Networks 2+ can stay without beacons after a DMA reset | Built, not yet tested | P2 | to test |
@@ -56,16 +56,16 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BN108](BN108.md) | WireGuard WSS mode: the watchdog is not reached while DNS fails | Light | P2 | to test |
 | [BN109](BN109.md) | WireGuard UDP: the peer name is resolved once per boot | Light | P2 | to test |
 | [BG110](BG110.md) | Group member: no retry after a failed save of a pulled configuration | Light | P3 | to test |
-| [BG111](BG111.md) | A replayed announcement can shut out the group controller | Light | P4 | to do |
+| [BG111](BG111.md) | A replayed announcement can shut out the group controller | Light | P4 | to test |
 | [BG112](BG112.md) | ROLE=off saved during a pull: the last package is still applied | Light | P4 | to test |
 | [BN113](BN113.md) | Router modes: the management page answers at the WAN address | Light | P2 | to test |
 | [BN114](BN114.md) | DHCPDECLINE on NAT networks frees the address at once | Light | P3 | to test |
-| [BN115](BN115.md) | Repeater mode: no ping to the upstream LAN from a WireGuard network | Light | P4 | to do |
-| [BS117](BS117.md) | Scheduled restart in the hour of the daylight saving change | Light | P4 | to do |
-| [BS118](BS118.md) | Web install and Telnet ramboot at the same moment can mix modes | Light | P4 | to do |
+| [BN115](BN115.md) | Repeater mode: no ping to the upstream LAN from a WireGuard network | Light | P4 | to test |
+| [BS117](BS117.md) | Scheduled restart in the hour of the daylight saving change | Light | P4 | to test |
+| [BS118](BS118.md) | Web install and Telnet ramboot at the same moment can mix modes | Light | P4 | to test |
 | [BS120](BS120.md) | Flash backup is not verified by a second read | Light | P2 | to test |
 | [BU121](BU121.md) | Saving the device name does not wait for the restart | Light | P4 | to test |
-| [BN128](BN128.md) | Saved DHCP leases can fill the settings window in router mode | Light | P3 | to do |
+| [BN128](BN128.md) | Saved DHCP leases can fill the settings window in router mode | Light | P3 | to test |
 | [BS129](BS129.md) | CFG_set2 appends to the factory block without a size check | Light | P4 | to test |
 | [BN130](BN130.md) | DHCP option parsing reads past the options and skips wrongly | Light | P4 | to test |
 | [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 | to do |
@@ -75,7 +75,7 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [IW066](IW066.md) | Upload through the repeater and buffers vs uptime (hand... | Medium | P2 | to do |
 | [EU067](EU067.md) | Repeater name (owner request 10/12/2026, accepted as... | Page (UI) | P2 | to test |
 | [EU068](EU068.md) | Network box: Type as two side-by-side buttons (Bridge /... | Page (UI) | P4 | to test |
-| [EU069](EU069.md) | `window.confirm` -> `<dialog>` with clear risk text and... | Page (UI) | P3 | to do |
+| [EU069](EU069.md) | `window.confirm` -> `<dialog>` with clear risk text and... | Page (UI) | P3 | partly done |
 | [EU070](EU070.md) | Forms: `aria-describedby` for help, `label for=`... | Page (UI) | P4 | partly done |
 | [BU071](BU071.md) | Repaint: client rows rebuilt every 10 s can move a button... | Page (UI) | P3 | to test |
 | [EU097](EU097.md) | Graphic state of networks that are off in the traffic table | Page (UI) | P4 | to test |
@@ -94,5 +94,5 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [IW085](IW085.md) | "ICV Error" bursts about every 2 h at hh:16 (main router... | Wi-Fi behaviour | P4 | observe |
 | [IS089](IS089.md) | Periodic SNTP step ("clock corrected by 3 s" every few... | Observation | P4 | observe |
 | [IS091](IS091.md) | `CFG_commit: 1 update!` about 1 h after boot (low priority... | Observation | P4 | observe |
-| [IW092](IW092.md) | Guest network minimum signal about -80 dBm: client "Gavin"... | Settings to apply on the units (not firmware) | P3 | to do |
+| [IW092](IW092.md) | Guest network minimum signal about -80 dBm: one client... | Settings to apply on the units (not firmware) | P3 | to do |
 | [IW093](IW093.md) | .252 uplink -70/-74 dBm: position or antenna | Settings to apply on the units (not firmware) | P3 | to do |
