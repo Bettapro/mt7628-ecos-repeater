@@ -4,13 +4,12 @@ Updated 22/12/2026, after 3.6.23 (code review, a production Status reading, fixe
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 104. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 105. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
 | ID | Title | Group | Priority |
 |---|---|---|---|
-| [BS100](BS100.md) | Telnet: a command ending with `;` ran before the login | Built, partly tested | P1 |
 | [VW003](VW003.md) | Refusals | Client events (done in 3.6.22, driver event; what is left) | P3 |
 | [IW005](IW005.md) | What the client-event listener should feed | Client events (done in 3.6.22, driver event; what is left) | P4 |
 | [BU007](BU007.md) | Submit guard and Traffic rules | Built, not yet tested | P3 |
