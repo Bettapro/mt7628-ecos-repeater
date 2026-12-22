@@ -1875,6 +1875,9 @@ assert 'MtPsCrQRemove(pAd, wcid);' in c_function(drv_src('mgmt/mgmt_entrytb.c'),
 assert 'MTWF_LOG' not in indicate[indicate.index('RTMP_IRQ_LOCK('):indicate.index('RTMP_IRQ_UNLOCK(')]
 assert 'tr_entry->ps_cr_since = lvwr_ps_stamp(cyg_current_time());' in indicate
 assert 'lvwr_ps_fifo_remove(' in c_function(ps_mt_c, 'VOID MtPsCrQRemove(')
+# recovery: the second argument is a queue (tx_queue has WMM_QUE_NUM entries), not the client index
+ps_recovery = c_function(ps_mt_c, 'VOID MtPsRecovery(')
+assert re.findall(r'MtEnqTxSwqFromPsQueue\(\s*pAd\s*,\s*(\w+)\s*,', ps_recovery) == ['QID_AC_BE']
 print('PASS: 3.6.23 power save retrieve queue (counters, drain with rotation, timeout, per-client limit)')
 
 # switches: each overridable, defaults = release behaviour (F1 on, diagnostics on, injector off)
