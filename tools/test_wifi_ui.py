@@ -1316,6 +1316,7 @@ chk_fx = chk_fx[:chk_fx.index('\n}\n') + 3]
 assert 'int maxlen' in chk_fx and '(maxlen < 0 || s-str < maxlen)' in chk_fx, 'diag: the string check reads at most the precision'
 vp_fx = diag_fx[diag_fx.index('_vprintf(void (*putc)'):diag_fx.index('struct _sputc_info')]
 assert vp_fx.index('diag_check_string(fmt, -1)') < vp_fx.index('if (fmt == NULL)\n        return 0;') < vp_fx.index('while ((c = *fmt++)'), 'diag: a NULL format returns 0 on every path (the console refuses it first)'
+assert '#define LEASE_SECS  3600\n' in source_of('dhcpd/src/dhcps_net.c'), 'dhcps: NAT leases last 1 h'
 for memdump_f in ('ap/ap_cfg.c', 'common/cmm_info.c', 'common/cmm_cfg.c', 'include/rtmp.h'):
     assert 'memdump' not in (router.parent.parent / 'ra305x_drivers/Jedi_7628/embedded' / memdump_f).read_bytes().decode('latin1').lower(), 'driver: no memory dump command'
 mon_fx = source_of('init/mon_task.c')

@@ -2,7 +2,7 @@
  * interface (ra0..ra6); the main dhcpd keeps serving the LAN. Reuses the
  * dhcpd packet layer: per-interface packet sockets (UDP to port 67),
  * checksum checks, option helpers and raw Ethernet replies.
- * Pool: .100-.199 of the interface network, 12 h leases, 64 per network. */
+ * Pool: .100-.199 of the interface network, 1 h leases, 64 per network. */
 #include <cyg/kernel/kapi.h>
 #include <unistd.h>
 #include <network.h>
@@ -26,7 +26,7 @@ extern struct ifnet *ifunit(const char *name);
 
 #define NETS        7
 #define LEASES      64
-#define LEASE_SECS  43200
+#define LEASE_SECS  3600
 #define POOL_FIRST  100
 #define POOL_LAST   199
 
