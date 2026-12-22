@@ -47,7 +47,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [ES051](ES051.md) | Default time zone: with `SYS_TZ_OFFSET` empty the device... | Light | P3 |
 | [IS052](IS052.md) | Event order and time at boot (owner, 3.6.22 build on the... | Light | P3 |
 | [BN053](BN053.md) | DHCP leases per NAT network (`LEASES` 64, to be tested)... | Light | P3 |
-| [IW054](IW054.md) | `stainfo=all` column Idle reads about 300 for every IoT... | Light | P4 |
 | [VW056](VW056.md) | Check `CW_SETTLE_S` (5 s) with a wrong password on other... | Light | P4 |
 | [IW057](IW057.md) | Client reconciliation runs only in the `client_watch`... | Light | P3 |
 | [VS058](VS058.md) | Memory measures (test unit, 3.6.22 builds) | Light | P3 |
