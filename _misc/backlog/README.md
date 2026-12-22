@@ -1,17 +1,16 @@
 # Open items (backlog)
 
-Updated 22/12/2026, after 3.6.23 (code review and a production Status reading; BW029 merged into BW032).
+Updated 22/12/2026, after 3.6.23 (code review, a production Status reading, fixes not yet released and partly tested on the test unit).
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 101. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 104. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
 | ID | Title | Group | Priority |
 |---|---|---|---|
-| [BS001](BS001.md) | TCP hang on the test unit (3.6.22 build) |  | P1 |
-| [BS100](BS100.md) | Telnet: a command ending with `;` ran before the login | Built, not yet tested | P1 |
+| [BS100](BS100.md) | Telnet: a command ending with `;` ran before the login | Built, partly tested | P1 |
 | [VW003](VW003.md) | Refusals | Client events (done in 3.6.22, driver event; what is left) | P3 |
 | [IW005](IW005.md) | What the client-event listener should feed | Client events (done in 3.6.22, driver event; what is left) | P4 |
 | [BU007](BU007.md) | Submit guard and Traffic rules | Built, not yet tested | P3 |
@@ -28,7 +27,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [VN018](VN018.md) | Tests still to do on the device: B8/B9 (a drop rule on an... | Light | P3 |
 | [BW019](BW019.md) | Network 1 key mismatch after saving with a second network... | Light | P2 |
 | [BN020](BN020.md) | When the first DNS changes, clients of NAT networks keep... | Light | P2 |
-| [IS021](IS021.md) | `cmd_wireless` was audited in 3.6.17 for printing keys... | Light | P3 |
 | [ES022](ES022.md) | `ifconfig` counters are per address, not per interface... | Light | P3 |
 | [BU023](BU023.md) | Graphic glitch on the Status page | Light | P3 |
 | [EN024](EN024.md) | DHCP of the NAT networks is not configurable... | Light | P3 |
@@ -58,6 +56,9 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [IW057](IW057.md) | Client reconciliation runs only in the `client_watch`... | Light | P3 |
 | [VS058](VS058.md) | Memory measures (test unit, 3.6.22 builds) | Light | P3 |
 | [BG098](BG098.md) | Generation N+1 kept only in RAM after a failed save or with `SAVE=0`... | Light | P3 |
+| [BS102](BS102.md) | HTTP: one byte then silence holds the only worker for 10 s | Light | P3 |
+| [BS103](BS103.md) | Settings save without a backup copy: two failures give the factory values | Light | P3 |
+| [BU104](BU104.md) | Per-client traffic counter is 32 bit and restarts past 4 GB | Light | P4 |
 | [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 |
 | [EG062](EG062.md) | Group member restart (owner request 10/12/2026): a member... | Medium | P3 |
 | [ES063](ES063.md) | Behaviour tests instead of source assertions, most valuable... | Medium | P2 |
@@ -83,7 +84,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [EW081](EW081.md) | After an uplink drop all AP clients are disassociated and... | Wi-Fi behaviour | P2 |
 | [IW084](IW084.md) | Beacon queue recovery (`BcnPkt not idle`, `flush result`)... | Wi-Fi behaviour | P3 |
 | [IW085](IW085.md) | "ICV Error" bursts about every 2 h at hh:16 (main router... | Wi-Fi behaviour | P4 |
-| [ES086](ES086.md) | `tools/test_wifi_ui.py`: `--only` filter and parallel gcc... | Tooling/tests | P3 |
 | [ES087](ES087.md) | On-device smoke script using `_misc/tools/devproxy.py`... | Tooling/tests | P2 |
 | [IS088](IS088.md) | CPU 15-minute average 27% while 1 and 5 min were 1%... | Observation | P3 |
 | [IS089](IS089.md) | Periodic SNTP step ("clock corrected by 3 s" every few... | Observation | P4 |
