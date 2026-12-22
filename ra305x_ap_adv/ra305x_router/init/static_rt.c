@@ -209,7 +209,7 @@ static int rt_find_one(struct radix_node *rn, void *arg)
 static int rt_present(const struct rt_route *r)
 {
 	struct radix_node_head *rnh = rt_tables[AF_INET];
-	int s;
+	int s, hit;
 
 	if (!rnh)
 		return 0;
@@ -217,8 +217,9 @@ static int rt_present(const struct rt_route *r)
 	rt_find_want = r;
 	rt_find_hit = 0;
 	rnh->rnh_walktree(rnh, rt_find_one, 0);
+	hit = rt_find_hit;	/* shared: read before another thread can walk again */
 	splx(s);
-	return rt_find_hit;
+	return hit;
 }
 
 /* the gateway is on a directly connected network (or a host route) */

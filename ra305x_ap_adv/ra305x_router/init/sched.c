@@ -160,6 +160,24 @@ extern unsigned long wg_ecos_unix_time(int sync);
 static const int sched_ids[6] = { CFG_SYS_NET2_SCHED, CFG_SYS_NET3_SCHED, CFG_SYS_NET4_SCHED, CFG_SYS_NET5_SCHED, CFG_SYS_NET6_SCHED, CFG_SYS_NET7_SCHED };
 static signed char off_now[6]; /* 1: turned off by the schedule */
 
+/* off_now and the interfaces of networks 2..7 are changed by the sched, web server, group and
+ * Wi-Fi start threads: one at a time. Lock order: the settings lock (group_cfg_lock) comes BEFORE
+ * this mutex; this mutex is a leaf: no other mutex is taken while holding it (CFG_get_str only
+ * takes the short scheduler lock, netif_up/down the driver's own locks). Created on first use. */
+static cyg_mutex_t sched_net_mx;
+static int sched_net_mx_ok;
+
+static void sched_net_lock(void)
+{
+	cyg_scheduler_lock();
+	if (!sched_net_mx_ok) {
+		cyg_mutex_init(&sched_net_mx);
+		sched_net_mx_ok = 1;
+	}
+	cyg_scheduler_unlock();
+	cyg_mutex_lock(&sched_net_mx);
+}
+
 int sched_tz(void);
 
 /* 1: network n (2..7) is off now (schedule or switched off on the page) */
@@ -167,12 +185,17 @@ int sched_is_off(int n) { return n >= 2 && n <= 7 ? off_now[n - 2] : 0; }
 
 /* The Wi-Fi start brings every network up whatever it was: forget the state, so that the next
  * pass of sched_net_apply switches off again the ones that are off by schedule or on the page. */
-void sched_net_reset(void) { memset(off_now, 0, sizeof off_now); }
+void sched_net_reset(void)
+{
+	sched_net_lock();
+	memset(off_now, 0, sizeof off_now);
+	cyg_mutex_unlock(&sched_net_mx);
+}
 
 /* Networks 2..7 up or down now: switched off on the page (SYS_NET_OFF) or outside their
  * schedule. Called every 30 s and when the switches are saved. Without the time yet the
  * schedules are not applied, the switches are. */
-void sched_net_apply(void)
+static void sched_net_apply_locked(void)
 {
 	extern int wlan_net_off(int n);
 	char v[CFG_STR_MAX_SZ + 1], bss[CFG_STR_MAX_SZ + 1], ifn[8];	/* CFG_get_str copies without a limit */
@@ -198,6 +221,13 @@ void sched_net_apply(void)
 		else
 			diag_printf("sched: network %d %s (%02d:%02d local)\n", n, want ? "on" : "off by schedule", now / 60, now % 60);
 	}
+}
+
+void sched_net_apply(void)
+{
+	sched_net_lock();
+	sched_net_apply_locked();
+	cyg_mutex_unlock(&sched_net_mx);
 }
 
 /* LEDs off now (page: System > LEDs): -1 until the first call */

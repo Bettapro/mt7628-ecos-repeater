@@ -8434,20 +8434,61 @@ void CGI_system_apply(http_req *req)
         WEB_printf(req,"ERROR: ACTION must be reboot, factory, name, time, log, logging, telnet, region, address, rescue, uplink_wd, diag, trace, devices, netoff, counters, radio, clientlimits, client, wifiaccess, reboot_at, led or button");
 }
 
+/* "interfaces" items of device_state: the ports, and every configured Wi-Fi network (ra0..ra6,
+ * net 1..7) with its SSID, type and state. A network switched off (by hand or by its schedule)
+ * stays listed with its counters standing still; a network beyond BssidNum is left out. */
+static void device_state_interfaces(http_req *req)
+{
+    extern int netif_counters(const char *name, unsigned long *rx_bytes, unsigned long *tx_bytes,
+        unsigned long *rx_pkts, unsigned long *tx_pkts, unsigned long *errors, int *up);
+    /* 64-bit totals since the start or the last reset, as [high, low] 32-bit halves */
+    extern int netif_totals(const char *name, unsigned long *rx_hi, unsigned long *rx_lo,
+        unsigned long *tx_hi, unsigned long *tx_lo);
+    extern int wlan_net_off(int n);
+    extern int fw_rules_net_nat(int n);
+    static const struct { const char *name, *label; int net; } ifs[] = {
+        { "eth0", "Ethernet / LAN", 0 },
+        { "ra0", "Wi-Fi access point", 1 }, { "ra1", "Wi-Fi access point", 2 },
+        { "ra2", "Wi-Fi access point", 3 }, { "ra3", "Wi-Fi access point", 4 },
+        { "ra4", "Wi-Fi access point", 5 }, { "ra5", "Wi-Fi access point", 6 },
+        { "ra6", "Wi-Fi access point", 7 },
+        { "apcli0", "Wi-Fi uplink", 0 }, { "eth1", "WAN", 0 },
+    };
+    char val[CFG_STR_MAX_SZ + 1];
+    int i, count, first = 1;
+
+    val[0] = 0; CFG_get_str(CFG_WLN_BssidNum, val);
+    count = atoi(val);
+    if (count < 1) count = 1;
+    for (i = 0; i < (int)(sizeof(ifs) / sizeof(ifs[0])); i++) {
+        unsigned long rb = 0, tb = 0, rp = 0, tp = 0, er = 0, rh = 0, rl = 0, th = 0, tl = 0;
+        int net = ifs[i].net, up = 0;
+
+        if (net > count) continue;
+        /* a configured network keeps its row even without an interface */
+        if (netif_counters(ifs[i].name, &rb, &tb, &rp, &tp, &er, &up) && !net) continue;
+        if (netif_totals(ifs[i].name, &rh, &rl, &th, &tl)) { rh = th = 0; rl = rb; tl = tb; }
+        WEB_printf(req, "%s{\"name\":\"%s\",\"label\":\"%s\",\"up\":%d,\"rx\":%lu,\"tx\":%lu,\"rx_total\":[%lu,%lu],\"tx_total\":[%lu,%lu],\"rx_pkts\":%lu,\"tx_pkts\":%lu,\"errors\":%lu",
+            first ? "" : ",", ifs[i].name, ifs[i].label, up, rb, tb, rh, rl, th, tl, rp, tp, er);
+        first = 0;
+        if (net) {
+            /* network 1 switched off stays up for the uplink: ask the setting too */
+            WEB_printf(req, ",\"net\":%d,\"nat\":%d,\"off\":%d,\"ssid\":", net, fw_rules_net_nat(net),
+                !up || wlan_net_off(net));
+            val[0] = 0; CFG_get_str(net_ssid_ids[net - 1], val);
+            wifi_ui_json(req, val);
+        }
+        WEB_printf(req, "}");
+    }
+}
+
 /* GET /device_state.html: CPU load, memory and interface counters (JSON) */
 void CGI_device_state(http_req *req)
 {
     extern int cpuload_web(unsigned int *load_1s, unsigned int *load_10s);
-    extern int netif_counters(const char *name, unsigned long *rx_bytes, unsigned long *tx_bytes,
-        unsigned long *rx_pkts, unsigned long *tx_pkts, unsigned long *errors, int *up);
-    static const char *ifs[][2] = {
-        { "eth0", "Ethernet / LAN" }, { "ra0", "Wi-Fi access point" },
-        { "apcli0", "Wi-Fi uplink" }, { "eth1", "WAN" },
-    };
     struct mallinfo mi = mallinfo();
     unsigned int l1, l10;
-    unsigned long rb, tb, rp, tp, er;
-    int i, up, first = 1, warm = cpuload_web(&l1, &l10);
+    int warm = cpuload_web(&l1, &l10);
     WEB_printf(req, "{\"cpu_ready\":%d,\"cpu_1s\":%u,\"cpu_10s\":%u", warm == 0, l1, l10);
     {
         /* averages over 1, 5 and 15 minutes, tenths of a percent (cli/cmd_cpuload.c) */
@@ -8598,17 +8639,7 @@ void CGI_device_state(http_req *req)
     }
     WEB_printf(req, ",\"uptime\":%u,\"last_restart\":\"%s\",\"interfaces\":[", (unsigned int)(cyg_current_time() / 100),
         restart_reason_text(restart_reason_last(0)));
-    for (i = 0; i < (int)(sizeof(ifs) / sizeof(ifs[0])); i++) {
-        /* 64-bit totals since the start or the last reset, as [high, low] 32-bit halves */
-        extern int netif_totals(const char *name, unsigned long *rx_hi, unsigned long *rx_lo,
-                                unsigned long *tx_hi, unsigned long *tx_lo);
-        unsigned long rh = 0, rl = 0, th = 0, tl = 0;
-        if (netif_counters(ifs[i][0], &rb, &tb, &rp, &tp, &er, &up)) continue;
-        if (netif_totals(ifs[i][0], &rh, &rl, &th, &tl)) { rh = th = 0; rl = rb; tl = tb; }
-        WEB_printf(req, "%s{\"name\":\"%s\",\"label\":\"%s\",\"up\":%d,\"rx\":%lu,\"tx\":%lu,\"rx_total\":[%lu,%lu],\"tx_total\":[%lu,%lu],\"rx_pkts\":%lu,\"tx_pkts\":%lu,\"errors\":%lu}",
-            first ? "" : ",", ifs[i][0], ifs[i][1], up, rb, tb, rh, rl, th, tl, rp, tp, er);
-        first = 0;
-    }
+    device_state_interfaces(req);
     WEB_printf(req, "]}");
 }
 

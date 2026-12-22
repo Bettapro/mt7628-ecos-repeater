@@ -81,7 +81,7 @@ int main(void)
 	      "60c3749b");
 	check("dk=1", S("password"), S("salt"), 2, 1, "ae");
 
-	/* the planned group derivation: salt = "lvwr-group-v3" || 16 bytes, N = 20000, 32 bytes */
+	/* the group derivation (init/group.c): salt = "lvwr-group-v3" || 16 bytes, 32 bytes; the group uses GROUP_KDF_ITER (40000, include/group.h), this vector checks the same derivation at N = 20000 */
 	memcpy(salt3, "lvwr-group-v3", 13);
 	for (i = 0; i < 16; i++) salt3[13 + i] = (uint8_t)i;
 	check("group v3 N=20000", S("password"), salt3, 29, 20000, 32,

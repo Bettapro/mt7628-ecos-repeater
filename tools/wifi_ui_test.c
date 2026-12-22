@@ -25,7 +25,8 @@ static int sets, fail_at=-1;
 /* a writable copy, as the server's decoded request buffer (CGI_startup_apply cuts its lines in place) */
 static char *qcopy[32];
 static char *WEB_query(http_req *req,const char *key) { int i; for(i=0;i<32;i++)if(names[i]&&!strcmp(names[i],key)){if(!values[i])return NULL;free(qcopy[i]);qcopy[i]=malloc(strlen(values[i])+1);strcpy(qcopy[i],values[i]);return qcopy[i];}return NULL; }
-static void WEB_printf(http_req *req,const char *fmt,...) { va_list ap;va_start(ap,fmt);vsnprintf(output+strlen(output),sizeof(output)-strlen(output),fmt,ap);va_end(ap); }
+static int printf_max; /* longest single call: the server holds 1024 bytes */
+static void WEB_printf(http_req *req,const char *fmt,...) { va_list ap;va_start(ap,fmt);int len=vsnprintf(output+strlen(output),sizeof(output)-strlen(output),fmt,ap);va_end(ap);if(len>printf_max)printf_max=len; }
 static int slot(int id) { int k = id >= 9001 ? 200 + id - 9001 : id; assert(k < 256); return k; } /* constants 1..N (over 100 since v29), startup lines at 200..215 */
 static void CFG_get_str(int id,char *out) { strcpy(out,cfg[slot(id)]); }
 static int CFG_get_strn(int id,char *out,int sz) { snprintf(out,sz,"%s",cfg[slot(id)]); return 0; }
@@ -109,7 +110,28 @@ void btn_reload(void) {}
 #include "wifi_acl.c"
 int sched_is_off(int n) { return 0; }
 int sched_led_off_now(void) { return 0; } /* LEDs on */
-int wlan_net_off(int n) { return 0; } /* no network switched off */
+static unsigned test_off_mask; /* bit n: network n switched off */
+int wlan_net_off(int n) { return (test_off_mask >> n) & 1; }
+static unsigned test_nat_mask;
+int fw_rules_net_nat(int n) { return (test_nat_mask >> n) & 1; }
+/* interfaces of device_state: bit n of the masks = raN */
+static unsigned test_if_down, test_if_missing;
+int netif_counters(const char *name, unsigned long *rb, unsigned long *tb, unsigned long *rp,
+        unsigned long *tp, unsigned long *er, int *up)
+{
+    int n = name[0] == 'r' ? name[2] - '0' : -1;
+    if (n >= 0 && (test_if_missing >> n & 1)) return -1;
+    *rb = *tb = 4294967295UL; *rp = *tp = *er = 4294967295UL;
+    *up = !(n >= 0 && (test_if_down >> n & 1));
+    return 0;
+}
+int netif_totals(const char *name, unsigned long *rh, unsigned long *rl, unsigned long *th, unsigned long *tl)
+{
+    int n = name[0] == 'r' ? name[2] - '0' : -1;
+    if (n >= 0 && (test_if_missing >> n & 1)) return -1;
+    *rh = *rl = *th = *tl = 4294967295UL;
+    return 0;
+}
 int sched_tz(void) { return -180; }
 unsigned long wg_ecos_unix_time(int sync) { return 0; }
 int net_extra_eth_net(void) { return 0; }
@@ -538,6 +560,35 @@ int main(void) {
  }
  puts("PASS: static routes (the saved lines come back after a failed write, new entries deleted from the last, list replaced, bad list refused)");
 #endif
+ /* device_state interfaces: configured networks only, SSID escaped, a network switched off stays */
+ {
+  int n; char *p;
+  memset(cfg,0,sizeof cfg);test_off_mask=test_if_down=test_if_missing=0;test_nat_mask=1<<2;
+  strcpy(cfg[slot(CFG_WLN_BssidNum)],"3");
+  strcpy(cfg[slot(CFG_WLN_SSID1)],"home");strcpy(cfg[slot(CFG_WLN_SSID2)],"a\"b\\c<d");strcpy(cfg[slot(CFG_WLN_SSID3)],"iot");
+  output[0]=0;device_state_interfaces(&post);
+  assert(starts("{\"name\":\"eth0\"") && strstr(output,"\"apcli0\"") && strstr(output,"\"eth1\""));
+  assert(strstr(output,"\"net\":1,\"nat\":0,\"off\":0,\"ssid\":\"home\"}"));
+  assert(strstr(output,"\"net\":2,\"nat\":1,\"off\":0,\"ssid\":\"a\\\"b\\\\c\\u003cd\"}"));
+  assert(strstr(output,"\"ra2\"") && !strstr(output,"\"ra3\"") && !strstr(output,"\"ra6\""));
+  /* network 1 switched off (interface up), 2 down, 3 without an interface: all listed */
+  test_off_mask=1<<1;test_if_down=1<<1;test_if_missing=1<<2;output[0]=0;device_state_interfaces(&post);
+  assert(strstr(output,"\"net\":1,\"nat\":0,\"off\":1"));
+  assert(strstr(output,"\"name\":\"ra1\",\"label\":\"Wi-Fi access point\",\"up\":0,\"rx\":4294967295") && strstr(output,"\"net\":2,\"nat\":1,\"off\":1"));
+  assert(strstr(output,"\"name\":\"ra2\",\"label\":\"Wi-Fi access point\",\"up\":0,\"rx\":0,") && strstr(output,"\"net\":3,\"nat\":0,\"off\":1"));
+  /* no BssidNum: one network */
+  test_off_mask=test_if_down=test_if_missing=0;cfg[slot(CFG_WLN_BssidNum)][0]=0;output[0]=0;device_state_interfaces(&post);
+  assert(strstr(output,"\"ra0\"") && !strstr(output,"\"ra1\""));
+  /* seven networks, 32-byte SSIDs that all need escaping, largest counters */
+  strcpy(cfg[slot(CFG_WLN_BssidNum)],"7");
+  for(n=0;n<7;n++){memset(cfg[slot(net_ssid_ids[n])],'<',32);cfg[slot(net_ssid_ids[n])][32]=0;}
+  output[0]=0;printf_max=0;device_state_interfaces(&post);
+  assert(printf_max<1024 && strlen(output)<sizeof(output)-1 && output[strlen(output)-1]=='}');
+  for(n=0,p=output;(p=strstr(p,"\"ssid\":"));p++)n++;
+  assert(n==7 && strstr(output,"\"net\":7,"));
+  test_nat_mask=0;
+  puts("PASS: device state lists the configured networks (NAT, bridge, switched off; disabled left out; SSID escaped; 7 networks)");
+ }
  /* device name (one name for SYS_NAME and SYS_MDNS_NAME): letters, digits, '-', 1-63, not at the ends */
  {
   char longname[80];

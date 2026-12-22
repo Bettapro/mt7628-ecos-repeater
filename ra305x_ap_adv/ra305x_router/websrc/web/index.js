@@ -581,7 +581,8 @@ function upHist(d) {
  * Slot: [bytes in (received / download), bytes out (sent / upload), seconds measured]. */
 var TH_SLOT = 15, TH_SLOTS = 240, TH_KEY = 'trafficHistory';
 var TH_COLORS = ['#3b7dd8', '#e0782f', '#2f9e6a', '#c94f86', '#8a63d2', '#bf9a1c', '#2aa1b3', '#8c8c8c'];
-var TH_IFCOLOR = {apcli0: TH_COLORS[0], ra0: TH_COLORS[1], eth0: TH_COLORS[2], eth1: TH_COLORS[4]};
+var TH_IFCOLOR = {apcli0: TH_COLORS[0], ra0: TH_COLORS[1], eth0: TH_COLORS[2], eth1: TH_COLORS[4],
+  ra1: TH_COLORS[3], ra2: TH_COLORS[5], ra3: TH_COLORS[6], ra4: '#d4544a', ra5: '#6b8e23', ra6: '#9c6b4e'};
 var TH = {ifs: {}, cl: {}, clcov: {}}, thView = {cl: {dir: 2, sel: ''}, 'if': {dir: 2, sel: ''}};	/* per chart: dir 0 in, 1 out, 2 both; sel '' all, or one item */
 try {
   var thRaw = JSON.parse(localStorage.getItem(TH_KEY) || 'null');
@@ -616,6 +617,13 @@ function thSave() {
 }
 /* a usable interval: not too long (the page was away) and no counter restart
  * (device restarted: the difference looks like a wrap, far beyond 1 Gbit/s) */
+/* interface names as shown: a Wi-Fi network is "Network N", its details are in the tooltip */
+function ifName(x) {
+  return x.net ? 'Network ' + x.net : {eth0: 'Ethernet', apcli0: 'Uplink', eth1: 'WAN'}[x.name] || x.label || x.name;
+}
+function ifTip(x) {
+  return x.net ? [x.ssid, x.nat ? 'NAT' : 'bridge', x.off ? 'switched off' : ''].filter(Boolean).join(' · ') : '';
+}
 function thOk(dt) { return dt > 0 && dt <= 180; }
 function thSane(bytes, dt) { return bytes / dt < 125e6; }
 function thSampleIfs(list, t) {
@@ -628,7 +636,8 @@ function thSampleIfs(list, t) {
     var rx = devDelta(x.rx, old.rx), tx = devDelta(x.tx, old.tx);
     if (!thSane(rx, dt) || !thSane(tx, dt)) return;
     var h = TH.ifs[x.name] || (TH.ifs[x.name] = {s: {}});
-    h.n = {eth0: 'Ethernet', ra0: 'Wi-Fi AP', apcli0: 'Uplink', eth1: 'WAN'}[x.name] || x.label || x.name;
+    h.n = ifName(x);
+    h.tip = ifTip(x);
     thAdd(h.s, t1 - dt, t1, rx, tx);
   });
   thSave();
@@ -768,7 +777,7 @@ function thDraw(g0) {
   var mins = thMinutes(cov);
   /* items: interfaces in a fixed order and color; devices by traffic, the seven busiest
    * with their own color, the others in one band (in "All") */
-  var order = ['apcli0', 'ra0', 'eth0', 'eth1'], groups;
+  var order = ['apcli0', 'ra0', 'ra1', 'ra2', 'ra3', 'ra4', 'ra5', 'ra6', 'eth0', 'eth1'], groups;
   if (isCl) {
     var macs = Object.keys(TH.cl).map(function (m) { return [m, thStats(TH.cl[m].s, dir).bytes]; }).sort(function (a, b) { return b[1] - a[1]; });
     groups = macs.slice(0, 7).map(function (m, i) { return {keys: [m[0]], name: TH.cl[m[0]].n, color: TH_COLORS[i], bytes: m[1]}; });
@@ -776,7 +785,7 @@ function thDraw(g0) {
       bytes: macs.slice(7).reduce(function (a, m) { return a + m[1]; }, 0)});
   } else {
     groups = Object.keys(TH.ifs).sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); })
-      .map(function (n) { return {keys: [n], name: TH.ifs[n].n, color: TH_IFCOLOR[n] || TH_COLORS[7], bytes: thStats(TH.ifs[n].s, dir).bytes}; });
+      .map(function (n) { return {keys: [n], name: TH.ifs[n].n, tip: TH.ifs[n].tip, color: TH_IFCOLOR[n] || TH_COLORS[7], bytes: thStats(TH.ifs[n].s, dir).bytes}; });
   }
   var items = id('items');
   items.textContent = '';
@@ -784,6 +793,7 @@ function thDraw(g0) {
   groups.forEach(function (g) {
     var one = g.keys.length === 1, b = thChip(items, g.name, single === g.keys[0], g.color, devBytes(g.bytes),
       one ? function () { V.sel = V.sel === g.keys[0] ? '' : g.keys[0]; thSaveView(); thDraw(g0); } : null);
+    if (g.tip) b.title = g.tip;
     if (single && single !== g.keys[0]) b.className += ' off';
   });
   if (!groups.length) {
@@ -926,12 +936,11 @@ function devLoad() {
     if (target === body) body.textContent = '';
     list.forEach(function (x) {
       var old = devPrev && devPrev.ifs[x.name], dt = devPrev ? (t - devPrev.t) / 1000 : 0, tr = document.createElement('tr');
-      var shortName = {eth0: 'Ethernet', ra0: 'Wi-Fi AP', apcli0: 'Uplink', eth1: 'WAN'}[x.name] || x.label;
       var now = old && dt > 0;
-      [shortName + (x.up ? '' : ' (down)'),
+      [ifName(x) + (x.up || x.net ? '' : ' (down)'),
        now ? devSpeed(x.rx, old.rx, dt) : '–', now ? devSpeed(x.tx, old.tx, dt) : '–',
        devBytes(x.rx_total ? x.rx_total[0] * 4294967296 + x.rx_total[1] : x.rx), devBytes(x.tx_total ? x.tx_total[0] * 4294967296 + x.tx_total[1] : x.tx)].forEach(function (v, i) {
-        var td = document.createElement('td'); td.textContent = v; if (i) td.className = 'nowrap'; tr.appendChild(td);
+        var td = document.createElement('td'); td.textContent = v; if (i) td.className = 'nowrap'; else if (x.net) td.title = ifTip(x); tr.appendChild(td);
       });
       target.appendChild(tr);
     });
@@ -1119,13 +1128,24 @@ function dvCleanName(name) {
   return out;
 }
 function dvNameOK(name) { return !/[;|=\u0000-\u001f\u007f]/.test(name) && new TextEncoder().encode(name).length <= DV_NAME_BYTES; }
-function clLoad() {
+/* The periodic refresh waits while the pointer is over the client table or the table is in use: a
+ * button must not move or be replaced under it. The rows built meanwhile are shown on leaving. A touch
+ * does not count as hovering. Every other load (first one, Refresh now, a client action) draws at once. */
+var clHover = false, clLate = null;
+function clShow(rows) {
+  var body = $('cl-list');
+  clLate = null;
+  body.textContent = '';
+  Array.prototype.slice.call(rows.children).forEach(function (tr) { body.appendChild(tr); });
+}
+function clFlush() { if (clLate && !clHover && !tableInUse($('cl-list'))) clShow(clLate); }
+$('cl-list').addEventListener('pointerenter', function (e) { clHover = e.pointerType !== 'touch'; });
+$('cl-list').addEventListener('pointerleave', function () { clHover = false; clFlush(); });
+$('cl-list').addEventListener('focusout', function () { setTimeout(clFlush, 0); });	/* after the focus has moved */
+function clLoad(periodic) {
   if (restarting) return Promise.resolve();
   return fetch('/clients.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(4000)}).then(function (r) { return r.json(); }).then(function (d) {
-    var t = Date.now(), list = d.clients || [], body = $('cl-list');
-    /* Keep the table while the user is selecting text or has the focus in it; the sampling goes on */
-    var target = tableInUse(body) ? document.createElement('tbody') : body;
-    if (target === body) body.textContent = '';
+    var t = Date.now(), list = d.clients || [], target = document.createElement('tbody');
     if (!list.length) {
       var tr0 = document.createElement('tr'); clCell(tr0, 'No Wi-Fi clients connected.').colSpan = 7; target.appendChild(tr0);
     }
@@ -1181,6 +1201,8 @@ function clLoad() {
       });
       target.appendChild(tr);
     });
+    if (periodic && (clHover || tableInUse($('cl-list')))) clLate = target;	/* the sampling goes on */
+    else clShow(target);
     thSampleCl(list, t);
     clPrev = {t: t, c: {}};
     list.forEach(function (c) { clPrev.c[c.mac] = c; });
@@ -1205,7 +1227,7 @@ function refreshStart() {
   if (!ms) return;	/* off: only with "Refresh now" */
   refreshTimers = [setInterval(function () { if (!document.hidden && currentTab === 'status') devLoad(); }, ms)];
   refreshTimers.push(setTimeout(function () {
-    refreshTimers.push(setInterval(function () { if (!document.hidden && currentTab === 'status') clLoad(); }, ms));
+    refreshTimers.push(setInterval(function () { if (!document.hidden && currentTab === 'status') clLoad(true); }, ms));
   }, ms / 2));
   refreshTimers.push(setInterval(function () { if (!document.hidden && (currentTab === 'status' || currentTab === 'vpn')) refresh(); }, Math.max(ms, 15000)));
   /* traffic rules: their status changes with the schedule; every 60 s, only while their pane is

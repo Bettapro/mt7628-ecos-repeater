@@ -111,7 +111,7 @@ async function fixture(state, opts = {}) {
     removeChild(s) { body.children = body.children.filter(x => x !== s); s.parentNode = null; return s; }};
   let current = Object.assign({}, state), stateFails = opts.stateFails || 0;
   const context = {TextEncoder, TextDecoder, URLSearchParams, Uint8Array, AbortSignal: opts.noTimeout ? {} : AbortSignal, AbortController, navigator: opts.navigator || {}, FormData: class { append(k, v) { this[k] = v; } }, console, Promise, Object, Math, Date, JSON,
-    setTimeout(fn, ms) { if (opts.manualTimers && ms >= 400) { timers.push({fn}); return timers.length; } fn(); }, clearTimeout(id) { if (timers[id - 1]) timers[id - 1].dead = true; }, setInterval() {}, clearInterval() {},
+    setTimeout(fn, ms) { if (opts.manualTimers && ms >= 400) { timers.push({fn}); return timers.length; } fn(); }, clearTimeout(id) { if (timers[id - 1]) timers[id - 1].dead = true; }, setInterval(fn) { if (opts.intervals) opts.intervals.push(fn); }, clearInterval() {},
     window: {confirm(q) { if (opts.confirms) opts.confirms.push(q); return opts.confirm !== false; }, prompt(q, d) { if (opts.prompts) opts.prompts.push([q, d]); return opts.promptReply === undefined ? null : opts.promptReply; }, getSelection: opts.getSelection},
     location: loc, history: {replaceState() {}},
     document: {hidden: false, body, addEventListener(type, fn) { (docL[type] = docL[type] || []).push(fn); }, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
@@ -1407,23 +1407,74 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(rates(), [['–', '–']], 'after Reset counters: no rate');
   }
 
-  /* the client table is kept while the user has the focus or a selection in it (the sampling goes on) */
+  /* interfaces: a Wi-Fi network is "Network N" (also the first), SSID, type and state in the tooltip */
+  {
+    const net = (name, n, ssid, nat, off) => ({name, label: 'Wi-Fi access point', up: off ? 0 : 1, rx: 1000, tx: 2000, net: n, nat, off, ssid});
+    const d = {uptime: 100, interfaces: [{name: 'eth0', up: 0, rx: 1, tx: 1}, net('ra0', 1, 'home', 0, 0), net('ra1', 2, 'gu<est', 1, 0), net('ra2', 3, 'iot', 0, 1),
+      {name: 'apcli0', up: 1, rx: 1, tx: 1}]}, wait = ms => new Promise(r => setTimeout(r, ms));
+    f = await fixture(fbase, {json: {'/device_state.html': () => JSON.parse(JSON.stringify(d))}});
+    const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
+    const names = () => f.els['dev-ifs'].children.map(tr => [tr.children[0].textContent, tr.children[0].title]);
+    f.els['th-if-box'].open = true;
+    await refreshNow();
+    assert.deepStrictEqual(names(), [['Ethernet (down)', undefined], ['Network 1', 'home · bridge'], ['Network 2', 'gu<est · NAT'],
+      ['Network 3', 'iot · bridge · switched off'], ['Uplink', undefined]]);
+    await wait(30); await refreshNow();
+    const chips = () => f.els['th-if-items'].children.slice(1).map(b => [b.children[1].textContent, b.title]);
+    assert.deepStrictEqual(chips(), [['Uplink', undefined], ['Network 1', 'home · bridge'], ['Network 2', 'gu<est · NAT'], ['Network 3', 'iot · bridge · switched off'], ['Ethernet', undefined]]);
+    /* a network removed from the settings leaves the table */
+    d.interfaces.splice(2, 1); await wait(30); await refreshNow();
+    assert.deepStrictEqual(names().map(x => x[0]), ['Ethernet (down)', 'Network 1', 'Network 3', 'Uplink']);
+  }
+
+  /* client table: the periodic refresh waits while the pointer is over it or the focus or a selection is
+   * in it (the sampling goes on), and the rows are shown on leaving; a load asked by the user draws at once */
   {
     const c1 = {mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '10.0.1.5', network: 1, ssid: 'home', rssi: -50, rate: 866, rx_rate: 600, connected: 100, tx: 1000, rx: 2000, idle: 0};
-    const cl = {clients: [c1]};
+    const c2 = Object.assign({}, c1, {mac: 'aa:bb:cc:dd:ee:02', name: 'PC'});
+    const cl = {clients: [c1]}, intervals = [];
     let sel = {rangeCount: 0};
-    f = await fixture(fbase, {json: {'/clients.html': () => cl}, getSelection: () => sel});
-    const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
-    const rows = () => f.els['cl-list'].children.slice();
-    await refreshNow(); const first = rows(); assert.strictEqual(first.length, 1);
-    cl.clients = [c1, Object.assign({}, c1, {mac: 'aa:bb:cc:dd:ee:02', name: 'PC'})];
-    f.doc.activeElement = first[0].children[first[0].children.length - 1].children[0];
-    await refreshNow(); assert(rows().length === 1 && rows()[0] === first[0], 'focus inside: rows kept');
+    f = await fixture(fbase, {json: {'/clients.html': () => cl}, getSelection: () => sel, intervals});
+    const periodic = async () => { intervals.filter(x => /clLoad/.test(String(x))).forEach(x => x()); await tick(); };
+    const rows = () => f.els['cl-list'].children.slice(), on = (name, e) => f.els['cl-list'].listeners[name](e || {});
+    const button = () => rows()[0].children[rows()[0].children.length - 1].children[0].children[0];
+    const kept = (first, why) => assert(rows().length === 1 && rows()[0] === first, why);
+    /* one client drawn, a second one waiting for the next refresh */
+    const reset = async () => { cl.clients = [c1]; await periodic(); assert.strictEqual(rows().length, 1); cl.clients = [c1, c2]; return rows()[0]; };
+
+    let first = await reset();
+    on('pointerenter', {pointerType: 'mouse'}); await periodic(); kept(first, 'pointer over the table: rows kept');
     assert.strictEqual(f.els['h-clients'].textContent, 'Wi-Fi clients (2)', 'the rest of the page is still updated');
-    f.doc.activeElement = null; sel = {rangeCount: 1, isCollapsed: false, anchorNode: first[0].children[0]};
-    await refreshNow(); assert(rows().length === 1 && rows()[0] === first[0], 'selection inside: rows kept');
-    sel = {rangeCount: 1, isCollapsed: true, anchorNode: first[0].children[0]};
-    await refreshNow(); assert(rows().length === 2 && rows()[0] !== first[0], 'nothing in use: rebuilt');
+    on('pointerleave', {pointerType: 'mouse'}); assert.strictEqual(rows().length, 2, 'pointer gone: drawn at once');
+
+    first = await reset();
+    f.doc.activeElement = button(); await periodic(); kept(first, 'focus inside: rows kept');
+    on('focusout'); kept(first, 'focus moved within the table: rows kept');
+    f.doc.activeElement = null; on('focusout'); assert.strictEqual(rows().length, 2, 'focus gone: drawn at once');
+
+    first = await reset();
+    on('pointerenter', {pointerType: 'mouse'}); f.doc.activeElement = button(); await periodic();
+    on('pointerleave'); kept(first, 'pointer gone, focus still inside: rows kept');
+    f.doc.activeElement = null; on('focusout'); assert.strictEqual(rows().length, 2);
+
+    first = await reset();
+    sel = {rangeCount: 1, isCollapsed: false, anchorNode: first.children[0]};
+    await periodic(); kept(first, 'selection inside: rows kept');
+    sel = {rangeCount: 1, isCollapsed: true, anchorNode: first.children[0]};
+    await periodic(); assert(rows().length === 2 && rows()[0] !== first, 'nothing in use: rebuilt');
+
+    /* Refresh now and a client action, with the pointer over the table and the focus on a button */
+    first = await reset();
+    on('pointerenter', {pointerType: 'mouse'}); f.doc.activeElement = button(); await periodic(); kept(first);
+    await f.els['refresh-now'].listeners.click(); await tick(); assert.strictEqual(rows().length, 2, 'Refresh now: at once');
+    cl.clients = [c1]; first = rows()[0];
+    button().listeners.click(); await tick(); await tick();
+    assert(rows().length === 1 && rows()[0] !== first, 'client action: at once');
+    f.doc.activeElement = null; on('pointerleave'); assert.strictEqual(rows().length, 1, 'the older rows put off are not shown again');
+
+    /* a touch leaves no hover behind */
+    first = await reset();
+    on('pointerenter', {pointerType: 'touch'}); await periodic(); assert.strictEqual(rows().length, 2, 'touch: not blocked');
   }
 
   /* port forwarding and routes: reopening a card does not drop changes not saved yet */

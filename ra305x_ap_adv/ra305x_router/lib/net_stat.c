@@ -522,7 +522,7 @@ unsigned long netif_bytes(void *ifp)
  * are 32-bit and wrap at 4 GB; adding the difference every 30 s (health_tick) and at every
  * page request gives totals that do not wrap (at most ~20 MB/s here: a wrap needs over
  * 3 minutes). Zeroed from the page (netif_totals_reset); a restart zeroes them too. */
-#define NETIF64_MAX	6
+#define NETIF64_MAX	10	/* eth0, eth1, apcli0, ra0..ra6 */
 static struct netif64 {
 	char name[8];
 	unsigned long rx, tx;		/* stack counters at the last fold */
@@ -565,22 +565,23 @@ int netif_totals(const char *name, unsigned long *rx_hi, unsigned long *rx_lo,
 		return -1;
 	cyg_scheduler_lock();
 	e = netif64_entry(name);
-	if (e)
+	if (e) {
 		netif64_fold(e, ifp);
+		/* copied under the lock: the health thread can fold between two halves */
+		*rx_hi = (unsigned long)(e->rx64 >> 32);
+		*rx_lo = (unsigned long)e->rx64;
+		*tx_hi = (unsigned long)(e->tx64 >> 32);
+		*tx_lo = (unsigned long)e->tx64;
+	}
 	cyg_scheduler_unlock();
-	if (!e)
-		return -1;
-	*rx_hi = (unsigned long)(e->rx64 >> 32);
-	*rx_lo = (unsigned long)e->rx64;
-	*tx_hi = (unsigned long)(e->tx64 >> 32);
-	*tx_lo = (unsigned long)e->tx64;
-	return 0;
+	return e ? 0 : -1;
 }
 
 /* every 30 s: fold the counters of the page's interfaces before a 32-bit wrap */
 void netif_totals_update(void)
 {
-	static const char *names[] = { "eth0", "eth1", "ra0", "apcli0" };
+	static const char *names[] = { "eth0", "eth1", "apcli0",
+		"ra0", "ra1", "ra2", "ra3", "ra4", "ra5", "ra6" };
 	unsigned long a, b, c, d;
 	int i;
 

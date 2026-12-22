@@ -29,6 +29,8 @@ implementation += '\n' + source[lines_start:lines_end] + '\n' + source[routes_st
 dev_start = source.index('/* Devices list (init/wifi_acl.c), saved and applied at once')
 dev_end = source.index('void CGI_system_apply(http_req *req)\n{', dev_start)
 implementation += '\n' + source[dev_start:dev_end]
+state_start = source.index('static void device_state_interfaces(http_req *req)')
+implementation += '\n' + source[state_start:source.index('\n}\n', state_start) + 3]
 constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed', 'CFG_del'})
 defines = '#define CFG_NO_EVENT 999\n' + ''.join(f'#define {name} {i+1}\n' for i, name in enumerate(constants))
 harness = (repo / 'tools/wifi_ui_test.c').read_text()
@@ -586,7 +588,7 @@ ping_src = source_of('lib/ping.c')
 assert 'snprintf(SavePingResult, sizeof(SavePingResult),' in ping_src and 'sprintf(SavePingResult' not in ping_src, 'the ping result is bounded'
 assert 'from.sin_addr.s_addr == to->sin_addr.s_addr' in c_function(ping_src, 'int icmp_ping ('), 'only the queried host answers a ping'
 sched_src = source_of('init/sched.c')
-assert re.search(r'void sched_net_reset\(void\) \{ memset\(off_now, 0, sizeof off_now\); \}', sched_src)
+assert 'memset(off_now, 0, sizeof off_now);' in c_function(sched_src, 'void sched_net_reset(void)'+chr(10)+'{'), 'the reset forgets every network'
 wstart = c_function(source_of('init/lan_start.c'), 'int Wireless_start()')
 assert wstart.index('net_extra_apply();') < wstart.index('sched_net_reset();') < wstart.index('return 0;'), 'Wireless_start forgets the schedule state at its end'
 policy = c_function(source_of('init/net_extra.c'), 'static void policy_setup(')
@@ -907,6 +909,11 @@ assert re.search(r'if \(auth_table_full\) \{[^}]*cyg_thread_delay\(\d+\);[^}]*re
 kick = c_function(source_of('init/lan_start.c'), 'static void lan_dhcp_kick(')
 assert kick.index('lan_dhcp_queued = 1;') < kick.index('mon_snd_cmd(MON_CMD_LAN_DHCPC)') < kick.index('lan_dhcp_queued = 0;'), 'queued set before the send, reset on failure'
 assert re.search(r'lan_dhcp_active = 0;\s*lan_dhcp_queued = 0;\s*untimeout\(', source_of('init/lan_start.c')), 'static LAN: no DHCP chain left'
+# 64-bit interface totals (lib/net_stat.c): 10 slots, and the 30 s fold covers every interface of the page
+netif_src = source_of('lib/net_stat.c')
+netif_upd = c_function(netif_src, 'void netif_totals_update(')
+assert re.search(r'#define NETIF64_MAX\s+10\b', netif_src), 'NETIF64_MAX is 10'
+assert all(f'"{n}"' in netif_upd for n in ['eth0', 'eth1', 'apcli0'] + [f'ra{i}' for i in range(7)]), 'netif_totals_update folds eth0, eth1, apcli0 and ra0..ra6'
 assert 'cgiFunc ignores the legacy CMD' in source_of('websrc/cgi/cgi_v2/cgi_api.c') and 'runs CGI_do_cmd for any POST' not in source_of('websrc/cgi/cgi_v2/cgi_api.c')
 print('PASS: 3.6.11 review fixes: SNTP zero/KoD/alarm refused, flsh_erase full-block error, escaped form names keep the lock, FW_init after flush, limiter table-full delay, DHCP queued flag, stale comment')
 # 3.6.12
@@ -1458,6 +1465,17 @@ assert 'cyg_mutex_init(&wlan_apply_mx);' in wlan and wlan.index('cyg_mutex_lock(
 locked = c_function(lan_src, 'static void wlan_apply_runtime_locked(void)'+chr(10)+'{')
 assert 'group_cfg_lock' not in locked and 'fw_reload_lock' not in locked and 'cyg_mutex_lock' not in locked, 'the mutex is a leaf'
 assert 'Lock order' in lan_src
+
+# BS017: sched_net_apply and sched_net_reset one at a time; rt_find_hit read under splnet
+sched_mx = source_of('init/sched.c')
+apply_fn = c_function(sched_mx, 'void sched_net_apply(void)'+chr(10)+'{')
+assert apply_fn.index('sched_net_lock();') < apply_fn.index('sched_net_apply_locked();') < apply_fn.index('cyg_mutex_unlock(&sched_net_mx);')
+reset_fn = c_function(sched_mx, 'void sched_net_reset(void)'+chr(10)+'{')
+assert reset_fn.index('sched_net_lock();') < reset_fn.index('memset(off_now') < reset_fn.index('cyg_mutex_unlock(&sched_net_mx);')
+lock_fn = c_function(sched_mx, 'static void sched_net_lock(void)')
+assert 'cyg_mutex_init(&sched_net_mx);' in lock_fn and 'cyg_mutex_lock(&sched_net_mx);' in lock_fn
+present = c_function(source_of('init/static_rt.c'), 'static int rt_present(const struct rt_route *r)'+chr(10)+'{')
+assert present.index('hit = rt_find_hit;') < present.index('splx(s);') and 'return hit;' in present
 
 # 7. fw rule: separators go through the same output as printf (putchar is the buffered stdout)
 parse_src = source_of('ipfilter/parse.c')
