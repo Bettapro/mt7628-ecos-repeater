@@ -81,7 +81,8 @@ meter{width:140px;height:14px;vertical-align:middle}
 .tile{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;min-width:0}
 .t-label{color:var(--muted);font-size:.85rem}.t-value{font-size:1.35rem;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.2}
 .tile meter{width:100%;height:8px}.t-sub{color:var(--muted);font-size:.78rem;line-height:1.35}
-#dev-ifs tr{cursor:default}#dev-ifs td:not(:first-child),#dev-table th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
+#dev-ifs tr{cursor:default}#dev-ifs td:nth-child(n+3),#dev-table th:nth-child(n+3){text-align:right;font-variant-numeric:tabular-nums}
+#dev-table th:first-child,#dev-ifs td:first-child{width:1%}.if-name{display:inline-block;max-width:11em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 .scroll{overflow-x:auto}.scroll>table{min-width:560px}.side{display:contents}.side>footer{display:none}
 #cl-list tr{cursor:default}#cl-list td{vertical-align:top}
 /* client list in the style of the OpenWrt station list: network badge and signal box */

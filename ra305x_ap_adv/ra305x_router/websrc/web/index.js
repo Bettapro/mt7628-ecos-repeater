@@ -625,7 +625,11 @@ function thSave() {
 }
 /* a usable interval: not too long (the page was away) and no counter restart
  * (device restarted: the difference looks like a wrap, far beyond 1 Gbit/s) */
-/* interface names as shown: a Wi-Fi network is "Network N", its details are in the tooltip */
+/* device table: a short code, then the full name (the SSID for a Wi-Fi network) */
+function ifCode(x) {
+  return x.net ? 'N' + x.net : {eth0: 'ETH', apcli0: 'UL', eth1: 'WAN'}[x.name] || x.name;
+}
+/* interface names in the traffic history: a Wi-Fi network is "Network N", its details are in the tooltip */
 function ifName(x) {
   return x.net ? 'Network ' + x.net : {eth0: 'Ethernet', apcli0: 'Uplink', eth1: 'WAN'}[x.name] || x.label || x.name;
 }
@@ -945,16 +949,24 @@ function devLoad() {
     list.forEach(function (x) {
       var old = devPrev && devPrev.ifs[x.name], dt = devPrev ? (t - devPrev.t) / 1000 : 0, tr = document.createElement('tr');
       var now = old && dt > 0;
-      [ifName(x) + (x.up || x.net ? '' : ' (down)'),
+      [ifCode(x), (x.net && x.ssid || ifName(x)) + (x.up || x.net ? '' : ' (down)'),
        now ? devSpeed(x.rx, old.rx, dt) : '–', now ? devSpeed(x.tx, old.tx, dt) : '–',
        devBytes(x.rx_total ? x.rx_total[0] * 4294967296 + x.rx_total[1] : x.rx), devBytes(x.tx_total ? x.tx_total[0] * 4294967296 + x.tx_total[1] : x.tx)].forEach(function (v, i) {
-        var td = document.createElement('td'); td.textContent = v; if (i) td.className = 'nowrap'; else if (x.net) td.title = ifTip(x); tr.appendChild(td);
+        var td = document.createElement('td');
+        if (i === 1) {	/* the name: cut with an ellipsis, whole in the tooltip (SSID: text only) */
+          var nm = document.createElement('span');
+          nm.className = 'if-name'; nm.textContent = v; td.appendChild(nm);
+          td.title = x.net ? ifTip(x) : v;
+        } else {
+          td.textContent = v; td.className = 'nowrap';
+        }
+        tr.appendChild(td);
       });
       if (x.net && x.off) {	/* switched off: greyed row with a visible badge */
         var badge = document.createElement('span');
         badge.className = 'fwr-badge'; badge.textContent = 'off';
         tr.className = 'if-off';
-        tr.children[0].appendChild(badge);
+        tr.children[1].appendChild(badge);
       }
       target.appendChild(tr);
     });

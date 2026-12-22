@@ -1406,7 +1406,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const d = {uptime: 100, interfaces: [{name: 'eth0', up: 1, rx: 1000, tx: 2000}]}, wait = ms => new Promise(r => setTimeout(r, ms));
     f = await fixture(fbase, {json: {'/device_state.html': () => JSON.parse(JSON.stringify(d))}});
     const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
-    const rates = () => f.els['dev-ifs'].children.map(tr => [tr.children[1].textContent, tr.children[2].textContent]);
+    const rates = () => f.els['dev-ifs'].children.map(tr => [tr.children[2].textContent, tr.children[3].textContent]);
     await refreshNow(); assert.deepStrictEqual(rates(), [['–', '–']], 'first reading: no rate');
     await wait(30); d.interfaces[0].rx = 1100; d.interfaces[0].tx = 2100; await refreshNow();
     assert(/\/s$/.test(rates()[0][0]) && /\/s$/.test(rates()[0][1]), 'normal reading: a rate');
@@ -1418,27 +1418,33 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(rates(), [['–', '–']], 'after Reset counters: no rate');
   }
 
-  /* interfaces: a Wi-Fi network is "Network N" (also the first), SSID, type and state in the tooltip */
+  /* interfaces: a short code and a name (SSID) in the table, "Network N" in the history;
+   * SSID, type and state in the tooltip */
   {
     const net = (name, n, ssid, nat, off) => ({name, label: 'Wi-Fi access point', up: off ? 0 : 1, rx: 1000, tx: 2000, net: n, nat, off, ssid});
     const d = {uptime: 100, interfaces: [{name: 'eth0', up: 0, rx: 1, tx: 1}, net('ra0', 1, 'home', 0, 0), net('ra1', 2, 'gu<est', 1, 0), net('ra2', 3, 'iot', 0, 1),
       {name: 'apcli0', up: 1, rx: 1, tx: 1}]}, wait = ms => new Promise(r => setTimeout(r, ms));
     f = await fixture(fbase, {json: {'/device_state.html': () => JSON.parse(JSON.stringify(d))}});
     const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
-    const names = () => f.els['dev-ifs'].children.map(tr => [tr.children[0].textContent, tr.children[0].title]);
+    const names = () => f.els['dev-ifs'].children.map(tr => [tr.children[0].textContent, tr.children[1].children[0].textContent, tr.children[1].title]);
     f.els['th-if-box'].open = true;
     await refreshNow();
-    assert.deepStrictEqual(names(), [['Ethernet (down)', undefined], ['Network 1', 'home · bridge'], ['Network 2', 'gu<est · NAT'],
-      ['Network 3', 'iot · bridge · switched off'], ['Uplink', undefined]]);
+    assert.deepStrictEqual(names(), [['ETH', 'Ethernet (down)', 'Ethernet (down)'], ['N1', 'home', 'home · bridge'], ['N2', 'gu<est', 'gu<est · NAT'],
+      ['N3', 'iot', 'iot · bridge · switched off'], ['UL', 'Uplink', 'Uplink']]);
     /* a network switched off: greyed row with an "off" badge, the others unchanged */
-    const offRows = () => f.els['dev-ifs'].children.map(tr => [tr.className || '', tr.children[0].children.map(c => c.className + ':' + c.textContent).join()]);
+    const offRows = () => f.els['dev-ifs'].children.map(tr => [tr.className || '', tr.children[1].children.slice(1).map(c => c.className + ':' + c.textContent).join()]);
     assert.deepStrictEqual(offRows(), [['', ''], ['', ''], ['', ''], ['if-off', 'fwr-badge:off'], ['', '']]);
     await wait(30); await refreshNow();
     const chips = () => f.els['th-if-items'].children.slice(1).map(b => [b.children[1].textContent, b.title]);
     assert.deepStrictEqual(chips(), [['Uplink', undefined], ['Network 1', 'home · bridge'], ['Network 2', 'gu<est · NAT'], ['Network 3', 'iot · bridge · switched off'], ['Ethernet', undefined]]);
     /* a network removed from the settings leaves the table */
     d.interfaces.splice(2, 1); await wait(30); await refreshNow();
-    assert.deepStrictEqual(names().map(x => x[0]), ['Ethernet (down)', 'Network 1', 'Network 3', 'Uplink']);
+    assert.deepStrictEqual(names().map(x => x[0]), ['ETH', 'N1', 'N3', 'UL']);
+    /* SSID: inserted as text (no markup); empty or absent: "Network N"; N is the network number, not the row */
+    d.interfaces = [net('ra4', 5, '<img src=x onerror=a()>&amp;', 0, 0), net('ra5', 6, '', 0, 0), net('ra6', 7, undefined, 1, 0)];
+    await wait(30); await refreshNow();
+    assert.deepStrictEqual(names().map(x => x.slice(0, 2)), [['N5', '<img src=x onerror=a()>&amp;'], ['N6', 'Network 6'], ['N7', 'Network 7']]);
+    assert.strictEqual(f.els['dev-ifs'].children[0].children[1].children[0].children.length, 0);
   }
 
   /* client table: the periodic refresh waits while the pointer is over it or the focus or a selection is
