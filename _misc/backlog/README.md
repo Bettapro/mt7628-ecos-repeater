@@ -4,7 +4,7 @@ Updated 22/12/2026, after 3.6.23.
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 098. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 099. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
@@ -12,7 +12,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 |---|---|---|---|
 | [BS001](BS001.md) | TCP hang on the test unit (3.6.22 build) |  | P1 |
 | [VW003](VW003.md) | Refusals | Client events (done in 3.6.22, driver event; what is left) | P3 |
-| [IW004](IW004.md) | Limits of the MAC block | Client events (done in 3.6.22, driver event; what is left) | P4 |
 | [IW005](IW005.md) | What the client-event listener should feed | Client events (done in 3.6.22, driver event; what is left) | P4 |
 | [BU007](BU007.md) | Submit guard and Traffic rules | Built, not yet tested | P2 |
 | [BS008](BS008.md) | Leftovers of the 3.6.18 review | Built, not yet tested | P3 |
@@ -38,20 +37,17 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [IW028](IW028.md) | Wi-Fi radio firmware provenance (checked 11/12/2026; no... | Light | P4 |
 | [BW029](BW029.md) | Network buffer exhaustion on the test unit `.251`... | Light | P2 |
 | [BU030](BU030.md) | Interface counters leave out the NAT networks (seen on... | Light | P2 |
-| [BW031](BW031.md) | Network buffer exhaustion, timing note (owner, 14/12/2026... | Light | P3 |
 | [BW032](BW032.md) | Buffer exhaustion from clients in power save | Light | P1 |
 | [VN033](VN033.md) | Per-client speed limit on NAT networks | Light | P2 |
 | [VW034](VW034.md) | "lvwr: ps retrieve failed" frequency | Light | P2 |
 | [IW036](IW036.md) | `late` spikes in `txd diag` (not corruption): `late` counts... | Light | P3 |
 | [IW037](IW037.md) | Same-class sites of the TX descriptor defect and fix F2... | Light | P2 |
-| [IW038](IW038.md) | Other facts from the 14/12/2026 logs (`log/extender-log... | Light | P3 |
 | [EG039](EG039.md) | Group NAT networks: one address plan for the whole group, a... | Light | P3 |
 | [IW040](IW040.md) | Idea (to study, 14/12/2026, from memory and not verified... | Light | P4 |
 | [BS041](BS041.md) | Telnet misbehaves with PuTTY (owner, 12/12/2026; screenshot... | Light | P3 |
 | [EU043](EU043.md) | Page lists as their own file (follow-up of the `index.js`... | Light | P4 |
 | [VN044](VN044.md) | NAT networks with a client were never tested in router or... | Light | P3 |
 | [BG045](BG045.md) | `group_cfg_precommit`: a member can pull generation N+1... | Light | P3 |
-| [IW046](IW046.md) | `health_client_rejoined` depends on `StaConnectTime` (3 s... | Light | P3 |
 | [VS047](VS047.md) | Boot wait for the Wi-Fi interfaces: confirm that... | Light | P3 |
 | [IW049](IW049.md) | SETKEYS about every 5 min per client: find which clients... | Light | P3 |
 | [IG050](IG050.md) | The controller published generation 13 of the group 8 s... | Light | P4 |
@@ -75,6 +71,7 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [BU071](BU071.md) | Repaint: client rows rebuilt every 10 s can move a button... | Page (UI) | P3 |
 | [EU096](EU096.md) | Sidebar header and footer take too much vertical space | Page (UI) | P4 |
 | [EU097](EU097.md) | Graphic state of networks that are off in the traffic table | Page (UI) | P4 |
+| [IU099](IU099.md) | Forced colours: selected button of the network Type control... | Page (UI) | P4 |
 | [IU072](IU072.md) | Polling: Status does 3 fetches every 10 s (`device_state`... | Performance (measure first) | P3 |
 | [EU073](EU073.md) | Payload: minify JS/CSS in the build and lazy-load rarely... | Performance (measure first) | P3 |
 | [IS074](IS074.md) | Wi-Fi driver built with `-DDBG`... | Performance (measure first) | P3 |
@@ -86,7 +83,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing | Wi-Fi behaviour | P1 |
 | [EW081](EW081.md) | After an uplink drop all AP clients are disassociated and... | Wi-Fi behaviour | P2 |
 | [BW082](BW082.md) | `MtPsWatchDog` HIT keeps firing for a Wcid whose client had... | Wi-Fi behaviour | P2 |
-| [BW083](BW083.md) | `Error CmdPsRetrieveStartRspFromCR(511) wcid=2... | Wi-Fi behaviour | P2 |
 | [IW084](IW084.md) | Beacon queue recovery (`BcnPkt not idle`, `flush result`)... | Wi-Fi behaviour | P3 |
 | [IW085](IW085.md) | "ICV Error" bursts about every 2 h at hh:16 (main router... | Wi-Fi behaviour | P4 |
 | [ES086](ES086.md) | `tools/test_wifi_ui.py`: `--only` filter and parallel gcc... | Tooling/tests | P3 |
