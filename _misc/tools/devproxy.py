@@ -9,8 +9,14 @@ and it is never printed or logged. The proxy listens on 127.0.0.1 only.
   http://127.0.0.1:PORT/<path>        -> proxied to http://HOST/<path> with HTTP Basic auth
   GET  http://127.0.0.1:PORT/__ping   -> "ok" (checks that the proxy is up)
   POST http://127.0.0.1:PORT/__tn     -> body = one CLI command, run over a
-                                         persistent Telnet session
+                                         persistent Telnet session. It needs the
+                                         header "X-Devproxy: 1" and a local Origin,
+                                         if sent; else 403:
+    curl -H "X-Devproxy: 1" --data "cpuload" http://127.0.0.1:PORT/__tn
 
+Every request needs the Host 127.0.0.1:PORT or localhost:PORT, else 403
+(a page of another site cannot reach the device through a DNS name).
+A refused Telnet login is never tried again: restart the proxy.
 CLI commands live in submenus: "net" and "cfg" open them, "up" goes back.
 
 WARNING: POST/GET /firmware_apply.html with ACTION=install writes the flash.
@@ -24,6 +30,11 @@ HOST = ""
 USER = "admin"
 PW = ""
 AUTH = ""
+HTTP_PORT, TELNET_PORT = 80, 23
+PROMPT_WAIT, LOGIN_WAIT = 10, 15   # seconds for the Telnet prompts and for the login answer
+IDLE_WAIT = 1.5   # quiet time that ends an answer
+# the client went away before the answer: nothing to report
+GONE = (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)
 
 IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
 
@@ -31,9 +42,14 @@ HOP_BY_HOP = ("connection", "keep-alive", "proxy-connection", "proxy-authorizati
               "te", "trailer", "transfer-encoding", "upgrade")
 
 
+class LoginError(ConnectionError):
+    """The login did not complete: never tried again for the same command."""
+
+
 class Telnet:
     def __init__(self):
         self.sock = None
+        self.denied = False
         self.lock = threading.Lock()
 
     def _strip(self, data):
@@ -53,7 +69,7 @@ class Telnet:
             out.append(b); i += 1
         return bytes(out)
 
-    def _read(self, marks, timeout, idle=1.5):
+    def _read(self, marks, timeout, idle=None):
         buf = b""; end = time.time() + timeout
         while time.time() < end:
             self.sock.settimeout(max(0.1, end - time.time()))
@@ -62,38 +78,55 @@ class Telnet:
             except socket.timeout:
                 break
             if not d:
+                # the device may close right after a complete answer
+                if any(m in buf for m in marks) or b"denied" in buf.lower():
+                    break
                 raise ConnectionError("telnet closed")
             buf += self._strip(d)
             if any(m in buf for m in marks):
-                end = time.time() + idle
+                end = time.time() + (IDLE_WAIT if idle is None else idle)
         return buf.decode("latin-1")
 
+    def _close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
     def _login(self):
-        self.sock = socket.create_connection((HOST, 23), timeout=10)
-        self._read([b"Login as:"], 10, 0.3)
+        if self.denied:
+            raise LoginError("telnet login was refused: not trying again, restart the proxy")
+        self.sock = socket.create_connection((HOST, TELNET_PORT), timeout=10)
+        # nothing is sent unless the device asked for it
+        if "Login as:" not in self._read([b"Login as:"], PROMPT_WAIT, 0.3):
+            raise LoginError("no login prompt: nothing sent")
         self.sock.sendall(USER.encode() + b"\r\n")
-        self._read([b"Password:"], 10, 0.3)
+        if "Password:" not in self._read([b"Password:"], PROMPT_WAIT, 0.3):
+            raise LoginError("no password prompt: password not sent")
         self.sock.sendall(PW.encode() + b"\r\n")
-        r = self._read([b">"], 15)
+        r = self._read([b">", b"denied"], LOGIN_WAIT)
         if "denied" in r.lower():
-            raise ConnectionError("telnet login refused")
+            self.denied = True
+            raise LoginError("telnet login refused")
+        if ">" not in r:
+            raise LoginError("no prompt after the login: command not sent")
 
     def run(self, cmd, timeout=30):
         with self.lock:
-            for attempt in (1, 2):
+            while True:
+                # only a session left over from an earlier command is worth one reconnection
+                reused = self.sock is not None
                 try:
-                    if self.sock is None:
+                    if not reused:
                         self._login()
                     self.sock.sendall(cmd.encode() + b"\r\n")
                     out = self._read([b">"], timeout)
                     return out.replace(PW, "***") if PW else out
-                except (OSError, ConnectionError) as e:
-                    try:
-                        self.sock.close()
-                    except Exception:
-                        pass
-                    self.sock = None
-                    if attempt == 2:
+                except OSError as e:
+                    self._close()
+                    if not reused:
                         return "ERROR: %s" % e
 
 
@@ -105,6 +138,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def handle(self):
+        try:
+            super().handle()
+        except GONE:
+            self.close_connection = True
+
+    def _hosts(self):
+        port = self.server.server_address[1]
+        return ["%s:%d" % (name, port) for name in ("127.0.0.1", "localhost")]
+
+    def _local(self):
+        """True for a command sent on purpose by a local tool, not by a web page of another site."""
+        origin = self.headers.get("Origin")
+        return (self.headers.get("X-Devproxy") == "1"
+                and (origin is None or origin.lower() in ["http://" + h for h in self._hosts()]))
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -120,17 +169,22 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _proxy(self):
+        body = self._body()
+        # against DNS rebinding: a name of another site that resolves to this machine
+        if (self.headers.get("Host") or "").lower() not in self._hosts():
+            return self._send(403, b"refused: Host must be 127.0.0.1 or localhost with the proxy port")
         if self.path == "/__ping":
             return self._send(200, b"ok")
-        body = self._body()
         if self.path.startswith("/__tn"):
+            if self.command != "POST" or not self._local():
+                return self._send(403, b"refused: POST with the header X-Devproxy: 1 from this machine")
             out = TN.run((body or b"").decode("utf-8", "replace").strip())
             return self._send(200, out.encode("utf-8"))
         hdrs = {k: v for k, v in self.headers.items()
                 if k.lower() not in HOP_BY_HOP + ("host", "authorization", "accept-encoding")}
         hdrs["Authorization"] = AUTH
         try:
-            c = http.client.HTTPConnection(HOST, 80, timeout=60)
+            c = http.client.HTTPConnection(HOST, HTTP_PORT, timeout=60)
             c.request(self.command, self.path, body=body, headers=hdrs)
             r = c.getresponse()
             data = r.read()

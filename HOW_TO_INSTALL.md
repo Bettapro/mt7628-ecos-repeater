@@ -69,7 +69,7 @@ The dump reads read-only with the shell's `spi rd` command and writes after ever
 python _misc/tools/verify_backup.py <backup dir>/DEVICE2/flash_full.bin
 ```
 
-It must end with `BACKUP VALIDO`. Keep the file and note the MAC address the script prints.
+It must end with `BACKUP VALID`. Keep the file together with `flash_full.bin.verified`, written by the dump next to it (without it the calibration cannot be verified), and note the MAC address the script prints.
 
 ## 4. Prepare the PC network
 

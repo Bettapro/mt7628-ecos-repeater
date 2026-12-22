@@ -436,7 +436,8 @@ void net_extra_fw_rules(void (*set)(char *))
 	int internet[NET_EXTRA_MAX], num[NET_EXTRA_MAX], via_wg[NET_EXTRA_MAX];
 	int i, j, count;
 	const unsigned long rescue = lan_rescue_ip();
-	unsigned long dns;
+	unsigned long dns, wan_ip = 0;
+	int rm_port = 0;
 
 	if (!wifi_ready || fw_applied) return;
 	fw_applied = 1;
@@ -448,6 +449,18 @@ void net_extra_fw_rules(void (*set)(char *))
 	fw_rules_load(set);
 	count = net_extra_ifnames(names, NET_EXTRA_MAX);
 	dns = net_extra_dns();
+	/* router modes: the WAN address is one of this device's addresses too
+	 * (a repeater has no WAN). The port of the remote management, when on,
+	 * stays open: httpd applies its own address restriction there. */
+	if (!net_extra_bridge_base() && SYS_wan_ip != 0xffffffffUL)
+		wan_ip = SYS_wan_ip;
+	val[0] = 0;
+	CFG_get_strn(CFG_SYS_RM_EN, val, sizeof val);
+	if (atoi(val) == 1) {
+		val[0] = 0;
+		CFG_get_strn(CFG_SYS_RM_PORT, val, sizeof val);
+		rm_port = atoi(val);
+	}
 
 	val[0] = 0;
 	CFG_get_strn(CFG_SYS_WG_ADDR, val, sizeof val);
@@ -492,6 +505,14 @@ void net_extra_fw_rules(void (*set)(char *))
 			rule(set, "block in quick on %s from any to %s/%d\n", x, SYS_lan_ip, 32);
 			rule(set, "block in quick on %s from any to %s/%d\n", x, rescue, 32);
 			if (wg_ip) rule(set, "block in quick on %s from any to %s/%d\n", x, wg_ip, 32);
+			if (wan_ip) {
+				if (rm_port > 0 && rm_port < 65536) {
+					snprintf(buf, sizeof buf, "pass in quick on %s proto tcp from any to %s/32 port = %d\n",
+					         x, inet_ntoa(*(struct in_addr *)&wan_ip), rm_port);
+					set(buf);
+				}
+				rule(set, "block in quick on %s from any to %s/%d\n", x, wan_ip, 32);
+			}
 			for (j = 0; j < count; j++)
 				if (num[j] != num[i]) rule(set, "block in quick on %s from any to %s/%d\n", x, ip[j], 32);
 		}

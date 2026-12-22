@@ -106,9 +106,10 @@ $('mdns-save').addEventListener('click', function () {
   var out = $('mdns-msg'), name = $('device-name').value.trim(), body = new URLSearchParams();
   if (!/^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(name)) return msg(out, 'Name: 1-63 letters, digits or “-” (not at the ends).', 'bad');
   body.set('ACTION', 'name'); body.set('NAME', name);
-  return postOK('/system_apply.html', body).then(function () {
-    msg(out, 'Saved. The device restarts and answers as ' + name + '.local.', 'good');
-  }).then(null, function (err) { msg(out, err.message || 'Could not save the name.', 'bad'); });
+  /* opened by the old .local name: after the restart the device answers only as the new one */
+  var host = (location.hostname || '').toLowerCase(), moved = /\.local$/.test(host) && host !== name.toLowerCase() + '.local';
+  return saveRestart(out, $('mdns-save'), '/system_apply.html', body, {text: 'Saved. The device restarts and answers as ' + name + '.local.',
+    moved: moved ? 'Open http://' + name + '.local/ in about a minute.' : ''});
 });
 /* LEDs (System tab): on, off, or off during a window */
 function ledFill() {

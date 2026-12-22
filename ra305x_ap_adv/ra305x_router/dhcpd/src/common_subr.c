@@ -171,6 +171,10 @@ unsigned char *dhcpd_pickup_opt(struct dhcpd *packet, int code, int dest_len, vo
             return 0;
         }
 
+        /* every option but padding and end has a length byte */
+        if (ptr[i + OPT_CODE] != DHCP_PADDING && ptr[i + OPT_CODE] != DHCP_END && i + OPT_LEN >= length)
+            return 0;
+
         if (ptr[i + OPT_CODE] == code)
         {
             if (i + 1 + ptr[i + OPT_LEN] >= length)
@@ -201,8 +205,9 @@ unsigned char *dhcpd_pickup_opt(struct dhcpd *packet, int code, int dest_len, vo
                 if (i + 1 + ptr[i + OPT_LEN] >= length)
                     return 0;
 
-                over = ptr[i + 3];
-                i += ptr[OPT_LEN] + 2;
+                if (ptr[i + OPT_LEN])
+                    over = ptr[i + OPT_DATA];
+                i += ptr[i + OPT_LEN] + 2;
                 break;
 
             case DHCP_END:
@@ -213,7 +218,7 @@ unsigned char *dhcpd_pickup_opt(struct dhcpd *packet, int code, int dest_len, vo
                     length = 128;
                     curr = FILE_FIELD;
                 }
-                else if (curr == FILE_FIELD && over & SNAME_FIELD)
+                else if (curr != SNAME_FIELD && over & SNAME_FIELD)
                 {
                     ptr = packet->sname;
                     i = 0;

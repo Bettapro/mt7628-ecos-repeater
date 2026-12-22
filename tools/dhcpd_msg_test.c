@@ -3,6 +3,7 @@
  * by tools/test_wifi_ui.py and pasted at IMPLEMENTATION; the rest are stubs. */
 #include <arpa/inet.h>
 #include <assert.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -256,6 +257,40 @@ static void saved_leases(void)
 	flush();
 }
 
+/* dhcpd_pickup_opt stays inside the options (heap copy: the sanitizer sees a
+ * read past them) and follows the option overload */
+static void option_bounds(void)
+{
+	/* allocated up to the last option byte, without the padding of the struct */
+	size_t size = offsetof(struct dhcpd, options) + sizeof ((struct dhcpd *)0)->options;
+	struct dhcpd *p = calloc(1, size);
+	unsigned char v = 0;
+
+	/* a code in the last byte has no length byte */
+	p->options[307] = DHCP_MESSAGE_TYPE;
+	assert(!dhcpd_pickup_opt(p, DHCP_MESSAGE_TYPE, 1, &v));
+	assert(!dhcpd_pickup_opt(p, DHCP_HOST_NAME, 1, &v));
+	p->options[307] = DHCP_HOST_NAME; /* skipped option, same case */
+	assert(!dhcpd_pickup_opt(p, DHCP_MESSAGE_TYPE, 1, &v));
+
+	/* overload: the value is the first data byte, the step is its length */
+	memset(p, 0, size);
+	p->options[0] = DHCP_OPTION_OVER; p->options[1] = 1; p->options[2] = FILE_FIELD;
+	p->options[3] = DHCP_END;
+	p->file[0] = DHCP_MESSAGE_TYPE; p->file[1] = 1; p->file[2] = 3; p->file[3] = DHCP_END;
+	assert(dhcpd_pickup_opt(p, DHCP_MESSAGE_TYPE, 1, &v) && v == 3);
+	/* an option after the overload one is still found */
+	p->options[3] = DHCP_LEASE_TIME; p->options[4] = 1; p->options[5] = 9; p->options[6] = DHCP_END;
+	assert(dhcpd_pickup_opt(p, DHCP_LEASE_TIME, 1, &v) && v == 9);
+	/* sname only */
+	memset(p, 0, size);
+	p->options[0] = DHCP_OPTION_OVER; p->options[1] = 1; p->options[2] = SNAME_FIELD;
+	p->options[3] = DHCP_END;
+	p->sname[0] = DHCP_MESSAGE_TYPE; p->sname[1] = 1; p->sname[2] = 7; p->sname[3] = DHCP_END;
+	assert(dhcpd_pickup_opt(p, DHCP_MESSAGE_TYPE, 1, &v) && v == 7);
+	free(p);
+}
+
 int main(void)
 {
 	static const unsigned char empty[] = { DHCP_MESSAGE_TYPE, 0, DHCP_END };
@@ -296,6 +331,7 @@ int main(void)
 	assert(!strcmp(ack_name(""), ""));
 
 	saved_leases();
+	option_bounds();
 	puts("PASS: dhcpd message type bounds, lease host name and saved leases");
 	return 0;
 }

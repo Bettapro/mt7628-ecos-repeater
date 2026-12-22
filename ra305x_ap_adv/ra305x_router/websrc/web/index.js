@@ -271,6 +271,7 @@ var RESTART_TEXT = {
   requested: 'Requested (page, command or settings change)', scheduled: 'Scheduled restart', ram_test: 'Test in RAM',
   watchdog: 'Watchdog (a thread stopped answering)', button: 'Reset button', group: 'Group controller',
   install: 'Firmware installed', uplink: 'No main router for too long', sockets: 'No free network socket for too long',
+  wireguard: 'No WireGuard session for too long (watchdog)',
   unannounced: 'Not announced (crash or hardware reset)', power_on: 'Power on, power loss or reset'
 };
 

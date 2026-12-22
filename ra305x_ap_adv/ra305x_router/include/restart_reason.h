@@ -20,10 +20,11 @@
 #define RR_INSTALL	7	/* end of a firmware installation */
 #define RR_UPLINK	8	/* no main router for too long (SYS_UPLINK_WD) */
 #define RR_SOCKETS	9	/* no free socket for too long (init/health.c) */
-#define RR_LAST_SET	9
+#define RR_WG		10	/* WireGuard watchdog: no session for too long (SYS_WG_WATCHDOG); detail = minutes */
+#define RR_LAST_SET	10
 /* reasons derived at start-up (never stored) */
-#define RR_UNANNOUNCED	10	/* record still "running": crash, hardware watchdog or reset */
-#define RR_POWER_ON	11	/* no valid record: power on, power loss or RAM not preserved */
+#define RR_UNANNOUNCED	11	/* record still "running": crash, hardware watchdog or reset */
+#define RR_POWER_ON	12	/* no valid record: power on, power loss or RAM not preserved */
 
 void restart_reason_set(int reason, int detail);
 /* announces reason only if nothing was announced yet (the record is still "running") */

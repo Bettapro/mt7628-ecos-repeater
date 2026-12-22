@@ -333,8 +333,31 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f.els['device-name'].value = '-bad'; await f.els['mdns-save'].listeners.click();
   f.els['device-name'].value = 'tomada'; await f.els['mdns-save'].listeners.click();
   p = f.posts()[0]; assert.strictEqual(p.url, '/system_apply.html'); assert.strictEqual(p.options.body.get('ACTION'), 'name'); assert.strictEqual(p.options.body.get('NAME'), 'tomada');
+  /* the name restarts the device: same wait and reload as the other saves that restart it */
+  {
+    let up = 0;
+    const json = {'/device_state.html': () => ({uptime: ++up === 1 ? 5000 : 3})};
+    const n = await fixture(base, {fast: true, json});
+    n.els['device-name'].value = 'tomada'; await n.els['mdns-save'].listeners.click();
+    assert.strictEqual(n.loc.reloads, 1, 'device name: page reloaded after the restart'); assert(n.els['mdns-msg'].textContent.includes('restarted'));
+    const o = await fixture(base, {fast: true, json, hostname: 'oldname.local'});
+    o.els['device-name'].value = 'newname'; await o.els['mdns-save'].listeners.click();
+    assert.strictEqual(o.loc.reloads, 0, 'opened by the old .local name: no reload'); assert(o.els['mdns-msg'].textContent.includes('http://newname.local/'));
+  }
   f = await fixture(base); f.els['restore-file'].files = [{name: 'x.txt', size: 100}];
   await f.els.restore.listeners.click(); assert.strictEqual(f.posts().length, 0); assert(f.els['backup-msg'].textContent.includes('admin password'));
+  /* backup: saved only when the closing line "#END <n>" arrived whole */
+  for (const [text, saved] of [['#PROFILE\n#VER_2_1\nA=1\n#END 1\n', 1], ['#PROFILE\n#VER_2_1\nA=1\n', 0],
+    ['#PROFILE\n#VER_2_1\nA=1\n#END 1', 0], ['#PROFILE\n#VER_2_1\nA=1\n#EN', 0]]) {
+    const b = await fixture(base), blobs = [];
+    b.ctx.fetch = async () => ({async text() { return text; }});
+    b.ctx.Blob = class { constructor(parts) { blobs.push(parts.join('')); } };
+    b.ctx.URL = {createObjectURL: () => 'blob:x'};
+    b.doc.createElement = tag => Object.assign(element(tag), {click() {}});
+    await b.els.backup.listeners.click();
+    assert.deepStrictEqual(blobs, saved ? [text] : [], 'backup saved: ' + JSON.stringify(text));
+    assert(b.els['backup-msg'].textContent.includes(saved ? 'Settings downloaded' : 'incomplete: nothing was saved'), b.els['backup-msg'].textContent);
+  }
 
   /* Tabs: Status, Network, VPN, Group, Maintenance, System (no Wireless, no Security tab). #<tab>
    * selects a tab, #<id of a pane> also opens that pane; nothing else is redirected */

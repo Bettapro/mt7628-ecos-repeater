@@ -8803,6 +8803,7 @@ void CGI_config_backup(http_req *req)
 void CGI_config_restore(http_req *req)
 {
     extern int CFG_restore_text(char *buf, int n);
+    extern const char *CFG_restore_error(void);
     extern void group_cfg_lock(void);
     extern void group_cfg_unlock(void);
     char cur[80], *file, *copy;
@@ -8822,8 +8823,10 @@ void CGI_config_restore(http_req *req)
     group_cfg_lock();
     rc = CFG_restore_text(copy, len);
     group_cfg_unlock();
-    if (rc) { free(copy); WEB_printf(req,"ERROR: this is not a settings file from this device's backup"); return; }
     free(copy);
+    if (rc == -1) { WEB_printf(req,"ERROR: %s; nothing was changed", CFG_restore_error()); return; }
+    if (rc) {	/* also with the saved settings loaded again: a restart leaves no thread with half of them */
+        WEB_printf(req,"ERROR: the settings could not be applied; the device restarts with the saved settings"); mon_snd_cmd(MON_CMD_REBOOT); return; }
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
     mon_snd_cmd(MON_CMD_REBOOT);

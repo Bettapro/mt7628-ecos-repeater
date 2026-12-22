@@ -1,0 +1,128 @@
+/* Host test of DHCPDECLINE on the routed networks (dhcpd/src/dhcps_net.c): the declined
+ * address is quarantined. struct lease, struct net and the functions under test are cut from
+ * the source by tools/test_wifi_ui.py and pasted at IMPLEMENTATION; replies are recorded. */
+#include <arpa/inet.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#define LEASES		64
+#define LEASE_SECS	3600
+#define POOL_FIRST	100
+#define POOL_LAST	199
+#define BOOTREQUEST	1
+#define DHCPDISCOVER	1
+#define DHCPOFFER	2
+#define DHCPREQUEST	3
+#define DHCPDECLINE	4
+#define DHCPACK		5
+#define DHCPNAK		6
+#define DHCPRELEASE	7
+#define DHCPINFORM	8
+#define DHCP_MESSAGE_TYPE	0x35
+#define DHCP_REQUESTED_IP	0x32
+#define DHCP_SERVER_ID		0x36
+
+static long clock_s;
+static long now(void) { return clock_s; }
+
+struct res_tab { int n; };
+static void res_load(struct res_tab *t) { t->n = 0; }
+static int res_find(const struct res_tab *t, const unsigned char *mac, unsigned long net, unsigned long mask, unsigned long *ip)
+{
+	(void)t; (void)mac; (void)net; (void)mask; (void)ip;
+	return 0;
+}
+static int res_other(const struct res_tab *t, unsigned long ip, const unsigned char *mac)
+{
+	(void)t; (void)ip; (void)mac;
+	return 0;
+}
+
+struct ifnet;
+struct dhcpd { unsigned char op, hlen, chaddr[16]; unsigned long ciaddr; };
+static unsigned char msg_type;
+static unsigned long msg_want, offered;
+static int logged;
+static int dhcpd_pickup_opt(struct dhcpd *p, int code, int len, void *dest)
+{
+	(void)p; (void)len;
+	if (code == DHCP_MESSAGE_TYPE) *(unsigned char *)dest = msg_type;
+	else if (code == DHCP_REQUESTED_IP && msg_want) *(unsigned long *)dest = msg_want;
+	else return 0;
+	return 1;
+}
+static void diag_printf(const char *fmt, ...) { if (strstr(fmt, "declined")) logged++; }
+
+/* IMPLEMENTATION_TYPES */
+
+static void reply(struct net *n, const struct dhcpd *req, int type, unsigned long yiaddr, struct ifnet *out)
+{
+	(void)n; (void)req; (void)out;
+	offered = type == DHCPOFFER ? yiaddr : 0;
+}
+
+/* IMPLEMENTATION */
+
+static struct net net;
+
+static unsigned long send_msg(int who, int type, unsigned long want)
+{
+	struct dhcpd req;
+	memset(&req, 0, sizeof req);
+	req.op = BOOTREQUEST; req.hlen = 6; req.chaddr[0] = 2; req.chaddr[5] = (unsigned char)who;
+	msg_type = (unsigned char)type; msg_want = want; offered = 0;
+	handle(&net, &req, 0);
+	return offered;
+}
+
+static unsigned long addr(int n) { return htonl(0xc0a80500UL + n); }
+
+int main(void)
+{
+	int i;
+
+	net.ip = addr(1);
+	net.mask = inet_addr("255.255.255.0");
+	clock_s = 1000;
+
+	assert(send_msg(1, DHCPDISCOVER, 0) == addr(100));
+	send_msg(1, DHCPDECLINE, addr(100));
+	assert(logged == 1);
+	/* not offered again, not even on request, to this client or another */
+	assert(send_msg(1, DHCPDISCOVER, 0) == addr(101));
+	assert(send_msg(2, DHCPDISCOVER, addr(100)) != addr(100));
+	clock_s += QUARANTINE_SECS - 1;
+	assert(send_msg(3, DHCPDISCOVER, addr(100)) != addr(100));
+	clock_s += 2;
+	assert(send_msg(4, DHCPDISCOVER, addr(100)) == addr(100));
+
+	/* a decline naming another address quarantines nothing */
+	clock_s += LEASE_SECS;
+	memset(&net.leases, 0, sizeof net.leases);
+	assert(send_msg(5, DHCPDISCOVER, 0) == addr(100));
+	send_msg(5, DHCPDECLINE, addr(150));
+	assert(logged == 1 && send_msg(6, DHCPDISCOVER, 0) == addr(100));
+	/* a client without a lease quarantines nothing */
+	send_msg(7, DHCPDECLINE, addr(100));
+	assert(logged == 1);
+
+	/* RELEASE frees at once */
+	send_msg(6, DHCPRELEASE, 0);
+	assert(send_msg(8, DHCPDISCOVER, 0) == addr(100));
+
+	/* a client declining every offer holds at most QUARANTINE addresses */
+	memset(&net.leases, 0, sizeof net.leases);
+	for (i = 0; i < 300; i++) {
+		unsigned long ip = send_msg(9, DHCPDISCOVER, 0);
+		assert(ip);
+		send_msg(9, DHCPDECLINE, ip);
+		clock_s++;
+	}
+	for (i = 100; i < 100 + QUARANTINE + 1 && send_msg(10, DHCPDISCOVER, addr(i)) != addr(i); i++)
+		send_msg(10, DHCPRELEASE, 0);
+	assert(i <= 100 + QUARANTINE);
+
+	puts("PASS: dhcps quarantine of declined addresses");
+	return 0;
+}

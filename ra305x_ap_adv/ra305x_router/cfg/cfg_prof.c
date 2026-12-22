@@ -857,6 +857,10 @@ int CFG_set2(int cid, void *val)
 	    p = (cfgobj*)((unsigned int)(p+1) + (p->len & 0xfc))) {
         if ( p == lastp || (unsigned int)cid < (unsigned int)p->cid) {
 	        // insert to the current point
+            if (cfg_list_boot.len + sizeof(*p) + newsz > sizeof(cfg_factory_blk)) {
+                rc = CFG_ERANGE;
+                break;
+            }
             // move the current point data with 8+newsz bytes later
             // push the current item (p) to 8+newsz bytes later
             if ( p < lastp )
@@ -895,6 +899,10 @@ int CFG_set2(int cid, void *val)
                 // pull the next item (p+8+p->len) to (p->len - newsz) bytes forward
                 memmove( (void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len ) ;   /* overlapping */
             } else {
+                if (cfg_list_boot.len + (newsz - p->len) > sizeof(cfg_factory_blk)) {
+                    rc = CFG_ERANGE;
+                    break;
+                }
                 // push the next item (p+8+p->len) to (newsz - p->len) bytes later
                 memmove((void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len );
                 memcpy((p+1), val, newsz);
@@ -904,6 +912,11 @@ int CFG_set2(int cid, void *val)
             rc = CFG_CHANGE;
             break;
         } 
+    }
+
+    if (rc == CFG_ERANGE) {
+        diag_printf("CFG_set2: factory block full, cid:%08x refused\n", cid);
+        return rc;
     }
 
     if (rc == CFG_CHANGE || rc == CFG_INSERT) {
@@ -1588,14 +1601,16 @@ errout:
 //------------------------------------------------------------------------------
 int CFG_write_prof(char * file, int max)
 {
-    cfgobj_list * list=&cfg_list;
+    cfgobj_list snap, * list=&snap;
+    char *copy = NULL;
+    int tries, size;
     cfgobj * p, *endp;
     cfgid cid;
     int i;
 	int optr=0;
 
-    p=list->head;
-    if (p==0)
+    memset(&snap, 0, sizeof(snap));
+    if (cfg_list.head==0)
     {
         cfg_log("CFG_write_prof:null cfg_data\n");
         return -1;
@@ -1606,6 +1621,34 @@ int CFG_write_prof(char * file, int max)
 		cfg_log("CFG_write_prof:buf too small\n");
 		return -1;
 	}
+
+    /* The list is formatted from a copy taken in one step under the lock: a CFG_set of
+     * another thread moves it, and the text would miss settings without any error */
+    for (tries = 0; tries < 3 && !copy; tries++) {
+        size = cfg_list.len;
+        copy = malloc(size + 1);
+        if (!copy)
+            break;
+        CFG_LOCK();
+        if (cfg_list.len <= size) {
+            memcpy(copy, cfg_list.head, cfg_list.len);
+            snap.head = (cfgobj *)copy;
+            snap.len = cfg_list.len;
+            snap.num = cfg_list.num;
+            CFG_UNLOCK();
+        }
+        else {
+            CFG_UNLOCK();
+            free(copy);
+            copy = NULL;
+        }
+    }
+    if (!copy)
+    {
+        diag_printf("CFG_write_prof: no copy of the settings\n");
+        return -1;
+    }
+    p=list->head;
 
     optr+=sprintf(file+optr,"%s\n", CFG_PROFILE_HEADER);
     optr+=sprintf(file+optr,"%s\n", CFG_PROFILE_VER);
@@ -1669,12 +1712,14 @@ int CFG_write_prof(char * file, int max)
             if (!cid_ok(cid))
                 break;
             diag_printf("CFG_write_prof: settings longer than %d bytes\n", max);
+            free(copy);
             return -1;
         }
     }
     optr+=sprintf(file+optr,"\n");
 
     cfg_log("CFG_write_prof: %d items!, size=%d\n", i, optr);
+    free(copy);
 
     return optr;
 }
@@ -1741,29 +1786,31 @@ int CFG_read_prof(char * file, int size)
 		switch ( CFG_ID_TYPE(cid) )
 		{
                 case CFG_TYPE_STR:
-                    CFG_set(cid, (void*)val);
+                    if (CFG_set(cid, (void*)val) < 0)
+                        rc=-1;
                     break;
 
                 case CFG_TYPE_MAC:
                     {
 			    mac = ether_aton(val);
-			    if (mac)
-				    CFG_set(cid, mac);
+			    if (mac && CFG_set(cid, mac) < 0)
+				    rc=-1;
                     }
                     break;
 
                 case CFG_TYPE_INT:
                     {
                         int d=atoi(val);
-                        CFG_set(cid, (void*)&d );
+                        if (CFG_set(cid, (void*)&d ) < 0)
+                            rc=-1;
                     }
                     break;
 
                 case CFG_TYPE_IP:
                     {
                         struct in_addr addr;
-                        if (inet_aton(val, &addr)) // only correct then save
-                        	CFG_set(cid,(void*)&addr );
+                        if (inet_aton(val, &addr) && CFG_set(cid,(void*)&addr ) < 0) // only correct then save
+                            rc=-1;
                     }
                     break;
 
@@ -1771,7 +1818,7 @@ int CFG_read_prof(char * file, int size)
 		num++;
 	}
     if (rc)
-        cfg_log("CFG_read_prof err%x\n", rc);
+        diag_printf("CFG_read_prof: setting refused\n");
 	else
 		diag_printf("CFG_read_prof %d items\n", num);
 
@@ -2097,6 +2144,25 @@ static int cfg_record_ok(int off, int len)
     return sum == tail[2];
 }
 
+/* 1 if the window is erased from off for len bytes: a record can be appended there */
+static int cfg_area_blank(int off, int len)
+{
+    unsigned char chunk[64];
+    int pos, i, n;
+
+    for (pos = 0; pos < len; pos += sizeof(chunk)) {
+        n = len - pos;
+        if (n > (int)sizeof(chunk))
+            n = sizeof(chunk);
+        if (flsh_read(flsh_cfg_off + off + pos, (unsigned int)chunk, n))
+            return 0;
+        for (i = 0; i < n; i++)
+            if (chunk[i] != 0xff)
+                return 0;
+    }
+    return 1;
+}
+
 int CFG_save(int id)
 {
     int rc =-1;
@@ -2108,6 +2174,7 @@ int CFG_save(int id)
     unsigned char verify[256];
     int vpos, writing_started=0, verified=0;
     char *snap = NULL;
+    int erase;
 
     if (!flsh_config_is_open() || cfg_save_owner != cyg_thread_self()) return -1;
 
@@ -2161,7 +2228,15 @@ int CFG_save(int id)
     len += ( sizeof(*p) + 4) ;
 
 
-    if ( ( cfg_flash.offset +  cfg_flash.len + len ) > flsh_cfg_sz )
+    /* Programming only clears bits, so the new record needs erased flash: after a power
+     * loss between an append and the retirement of the old record it is not */
+    erase = ( cfg_flash.offset +  cfg_flash.len + len ) > flsh_cfg_sz;
+    if (!erase && !cfg_area_blank(cfg_flash.offset + cfg_flash.len, len)) {
+        diag_printf("CFG_save: next area not blank\n");
+        erase = 1;
+    }
+
+    if (erase)
     {
         int cur_off = cfg_flash.offset, cur_len = cfg_flash.len;
         int kept = cur_len == (int)flsh_cfg_sz && cfg_record_ok(cfg_keep_off, cfg_keep_len);
@@ -2816,11 +2891,19 @@ static int cfg_drop_private(char *buf, int n)
 /* the settings as text in buf; -1 if buf is too small for all of them (never a cut copy) */
 int CFG_backup_text(char *buf, int size)
 {
-	int n;
+	int n, r, items;
 	if (size < 2048) return -1;
 	n = CFG_write_prof(buf, size - 1024); /* the last item may overshoot max */
 	if (n < 0) return -1;
-	return cfg_drop_private(buf, n);
+	n = cfg_drop_private(buf, n);
+	/* The closing line takes the place of the empty line: a cut copy of this format never
+	 * ends with an empty line, the mark of a complete backup without closing line */
+	while (n > 1 && buf[n - 1] == '\n' && buf[n - 2] == '\n')
+		n--;
+	for (items = 0, r = 0; r < n; r++)
+		if ((r == 0 || buf[r - 1] == '\n') && buf[r] != '#' && buf[r] != '\n')
+			items++;
+	return n + sprintf(buf + n, "#END %d\n", items);
 }
 
 /* 1 if a line of buf starts with key */
@@ -2836,7 +2919,121 @@ static int cfg_has_line(const char *buf, int n, const char *key)
 	return 0;
 }
 
-/* 0: applied (not saved yet), -1: not a backup of this firmware.
+static char cfg_restore_msg[80];
+
+/* why the last CFG_restore_text returned -1 */
+const char *CFG_restore_error(void)
+{
+	return cfg_restore_msg;
+}
+
+static int cfg_restore_refuse(const char *why, int line)
+{
+	if (line)
+		sprintf(cfg_restore_msg, "line %d of the settings file %s", line, why);
+	else
+		sprintf(cfg_restore_msg, "the settings file %s", why);
+	return -1;
+}
+
+/* NULL if CFG_read_prof would apply NAME=val as written, else what is wrong with it */
+static const char *cfg_check_setting(char *var, char *val)
+{
+	struct in_addr addr;
+	cfgid cid;
+	char *end;
+
+	if (strncmp(var, "DNS_SRV1", 8) == 0)
+		cid = CFG_DNS_SVR + 1;
+	else if (strncmp(var, "DNS_SRV2", 8) == 0)
+		cid = CFG_DNS_SVR + 2;
+	else
+		cid = CFG_str2id(var);
+	if (cid == 0)
+		return NULL;	/* a setting of another firmware version: skipped */
+	if (cid >= CFG_ID_CHKSUM || cid <= CFG_ID_HEADER)
+		return "sets a read-only item";
+	switch (CFG_ID_TYPE(cid)) {
+	case CFG_TYPE_STR:
+		/* CFG_set rounds the length with its NUL up to 4 bytes */
+		if (((strlen(val) + 1 + 3) & ~3) > CFG_MAX_OBJ_SZ)
+			return "has a value that is too long";
+		break;
+	case CFG_TYPE_MAC:
+		if (!ether_aton(val))
+			return "has an invalid MAC address";
+		break;
+	case CFG_TYPE_INT:
+		strtol(val, &end, 10);
+		if (end == val || *end)
+			return "has an invalid number";
+		break;
+	case CFG_TYPE_IP:
+		if (!inet_aton(val, &addr))
+			return "has an invalid IP address";
+		break;
+	}
+	return NULL;
+}
+
+/* The whole file is checked before anything is reset: 0 if every line can be applied and
+ * the file is complete. Complete: the closing line "#END <settings>" with the right number,
+ * or, for a backup made before that line existed, the empty line CFG_write_prof put last
+ * (no cut copy of such a file ends with one). */
+static int cfg_check_text(const char *buf, int n)
+{
+	char text[300], *var, *val, *num;
+	const char *why;
+	int r, e, len, line, items = 0, end = -1;
+
+	for (r = 0, line = 1; r < n; r = e + 1, line++) {
+		for (e = r; e < n && buf[e] != '\n' && buf[e] != '\r'; e++);
+		len = e - r;
+		if (len > 299)
+			return cfg_restore_refuse("is too long", line);
+		if (memchr(buf + r, 0, len))
+			return cfg_restore_refuse("has a zero byte", line);
+		memcpy(text, buf + r, len);
+		text[len] = 0;
+		if (e + 1 < n && buf[e] == '\r' && buf[e + 1] == '\n')
+			e++;
+		for (var = text; *var && isspace((unsigned char)*var); var++);
+		if (!*var)
+			continue;
+		if (end >= 0)
+			return cfg_restore_refuse("is after the closing line", line);
+		if (!strncmp(var, "#END ", 5)) {
+			end = (int)strtol(var + 5, &num, 10);
+			if (num == var + 5 || *num || end < 0)
+				return cfg_restore_refuse("is a damaged closing line", line);
+			continue;
+		}
+		if (*var == '#')
+			continue;
+		val = strchr(var, '=');
+		if (!val)
+			return cfg_restore_refuse("is not NAME=value", line);
+		*val++ = 0;
+		why = cfg_check_setting(var, val);
+		if (why)
+			return cfg_restore_refuse(why, line);
+		items++;
+	}
+	if (end < 0 && !(n >= 3 && buf[n - 1] == '\n' &&
+	    (buf[n - 2] == '\n' || (buf[n - 2] == '\r' && buf[n - 3] == '\n'))))
+		return cfg_restore_refuse("is incomplete: the closing line is missing", 0);
+	if (end >= 0 && end != items)
+		return cfg_restore_refuse("is incomplete: settings are missing", 0);
+	if (!items)
+		return cfg_restore_refuse("has no settings", 0);
+	return 0;
+}
+
+/* 0: applied (not saved yet).
+ * -1: nothing changed, the file is not a complete and valid backup (CFG_restore_error).
+ * -2: a setting was refused while applying (list full): the settings saved in flash were
+ *     loaded again. -3: that load failed too. Nothing to save, and the caller must restart,
+ *     in both cases.
  * The restore is complete: the settings start from the built-in defaults (profile.txt) and the
  * backup is applied over them, so a setting missing from the file returns to its default
  * instead of keeping the current value. What a backup never holds stays as it is: the device
@@ -2849,8 +3046,11 @@ int CFG_restore_text(char *buf, int n)
 	char wgkey[96], seed[96], admpass[96], admuser[96];
 	int rc, keep_adm;
 
-	if (n < CFG_PROFILE_HEADER_LEN || strncmp(buf, CFG_PROFILE_HEADER, CFG_PROFILE_HEADER_LEN)) return -1;
+	if (n < CFG_PROFILE_HEADER_LEN || strncmp(buf, CFG_PROFILE_HEADER, CFG_PROFILE_HEADER_LEN))
+		return cfg_restore_refuse("is not a backup of this device", 0);
 	n = cfg_drop_private(buf, n);
+	if (cfg_check_text(buf, n))
+		return -1;
 	wgkey[0] = seed[0] = '\0';
 	CFG_get_strn(CFG_SYS_WG_KEY, wgkey, sizeof wgkey);
 	CFG_get_strn(CFG_SYS_RND_SEED, seed, sizeof seed);
@@ -2865,6 +3065,12 @@ int CFG_restore_text(char *buf, int n)
 	if (keep_adm) {
 		if (admpass[0]) CFG_set_str(CFG_SYS_ADMPASS, admpass);
 		if (admuser[0]) CFG_set_str(CFG_SYS_USERS, admuser);
+	}
+	if (rc) {
+		diag_printf("CFG: restore failed, loading the saved settings again\n");
+		rc = CFG_load(0) ? -3 : -2;
+		cfg_update_cnt = cfg_state_cnt = 0;	/* nothing of the file reaches the flash */
+		return rc;
 	}
 	if (!cfg_update_cnt)
 		cfg_update_cnt = 1;	/* the defaults may equal the values in RAM: the save still has to run */

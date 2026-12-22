@@ -163,6 +163,8 @@ legend{font-weight:600;padding:0 4px}
 .seg label:first-child span{border-radius:6px 0 0 6px;border-right:0}.seg label:last-child span{border-radius:0 6px 6px 0}
 .seg input:checked+span{background:var(--accent);color:var(--accent-fg)}
 .seg input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+/* forced colours drop the backgrounds: the selected choice keeps the system highlight */
+@media (forced-colors:active){.seg input:checked+span{forced-color-adjust:none;background:Highlight;color:HighlightText;border-color:Highlight}}
 .net-nat{border:1px solid var(--line);border-radius:8px;padding:0 12px 10px;margin:12px 0 8px}
 /* interface table: a network switched off */
 tr.if-off td{color:var(--muted)}tr.if-off .fwr-badge{margin-left:8px}

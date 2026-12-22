@@ -26,8 +26,8 @@ GROUPS = (
     'cmd_boot', 'telnet_auth', 'net_extra', 'fw_rules', 'port_fwd', 'static_rt', 'group', 'cfg_restore',
     'cfg_state', 'cfg_list', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'httpd_pend', 'diag',
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'health_peak', 'health_brief', 'health_flow',
-    'health_event', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
-    'smoke', 'health_diag',
+    'health_event', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
+    'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
     'cfg_save', 'reboot_guard', 'cpuload',
 )
 MAX_JOBS = 8
@@ -451,6 +451,16 @@ assert re.search(r'#define LEASES\s+64\b', dhcps_src), 'leases of each NAT netwo
 assert '64 per network' in dhcps_src
 # group: "clients" carries the devices list; no "dhcp" category
 grp_c = (router / 'init/group.c').read_text()
+# BG112: the stored role and key are checked under the settings lock, before the package is applied
+grp_pull_c = grp_c[grp_c.index('static void grp_pull('):]
+assert -1 < grp_pull_c.find('group_cfg_lock();') < grp_pull_c.find('if (!grp_still_member())') < grp_pull_c.find('group_apply('), \
+    'a member must check role and key again under the lock before applying a package'
+# BG110: a failed save is retried, its actions run only once saved, and it is never "in sync"
+assert 'group_save_failed(&g_retry' in grp_pull_c and 'grp_after_save(r.changed)' in grp_pull_c, \
+    'a failed save of a pulled configuration must be scheduled for a retry'
+assert 'if (grp_save_retry(now))' in grp_c, 'the group thread must run the save retry'
+assert -1 < grp_c.find('if (g_retry.pending)') < grp_c.find('"in sync"', grp_c.find('if (g_retry.pending)')), \
+    'a member with unsaved settings must not say in sync'
 grp_h = (router / 'include/group.h').read_text()
 assert '"dhcp"' not in grp_c and 'GROUP_C_DHCP' not in grp_c + grp_h and 'grp_dhcp' not in grp_c
 assert all(f'"SYS_DEV{i}"' in grp_c for i in range(1, dev_keys + 1)) and re.search(r'"SYS_WIFI_ALLOWNET",\s+"SYS_RSSI_MIN", "SYS_RSSI_NET", "SYS_RATE_DOWN", "SYS_RATE_UP", NULL \};', grp_c) and 'grp_clients_keys' in grp_c and 'grp_devices_margin' in grp_c
@@ -466,7 +476,7 @@ assert 'rssi_net_parse(rs, rb, sizeof(rb))' in cgi_c and '\\"rssi_net\\":[' in c
 assert 'rssi_net_set(rlist, rglob, n + 1, atoi(rssi[n])' in cgi_c and 'RSSI%d must be 0 (off) or -90 to -60 dBm' in cgi_c and 'SET(CFG_SYS_RSSI_NET, rlist)' in cgi_c, 'setup_apply merges RSSI<n> into the list'
 assert 'cl-rssi' not in (web / 'index.html').read_text() and "'-rssi'" in (web / 'network.js').read_text() and "body.set('RSSI' + n" in (web / 'network.js').read_text(), 'minimum signal menu per network'
 print('PASS: minimum signal per network (list parsing, older global value, range, apply per raN, keys, CGI)')
-assert re.search(r'if \(r\.changed & GROUP_C_CLIENTS\) \{\s+wlan_apply_runtime\(\);\s+DHCPD_reservations_reload\(\);', grp_c), 'a member applies the Wi-Fi access and reloads the fixed addresses'
+assert re.search(r'if \(changed & GROUP_C_CLIENTS\) \{\s+wlan_apply_runtime\(\);\s+DHCPD_reservations_reload\(\);', grp_c), 'a member applies the Wi-Fi access and reloads the fixed addresses'
 assert '#define GROUP_C_ALL\t\t0x5f' in grp_h, 'bit 0x20 (old DHCP category) unused'
 assert re.search(r'if \(r\.changed & GROUP_C_CLIENTS\) \{\s+/\*.*?acl_lockout\(acl_allow_nets\(\), de, dev_load\(de\), 0, NULL', grp_c, re.S), 'a pull checks the devices list with acl_lockout'
 assert grp_c.index('acl_lockout(acl_allow_nets(), de') < grp_c.index('grp_undo_end(0);'), 'lockout check before the pull is committed'
@@ -733,6 +743,90 @@ with tempfile.TemporaryDirectory(prefix='tomada-cfg-list-') as temp:
     run('cfg_list', ['gcc', '-m32', '-std=gnu99', '-O1', '-w', '-Werror=implicit-function-declaration',
                      '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('cfg_list', [str(binary)], check=True)
+
+# BS129/BS106: the factory block has a size limit, a refused CFG_set is reported by CFG_read_prof,
+# and the backup is formatted from a copy of the list
+CFG_EXTRA_C = r'''
+#include <assert.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <arpa/inet.h>
+#include <netinet/ether.h>
+typedef unsigned int cfgid;
+typedef struct cfgobj_t { unsigned int cid, len; } cfgobj;
+typedef struct cfgobj_list_t { cfgobj *head; int len, num; } cfgobj_list;
+enum { CFG_TYPE_INT = 1, CFG_TYPE_STR, CFG_TYPE_IP, CFG_TYPE_MAC };
+#define CFG_ID_TYPE(id) (((id) >> 8) & 0xff)
+#define CFG_ERANGE (-3)
+#define CFG_OK 0
+#define CFG_INSERT 1
+#define CFG_CHANGE 2
+#define CFG_DNS_SVR 0x100
+#define CFG_ID_HEADER 0
+#define CFG_ID_CHKSUM 0x7000000
+#define CFG_PROFILE_HEADER "#PROFILE"
+#define CFG_PROFILE_VER "#VER_2_1"
+#define CFG_LOCK() (locked++)
+#define CFG_UNLOCK() (locked--)
+#define cfg_log(...) do {} while (0)
+#define diag_printf(...) do {} while (0)
+static int locked, erases, set_rc;
+static unsigned char cfg_factory_blk[64];
+static cfgobj_list cfg_list, cfg_list_boot;
+static unsigned int flsh_cfg_boot_off;
+static int cid_ok(int id) { return id != 0; }
+static void flsh_erase(unsigned int off, int len) { (void)off; (void)len; erases++; }
+static void flsh_write(unsigned int off, unsigned int buf, int len) { (void)off; (void)buf; assert(len <= (int)sizeof(cfg_factory_blk)); }
+static int CFG_set(int id, void *v) { (void)id; (void)v; return set_rc; }
+static int CFG_str2id(char *v) { return !strcmp(v, "S") ? 0x201 : !strcmp(v, "N") ? 0x101 : !strcmp(v, "A") ? 0x301 : !strcmp(v, "M") ? 0x401 : 0; }
+static char *CFG_id2str(int id) { (void)id; return (char *)"S"; }
+/* IMPLEMENTATION */
+int main(void)
+{
+	static unsigned int store[32];
+	char text[1024], prof[64];
+	const char *line[] = { "S=x", "N=1", "A=10.0.0.1", "M=0:1:2:3:4:5" };
+	int i, n, len;
+
+	cfg_list_boot.head = (cfgobj *)cfg_factory_blk;
+	/* 8 + 40 bytes fit in the 64 of the block */
+	memset(text, 0, sizeof text);
+	memset(text, 'a', 39);
+	assert(CFG_set2(0x201, text) == CFG_INSERT && cfg_list_boot.len == 48 && erases == 1);
+	assert(CFG_set2(0x202, text) == CFG_ERANGE && "no room for a second item");
+	memset(text, 'b', 60);
+	assert(CFG_set2(0x201, text) == CFG_ERANGE && "no room for a longer value");
+	assert(cfg_list_boot.len == 48 && cfg_list_boot.num == 1 && erases == 1);
+	assert(cfg_factory_blk[8] == 'a');
+
+	for (set_rc = -3, i = 0; i < 4; i++) {
+		n = sprintf(prof, "#PROFILE\n%s\n", line[i]);
+		assert(CFG_read_prof(prof, n) == -1);
+	}
+	set_rc = 0;
+	n = sprintf(prof, "#PROFILE\nS=x\nN=1\n");
+	assert(CFG_read_prof(prof, n) == 0);
+
+	store[0] = 0x201; store[1] = 4; memcpy(&store[2], "one", 4);
+	cfg_list.head = (cfgobj *)store; cfg_list.len = 12; cfg_list.num = 1;
+	len = CFG_write_prof(text, 500);
+	assert(len > 0 && !strcmp(text, "#PROFILE\n#VER_2_1\nS=one\n\n") && locked == 0);
+	return 0;
+}
+'''
+extra = (c_function(cfgl_text, 'int CFG_set2(int cid, void *val)\n{')
+         + c_function(cfgl_text, 'int CFG_read_prof(char * file, int size)\n{')
+         + c_function(cfgl_text, 'int CFG_write_prof(char * file, int max)\n{'))
+with tempfile.TemporaryDirectory(prefix='tomada-cfg-extra-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_bytes(CFG_EXTRA_C.replace('/* IMPLEMENTATION */', extra).encode('latin1'))
+    run('cfg_list', ['gcc', '-m32', '-std=gnu99', '-O1', '-w', '-Werror=implicit-function-declaration',
+                      '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('cfg_list', [str(binary)], check=True)
+assert 'CFG_LOCK();' in c_function(cfgl_text, 'int CFG_write_prof(char * file, int max)\n{'), 'backup snapshot under the lock'
 
 with tempfile.TemporaryDirectory(prefix='tomada-reboot-guard-') as temp:
     cfile = Path(temp) / 'test.c'
@@ -1035,7 +1129,7 @@ assert re.search(r'#define GROUP_C_DEFAULT_ACCEPT\s+\(GROUP_C_ALL & ~\(GROUP_C_A
 gs_b = c_function(grp_b, 'static int grp_save(void)')
 assert '!g_save_failed' in gs_b and 'g_save_failed = rc != 0;' in gs_b, 'a failed group save is written again'
 pull_b = c_function(grp_b, 'static void grp_pull(struct grp_peer *ctl, char *buf)')
-assert 'g_unsaved |= r.changed;' in pull_b and 'r.changed |= g_unsaved;' in pull_b and 'HTTPD_reconf = 1;' in pull_b, 'what a failed save needed is kept; admin credentials reach the web server'
+assert 'g_unsaved |= r.changed;' in pull_b and 'r.changed |= g_unsaved;' in pull_b and 'HTTPD_reconf = 1;' in c_function(grp_b, 'static void grp_after_save(unsigned changed)'), 'what a failed save needed is kept; admin credentials reach the web server'
 serve_b = c_function(grp_b, 'static void grp_serve(int ls, char *buf)')
 assert 'grp_write_by(s, (unsigned char *)buf, n, cyg_current_time() + 500)' in serve_b and 'grp_cmd_take' not in grp_b, 'reply deadline; command removed once delivered'
 assert 'g_peers[k].ip == ip' in c_function(grp_b, 'static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)'), 'a command goes only to the address its member announces from'
@@ -1414,7 +1508,7 @@ assert '\\"last_restart\\":\\"%s\\"' in c_function(api_rr, 'void CGI_wifi_state(
 # the page shows every reason the firmware can give
 reasons = re.findall(r'return "(\w+)";', rr_src)
 shown = set(re.findall(r"(\w+): '", re.search(r'var RESTART_TEXT = \{(.*?)\};', parts['index.js'], re.S).group(1)))
-assert len(reasons) == 11 and set(shown) == set(reasons), 'Last restart: text for each reason (9 announced, unannounced, power_on)'
+assert len(reasons) == 12 and set(shown) == set(reasons), 'Last restart: text for each reason (10 announced, unannounced, power_on)'
 assert '<dt>Last restart</dt><dd id="st-lastrestart">' in page and "$('st-lastrestart').textContent = state.last_restart" in parts['index.js'], 'Overview: Last restart row'
 
 # cgi_api.c: rollback when a write fails, bounded read, tables of the old CGI removed
@@ -1743,6 +1837,26 @@ for group, source in (
         cfile.write_text(source)
         run(group, ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-I', str(router / 'dhcpd/include'), str(cfile), '-o', str(binary)], check=True)
+        run(group, [str(binary)], check=True)
+
+# DHCPDECLINE quarantine (tools/dhcps_decline_test.c), WireGuard rx thread (tools/wg_loop_test.c)
+wg_loop_src = source_of('wg/wg_ecos.c')
+for group, source in (
+        ('dhcps_decline', (repo / 'tools/dhcps_decline_test.c').read_text()
+            .replace('/* IMPLEMENTATION_TYPES */', re.search(r'^struct lease \{.*?\nstruct net \{.*?\n\};\n', dhcps_c, re.S | re.M).group(0)
+                     .replace('\tstruct ifnet *ifp;\n', '\tvoid *ifp;\n').replace('\tstruct ifnet *ifp2;\n', '\tvoid *ifp2;\n'))
+            .replace('/* IMPLEMENTATION */', '\n'.join(c_function(dhcps_c, s) for s in (
+                'static int in_pool(', 'static struct lease *by_mac(', 'static int ip_taken(', 'static void quarantine(',
+                'static struct lease *assign(', 'static void handle(')))),
+        ('wg_loop', (repo / 'tools/wg_loop_test.c').read_text()
+            .replace('/* IMPLEMENTATION */', '\n'.join([c_function(wg_loop_src, 'static void watchdog_tick('),
+                re.search(r'^#define PEER_RESOLVE_AFTER.*?\n(?=static void peer_refresh)', wg_loop_src, re.S | re.M).group(0),
+                c_function(wg_loop_src, 'static void peer_refresh('), c_function(wg_loop_src, 'static void rx_thread(')])))):
+    with tempfile.TemporaryDirectory(prefix='tomada-' + group + '-') as temp:
+        cfile = Path(temp) / 'test.c'
+        binary = Path(temp) / 'test'
+        cfile.write_text(source)
+        run(group, ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
         run(group, [str(binary)], check=True)
 
 # B9: the driver's "AP SETKEYS DONE" messages say which client and which key (pairwise / group)
@@ -2099,6 +2213,12 @@ print('PASS: a DMA reset frees the beacon of every BSS')
 
 # the device smoke script (_misc/tools/smoke.py) against a fake device
 run('smoke', [sys.executable, str(repo / 'tools/smoke_test.py')], check=True, timeout=120)
+# device proxy of the tests, flash backup, image size check (BS119, BS120, BS122)
+run('devproxy', [sys.executable, str(repo / 'tools/devproxy_test.py')], check=True, timeout=120)
+run('dump', [sys.executable, str(repo / 'tools/dump_test.py')], check=True, timeout=120)
+run('image_check', [sys.executable, str(repo / 'tools/image_check_test.py')], check=True, timeout=120)
+# forced colours: the selected choice of the Type control is told apart (IU099)
+assert '@media (forced-colors:active){.seg input:checked+span{forced-color-adjust:none;background:Highlight;color:HighlightText;' in parts['index.css']
 
 assert reached == set(GROUPS), f'groups in GROUPS with no test: {sorted(set(GROUPS) - reached)}'
 if only is not None:

@@ -70,7 +70,7 @@ jobs:
           set -e
           VER=$(sed -n 's/.*SYS_INTERNEL_VER_STR[[:space:]]*"\([^"]*\)".*/\1/p' ra305x_ap_adv/ra305x_router/include/version.h)
           python3 - <<'EOF'
-          import struct, sys, zlib
+          import re, struct, sys, zlib
           d = open("eCos_root.img", "rb").read()
           magic, hcrc, _t, size, _l, _e, dcrc = struct.unpack(">IIIIIII", d[:28])
           hdr = bytearray(d[:64]); hdr[4:8] = b"\0\0\0\0"
@@ -79,6 +79,10 @@ jobs:
           if zlib.crc32(bytes(hdr)) & 0xffffffff != hcrc: errs.append("header CRC")
           if zlib.crc32(d[64:]) & 0xffffffff != dcrc: errs.append("data CRC")
           if size != len(d) - 64: errs.append("size")
+          m = re.search(r"#define\s+RB_MAX_PAYLOAD\s+\((\d+)U\s*\*\s*(\d+)U\)",
+                        open("ra305x_ap_adv/ra305x_router/cli/ramboot.c", encoding="latin-1").read())
+          limit = int(m.group(1)) * int(m.group(2)) + 64   # largest payload that ramboot accepts, plus the uImage header
+          if len(d) > limit: errs.append("too large: %d bytes > %d" % (len(d), limit))
           if errs:
               print("BAD IMAGE:", ", ".join(errs))
               sys.exit(1)
@@ -87,13 +91,20 @@ jobs:
           mv eCos_root.img "eCos_${{ matrix.board }}_${VER}.img"
           ls -la eCos_*.img
 
+      # images only when every step passed
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
           name: firmware-${{ matrix.board }}
           path: |
             *.img
             *.bin
+            ra305x_ap_adv/ra305x_router/xrouter
+
+      # logs also after a failure
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: logs-${{ matrix.board }}
+          path: |
             *.log
             ra305x_ap_adv/ra305x_router/.config
-            ra305x_ap_adv/ra305x_router/xrouter

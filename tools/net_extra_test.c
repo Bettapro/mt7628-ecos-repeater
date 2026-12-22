@@ -8,7 +8,7 @@
 #define diag_printf printf
 
 enum { CFG_SYS_NET2_IP = 1, CFG_SYS_NET3_IP, CFG_SYS_NET4_IP, CFG_SYS_NET2_REACH, CFG_SYS_NET3_REACH, CFG_SYS_NET4_REACH,
-       CFG_SYS_NET2_INTERNET, CFG_SYS_NET3_INTERNET, CFG_SYS_NET4_INTERNET, CFG_SYS_NET2_VIA, CFG_SYS_NET3_VIA, CFG_SYS_NET4_VIA, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP, CFG_SYS_NET5_REACH, CFG_SYS_NET6_REACH, CFG_SYS_NET7_REACH, CFG_SYS_NET5_INTERNET, CFG_SYS_NET6_INTERNET, CFG_SYS_NET7_INTERNET, CFG_SYS_NET5_VIA, CFG_SYS_NET6_VIA, CFG_SYS_NET7_VIA, CFG_SYS_NET1_IP, CFG_SYS_NET1_REACH, CFG_SYS_NET1_INTERNET, CFG_SYS_NET1_VIA, CFG_SYS_OPMODE, CFG_SYS_WG_DNS, CFG_SYS_ETH_NET, CFG_WLN_ApCliEnable, CFG_WLN_BssidNum, CFG_SYS_WG_ADDR, CFG_MAX };
+       CFG_SYS_NET2_INTERNET, CFG_SYS_NET3_INTERNET, CFG_SYS_NET4_INTERNET, CFG_SYS_NET2_VIA, CFG_SYS_NET3_VIA, CFG_SYS_NET4_VIA, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP, CFG_SYS_NET5_REACH, CFG_SYS_NET6_REACH, CFG_SYS_NET7_REACH, CFG_SYS_NET5_INTERNET, CFG_SYS_NET6_INTERNET, CFG_SYS_NET7_INTERNET, CFG_SYS_NET5_VIA, CFG_SYS_NET6_VIA, CFG_SYS_NET7_VIA, CFG_SYS_NET1_IP, CFG_SYS_NET1_REACH, CFG_SYS_NET1_INTERNET, CFG_SYS_NET1_VIA, CFG_SYS_OPMODE, CFG_SYS_WG_DNS, CFG_SYS_ETH_NET, CFG_WLN_ApCliEnable, CFG_WLN_BssidNum, CFG_SYS_WG_ADDR, CFG_SYS_RM_EN, CFG_SYS_RM_PORT, CFG_MAX };
 static char cfg[CFG_MAX][64];
 static int CFG_get_str(int id, char *val) { strcpy(val, cfg[id]); return 0; }
 static int CFG_get_strn(int id, char *val, int sz) { snprintf(val, sz, "%s", cfg[id]); return 0; }
@@ -18,6 +18,8 @@ struct ip_set { unsigned long ip, netmask; };
 static struct ip_set primary_lan_ip_set;
 #define SYS_lan_ip   (primary_lan_ip_set.ip)
 #define SYS_lan_mask (primary_lan_ip_set.netmask)
+static unsigned long test_wan_ip;
+#define SYS_wan_ip   test_wan_ip
 typedef int cyg_bool_t;
 static cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp) { (void)intf; (void)setp; return 1; }
 static int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns) { (void)ifname; (void)ip; (void)mask; (void)dns; return 0; }
@@ -172,6 +174,35 @@ int main(void)
 	assert(net_extra_ifnames(names, 7) >= 1 && !strcmp(names[0], "ra0"));
 	strcpy(cfg[CFG_SYS_NET1_IP], "");
 	assert(!net_extra_routed(1, 0, 0));
+	/* router mode: the WAN address is the device too */
+	strcpy(cfg[CFG_SYS_OPMODE], "2");
+	strcpy(cfg[CFG_SYS_NET2_REACH], "");
+	test_wan_ip = inet_addr("203.0.113.7");
+	nrules = 0; net_extra_fw_flushed(); net_extra_fw_rules(collect);
+	assert(find("block in quick on ra1 from any to 203.0.113.7/32\n") >= 0);
+	{ int i; for (i = 0; i < nrules; i++) assert(!strstr(rules[i], "203.0.113.7") || !strncmp(rules[i], "block", 5)); }
+	/* remote management on: its port stays open, ahead of the block */
+	strcpy(cfg[CFG_SYS_RM_EN], "1"); strcpy(cfg[CFG_SYS_RM_PORT], "8080");
+	nrules = 0; net_extra_fw_flushed(); net_extra_fw_rules(collect);
+	{
+		int p = find("pass in quick on ra1 proto tcp from any to 203.0.113.7/32 port = 8080\n");
+		assert(p >= 0 && find("block in quick on ra1 from any to 203.0.113.7/32\n") > p);
+	}
+	strcpy(cfg[CFG_SYS_RM_EN], "0");
+	/* a network with "device" keeps the access */
+	strcpy(cfg[CFG_SYS_NET2_REACH], "device");
+	nrules = 0; net_extra_fw_flushed(); net_extra_fw_rules(collect);
+	assert(find("block in quick on ra1 from any to 203.0.113.7/32\n") < 0);
+	strcpy(cfg[CFG_SYS_NET2_REACH], "");
+	/* no address yet, and repeater mode: no rule */
+	test_wan_ip = 0xffffffffUL;
+	nrules = 0; net_extra_fw_flushed(); net_extra_fw_rules(collect);
+	{ int i; for (i = 0; i < nrules; i++) assert(!strstr(rules[i], "255.255.255.255")); }
+	test_wan_ip = inet_addr("203.0.113.7");
+	strcpy(cfg[CFG_SYS_OPMODE], "3");
+	nrules = 0; net_extra_fw_flushed(); net_extra_fw_rules(collect);
+	assert(nrules > 0);
+	{ int i; for (i = 0; i < nrules; i++) assert(!strstr(rules[i], "203.0.113.7")); }
 	puts("PASS: routed networks, address parsing and isolation rules (reach list, Internet, device access, via WireGuard, network 1 in bridge setups)");
 	return 0;
 }

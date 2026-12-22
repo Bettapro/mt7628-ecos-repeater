@@ -31,6 +31,10 @@ extern struct ifnet *ifunit(const char *name);
 #define POOL_LAST   199
 
 struct lease { unsigned char mac[6]; unsigned long ip; long expires; };
+/* addresses a client declined (in use by someone else): not offered for a
+ * while; a cap, so that a hostile client cannot empty the pool */
+#define QUARANTINE      8
+#define QUARANTINE_SECS 600
 struct net {
 	char ifname[8];
 	struct ifnet *ifp;
@@ -42,6 +46,7 @@ struct net {
 	struct ifnet *ifp2;
 	int sock2;
 	struct lease leases[LEASES];
+	struct { unsigned long ip; long until; } bad[QUARANTINE];
 };
 
 /* allocated by DHCPS_net_start: nothing is reserved while no routed network exists */
@@ -142,7 +147,21 @@ static int ip_taken(struct net *n, unsigned long ip, const unsigned char *mac)
 	int i;
 	for (i = 0; i < LEASES; i++)
 		if (n->leases[i].ip == ip && memcmp(n->leases[i].mac, mac, 6) && n->leases[i].expires > now()) return 1;
+	for (i = 0; i < QUARANTINE; i++)
+		if (n->bad[i].ip == ip && n->bad[i].until > now()) return 1;
 	return 0;
+}
+
+/* a full list gives up its oldest entry */
+static void quarantine(struct net *n, unsigned long ip)
+{
+	int i, slot = 0;
+	for (i = 0; i < QUARANTINE; i++) {
+		if (n->bad[i].ip == ip) { slot = i; break; }
+		if (n->bad[i].until < n->bad[slot].until) slot = i;
+	}
+	n->bad[slot].ip = ip;
+	n->bad[slot].until = now() + QUARANTINE_SECS;
 }
 
 /* Lease for mac: existing one, else the requested address, else the first free. */
@@ -268,8 +287,18 @@ static void handle(struct net *n, struct dhcpd *req, struct ifnet *out)
 		            req->chaddr[2], req->chaddr[3], req->chaddr[4], req->chaddr[5], inet_ntoa(*(struct in_addr *)&l->ip));
 		break;
 	case DHCPRELEASE:
-	case DHCPDECLINE:
 		if ((l = by_mac(n, req->chaddr))) l->ip = 0;
+		break;
+	case DHCPDECLINE:
+		if (!(l = by_mac(n, req->chaddr))) break;
+		/* only the address this server gave to that client */
+		if (!want || want == l->ip) {
+			quarantine(n, l->ip);
+			diag_printf("dhcps %s: %02x:%02x:%02x:%02x:%02x:%02x declined %s: already in use\n", n->ifname,
+			            req->chaddr[0], req->chaddr[1], req->chaddr[2], req->chaddr[3], req->chaddr[4], req->chaddr[5],
+			            inet_ntoa(*(struct in_addr *)&l->ip));
+		}
+		l->ip = 0;
 		break;
 	case DHCPINFORM:
 		reply(n, req, DHCPACK, 0, out);

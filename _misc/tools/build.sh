@@ -83,16 +83,21 @@ echo "web pages within the $MAXPG byte limit"
 make kernel > kernel.log 2>&1 || { tail -40 kernel.log; exit 1; }
 make module > module.log 2>&1 || { tail -80 module.log; exit 1; }
 ls -la *.img *.bin || true
-# uImage check: magic, header CRC, data CRC, data size = file size - 64
+# uImage check: magic, header CRC, data CRC, data size = file size - 64, size within the limit of ramboot
 python3 - eCos_root.img <<'PYEOF'
-import struct, sys, zlib
+import re, struct, sys, zlib
 d = open(sys.argv[1], 'rb').read()
 magic, hcrc, _, size, _, _, dcrc = struct.unpack('>7I', d[:28])
 h = bytearray(d[:64]); h[4:8] = b'\0\0\0\0'
 ok = (magic == 0x27051956, zlib.crc32(bytes(h)) & 0xffffffff == hcrc,
       zlib.crc32(d[64:]) & 0xffffffff == dcrc, size == len(d) - 64)
 print("uImage check: magic=%s header_crc=%s data_crc=%s size=%s (%d bytes)" % (ok + (len(d),)))
-sys.exit(0 if all(ok) else 1)
+m = re.search(r"#define\s+RB_MAX_PAYLOAD\s+\((\d+)U\s*\*\s*(\d+)U\)",
+              open("ra305x_ap_adv/ra305x_router/cli/ramboot.c", encoding="latin-1").read())
+limit = int(m.group(1)) * int(m.group(2)) + 64   # largest payload that ramboot accepts, plus the uImage header
+if len(d) > limit:
+    print("IMAGE TOO LARGE: %d bytes > %d" % (len(d), limit))
+sys.exit(0 if all(ok) and len(d) <= limit else 1)
 PYEOF
 # output named with the commit hash: image, logs and the xrouter ELF
 rm -rf "$RUN_OUT"

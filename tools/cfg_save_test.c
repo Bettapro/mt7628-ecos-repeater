@@ -490,6 +490,35 @@ static void check_no_chksum(void)
 	}
 }
 
+/* the next area is not erased (BS107): the first save gets through, by erasing */
+static void check_not_blank(void)
+{
+	unsigned char head[4];
+	int off, cut;
+
+	/* power went off between the append of a record and the retirement of the old one:
+	 * the boot takes the old record, the new one still follows it */
+	sc_append();
+	off = cfg_flash.offset;
+	memcpy(head, flashmem + TF_CFG_FIRST + off, 4);
+	plain_save();
+	memcpy(flashmem + TF_CFG_FIRST + off, head, 4);
+	assert(boot() == generation - 1);
+	assert(save(++generation, 0, F_NONE, 0, &cut) == 0 && "first save after the cut");
+	assert(main_erases && flash_holds() == generation);
+
+	/* a single programmed byte at the end of the target area */
+	sc_append();
+	flashmem[TF_CFG_FIRST + cfg_flash.offset + 2 * cfg_flash.len - 1] = 0;
+	assert(save(++generation, 0, F_NONE, 0, &cut) == 0);
+	assert(main_erases && flash_holds() == generation);
+
+	/* an erased area is still appended to */
+	sc_append();
+	assert(save(++generation, 0, F_NONE, 0, &cut) == 0);
+	assert(!main_erases && flash_holds() == generation);
+}
+
 /* a fault at every operation of the repair itself */
 static void sweep_repair(void)
 {
@@ -547,6 +576,7 @@ int main(void)
 
 	check_record();
 	check_no_chksum();
+	check_not_blank();
 
 	/* loaded from the backup with a record that is not the first damaged: the repair at boot
 	 * leaves a window in which the first save works */

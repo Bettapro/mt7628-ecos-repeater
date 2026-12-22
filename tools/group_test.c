@@ -1335,6 +1335,47 @@ static void test_retry_wait(void)
 	assert(group_retry_wait(6) == 160 && group_retry_wait(7) == 300 && group_retry_wait(8) == 300 && group_retry_wait(1000) == 300);
 }
 
+static void test_save_retry(void)
+{
+	struct group_save_retry r;
+	int i;
+	long now = 1000;
+
+	/* growing waits, then no more: every attempt writes the flash */
+	assert(group_save_wait(0) == 30 && group_save_wait(1) == 60 && group_save_wait(4) == 480);
+	assert(group_save_wait(GROUP_SAVE_TRIES) == -1 && group_save_wait(-1) == -1);
+	memset(&r, 0, sizeof r);
+	assert(group_save_step(&r, now, 1, 0) == GROUP_SAVE_NONE);		/* nothing pending */
+	group_save_failed(&r, now);
+	for (i = 0; i < GROUP_SAVE_TRIES; i++) {
+		assert(group_save_step(&r, now + group_save_wait(i) - 1, 1, 0) == GROUP_SAVE_NONE);
+		now += group_save_wait(i);
+		assert(group_save_step(&r, now, 1, 1) == GROUP_SAVE_NONE);	/* the web server is saving */
+		assert(group_save_step(&r, now, 1, 0) == GROUP_SAVE_TRY);
+		group_save_failed(&r, now);
+	}
+	assert(r.pending && group_save_step(&r, now + 100000, 1, 0) == GROUP_SAVE_NONE);	/* gave up, still pending */
+	/* somebody else's save writes it: done, and the next failure starts over */
+	assert(group_save_step(&r, now, 0, 0) == GROUP_SAVE_DONE && !r.pending && !r.tries);
+	assert(group_save_step(&r, now, 0, 0) == GROUP_SAVE_NONE);
+}
+
+static void test_still_member(void)
+{
+	static const char hex[] = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+	unsigned char key[32];
+	int i;
+
+	for (i = 0; i < 32; i++)
+		key[i] = (unsigned char)i;
+	assert(group_still_member("member", hex, key));
+	assert(!group_still_member("off", hex, key) && !group_still_member("", hex, key));
+	assert(!group_still_member("controller", hex, key));
+	assert(!group_still_member("member", "", key));
+	key[31] ^= 1;
+	assert(!group_still_member("member", hex, key));
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "seal"))
@@ -1361,6 +1402,8 @@ int main(int argc, char **argv)
 	test_on_lan();
 	test_key_cat();
 	test_retry_wait();
+	test_save_retry();
+	test_still_member();
 	test_replay_serve();
 	test_label_publish();
 	printf("PASS group\n");

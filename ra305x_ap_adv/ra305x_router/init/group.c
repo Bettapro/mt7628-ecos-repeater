@@ -1102,6 +1102,49 @@ int group_retry_wait(int fails)
 	return 5 << (fails - 1) > 300 ? 300 : 5 << (fails - 1);
 }
 
+/* member: seconds before save retry number tries (from 0) of a pulled configuration; -1: no
+ * more. Every attempt writes the flash, so the waits double and they end. */
+int group_save_wait(int tries)
+{
+	return tries < 0 || tries >= GROUP_SAVE_TRIES ? -1 : 30 << tries;
+}
+
+/* the save of a pulled configuration failed (again) */
+void group_save_failed(struct group_save_retry *r, long now)
+{
+	r->pending = 1;
+	r->at = now + group_save_wait(r->tries);
+}
+
+/* what to do now with a pulled configuration not saved yet. unsaved: the settings in RAM are
+ * not in the flash (0: a later save of anybody wrote them); busy: the web server is applying a
+ * change and will save it. GROUP_SAVE_DONE resets r, GROUP_SAVE_TRY counts the attempt. */
+int group_save_step(struct group_save_retry *r, long now, int unsaved, int busy)
+{
+	if (!r->pending)
+		return GROUP_SAVE_NONE;
+	if (!unsaved) {
+		r->pending = r->tries = 0;
+		return GROUP_SAVE_DONE;
+	}
+	if (busy || group_save_wait(r->tries) < 0 || now < r->at)
+		return GROUP_SAVE_NONE;
+	r->tries++;
+	return GROUP_SAVE_TRY;
+}
+
+/* member: may the package fetched with key still be applied? role and key_hex are the stored
+ * settings now: a change saved during the transfer (role off, group left) wins */
+int group_still_member(const char *role, const char *key_hex, const unsigned char key[32])
+{
+	unsigned char k[32];
+	int ok;
+
+	ok = !strcmp(role, "member") && strlen(key_hex) == 64 && !grp_unhex(k, 32, key_hex) && !memcmp(k, key, 32);
+	wipe(k, sizeof k);
+	return ok;
+}
+
 int group_reboot_offset(const unsigned char mac[6])
 {
 	return (mac[3] ^ mac[4] ^ mac[5]) % 10 + 1;
@@ -1257,6 +1300,8 @@ static void grp_peer_json(struct grp_jbuf *j, int first, const struct group_anno
 
 extern int CFG_commit(int flag);
 extern int CFG_save_user(void);
+extern volatile int cfg_user_unsaved;	/* cfg/cfg_prof.c: the settings in RAM are not in the flash */
+extern int wifi_ui_is_busy(void);	/* websrc/cgi: a Wi-Fi change is being applied and saved */
 extern char *net_get_maca(const char *interface);
 extern void wlan_apply_runtime(void);
 extern void sched_net_apply(void);
@@ -1290,6 +1335,7 @@ static struct grp_peer g_peers[GROUP_PEERS];
 static struct group_cmd g_cmds[GROUP_PEERS];	/* controller: commands waiting for members */
 static int g_cmd_last = -1;
 static unsigned g_unsaved;		/* member: GROUP_C_* applied in RAM whose save failed */
+static struct group_save_retry g_retry;	/* member: a pulled configuration still to be saved */
 static const char *g_state = "off";
 static char g_last[96];			/* last thing that happened, for the page */
 static unsigned g_gap;
@@ -2087,8 +2133,6 @@ static int grp_serve_allowed(unsigned long ip)
 	return ok;
 }
 
-extern int wifi_ui_is_busy(void);	/* websrc/cgi: a Wi-Fi change is being applied and saved */
-extern volatile int cfg_user_unsaved;	/* cfg/cfg_prof.c: the settings in RAM are not in the flash */
 
 /* controller: answer one transfer request */
 static void grp_serve(int ls, char *buf)
@@ -2202,6 +2246,81 @@ static void grp_run_cmd(int cmd)
 	snprintf(g_last + strlen(g_last), sizeof g_last - strlen(g_last), "; %s asked by the controller", grp_cmd_name(cmd));
 }
 
+/* member: what the settings of an applied package need, once they are saved */
+static void grp_after_save(unsigned changed)
+{
+	if (changed & GROUP_C_ADMIN) {
+		/* the web server keeps its own copy of the credentials (user_config) */
+		extern int HTTPD_reconf;
+		HTTPD_reconf = 1;
+	}
+	if (changed & GROUP_C_CLIENTS) {
+		wlan_apply_runtime();
+		DHCPD_reservations_reload();	/* the fixed addresses are in the devices list */
+	}
+	if (changed & GROUP_C_FW) fw_rules_reload();
+	if (changed & GROUP_C_TIME) {
+		sched_led_apply();
+		btn_reload();
+	}
+	if ((changed & GROUP_C_NETOFF) && !(changed & GROUP_C_WIFI)) {
+		wlan_apply_runtime();
+		sched_net_apply();
+	}
+	if (changed & GROUP_C_WIFI) {
+		unsigned char rnd = 0;
+		x_getrandom(&rnd, 1);
+		/* Wi-Fi networks change at boot; not every member at the same moment */
+		g_reboot_at = grp_now() + 5 + rnd % 26;
+	}
+}
+
+/* member: the stored role and key still allow the package fetched with g_key; called with the
+ * lock held */
+static int grp_still_member(void)
+{
+	char role[16], k[65];
+	int ok;
+
+	role[0] = k[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_ROLE, role, sizeof role);
+	CFG_get_strn(CFG_SYS_GROUP_KEY, k, sizeof k);
+	ok = group_still_member(role, k, g_key);
+	wipe(k, sizeof k);
+	return ok;
+}
+
+/* member: try again to save a pulled configuration, or take note that it is in the flash, and
+ * then do what it needs. 1 when it has just been saved */
+static int grp_save_retry(long now)
+{
+	int step = group_save_step(&g_retry, now, cfg_user_unsaved, wifi_ui_is_busy());
+	unsigned changed;
+
+	if (step == GROUP_SAVE_NONE)
+		return 0;
+	if (step == GROUP_SAVE_TRY) {
+		int rc;
+		group_cfg_lock();
+		rc = grp_save();
+		group_cfg_unlock();
+		if (rc) {
+			group_save_failed(&g_retry, grp_now());
+			diag_printf("group: saving the settings failed again (retry %d of %d)\n", g_retry.tries, GROUP_SAVE_TRIES);
+			return 0;
+		}
+		g_retry.pending = g_retry.tries = 0;
+	}
+	g_save_failed = 0;
+	g_err = 0;
+	changed = g_unsaved;
+	g_unsaved = 0;
+	snprintf(g_last, sizeof g_last, "generation %lu saved%s", g_gen, changed & GROUP_C_WIFI ? ", restarting" : "");
+	diag_printf("group: settings of generation %lu saved\n", g_gen);
+	grp_after_save(changed);
+	return 1;
+}
+
 /* member: fetch the package from the controller and apply it */
 static void grp_pull(struct grp_peer *ctl, char *buf)
 {
@@ -2240,6 +2359,12 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	close(s);
 	group_hash(blob, blen, ctl_hash);
 	group_cfg_lock();
+	if (!grp_still_member()) {
+		group_cfg_unlock();
+		g_err = 0;
+		diag_printf("group: package of generation %lu dropped, the role or the key changed\n", gen);
+		return;
+	}
 	g_undo_on = 1;
 	if (group_apply(blob, blen, &g_accept, grp_get, grp_set, &r)) {
 		/* nothing half-applied stays: the old values back, then no change pending for
@@ -2298,6 +2423,9 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		/* the values are in RAM: the next pull finds nothing different, so what they need
 		 * (restart, reloads) is kept for the save that works */
 		g_unsaved |= r.changed;
+		g_gen = gen;	/* in RAM already: not a reason to fetch (and write) again */
+		g_gap = r.gap;
+		group_save_failed(&g_retry, grp_now());
 		group_cfg_unlock();
 		g_state = "saving failed";
 		g_err = 1;
@@ -2307,35 +2435,13 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	group_cfg_unlock();
 	r.changed |= g_unsaved;
 	g_unsaved = 0;
+	g_retry.pending = g_retry.tries = 0;
 	g_gen = gen;
 	g_gap = r.gap;
 	g_err = 0;
 	if (g_join_res == GRP_J_NOMATCH || g_join_res == GRP_J_NOGROUP)
 		g_join_res = GRP_J_NONE;	/* the group answers: the old search result is moot */
-	if (r.changed & GROUP_C_ADMIN) {
-		/* the web server keeps its own copy of the credentials (user_config) */
-		extern int HTTPD_reconf;
-		HTTPD_reconf = 1;
-	}
-	if (r.changed & GROUP_C_CLIENTS) {
-		wlan_apply_runtime();
-		DHCPD_reservations_reload();	/* the fixed addresses are in the devices list */
-	}
-	if (r.changed & GROUP_C_FW) fw_rules_reload();
-	if (r.changed & GROUP_C_TIME) {
-		sched_led_apply();
-		btn_reload();
-	}
-	if ((r.changed & GROUP_C_NETOFF) && !(r.changed & GROUP_C_WIFI)) {
-		wlan_apply_runtime();
-		sched_net_apply();
-	}
-	if (r.changed & GROUP_C_WIFI) {
-		unsigned char rnd = 0;
-		x_getrandom(&rnd, 1);
-		/* Wi-Fi networks change at boot; not every member at the same moment */
-		g_reboot_at = grp_now() + 5 + rnd % 26;
-	}
+	grp_after_save(r.changed);
 	if (!r.used.cats)
 		snprintf(g_last, sizeof g_last, "generation %lu: nothing accepted (paused)", gen);
 	else if (r.changed & GROUP_C_ALL)
@@ -2480,6 +2586,8 @@ static void group_thread(cyg_addrword_t arg)
 			last_pull = -1000;
 			pull_fails = 0;
 		}
+		if (grp_save_retry(now))
+			pull_fails = 0;
 		if (g_role != GROUP_ROLE_OFF && g_have_key) {
 			if (!buf && !(buf = malloc(GROUP_REPLY_HDR + 5 + GROUP_BLOB_MAX + 16))) {
 				g_state = "insufficient memory";
@@ -2580,7 +2688,9 @@ static void group_thread(cyg_addrword_t arg)
 				grp_refresh(buf);
 				local = grp_local_changed();
 			}
-			if (!g_accept.cats && g_have_set)
+			if (g_retry.pending)
+				g_state = "saving failed";	/* never "in sync" before it is in the flash */
+			else if (!g_accept.cats && g_have_set)
 				g_state = "paused (accepts nothing)";
 			else if (!memcmp(ctl->a.hash, g_ctl_hash, 16) && g_have_set && !local)
 				g_state = g_gap ? "in sync, some networks could not follow" : c > 1 ? "in sync (two controllers heard)" : "in sync";

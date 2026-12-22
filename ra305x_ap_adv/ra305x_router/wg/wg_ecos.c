@@ -20,6 +20,7 @@
 #include "wg_time.h"
 #include "wg_sntp_budget.h"
 #include <health.h>	/* wd_alive */
+#include <restart_reason.h>
 #include "c25519.h"
 #include "util.h" /* dns_resolve, tcp_open, unhex32 */
 #include "sys.h"
@@ -89,6 +90,7 @@ static void watchdog_tick(void)
 	if (now - wd_ok >= (long)wd_minutes * 60) {
 		wd_fired = 1;
 		diag_printf("wg: no session for %d minutes, restarting (watchdog)\n", wd_minutes);
+		restart_reason_set(RR_WG, wd_minutes);
 		mon_snd_cmd(MON_CMD_REBOOT);
 	}
 }
@@ -292,6 +294,7 @@ static int wss, wss_fd = -1, wss_fails;
 static long wss_since;      /* start of the current attempt to get a session over WSS */
 #define WSS_GIVE_UP 180     /* seconds without a session before falling back to UDP */
 static char wss_host[80], wss_name[80], wss_path[96];
+static char peer_host[80];  /* endpoint name, looked up again in UDP mode */
 static uint8_t wss_key[32];
 static unsigned wss_port;
 /* TLS connection and WebSocket buffers: allocated by the boot thread only
@@ -518,6 +521,26 @@ static void tx_thread(cyg_addrword_t arg)
 	}
 }
 
+/* UDP: the name may point to another address by now (DDNS). After 60 s without
+ * a session it is looked up again, at most once a minute; a failed lookup keeps
+ * the address in use. Rx thread only, called without the lock (the lookup
+ * takes seconds). */
+#define PEER_RESOLVE_AFTER 60
+static long peer_ok, peer_tried; /* uptime: last session, last lookup */
+static void peer_refresh(long now)
+{
+	uint8_t ip[4];
+	if (wss || session_usable()) { peer_ok = now; return; }
+	if (now - peer_ok < PEER_RESOLVE_AFTER || now - peer_tried < PEER_RESOLVE_AFTER) return;
+	peer_tried = now;
+	if (dns_resolve(peer_host, ip) || !memcmp(&peer_addr.sin_addr, ip, 4)) return;
+	cyg_mutex_lock(&lock);
+	memcpy(&peer_addr.sin_addr, ip, 4);
+	init_time = -1; /* handshake with the new address right away */
+	cyg_mutex_unlock(&lock);
+	diag_printf("wg: endpoint address changed to %s\n", inet_ntoa(peer_addr.sin_addr));
+}
+
 static void rx_thread(cyg_addrword_t arg)
 {
 	struct timeval tv = { 1, 0 };
@@ -526,8 +549,10 @@ static void rx_thread(cyg_addrword_t arg)
 	(void)arg;
 
 	if (!wss) setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-	wss_since = uptime();
+	wss_since = peer_ok = uptime();
 	for (;;) {
+		/* first: the WSS branch below skips the rest of the loop while DNS or the server fail */
+		watchdog_tick();
 		if (wss) {
 			/* no WireGuard session over WSS for 3 minutes: fall back to UDP */
 			if (state != WG_CONNECTED && uptime() - wss_since > WSS_GIVE_UP && !wss_to_udp())
@@ -558,7 +583,6 @@ static void rx_thread(cyg_addrword_t arg)
 			n = recv(sock, io->rx_buf, sizeof io->rx_buf, 0);
 		}
 		now = uptime();
-		watchdog_tick();
 		cyg_mutex_lock(&lock);
 		if (n > 0) {
 			switch (wg_msg_type(io->rx_buf, (size_t)n)) {
@@ -593,6 +617,7 @@ static void rx_thread(cyg_addrword_t arg)
 		if (keepalive && session_usable() && now - last_tx >= (long)keepalive)
 			send_raw(io->tx_buf, wg_encrypt(&wg, io->tx_plain, 0, io->tx_buf));
 		cyg_mutex_unlock(&lock);
+		peer_refresh(now);
 	}
 }
 
@@ -747,6 +772,7 @@ static void boot(void)
 	peer_addr.sin_family = AF_INET;
 	peer_addr.sin_port = htons((unsigned short)port);
 	memcpy(&peer_addr.sin_addr, ip, 4);
+	strcpy(peer_host, host);
 
 	if (!wss) {
 		sock = socket(AF_INET, SOCK_DGRAM, 0);
