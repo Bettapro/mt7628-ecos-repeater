@@ -1516,6 +1516,29 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       c.checked = false; const p = c.listeners.change(); await press(f, 'risk-cancel'); await p;
       assert(c.checked && c.focused && !d.open, 'network 1 cancelled: switched on again, focus back');
     }
+    /* a browser drops the focus on the body when the focused switch is disabled */
+    for (const [elsewhere, failed] of [[false, false], [false, true], [true, false]]) {
+      const f = await fixture(fbase, failed ? {reply: 'ERROR: test'} : {}), c = f.els['net1-on'], d = dialog(f), other = f.els['net2-on'];
+      let off = false, seen = 0;
+      const focus = el => function () { if (!el.disabled) f.doc.activeElement = this; };
+      c.focus = focus(c); other.focus = focus(other);
+      Object.defineProperty(c, 'disabled', {get: () => off, set(v) {
+        off = v;
+        if (v && f.doc.activeElement === c) { seen++; f.doc.activeElement = f.doc.body; if (elsewhere) other.focus(); }
+      }});
+      c.focus(); c.checked = false; const p = c.listeners.change(); await press(f, 'risk-ok'); await p; await flush();
+      assert(!d.open && seen === 1 && !c.disabled, 'network 1 switched off: the switch had the focus while sending');
+      assert.strictEqual(f.doc.activeElement, elsewhere ? other : c, elsewhere ? 'focus moved by the user stays' : 'focus back on the switch' + (failed ? ' after an error' : ''));
+    }
+    {
+      /* a click on the backdrop targets the dialog itself: nothing is decided, Cancel keeps the focus */
+      const [f, trigger] = await actions[0][4](), d = dialog(f), p = trigger(), cancel = f.els['risk-cancel'];
+      cancel.focused = false; d.listeners.click({target: f.els['risk-text'], detail: 1});
+      assert(!cancel.focused, 'a click on the text leaves the focus alone');
+      d.listeners.click({target: d, detail: 2}); await flush();
+      assert(cancel.focused && d.open && f.posts().length === 0, 'backdrop click: focus on Cancel, dialog open, nothing sent');
+      await press(f, 'risk-cancel'); await p;
+    }
 
     const cli = {mac: 'aa:bb:cc:dd:ee:01', name: 'Phone', ip: '10.0.1.5', network: 1, signal: -50, connected: 10, idle: 0, tx: 1, rx: 1};
     const setup = async (devs, extra) => {
@@ -1613,6 +1636,29 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     t = await setup([]);
     await t.click('Block'); t.o.over = []; t.f.els['refresh-now'].listeners.click(); t.f.fire(1500); await flush(); t.o.over = null; await press(t.f, 'undo-btn');
     assert.strictEqual(t.sent()[1], 'OP=remove', 'old reading in the page: Undo still works');
+    {
+      /* the outcome of an action outlives the readings of the list for 10 s */
+      const t = await setup([]), list = t.o.json['/clients.html'], msgEl = t.f.els['cl-msg'];
+      /* a clock of this page only: its context shares Date with the tests */
+      let clock = 0;
+      t.f.ctx.Date = class extends Date { static now() { return clock; } };
+      const at = ms => { clock = ms; };
+      const read = async () => { await t.f.els['refresh-now'].listeners.click(); t.f.fire(700); await flush(); };
+      at(1000000); await t.click('Block');
+      const outcome = msgEl.textContent;
+      assert(outcome.includes(' blocked. '), 'outcome shown');
+      at(1009999); await read();
+      assert(msgEl.textContent === outcome && msgEl.className === 'msg good', 'outcome kept by a reading');
+      t.o.json['/clients.html'] = () => { throw new Error('timeout'); }; await read();
+      assert(msgEl.textContent === 'Could not read the client list.' && msgEl.className === 'msg bad', 'read error shown');
+      t.o.json['/clients.html'] = list; await read();
+      assert.strictEqual(msgEl.textContent, outcome, 'outcome again once the list is read');
+      at(1010000); await read();
+      assert(msgEl.textContent.startsWith('Name and IP come from') && msgEl.className === 'msg', 'then the help again');
+      t.o.unread = true;
+      await press(t.f, 'undo-btn'); await read();
+      assert(msgEl.textContent.startsWith('Could not undo: ') && msgEl.className === 'msg bad', 'failed Undo kept by a reading');
+    }
     /* while the state is being read no other action overtakes Block */
     t = await setup([]);
     const first = t.click('Block'); await t.click('Disconnect'); await first; await flush();

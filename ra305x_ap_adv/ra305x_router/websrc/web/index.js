@@ -295,6 +295,8 @@ function riskEnd(ok) {
 /* the second click of a double click on the button that opened the dialog is not a confirmation */
 $('risk-ok').addEventListener('click', function (e) { if (!(e && e.detail > 1)) riskEnd(true); });
 $('risk-cancel').addEventListener('click', function () { riskEnd(false); });
+/* a click on the backdrop (the second one of a double click too) takes the focus away from Cancel */
+$('risk-dlg').addEventListener('click', function (e) { if (e.target === $('risk-dlg')) $('risk-cancel').focus(); });
 /* the close event is queued: ignore the one of an earlier opening */
 $('risk-dlg').addEventListener('close', function () { if (!$('risk-dlg').open) riskEnd(false); });
 function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -1079,6 +1081,9 @@ function clUndoShow(text, button) {
   $('undo-text').textContent = text; $('undo-btn').hidden = !button; $('undo-toast').hidden = false;
 }
 function clUndoExpire() { clUndoTimer = setTimeout(clUndoHide, 10000); }
+/* the outcome of an action: the readings of the list leave it in place for 10 s */
+var clNote = null;
+function clSay(text, kind) { clNote = {text: text, kind: kind, until: Date.now() + 10000}; msg($('cl-msg'), text, kind); }
 /* what a device list holds for a client, to tell whether it changed after the action */
 function clFind(list, mac) { return list.filter(function (d) { return d.mac === mac.toLowerCase(); })[0]; }
 function clEntry(list, mac) {
@@ -1106,12 +1111,12 @@ function clOfferUndo(text, mac, label, before) {
   clUndoExpire();
 }
 $('undo-btn').addEventListener('click', function () {
-  var u = clUndo, out = $('cl-msg');
+  var u = clUndo;
   if (!u || clUndoing) return;
   clUndo = null;
   function failed(text) {
     clUndoShow(text, false); clUndoExpire();
-    msg(out, text, 'bad');
+    clSay(text, 'bad');
   }
   var done = 0;
   clUndoing = true; $('undo-btn').disabled = true;
@@ -1134,7 +1139,7 @@ $('undo-btn').addEventListener('click', function () {
       });
     }, Promise.resolve()).then(function () {
       clUndoing = false; clUndoHide();
-      msg(out, u.label + ': the change was undone.', 'good');
+      clSay(u.label + ': the change was undone.', 'good');
       setTimeout(clLoad, 1500);
     });
   }).then(null, function (err) {
@@ -1144,21 +1149,21 @@ $('undo-btn').addEventListener('click', function () {
   });
 });
 function clAction(op, mac, label, c, saved) {
-  var out = $('cl-msg'), body = new URLSearchParams(), name = null, ip = null;
-  if (clUndoing) return msg(out, 'Wait: the previous change is being undone.', 'bad');
-  if (clReading) return msg(out, 'Wait: the previous change is being sent.', 'bad');
+  var body = new URLSearchParams(), name = null, ip = null;
+  if (clUndoing) return clSay('Wait: the previous change is being undone.', 'bad');
+  if (clReading) return clSay('Wait: the previous change is being sent.', 'bad');
   if (op === 'block' && !window.confirm('Block ' + label + ' (' + mac + ')? It will be disconnected and refused on the networks open to everyone.')) return;
   if (op === 'name') {
     var nm = window.prompt('Name of ' + label + ' (up to 16 bytes, without ; | =), empty to remove it:', saved.name || dvCleanName(c.name || ''));
     if (nm == null) return;
     name = nm.trim();
-    if (!dvNameOK(name)) return msg(out, 'The name may have up to 16 bytes (fewer with accented letters), without ; | =.', 'bad');
+    if (!dvNameOK(name)) return clSay('The name may have up to 16 bytes (fewer with accented letters), without ; | =.', 'bad');
   } else if (op === 'fixip') {
     var ad = window.prompt('Fixed address of ' + label + ' (empty to remove it):', c.ip || saved.ip || '');
     if (ad == null) return;
     ip = ad.trim();
-    if (ip && !IPV4.test(ip)) return msg(out, 'Address: four numbers 0-255, for example 10.0.1.50.', 'bad');
-    if (ip && (state.devices || []).some(function (d) { return d.mac !== mac && d.ip === ip; })) return msg(out, ip + ' is already the fixed address of another device.', 'bad');
+    if (ip && !IPV4.test(ip)) return clSay('Address: four numbers 0-255, for example 10.0.1.50.', 'bad');
+    if (ip && (state.devices || []).some(function (d) { return d.mac !== mac && d.ip === ip; })) return clSay(ip + ' is already the fixed address of another device.', 'bad');
   } else if ((op === 'allow' || op === 'block') && !dvSaved(mac).name && c.name) name = dvCleanName(c.name) || null;
   body.set('ACTION', 'client'); body.set('OP', op); body.set('MAC', mac);
   if (name != null) body.set('NAME', name);
@@ -1172,14 +1177,14 @@ function clAction(op, mac, label, c, saved) {
       clPending--;
       if (op !== 'disconnect') dvMergeState(op, mac, name, ip);
       if (before && seq === clSeq) clOfferUndo(label + (op === 'block' ? ' blocked.' : ' allowed.'), mac, label, before);
-      msg(out, op === 'block' ? label + ' blocked. Unblock it under Network → Devices.'
+      clSay(op === 'block' ? label + ' blocked. Unblock it under Network → Devices.'
         : op === 'allow' ? label + ' allowed: it may join the networks open only to the allowed devices (Network → Devices).'
         : op === 'default' ? label + ' is back to the default access.'
         : op === 'name' ? (name ? label + ' named ' + name + '.' : 'Name removed.')
         : op === 'fixip' ? (ip ? label + ' gets ' + ip + ' from its next request (reconnect it to apply at once).' : 'Fixed address removed.')
         : label + ' disconnected; it may connect again.', 'good');
       setTimeout(clLoad, 1500);
-    }, function (err) { clPending--; throw err; }).then(null, function (err) { msg(out, err.message || 'Could not apply.', 'bad'); });
+    }, function (err) { clPending--; throw err; }).then(null, function (err) { clSay(err.message || 'Could not apply.', 'bad'); });
   }
   if (!undoable) return send(null);
   /* the previous state is read now: the entry may have been saved elsewhere since the last reading.
@@ -1412,7 +1417,8 @@ function clLoad(periodic) {
     clPrev = {t: t, c: {}};
     list.forEach(function (c) { clPrev.c[c.mac] = c; });
     $('h-clients').textContent = 'Wi-Fi clients (' + list.length + ')';
-    msg($('cl-msg'), 'Name and IP come from traffic seen by this device: DHCP (when a client joins or renews), ARP and, for devices with a fixed address, the name they announce (mDNS or NetBIOS). They may be missing for a while.');
+    if (clNote && Date.now() < clNote.until) msg($('cl-msg'), clNote.text, clNote.kind);
+    else msg($('cl-msg'), 'Name and IP come from traffic seen by this device: DHCP (when a client joins or renews), ARP and, for devices with a fixed address, the name they announce (mDNS or NetBIOS). They may be missing for a while.');
   }).then(null, function () { msg($('cl-msg'), 'Could not read the client list.', 'bad'); });
 }
 /* Refresh of Device and clients: chosen interval (5/10/30/60 s or off, default 30 s),

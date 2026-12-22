@@ -618,7 +618,7 @@ function netSwitch(n, c) {
     action: 'Switch off', from: c}, function () { c.checked = false; return netSwitchSend(n, c, off); }, function () { c.checked = true; });
 }
 function netSwitchSend(n, c, off) {
-  var out = $('setup-msg'), body = new URLSearchParams();
+  var out = $('setup-msg'), body = new URLSearchParams(), focused = document.activeElement === c;
   body.set('ACTION', 'netoff'); body.set('OFF', off.join(','));
   c.disabled = true;
   return fin(postOK('/system_apply.html', body).then(function () {
@@ -626,7 +626,12 @@ function netSwitchSend(n, c, off) {
     netDim(n, !c.checked);
     msg(out, 'Network ' + n + (c.checked ? ' switched on.' : ' switched off.') + ' Applied at once, kept after a restart.', 'good');
     netSums(); renderStatus();
-  }).then(null, function (err) { c.checked = !c.checked; netSums(); msg(out, err.message || 'Could not change the network.', 'bad'); }), function () { c.disabled = false; });
+  }).then(null, function (err) { c.checked = !c.checked; netSums(); msg(out, err.message || 'Could not change the network.', 'bad'); }), function () {
+    c.disabled = false;
+    /* disabling the switch dropped the focus on the body: give it back unless it is on another control */
+    var at = document.activeElement;
+    if (focused && (!at || at === document.body || at === c)) c.focus();
+  });
 }
 /* Port forwarding and static routes (panes of the Network tab): read from the device when
  * the pane opens (and after a save, for the status of each line); edited as a list, saved
