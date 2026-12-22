@@ -263,7 +263,7 @@ $('btn-save').addEventListener('click', function () {
 function fillSystem() {
   $('admin-user').value = state.admin_user || 'admin';
   $('device-name').value = state.device_name || '';
-  tzSelect(state.tz_setting || String(state.tz_offset != null ? state.tz_offset : -180));
+  tzSelect(state.tz_setting || String(state.tz_offset != null ? state.tz_offset : 0));
   $('telnet-mode').value = state.telnet_off ? 'off' : 'on';
   ledFill();
   btnFill();

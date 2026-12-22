@@ -1,6 +1,6 @@
 /* Network schedule: networks 2..7 can be on only inside a daily window,
  * SYS_NETn_SCHED = "HH:MM-HH:MM" in local time (SYS_TZ_OFFSET minutes from
- * UTC, default -180); the window may cross midnight; empty: always on.
+ * UTC, default 0); the window may cross midnight; empty: always on.
  * Network 1 is the main BSS and always stays on.
  * Every 30 s the interface (ra1..ra6) is brought down or up; addresses and
  * DHCP of a routed network stay in place. Until the time is known (SNTP)
@@ -289,15 +289,15 @@ int sched_tz(void)
 	int tz;
 	v[0] = 0;
 	CFG_get_str(CFG_SYS_TZ_OFFSET, v);
-	if (!v[0]) return -180;
+	if (!v[0]) return 0;	/* not set: UTC */
 	if (!strncmp(v, "EU:", 3)) {
 		unsigned long t = wg_ecos_unix_time(0);
 		tz = atoi(v + 3);
-		if (tz < -720 || tz > 840) return -180;
+		if (tz < -720 || tz > 840) return 0;
 		return t && sched_eu_dst(t) ? tz + 60 : tz;
 	}
 	tz = atoi(v);
-	return tz < -720 || tz > 840 ? -180 : tz;
+	return tz < -720 || tz > 840 ? 0 : tz;
 }
 
 static cyg_handle_t sched_handle;

@@ -1348,6 +1348,12 @@ health_src = source_of('init/health.c')
 assert 'health_event("Started (%s)", restart_reason_text(restart_reason_last(0)));' in health_src and 'health_event("Started");' not in health_src, 'the Started event carries the reason'
 assert health_src.index('restart_reason_set(RR_UPLINK, 0);') < health_src.index('mon_snd_cmd(MON_CMD_REBOOT);', health_src.index('restart_reason_set(RR_UPLINK, 0);')) and health_src.index('health_event("Restarting: %s", d);') < health_src.index('restart_reason_set(RR_UPLINK, 0);'), 'uplink restart announces its reason'
 sched_src = source_of('init/sched.c')
+# default time zone: UTC in the firmware, in the factory settings and on the page
+assert 'return -180' not in sched_src and "if (!v[0]) return 0;" in sched_src, 'sched.c: UTC when no time zone is set'
+assert '\nSYS_TZ_OFFSET=0\n' in source_of('config/ap_router/outline/profile.txt'), 'factory settings: UTC'
+assert "state.tz_offset : 0)" in source_of('websrc/web/system.js'), 'system.js: UTC when the state has no time zone'
+# the CI looks for eCos_root.img: the name must not depend on the user who builds
+assert re.search(r'^IMAGE_NAME = eCos_root$', (repo / 'Makefile').read_text(encoding='utf-8'), re.M), 'Makefile: fixed image name'
 assert re.search(r'restart_reason_set\(RR_SCHEDULED, 0\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', sched_src), 'scheduled restart announces its reason'
 assert sched_src.index('#include <restart_reason.h>') < sched_src.index('#endif'), 'sched.c: the header only in the firmware build (the host test has no include path for it)'
 assert re.search(r'restart_reason_set\(RR_GROUP, 0\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', source_of('init/group.c')), 'group restart announces its reason'

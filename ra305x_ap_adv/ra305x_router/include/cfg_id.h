@@ -282,7 +282,7 @@
 #define CFG_SYS_NET5_SCHED	CFG_SYS_(123,CFG_TYPE_STR)
 #define CFG_SYS_NET6_SCHED	CFG_SYS_(124,CFG_TYPE_STR)
 #define CFG_SYS_NET7_SCHED	CFG_SYS_(125,CFG_TYPE_STR)
-/* local time offset from UTC in minutes (default -180) */
+/* local time offset from UTC in minutes (default 0: UTC) */
 #define CFG_SYS_TZ_OFFSET	CFG_SYS_(126,CFG_TYPE_STR)
 /* the Ethernet port is part of NAT network 2..7 (Wi-Fi uplink only; empty: as before) */
 #define CFG_SYS_ETH_NET	CFG_SYS_(127,CFG_TYPE_STR)
