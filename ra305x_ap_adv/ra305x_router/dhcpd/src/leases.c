@@ -458,6 +458,23 @@ int DHCPD_dumplease(pfun1 *dentry, int option, void *arg1)
                 break;
         }
 
+        if (option & SHOW_NEWEST)
+        {
+            int k, newer = 0;
+
+            /* dynamic leases expiring later, the lower index first on a tie */
+            for (k = 0; k < server_config.max_leases; k++)
+            {
+                if (leases[k].flag == DYNAMICL && leases[k].yiaddr.s_addr != 0 &&
+                    memcmp(leases[k].chaddr, "\x00\x00\x00\x00\x00\x00", 6) != 0 &&
+                    (leases[k].expires > leases[i].expires ||
+                     (leases[k].expires == leases[i].expires && k < i)))
+                    newer++;
+            }
+            if (newer >= DHCPD_SAVED_LEASES)
+                continue;
+        }
+
         char NullMac[] = "00:00:00:00:00:00";
         mac = (char *)ether_ntoa((struct ether_addr *)&(leases[i].chaddr));
         if (strcmp(mac, NullMac) == 0)

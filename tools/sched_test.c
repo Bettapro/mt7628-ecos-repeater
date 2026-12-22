@@ -4,6 +4,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+/* a macro of the firmware headers (sys/param.h): a name of sched.c must not collide with it */
+#define ticks cyg_ticks()
 #include "../ra305x_ap_adv/ra305x_router/init/sched.c"
 
 int main(void)
@@ -79,6 +81,17 @@ int main(void)
 	assert(sched_reboot_due(239, 240, 240));	/* refused: the restart can be sent again */
 	assert(!sched_reboot_due(240, 240, 240) && !sched_reboot_due(240, 241, 240));	/* but not twice in the same minute */
 	assert(sched_reboot_due(1439, 0, 0) && !sched_reboot_due(239, 240, -1));	/* the next day's minute is due */
+	/* summer time starts, local 02:00 becomes 03:00: a time in the missing hour is due at the jump */
+	assert(sched_due(119, 180, 120) && sched_due(119, 180, 150) && sched_due(119, 180, 179));
+	assert(sched_due(118, 181, 120) && sched_due(119, 180, 180) && !sched_due(180, 181, 150));
+	assert(sched_due(100, 160, 130) && sched_due(100, 170, 130));		/* 60 and 70 minutes: the whole step */
+	assert(!sched_due(100, 159, 130) && !sched_due(100, 171, 130));		/* 59 and 71: exact only */
+	/* summer time ends, local 02:59 becomes 02:00: the hour comes again. Restart in the first pass
+	 * (10 ms ticks): 65 minutes of uptime cover the second one, with rounds up to 90 s late */
+	assert(sched_due(179, 120, 120) && !sched_due(179, 120, 150));
+	assert(!sched_reboot_uptime_ok(0) && !sched_reboot_uptime_ok(360000));
+	assert(!sched_reboot_uptime_ok((3600 + 90) * 100ULL) && !sched_reboot_uptime_ok(65 * 60 * 100));
+	assert(sched_reboot_uptime_ok(65 * 60 * 100 + 1) && sched_reboot_uptime_ok(0x100000000ULL));
 	puts("PASS: network schedule (format, windows across midnight, local time), LED setting and restart minute");
 	return 0;
 }

@@ -458,6 +458,18 @@ static void rb_worker(cyg_addrword_t unused)
     }
 }
 
+/* Takes the loader for one request: 1, or 0 if another one has it. Test and set in one step,
+ * the web server and the console are different threads. */
+static int rb_claim(void)
+{
+    int ok;
+    cyg_scheduler_lock();
+    ok = !rb_busy;
+    if (ok) rb_busy = 1;
+    cyg_scheduler_unlock();
+    return ok;
+}
+
 /* Returns 0, or -1 (rb_error set) when there is no memory for the stack. */
 static int rb_start_worker(void)
 {
@@ -495,21 +507,21 @@ static int rb_validate(const unsigned char *image, unsigned int size)
 int ramboot_web(unsigned char *image, unsigned int size, int mode,
                 void *owner, void (*release)(void *), const char **err)
 {
-    if (rb_busy) { *err = "busy"; if (release) release(owner); return -1; }
+    if (!rb_claim()) { *err = "busy"; if (release) release(owner); return -1; }
     rb_error = "none";
     if (rb_validate(image, size) || (mode == 2 && rb_flash_geometry(size, 0))) {
-        *err = rb_error; rb_state = "failed"; if (release) release(owner); return -1;
+        *err = rb_error; rb_state = "failed"; rb_busy = 0; if (release) release(owner); return -1;
     }
-    if (mode == 0) { rb_state = "checked"; *err = "none"; if (release) release(owner); return 0; }
+    if (mode == 0) { rb_state = "checked"; rb_busy = 0; *err = "none"; if (release) release(owner); return 0; }
     if (rb_start_worker()) {
-        *err = rb_error; rb_state = "failed"; if (release) release(owner); return -1;
+        *err = rb_error; rb_state = "failed"; rb_busy = 0; if (release) release(owner); return -1;
     }
     rb_buf = image; rb_buf_size = size; rb_buf_owner = owner; rb_buf_release = release;
     rb_boot = mode == 1;
     rb_install = mode == 2;
     rb_install_check = 0;
     rb_reboot_after = mode == 2;
-    rb_received = size; rb_busy = 1; rb_state = "queued";
+    rb_received = size; rb_state = "queued";
     cyg_semaphore_post(&rb_sem);
     *err = "none";
     return 0;
@@ -569,18 +581,18 @@ int cmd_ramboot(int argc, char **argv)
                     "ramboot flash-read <config-sector-offset> <1..256-bytes>\n");
         return -1;
     }
-    if (rb_busy) { diag_printf("ramboot: busy\n"); return -1; }
-    if (strlen(argv[2]) == 0 || strlen(argv[2]) >= sizeof(rb_file)) return -1;
-    if (rb_start_worker()) { diag_printf("ramboot: %s\n", rb_error); return -1; }
+    if (!rb_claim()) { diag_printf("ramboot: busy\n"); return -1; }
+    if (strlen(argv[2]) == 0 || strlen(argv[2]) >= sizeof(rb_file)) { rb_busy = 0; return -1; }
+    if (rb_start_worker()) { diag_printf("ramboot: %s\n", rb_error); rb_busy = 0; return -1; }
     rb_server.s_addr = inet_addr(argv[1]);
     if (rb_server.s_addr == INADDR_NONE || rb_server.s_addr == 0) {
-        diag_printf("ramboot: invalid TFTP IPv4 address\n"); return -1;
+        diag_printf("ramboot: invalid TFTP IPv4 address\n"); rb_busy = 0; return -1;
     }
     strcpy(rb_file, argv[2]);
     rb_boot = !strcmp(argv[0], "boot");
     rb_install=!strcmp(argv[0],"install");
     rb_install_check=!strcmp(argv[0],"install-check");
-    rb_received = 0; rb_error = "none"; rb_busy = 1; rb_state = "queued";
+    rb_received = 0; rb_error = "none"; rb_state = "queued";
     cyg_semaphore_post(&rb_sem);
     diag_printf("ramboot: queued %s from %s (%s)\n", rb_file, argv[1], argv[0]);
     return 0;

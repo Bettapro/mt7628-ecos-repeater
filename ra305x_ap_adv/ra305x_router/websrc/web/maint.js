@@ -5,7 +5,7 @@
 (glob.lvwrMods = glob.lvwrMods || {}).maint = {api: 1, init: function (P) {
 var $ = P.$, delay = P.delay, devUptime = P.devUptime, fetchState = P.fetchState, fin = P.fin;
 var msg = P.msg, netError = P.netError, post = P.post, postOK = P.postOK, restartDone = P.restartDone;
-var saveRestart = P.saveRestart;
+var saveRestart = P.saveRestart, confirmRisk = P.confirmRisk;
 var state = {};
 P.watchState(function (s) { state = s; });
 function firmware(action) {
@@ -13,8 +13,12 @@ function firmware(action) {
   if (!state.admin_password_set) return msg(out, 'Set an admin password first (System → Access).', 'bad');
   if (!f) return msg(out, 'Choose a firmware image (.img).', 'bad');
   if (f.size < 192 || f.size > 1048640) return msg(out, 'This file is not a firmware image for this device.', 'bad');
-  if (action === 'install' && !window.confirm('Install ' + f.name + ' to flash and restart? Do not unplug the device during installation.')) return;
+  if (action === 'install') return confirmRisk({title: 'Install ' + f.name + ' to flash and restart?', text: 'Do not unplug the device during installation.',
+    action: 'Install', from: $('fw-install')}, function () { return upload(action, f, out); });
   if (action === 'test' && !window.confirm('Run ' + f.name + ' in RAM? A restart returns to the installed firmware.')) return;
+  return upload(action, f, out);
+}
+function upload(action, f, out) {
   var body = new FormData(), sent = false, base, btns = ['fw-check', 'fw-test', 'fw-install'];
   body.append('firmware', f, f.name);
   function lock(on) { btns.forEach(function (id) { $(id).disabled = on; }); }
@@ -217,13 +221,16 @@ $('restore').addEventListener('click', function () {
   if (!state.admin_password_set) return msg(out, 'Set an admin password first (System → Access).', 'bad');
   if (!f) return msg(out, 'Choose a settings file first.', 'bad');
   if (f.size > 32000) return msg(out, 'That file is too large to be a settings file.', 'bad');
-  if (!window.confirm('Replace the settings with “' + f.name + '” and restart the device?')) return;
+  return confirmRisk({title: 'Replace the settings with “' + f.name + '” and restart the device?', text: 'The current settings are overwritten.',
+    action: 'Restore', from: $('restore')}, function () { return restore(f, out); });
+});
+function restore(f, out) {
   var body = new FormData();
   body.append('config', f, f.name);
   /* the restored settings may change the network and the address: no automatic reload */
   return saveRestart(out, $('restore'), '/config_restore.html', body, {ms: 10000, text: 'Restored. Restarting…',
     moved: 'Reconnect with the restored settings in about one minute.', bad: 'The settings were probably not restored: reload this page and check.'});
-});
+}
 $('counters-reset').addEventListener('click', function () {
   var out = $('system-msg'), body = new URLSearchParams();
   if (!window.confirm('Reset the traffic counters? The interface totals restart from zero, and the traffic history saved in this browser is cleared.')) return;

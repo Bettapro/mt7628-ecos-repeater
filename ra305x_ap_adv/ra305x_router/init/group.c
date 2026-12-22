@@ -73,6 +73,7 @@ int ioctl(int, unsigned long, ...);
 #define GROUP_ANNOUNCE_S	10	/* announcement and package check period */
 #define GROUP_PEER_AGE_S	35	/* a node not heard for this long is gone */
 #define GROUP_PEERS		8
+#define GROUP_PATHS		3	/* addresses remembered for one device */
 #define GROUP_JOIN_RES_S	300	/* "no group matches" and "no group heard" stay on the page this long */
 #define GROUP_SERVE_GAP_S	2	/* controller: at least this long between two transfers to one address */
 #define GROUP_STACK		10240	/* group_apply, the settings save and the socket calls */
@@ -1155,12 +1156,6 @@ int group_on_lan(unsigned long ip, unsigned long lan_ip, unsigned long mask)
 	return lan_ip && ((ip ^ lan_ip) & mask) == 0;
 }
 
-int group_announce_replayed(long now, long seen, long age, unsigned long old_ip, unsigned long ip,
-			    unsigned long old_uptime, unsigned long uptime)
-{
-	return seen && now - seen <= age && old_ip != ip && uptime <= old_uptime;
-}
-
 int group_serve_ok(long now, long peer_seen, long age, long last, long gap)
 {
 	return peer_seen && now - peer_seen <= age && (!last || now - last >= gap);
@@ -1295,6 +1290,177 @@ static void grp_peer_json(struct grp_jbuf *j, int first, const struct group_anno
 		 a->cpu, a->mem_kb, pending);
 }
 
+/* One address a device was heard from. An announcement carries no nonce of the receiver, so a
+ * recorded one can be sent again from another address: a device (a row of GROUP_PATHS, keyed
+ * by MAC) keeps each address apart, and none of them shuts out the others. Which one is used
+ * is settled by the transfers, never by what an announcement says. */
+struct grp_peer {
+	struct group_announce a;
+	unsigned long ip;
+	long seen;
+	long served;		/* controller: when this address last fetched a package (0: never) */
+	unsigned char proven;	/* a transfer with this address authenticated (member) or asked right (controller) */
+	unsigned char fails;	/* member: failed transfers in a row */
+	unsigned tried;		/* order of the last transfer with this address (0: never) */
+};
+
+static unsigned grp_tries;	/* transfers so far, the order kept in tried */
+
+static int grp_path_fresh(const struct grp_peer *p, long now)
+{
+	return p->seen && now - p->seen <= GROUP_PEER_AGE_S;
+}
+
+/* how far back the last transfer is: the difference holds when the counter wraps */
+static unsigned grp_path_rest(const struct grp_peer *p)
+{
+	return p->tried ? grp_tries - p->tried : ~0u;
+}
+
+/* failures that count against an address, one forgiven to a proven one */
+static int grp_path_score(const struct grp_peer *p)
+{
+	int score = p->fails - p->proven;
+
+	return score > 2 ? 2 : score;
+}
+
+static int grp_path_better(const struct grp_peer *p, const struct grp_peer *q, long now)
+{
+	int f = grp_path_fresh(p, now);
+
+	if (f != grp_path_fresh(q, now))
+		return f;
+	if (!f)
+		return p->seen > q->seen;
+	/* one failure does not yet put a proven address behind one never tried */
+	if (grp_path_score(p) != grp_path_score(q))
+		return grp_path_score(p) < grp_path_score(q);
+	/* addresses that keep failing take turns, proven or not: none is left out for good */
+	if (grp_path_score(p) < 2 && p->proven != q->proven)
+		return p->proven;
+	if (grp_path_rest(p) != grp_path_rest(q))
+		return grp_path_rest(p) > grp_path_rest(q);
+	return p->a.gen > q->a.gen;
+}
+
+/* the address to use for the device of this row, or NULL for an empty row */
+static struct grp_peer *group_peer_best(struct grp_peer *row, long now)
+{
+	struct grp_peer *best = NULL;
+	int k;
+
+	for (k = 0; k < GROUP_PATHS; k++)
+		if (row[k].seen && (!best || grp_path_better(&row[k], best, now)))
+			best = &row[k];
+	return best;
+}
+
+static struct grp_peer *group_peer_row(struct grp_peer tab[][GROUP_PATHS], const unsigned char mac[6])
+{
+	int i, k;
+
+	for (i = 0; i < GROUP_PEERS; i++)
+		for (k = 0; k < GROUP_PATHS; k++)
+			if (tab[i][k].seen && !memcmp(tab[i][k].a.mac, mac, 6))
+				return tab[i];
+	return NULL;
+}
+
+/* an authenticated announcement heard from ip; *joined is 1 for a device not in the table */
+static void group_peer_heard(struct grp_peer tab[][GROUP_PATHS], const struct group_announce *a, unsigned long ip,
+			     long now, int *joined)
+{
+	struct grp_peer *row = group_peer_row(tab, a->mac), *p = NULL;
+	int i, k;
+
+	*joined = !row;
+	if (!row) {
+		/* an empty or long silent row, else the one silent longest, proven devices last */
+		long low = 0;
+		int low_proven = 0;
+		for (i = 0; i < GROUP_PEERS; i++) {
+			long last = 0;
+			int proven = 0;
+			for (k = 0; k < GROUP_PATHS; k++) {
+				if (tab[i][k].seen > last)
+					last = tab[i][k].seen;
+				proven |= tab[i][k].proven;
+			}
+			if (!last || now - last > GROUP_PEER_AGE_S * 4) {
+				row = tab[i];
+				break;
+			}
+			if (!row || proven < low_proven || (proven == low_proven && last < low)) {
+				row = tab[i];
+				low = last;
+				low_proven = proven;
+			}
+		}
+		memset(row, 0, GROUP_PATHS * sizeof *row);
+	}
+	for (k = 0; k < GROUP_PATHS; k++)
+		if (row[k].seen && row[k].ip == ip)
+			p = &row[k];
+	if (!p) {
+		/* a silent address, else the unproven one heard longest ago */
+		for (k = 0; k < GROUP_PATHS; k++) {
+			if (!grp_path_fresh(&row[k], now)) {
+				p = &row[k];
+				break;
+			}
+			if (!p || row[k].proven < p->proven || (row[k].proven == p->proven && row[k].seen < p->seen))
+				p = &row[k];
+		}
+		memset(p, 0, sizeof *p);
+		p->ip = ip;
+	}
+	p->a = *a;
+	p->seen = now ? now : 1;
+}
+
+/* the outcome of a transfer with this address */
+static void group_peer_result(struct grp_peer *p, int ok)
+{
+	if (!++grp_tries)
+		grp_tries = 1;
+	p->tried = grp_tries;
+	if (ok) {
+		p->proven = 1;
+		p->fails = 0;
+	} else if (p->fails < 3)
+		p->fails++;
+}
+
+/* 1 if the device is heard from several addresses and the one in use is not proven yet */
+static int group_peer_unsure(struct grp_peer *row, long now)
+{
+	struct grp_peer *best = group_peer_best(row, now);
+	int k, n = 0;
+
+	for (k = 0; k < GROUP_PATHS; k++)
+		n += grp_path_fresh(&row[k], now);
+	return n > 1 && !best->proven;
+}
+
+/* the controller heard recently with the highest generation, or NULL; *count: how many */
+static struct grp_peer *group_peer_controller(struct grp_peer tab[][GROUP_PATHS], long now, int *count)
+{
+	struct grp_peer *best = NULL;
+	int i;
+
+	*count = 0;
+	for (i = 0; i < GROUP_PEERS; i++) {
+		struct grp_peer *p = group_peer_best(tab[i], now);
+		if (!p || !grp_path_fresh(p, now) || p->a.role != GROUP_ROLE_CONTROLLER)
+			continue;
+		(*count)++;
+		if (!best || p->a.gen > best->a.gen)
+			best = p;
+	}
+	return best;
+}
+
 #ifndef GROUP_HOST_TEST
 /* ---------------- on the device ---------------- */
 
@@ -1314,13 +1480,6 @@ extern int led_test_running(void);
 extern void health_group_inputs(int *rssi, int *rate, int *clients, int *channel);
 extern void cpuload_averages(unsigned int *m1, unsigned int *m5, unsigned int *m15);
 
-struct grp_peer {
-	struct group_announce a;
-	unsigned long ip;
-	long seen;
-	long served;		/* controller: when this address last fetched a package (0: never) */
-};
-
 static int g_role, g_have_key;
 static int g_have_set;			/* member: a package was applied (SYS_GROUP_MANAGED set) */
 static unsigned char g_key[32], g_gid[8], g_salt[GROUP_SALT_LEN];
@@ -1331,7 +1490,7 @@ static unsigned long g_gen;		/* controller: published; member: last applied */
 static unsigned char g_hash[16];	/* of the package this node's settings make now (member: accepted part) */
 static unsigned char g_ctl_hash[16];	/* member: of the controller's package applied */
 static unsigned char g_ref[16];		/* member: g_hash right after that package was applied */
-static struct grp_peer g_peers[GROUP_PEERS];
+static struct grp_peer g_peers[GROUP_PEERS][GROUP_PATHS];
 static struct group_cmd g_cmds[GROUP_PEERS];	/* controller: commands waiting for members */
 static int g_cmd_last = -1;
 static unsigned g_unsaved;		/* member: GROUP_C_* applied in RAM whose save failed */
@@ -1902,7 +2061,7 @@ static void grp_heard(const unsigned char *in, int n, unsigned long ip)
 {
 	struct group_announce a;
 	unsigned char mac[6], gid[8], salt[GROUP_SALT_LEN];
-	int i, free_i = -1, old_i = 0;
+	int joined;
 	long now = grp_now();
 
 	if (group_is_v2_announce(in, n)) {
@@ -1928,55 +2087,18 @@ static void grp_heard(const unsigned char *in, int n, unsigned long ip)
 	grp_mac(mac);
 	if (!memcmp(a.mac, mac, 6))
 		return;		/* our own broadcast */
-	for (i = 0; i < GROUP_PEERS; i++) {
-		if (g_peers[i].seen && !memcmp(g_peers[i].a.mac, a.mac, 6))
-			break;
-		if (!g_peers[i].seen || now - g_peers[i].seen > GROUP_PEER_AGE_S * 4) {
-			if (free_i < 0) free_i = i;
-		} else if (g_peers[i].seen < g_peers[old_i].seen)
-			old_i = i;
-	}
-	/* an announcement is sealed but carries no nonce of ours: one recorded earlier and sent
-	 * again from another address must not move a device that is still heard to that address
-	 * (a member would fetch from it). A real device's uptime grows with every announcement
-	 * (the same second twice does not happen from two addresses). A restart keeps its
-	 * address (the same address is never refused here), or comes from a new one: refused
-	 * until the device was silent for GROUP_PEER_AGE_S, never for ever, because nothing
-	 * refused updates the time it was heard. */
-	if (i < GROUP_PEERS && group_announce_replayed(now, g_peers[i].seen, GROUP_PEER_AGE_S, g_peers[i].ip, ip,
-						       g_peers[i].a.uptime, a.uptime))
-		return;
-	if (i == GROUP_PEERS)
-		i = free_i >= 0 ? free_i : old_i;
-	if (!g_peers[i].seen || memcmp(g_peers[i].a.mac, a.mac, 6)) {
-		g_peers[i].served = 0;
+	group_peer_heard(g_peers, &a, ip, now, &joined);
+	if (joined) {
 		char who[GROUP_LOG_LABEL];
 
 		group_log_label(a.name, a.mac, who, sizeof who);
 		diag_printf("group: %s %s joined\n", a.role == GROUP_ROLE_CONTROLLER ? "controller" : "member", who);
 	}
-	g_peers[i].a = a;
-	g_peers[i].ip = ip;
-	g_peers[i].seen = now ? now : 1;
 }
 
-/* the controller heard most recently with the highest generation, or NULL */
 static struct grp_peer *grp_controller(int *count)
 {
-	struct grp_peer *best = NULL;
-	long now = grp_now();
-	int i;
-
-	*count = 0;
-	for (i = 0; i < GROUP_PEERS; i++) {
-		struct grp_peer *p = &g_peers[i];
-		if (!p->seen || now - p->seen > GROUP_PEER_AGE_S || p->a.role != GROUP_ROLE_CONTROLLER)
-			continue;
-		(*count)++;
-		if (!best || p->a.gen > best->a.gen)
-			best = p;
-	}
-	return best;
+	return group_peer_controller(g_peers, grp_now(), count);
 }
 
 /* n bytes before the tick deadline: SO_RCVTIMEO bounds each recv only, and a peer sending
@@ -2066,13 +2188,9 @@ static const char *grp_cmd_name(int cmd)
 /* the name announced by the device with this MAC, or NULL */
 static const char *grp_peer_name(const unsigned char mac[6])
 {
-	const char *name = NULL;
-	int i;
+	struct grp_peer *row = group_peer_row(g_peers, mac);
 
-	for (i = 0; i < GROUP_PEERS; i++)
-		if (g_peers[i].seen && !memcmp(g_peers[i].a.mac, mac, 6))
-			name = g_peers[i].a.name;
-	return name;
+	return row ? group_peer_best(row, grp_now())->a.name : NULL;
 }
 
 /* the announced name, else the MAC */
@@ -2097,8 +2215,9 @@ static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)
 				g_cmds[i].cmd = GROUP_CMD_NONE;
 				continue;
 			}
-			for (k = 0; k < GROUP_PEERS; k++)
-				if (g_peers[k].seen && g_peers[k].ip == ip && !memcmp(g_peers[k].a.mac, mac, 6))
+			struct grp_peer *row = group_peer_row(g_peers, mac);
+			for (k = 0; row && k < GROUP_PATHS; k++)
+				if (row[k].seen && row[k].ip == ip)
 					cmd = g_cmds[i].cmd;
 		}
 	cyg_scheduler_unlock();
@@ -2115,22 +2234,34 @@ static int grp_cmd_find(const unsigned char mac[6], unsigned long ip)
 static int grp_serve_allowed(unsigned long ip)
 {
 	long now = grp_now(), seen = 0, last = 0;
-	int i, ok;
+	struct grp_peer *p, *end = &g_peers[0][0] + GROUP_PEERS * GROUP_PATHS;
+	int ok;
 
-	for (i = 0; i < GROUP_PEERS; i++) {
-		if (!g_peers[i].seen || g_peers[i].ip != ip)
+	for (p = &g_peers[0][0]; p < end; p++) {
+		if (!p->seen || p->ip != ip)
 			continue;
-		if (g_peers[i].seen > seen)
-			seen = g_peers[i].seen;
-		if (g_peers[i].served > last)
-			last = g_peers[i].served;
+		if (p->seen > seen)
+			seen = p->seen;
+		if (p->served > last)
+			last = p->served;
 	}
 	ok = group_serve_ok(now, seen, GROUP_PEER_AGE_S, last, GROUP_SERVE_GAP_S);
 	if (ok)
-		for (i = 0; i < GROUP_PEERS; i++)
-			if (g_peers[i].seen && g_peers[i].ip == ip)
-				g_peers[i].served = now ? now : 1;
+		for (p = &g_peers[0][0]; p < end; p++)
+			if (p->seen && p->ip == ip)
+				p->served = now ? now : 1;
 	return ok;
+}
+
+/* controller: the member asked from this address, so it is the one to list */
+static void grp_serve_proven(const unsigned char mac[6], unsigned long ip)
+{
+	struct grp_peer *row = group_peer_row(g_peers, mac);
+	int k;
+
+	for (k = 0; row && k < GROUP_PATHS; k++)
+		if (row[k].seen && row[k].ip == ip)
+			group_peer_result(&row[k], 1);
 }
 
 
@@ -2156,6 +2287,7 @@ static void grp_serve(int ls, char *buf)
 		close(s);
 		return;
 	}
+	grp_serve_proven(mac, from.sin_addr.s_addr);
 	/* the generation that goes with the package sent, and the package itself (built once) */
 	n = grp_refresh(buf);
 	/* a change not saved (yet, or because the save failed): its generation is only in RAM, the
@@ -2337,6 +2469,7 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		return;
 	s = grp_connect(ctl->ip);
 	if (s < 0) {
+		group_peer_result(ctl, 0);
 		g_state = "controller not reachable";
 		g_err = 1;
 		snprintf(g_last, sizeof g_last, "controller %s not reachable on TCP %d", inet_ntoa(ia), GROUP_PORT);
@@ -2350,6 +2483,7 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	    || grp_read_all(s, (unsigned char *)buf + GROUP_REPLY_HDR, len + 16, until)
 	    || group_reply_open(g_key, g_gid, nonce_m, (unsigned char *)buf, GROUP_REPLY_HDR + len + 16, &gen, &cmd, &blob, &blen)) {
 		close(s);
+		group_peer_result(ctl, 0);
 		g_state = "transfer failed";
 		g_err = 1;
 		snprintf(g_last, sizeof g_last, "transfer from %s failed", inet_ntoa(ia));
@@ -2357,6 +2491,7 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		return;
 	}
 	close(s);
+	group_peer_result(ctl, 1);
 	group_hash(blob, blen, ctl_hash);
 	group_cfg_lock();
 	if (!grp_still_member()) {
@@ -2676,6 +2811,10 @@ static void group_thread(cyg_addrword_t arg)
 			if (!memcmp(ctl->a.cmd_mac, mac, 6) && now - last_pull >= 5)
 				g_sync = 1;	/* a command waits for this member */
 			local = grp_local_changed();
+			/* a transfer tells which of the controller's addresses is the real one */
+			if (now - last_pull >= 5 && now - last_pull >= group_retry_wait(pull_fails) &&
+			    group_peer_unsure(group_peer_row(g_peers, ctl->a.mac), now))
+				g_sync = 1;
 			if (g_sync || (now - last_pull >= group_retry_wait(pull_fails) &&
 				       group_should_pull(ctl->a.gen, ctl->a.hash, g_have_set ? g_gen : 0, g_ctl_hash, local, now, last_pull))) {
 				g_sync = 0;
@@ -2683,7 +2822,12 @@ static void group_thread(cyg_addrword_t arg)
 				grp_pull(ctl, buf);
 				/* the command was taken with this fetch: the announcement that named
 				 * it is no reason to fetch again before the next one */
-				memset(ctl->a.cmd_mac, 0, 6);
+				{
+					struct grp_peer *row = group_peer_row(g_peers, ctl->a.mac);
+					int k;
+					for (k = 0; row && k < GROUP_PATHS; k++)
+						memset(row[k].a.cmd_mac, 0, 6);
+				}
 				pull_fails = g_err ? pull_fails + 1 : 0;
 				grp_refresh(buf);
 				local = grp_local_changed();
@@ -2836,11 +2980,11 @@ int group_state_json(char *buf, int size)
 	grp_jstr(j, g_last);
 	GRP_JADD(j, ",\"peers\":[");
 	for (i = 0; i < GROUP_PEERS; i++) {
-		struct grp_peer *p = &g_peers[i];
+		struct grp_peer *p = group_peer_best(g_peers[i], now);
 		struct in_addr ia;
 		long age;
 		int k, pending = 0;
-		if (!p->seen || (age = now - p->seen) > GROUP_PEER_AGE_S * 4)
+		if (!p || (age = now - p->seen) > GROUP_PEER_AGE_S * 4)
 			continue;
 		cyg_scheduler_lock();
 		for (k = 0; k < GROUP_PEERS; k++)

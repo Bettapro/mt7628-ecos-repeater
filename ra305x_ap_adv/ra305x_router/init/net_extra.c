@@ -224,7 +224,6 @@ static void policy_setup(char names[][8], int count)
 }
 #endif
 
-#ifndef NET_EXTRA_HOST_TEST
 extern void NAT_setrule(char *cmd);
 /* Bridge-based setup: routed networks are translated to the device's
  * address on the bridge (upstream network), or to wg0 when sent through
@@ -251,10 +250,11 @@ static void nat_to_bridge(char names[][8], int count)
 			/* local traffic to the upstream network still leaves by the bridge */
 			snprintf(cmd, sizeof cmd, "map %s fromif %s 0/0 -> 0/32 portmap tcp/udp %d:%d\n", SYS_lan_if, from, plo, plo + 3499);
 			NAT_setrule(cmd);
+			snprintf(cmd, sizeof cmd, "map %s fromif %s 0/0 -> 0/32 icmpidmap icmp %d:%d\n", SYS_lan_if, from, ilo, ilo + 1399);
+			NAT_setrule(cmd);
 		}
 	}
 }
-#endif
 
 /* DNS for networks sent through the tunnel */
 static unsigned long wg_dns(void)

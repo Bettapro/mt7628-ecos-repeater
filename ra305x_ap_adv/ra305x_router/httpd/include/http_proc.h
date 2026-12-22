@@ -87,7 +87,6 @@ typedef struct http_req_t{
 	unsigned char listenif;
 	unsigned int ip;
 	int conn_fd;
-	FILE *conn_fp;
 	char* request;
 	int request_size, request_len, request_idx;
 	int method;

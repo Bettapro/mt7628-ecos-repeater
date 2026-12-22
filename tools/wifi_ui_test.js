@@ -39,6 +39,10 @@ function storage(init = {}) {
   return {data, getItem(k) { return k in data ? data[k] : null; }, setItem(k, v) { data[k] = String(v); }};
 }
 
+/* attributes of the control with this id, from the markup */
+const tagOf = id => (new RegExp('<(?:input|select|textarea|small|p)\\b[^>]*\\sid="' + id + '"[^>]*>').exec(page) || [''])[0];
+const attrOf = (id, a) => (new RegExp('\\s' + a + '="([^"]*)"').exec(tagOf(id)) || [])[1];
+
 /* Real driver output, trimmed: hex UTF-8 SSID, hidden network, duplicate SSID, WPA3. */
 const survey = [
   'Ch  SSID                                                             BSSID               Security               Siganl(%)W-Mode  ExtCH  NT WPS DPID',
@@ -114,7 +118,7 @@ async function fixture(state, opts = {}) {
     removeChild(s) { body.children = body.children.filter(x => x !== s); s.parentNode = null; return s; }};
   let current = Object.assign({}, state), stateFails = opts.stateFails || 0;
   const context = {TextEncoder, TextDecoder, URLSearchParams, Uint8Array, AbortSignal: opts.noTimeout ? {} : AbortSignal, AbortController, navigator: opts.navigator || {}, FormData: class { append(k, v) { this[k] = v; } }, console, Promise, Object, Math, Date, JSON,
-    setTimeout(fn, ms) { if (opts.manualTimers && ms >= 400) { timers.push({fn}); return timers.length; } fn(); }, clearTimeout(id) { if (timers[id - 1]) timers[id - 1].dead = true; }, setInterval(fn) { if (opts.intervals) opts.intervals.push(fn); }, clearInterval() {},
+    setTimeout(fn, ms) { if (opts.manualTimers && ms >= 400) { timers.push({fn, ms}); return timers.length; } fn(); }, clearTimeout(id) { if (timers[id - 1]) timers[id - 1].dead = true; }, setInterval(fn) { if (opts.intervals) opts.intervals.push(fn); }, clearInterval() {},
     window: {confirm(q) { if (opts.confirms) opts.confirms.push(q); return opts.confirm !== false; }, prompt(q, d) { if (opts.prompts) opts.prompts.push([q, d]); return opts.promptReply === undefined ? null : opts.promptReply; }, getSelection: opts.getSelection},
     location: loc, history: {replaceState() {}},
     document: {hidden: false, body, addEventListener(type, fn) { (docL[type] = docL[type] || []).push(fn); }, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
@@ -159,8 +163,9 @@ async function fixture(state, opts = {}) {
       if (!ev.stopped && els[id].listeners.submit) { r.handled = true; r.done = els[id].listeners.submit(ev); }
       r.prevented = ev.defaultPrevented; return r;
     },
-    /* the timers of 400 ms or more, when opts.manualTimers: not run until fire() */
-    fire() { timers.filter(t => !t.dead).forEach(t => { t.dead = true; t.fn(); }); },
+    /* the timers of 400 ms or more, when opts.manualTimers: not run until fire(), which may stop at the delay max */
+    fire(max) { timers.filter(t => !t.dead && !(t.ms > max)).forEach(t => { t.dead = true; t.fn(); }); },
+    delays() { return timers.filter(t => !t.dead).map(t => t.ms); },
     /* a held module finishes loading (opts.loadHold) */
     async release(url) { const r = held[url]; delete held[url]; r(); await settle(); await settle(); }};
   /* Unless the test is about the lazy loading (opts.lazy) or opens a tab with the address (opts.hash):
@@ -658,7 +663,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     await submit(f); assert.strictEqual(f.posts().length, 1);
     assert(f.els['net1-password'].type === 'password' && f.els['net1-password'].value === '' && f.els['net1-pw-show'].textContent === 'Show', 'after a save the password is hidden and empty');
   }
-  /* May reach: only the active networks, live SSID, plain words; a hidden network keeps its value */
+  /* May reach: only the active networks, live SSID, plain words; a hidden network keeps its box but is not saved */
   {
     const rn = fnets.map(x => Object.assign({}, x));
     rn[1] = {id: 2, enabled: 1, ssid: 'guest', security: 'open', isolate: 1, type: 'nat', address: '10.0.2.1/24', reach: 'net3,wg', internet: 1, via: 'wan'};
@@ -672,11 +677,13 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.els['net2-ssid'].value = ''; f.els['setup-form'].listeners.input(); assert.strictEqual(txt(1, 2), 'Network 2');
     f.els['net2-ssid'].value = 'guest';
     await submit(f);
-    assert.strictEqual(f.posts()[0].options.body.get('REACH2'), 'net3,wg', 'the hidden network keeps its saved value in the request');
+    assert.strictEqual(f.posts()[0].options.body.get('REACH2'), 'wg', 'a hidden network is left out of the request');
+    assert(f.els['net2-reach-net3'].checked, 'the hidden box keeps its value in the page');
     assert.strictEqual(f.posts()[0].options.body.get('REACH1'), 'device');
     f = await fixture(Object.assign({}, fbase, {networks: rn})); f.els['net-count'].value = '3'; f.els['setup-form'].listeners.change();
     assert(!f.els['net2-reach-lab-net3'].hidden && !f.els['net1-reach-lab-net3'].hidden && f.els['net1-reach-lab-net4'].hidden, 'a network made active shows up');
     assert(f.els['net2-reach-net3'].checked);
+    f.els['net3-ssid'].value = 'third'; await submit(f); assert.strictEqual(f.posts()[0].options.body.get('REACH2'), 'net3,wg', f.els['setup-msg'].textContent);
   }
   /* Internet as one choice: No Internet / Direct / Through WireGuard <-> INTERNETn and VIAn */
   {
@@ -726,7 +733,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       assert(hf.els['net2-reach-net5'].checked && hf.els['net-count'].value === '2');
       assert(hf.els['net2-guest'].disabled, 'a hidden network in the reach does not keep the button enabled');
       /* the save keeps the hidden entry (inert: the firewall only uses active networks, net_extra.c) so it returns with the count */
-      await submit(hf); assert.strictEqual(hf.posts()[0].options.body.get('REACH2'), 'net5', 'save payload keeps the hidden reach entry');
+      await submit(hf); assert.strictEqual(hf.posts()[0].options.body.get('REACH2'), '', 'the hidden reach entry is not saved');
       hf.els['net2-reach-net1'].checked = true; hf.els['setup-form'].listeners.input();
       assert(!hf.els['net2-guest'].disabled, 'an active network in the reach enables the button');
     }
@@ -849,6 +856,79 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
 
   /* Tab modules (network.js, vpn.js, system.js, maint.js): index.js loads the one of a tab the first time the tab
    * is shown; the contract is glob.lvwrMods.<name> = {api, init(P)}, init returns {fill, show} */
+  /* help texts: each field names its own; numeric text fields carry a pattern that accepts what the page accepts */
+  {
+    const help = {'uplink-password-hint': ['uplink-password'], 'uplink-bssid-hint': ['uplink-bssid'], 'uplink-mat-hint': ['uplink-mat'], 'ethernet-hint': ['ethernet'],
+      'cl-limit-hint': ['cl-down', 'cl-up'], 'channel-hint': ['channel'], 'radio-mode-hint': ['radio-mode'], 'radio-prot-hint': ['radio-prot', 'radio-gi'],
+      'addr-hint': ['addr-ip'], 'rescue-addr-hint': ['rescue-addr'], 'rescue-wait-hint': ['rescue-wait'], 'dv-ip-hint': ['dv-ip'], 'fwr-name-hint': ['fwr-name'],
+      'fwr-action-hint': ['fwr-action'], 'fwr-src-note': ['fwr-src'], 'fwr-port-hint': ['fwr-src-port', 'fwr-dest-port'], 'fwr-time-hint': ['fwr-from', 'fwr-to'],
+      'pf-ip-hint': ['pf-ip'], 'rt-gw-hint': ['rt-gw'], 'wg-address-hint': ['wg-address'], 'wg-timers-hint': ['wg-keepalive', 'wg-watchdog'], 'wg-psk-hint': ['wg-psk'],
+      'wg-wss-hint': ['wg-wss'], 'wg-wss-key-hint': ['wg-wss-key'], 'grp-key-hint': ['grp-key'], 'reboot-hint': ['reboot-mode', 'reboot-time'], 'uplink-wd-hint': ['uplink-wd'],
+      'diag-hint': ['diag-host'], 'serial-quiet-hint': ['serial-quiet'], 'log-server-hint': ['log-server'], 'admin-password-hint': ['admin-password', 'admin-confirm'],
+      'tz-hint': ['tz-offset'], 'mdns-hint': ['device-name'], 'led-time-hint': ['led-from', 'led-to'], 'btn-rst-hint': ['btn-rst']};
+    for (const [hint, controls] of Object.entries(help)) {
+      assert(tagOf(hint), 'help text ' + hint);
+      controls.forEach(c => assert.strictEqual(attrOf(c, 'aria-describedby'), hint, c));
+    }
+    for (const [, ref] of page.matchAll(/aria-describedby="([^"]+)"/g)) assert(ids.includes(ref), 'described by a missing id: ' + ref);
+    const ok = (id, list) => { const re = new RegExp('^(?:' + attrOf(id, 'pattern') + ')$', 'u'); list.forEach(v => assert(re.test(v), id + ' accepts ' + v)); return re; };
+    ['addr-ip', 'addr-mask', 'addr-gw', 'addr-dns'].forEach(id => assert(!ok(id, ['192.168.1.1', '255.255.255.0', '10.1.99.200', ' 10.0.0.1 ']).test('10.0.0.256'), id));
+    ['fwr-src-port', 'fwr-dest-port', 'pf-ext'].forEach(id => assert(!ok(id, ['1', '65535', '00080', '6000-6010', ' 80 ']).test('80,81'), id));
+    assert(!ok('pf-int', ['1', '65535', ' 80 ']).test('80-90'));
+    assert(!ok('wg-port', ['1', '65535', '51820']).test('5182a'));
+    assert(!ok('wg-keepalive', ['0', '25', '3600']).test('-1'));
+    assert(!ok('wg-watchdog', ['0', '5', '1440']).test('1.5'));
+    f = await fixture(fbase);
+    const inBox = id => f.els[id];
+    for (const [control, hint] of [['net2-rssi', 'net2-rssi-hint'], ['net2-sched', 'net2-sched-hint'], ['net2-vlan', 'net2-vlan-hint']]) {
+      assert(inBox(hint), hint); assert.strictEqual(inBox(control).attrs['aria-describedby'], hint, control);
+    }
+    const vlan = new RegExp('^(?:' + inBox('net2-vlan').pattern + ')$', 'u');
+    assert(vlan.test('3') && vlan.test('4094') && vlan.test(' 100 ') && !vlan.test('0100') && !vlan.test('a'), 'VLAN pattern');
+    assert(ids.includes('acl-hint'));
+    assert(allCode.includes("sel.setAttribute('aria-describedby', 'acl-hint')"));
+  }
+
+  {
+    const settle = () => new Promise(r => setImmediate(r));
+    const lz = (extra, st) => fixture(Object.assign({}, fbase, st || {}), Object.assign({lazy: true}, extra));
+    const msgOf = f => f.els['mod-msg'].textContent;
+    /* "Loading…" only for a slow load, and only on the tab that waits */
+    f = await lz({manualTimers: true, loadHold: ['/network.js']}); await f.tab('network');
+    assert.strictEqual(msgOf(f), '', 'nothing before the delay'); assert(f.delays().includes(400));
+    f.fire(); assert.strictEqual(msgOf(f), 'Loading…');
+    await f.release('/network.js'); assert.strictEqual(msgOf(f), '', 'cleared when the module arrives');
+    f = await lz({manualTimers: true, loadHold: ['/network.js']}); await f.tab('network'); await f.tab('status'); f.fire(); assert.strictEqual(msgOf(f), '');
+    f = await lz({manualTimers: true}); await f.tab('vpn'); f.fire(); assert.strictEqual(msgOf(f), '', 'a fast load leaves no message');
+    /* the silent retry waits 1.5 s, and is dropped when the user has left the tab */
+    f = await lz({manualTimers: true, loadFail: {'/vpn.js': 1}}); await f.tab('vpn');
+    assert.deepStrictEqual(f.scripts, ['/vpn.js'], 'no immediate retry'); assert(f.delays().includes(1500) && !f.delays().includes(400)); assert.strictEqual(msgOf(f), '');
+    f.fire(); await settle(); assert.deepStrictEqual(f.scripts, ['/vpn.js', '/vpn.js']); assert.strictEqual(msgOf(f), '');
+    f = await lz({manualTimers: true, loadFail: {'/vpn.js': 1}}); await f.tab('vpn'); await f.tab('status'); f.fire(); await settle();
+    assert.deepStrictEqual(f.scripts, ['/vpn.js'], 'no retry for a tab no longer shown');
+    await f.tab('vpn'); assert.deepStrictEqual(f.scripts, ['/vpn.js', '/vpn.js']);
+
+    /* a link to a pane whose module is not there yet: tab and pane at once, contents when it arrives */
+    const lists = {'/port_fwd.html': {max: 16, available: 1, address: '', networks: [2], rules: [{on: 1, name: 'NAS', proto: 'tcp', ext: '8080', ip: '10.0.2.50', int: '80', status: 'applied'}]},
+      '/routes.html': {max: 16, routes: [{on: 1, dest: '10.9.0.0/16', gateway: '192.168.1.2', status: 'active'}]}};
+    const gets = (f, u) => f.calls.filter(c => c.url.startsWith(u) && c.options.method !== 'POST').length;
+    f = await lz({hash: '#portfwd', loadHold: ['/network.js'], json: lists});
+    assert(!f.els['tab-network'].hidden && f.pane('h-pfwd').open); assert.deepStrictEqual(f.scripts, ['/network.js']); assert.strictEqual(gets(f, '/port_fwd.html'), 0);
+    await f.release('/network.js');
+    assert(f.pane('h-pfwd').open); assert.strictEqual(gets(f, '/port_fwd.html'), 1); assert.strictEqual(f.els['pf-list'].children.length, 1);
+    assert.strictEqual(gets(f, '/routes.html'), 0, 'the closed pane is not read');
+
+    /* panes left open: read on the first visit of the tab, once; unsaved changes stay */
+    f = await lz({storage: storage({panes: JSON.stringify({'h-pfwd': 1, 'h-routes': 1})}), json: lists});
+    assert.strictEqual(gets(f, '/port_fwd.html') + gets(f, '/routes.html'), 0, 'nothing on the Status tab');
+    await f.tab('network'); await settle();
+    assert.strictEqual(gets(f, '/port_fwd.html'), 1); assert.strictEqual(gets(f, '/routes.html'), 1);
+    assert.strictEqual(f.els['pf-list'].children.length, 1); assert.strictEqual(f.els['rt-list'].children.length, 1);
+    f.els['rt-dest'].value = '10.7.0.0/16'; f.els['rt-gw'].value = '10.0.1.254'; f.els['rt-add'].listeners.click();
+    await f.tab('status'); await f.tab('network'); await settle();
+    assert.strictEqual(gets(f, '/port_fwd.html'), 1); assert.strictEqual(gets(f, '/routes.html'), 1); assert.strictEqual(f.els['rt-list'].children.length, 2);
+  }
+
   {
     const settle = () => new Promise(r => setImmediate(r));
     const lz = (extra, st) => fixture(Object.assign({}, fbase, st || {}), Object.assign({lazy: true}, extra));
@@ -1365,6 +1445,186 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(css.includes('.net-hd input.net-tog{position:absolute;right:46px;'), 'switch selector as specific as input.fwr-switch');
     const pr = css.slice(css.indexOf('@media print'));
     assert(pr.includes('.refresh-bar,#session-banner,button:not(.net-head),') && !/[,{]button[,{]/.test(pr), 'print: the network headers stay');
+  }
+  {
+    /* risky actions are confirmed in the page's dialog; Block and Allow can be undone */
+    assert(page.includes('<dialog id="risk-dlg" aria-labelledby="risk-title" aria-describedby="risk-text">'));
+    const tick = () => new Promise(r => setImmediate(r)), flush = async () => { for (let i = 0; i < 4; i++) await tick(); };
+    const dialog = f => {
+      const d = f.els['risk-dlg'];
+      d.shown = 0; d.open = false;
+      d.showModal = function () { assert(!this.open, 'one dialog at a time'); this.open = true; this.shown++; };
+      d.close = function () { this.open = false; if (this.listeners.close) this.listeners.close(); };
+      return d;
+    };
+    const press = async (f, id) => { f.els[id].listeners.click(); await flush(); };
+    /* the three ways to say no, then yes: trigger() starts the action from the page */
+    const check = async (f, name, action, trigger, sent) => {
+      const d = dialog(f), confirms = f.ctx.window.confirm;
+      f.ctx.window.confirm = () => assert.fail(name + ': the dialog, not confirm()');
+      for (const no of ['cancel', 'esc', 'close']) {
+        const p = trigger();
+        assert(d.open && f.els['risk-cancel'].focused, name + ': open, Cancel focused');
+        assert.strictEqual(f.els['risk-ok'].textContent, action);
+        assert(f.els['risk-title'].textContent && f.els['risk-text'].textContent);
+        assert.strictEqual(f.posts().length, 0, name + ': nothing sent before the answer');
+        if (no === 'cancel') await press(f, 'risk-cancel'); else { d.close(); await flush(); }
+        await p;
+        assert(!d.open && f.posts().length === 0, name + ' ' + no + ': no request');
+      }
+      const p = trigger();
+      trigger();
+      f.els['risk-dlg'].listeners.close();	/* a late close event of an earlier opening */
+      assert(d.open && d.shown === 4, name + ': a second trigger does not reopen');
+      f.els['risk-ok'].listeners.click(); f.els['risk-ok'].listeners.click(); await p; await flush();
+      assert.strictEqual(f.posts().length, 1, name + ': one request');
+      assert.strictEqual(f.posts()[0].url, sent);
+      f.ctx.window.confirm = confirms;
+    };
+    const fallback = async (f, name, trigger, starts) => {
+      let asked = '';
+      f.ctx.window.confirm = q => { asked = q; return false; };
+      await trigger(); await flush();
+      assert(asked.startsWith(starts) && f.posts().length === 0, name + ': confirm() without showModal, refused');
+      f.ctx.window.confirm = () => true;
+      await trigger(); await flush();
+      assert.strictEqual(f.posts().length, 1, name + ': confirm() accepted');
+    };
+    const admin = Object.assign({}, base, {admin_password_set: 1}), err = {reply: 'ERROR: test'};
+    const actions = [
+      ['install', 'Install', '/firmware_apply.html?ACTION=install', 'Install x.img to flash', async () => {
+        const f = await fixture(admin, err); f.els['fw-file'].files = [{name: 'x.img', size: 900000}];
+        return [f, () => f.els['fw-install'].listeners.click()]; }],
+      ['restore', 'Restore', '/config_restore.html', 'Replace the settings with “x.txt”', async () => {
+        const f = await fixture(admin, err); f.els['restore-file'].files = [{name: 'x.txt', size: 100}];
+        return [f, () => f.els.restore.listeners.click()]; }],
+      ['admin password', 'Remove password', '/admin_apply.html', 'Remove the admin password?', async () => {
+        const f = await fixture(admin); f.els['admin-user'].value = 'admin';
+        return [f, () => f.els['admin-form'].listeners.submit({preventDefault() {}})]; }],
+      ['network 1', 'Switch off', '/system_apply.html', 'Switch off network 1?', async () => {
+        const f = await fixture(fbase), c = f.els['net1-on'];
+        return [f, () => { c.checked = false; return c.listeners.change(); }]; }]
+    ];
+    for (const [name, action, url, starts, make] of actions) {
+      let [f, trigger] = await make();
+      await check(f, name, action, trigger, url);
+      [f, trigger] = await make();
+      await fallback(f, name, trigger, starts);
+    }
+    {
+      const f = await fixture(fbase), c = f.els['net1-on'], d = dialog(f);
+      c.checked = false; const p = c.listeners.change(); await press(f, 'risk-cancel'); await p;
+      assert(c.checked && c.focused && !d.open, 'network 1 cancelled: switched on again, focus back');
+    }
+
+    const cli = {mac: 'aa:bb:cc:dd:ee:01', name: 'Phone', ip: '10.0.1.5', network: 1, signal: -50, connected: 10, idle: 0, tx: 1, rx: 1};
+    const setup = async (devs, extra) => {
+      const st = Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: devs, devices_max: DEVICES_MAX}, extra || {});
+      let f = null;
+      /* the list the device holds: the one at the start plus the requests sent; o.over replaces it
+       * (a change made elsewhere, or an old reading), o.unread makes the settings unreadable */
+      const held = () => {
+        let list = devs.map(d => Object.assign({}, d));
+        for (const c of f ? f.posts() : []) {
+          const b = c.options.body, op = b.get('OP'), name = b.get('NAME');
+          if (b.get('LIST') !== null && b.get('LIST') !== undefined) {
+            list = b.get('LIST').split(';').filter(x => x).map(x => { const p = x.split('|'); return {mac: p[0], name: p[1], ip: p[2], access: p[3], nets: []}; });
+            continue;
+          }
+          if (!op || op === 'disconnect') continue;
+          let d = list.find(x => x.mac === b.get('MAC'));
+          if (op === 'remove') { list = list.filter(x => x !== d); continue; }
+          if (!d) list.push(d = {mac: b.get('MAC'), name: '', ip: '', access: 'default', nets: []});
+          if (op === 'name') d.name = name; else { d.access = op; if (name && !d.name) d.name = name; }
+          if (!d.name && !d.ip && d.access === 'default') list = list.filter(x => x !== d);
+        }
+        return list;
+      };
+      const o = {json: {'/clients.html': () => ({clients: [cli]}), '/wifi_state.html': () => {
+        if (o.unread) throw new Error('timeout');
+        return Object.assign({}, st, {devices: o.over || held()});
+      }}, manualTimers: true};
+      f = await fixture(st, o);
+      await f.els['refresh-now'].listeners.click(); f.fire(); await flush();
+      const click = async label => {
+        const rows = f.els['cl-list'].children, cells = rows[0].children;
+        cells[cells.length - 1].children[0].children.find(x => x.textContent === label).listeners.click(); await flush();
+      };
+      const sent = () => f.posts().map(c => [...c.options.body.entries()].filter(([k]) => k !== 'ACTION' && k !== 'MAC').map(([k, v]) => k + '=' + v).join('&'));
+      return {f, o, click, sent, toast: f.els['undo-toast'], text: f.els['undo-text'], btn: f.els['undo-btn']};
+    };
+    const dev = over => Object.assign({mac: cli.mac, name: 'TV', ip: '', access: 'default', nets: []}, over);
+    for (const [devs, label, want, what] of [
+      [[], 'Block', ['OP=remove'], 'no entry'],
+      [[], 'Allow', ['OP=remove'], 'no entry'],
+      [[dev({access: 'allow'})], 'Block', ['OP=allow'], 'allowed before'],
+      [[dev({access: 'block'})], 'Allow', ['OP=block'], 'blocked before'],
+      [[dev({name: '', ip: '10.0.1.5'})], 'Allow', ['OP=default', 'OP=name&NAME='], 'the learned name is removed']
+    ]) {
+      const t = await setup(devs.map(d => Object.assign({}, d)));
+      await t.click(label);
+      assert(!t.toast.hidden && !t.btn.hidden && t.text.textContent.endsWith(label === 'Block' ? ' blocked.' : ' allowed.'), what + ': offered');
+      assert(t.f.delays().includes(10000), 'stays some seconds');
+      await press(t.f, 'undo-btn'); await press(t.f, 'undo-btn');
+      assert.deepStrictEqual(t.sent().slice(1), want, label + ', ' + what);
+      assert(t.toast.hidden && t.f.els['cl-msg'].textContent.endsWith('undone.'), what + ': done');
+      await t.f.els['dv-save'].listeners.click(); await flush();
+      assert.strictEqual(t.f.posts().pop().options.body.get('LIST'), devs.map(d => [d.mac, d.name, d.ip, d.access, ''].join('|')).join(';'), what + ': the list as before');
+    }
+    let t = await setup([]);
+    await t.click('Block'); t.o.reply = 'ERROR: saving to flash failed'; await press(t.f, 'undo-btn');
+    assert(!t.toast.hidden && t.btn.hidden && t.text.textContent === 'Could not undo: saving to flash failed', 'failed undo: shown');
+    assert(t.f.els['cl-msg'].className.includes('bad'));
+    t = await setup([]);
+    await t.click('Block'); t.f.fire(); await flush();
+    assert(t.toast.hidden, 'gone after its time'); await press(t.f, 'undo-btn'); assert.strictEqual(t.f.posts().length, 1);
+    t = await setup([]);
+    await t.click('Block'); await t.click('Disconnect');
+    assert(t.toast.hidden, 'another action: withdrawn'); await press(t.f, 'undo-btn'); assert.strictEqual(t.f.posts().length, 2);
+    t = await setup([]);
+    await t.click('Allow'); t.f.els['undo-btn'].listeners.click(); await t.click('Block');
+    assert(t.f.posts().length === 2 && t.sent()[1] === 'OP=remove', 'no other action while undoing');
+    t = await setup([]);
+    await t.click('Block'); t.f.els['dv-r0-rm'].listeners.click(); t.o.reply = 'OK\n'; await t.f.els['dv-save'].listeners.click(); await flush();
+    const n = t.f.posts().length; await press(t.f, 'undo-btn');
+    assert(t.f.posts().length === n && t.text.textContent.includes('has changed since'), 'entry changed meanwhile: nothing sent');
+    t = await setup([], {group_role: 'member', group_managed: 'clients'});
+    t.toast.hidden = true; await t.click('Block');
+    assert(t.f.posts().length === 1 && t.toast.hidden, 'list managed by the group: no undo');
+    t = await setup([]);
+    t.toast.hidden = true; t.o.reply = 'ERROR: no'; await t.click('Block');
+    assert(t.toast.hidden, 'refused Block: no undo');
+    /* saved elsewhere after the page's last reading: Undo puts that back */
+    const saved = [dev({name: 'NAS', ip: '10.0.1.9'})];
+    t = await setup([]);
+    t.o.over = saved; await t.click('Block'); t.o.over = [dev({name: 'NAS', ip: '10.0.1.9', access: 'block'})]; await press(t.f, 'undo-btn');
+    assert.strictEqual(t.sent()[1], 'OP=default', 'the previous state is read before Block');
+    t = await setup([]);
+    t.o.unread = true; t.toast.hidden = true; await t.click('Block');
+    assert(t.f.posts().length === 1 && t.toast.hidden, 'state not read: Block sent, no undo');
+    /* changed elsewhere after Block */
+    t = await setup([]);
+    await t.click('Block'); t.o.over = [dev({name: 'NAS', access: 'block'})]; await press(t.f, 'undo-btn');
+    assert(t.f.posts().length === 1 && t.text.textContent.includes('has changed since'), 'changed elsewhere: not overwritten');
+    t = await setup([]);
+    await t.click('Block'); t.o.unread = true; await press(t.f, 'undo-btn');
+    assert(t.f.posts().length === 1 && t.text.textContent === 'Could not undo: the device list could not be read.', 'state not read at Undo: nothing sent');
+    /* a poll sent before Block and answered after it leaves an old list in the page */
+    t = await setup([]);
+    await t.click('Block'); t.o.over = []; t.f.els['refresh-now'].listeners.click(); t.f.fire(1500); await flush(); t.o.over = null; await press(t.f, 'undo-btn');
+    assert.strictEqual(t.sent()[1], 'OP=remove', 'old reading in the page: Undo still works');
+    /* while the state is being read no other action overtakes Block */
+    t = await setup([]);
+    const first = t.click('Block'); await t.click('Disconnect'); await first; await flush();
+    assert.deepStrictEqual(t.sent(), ['OP=block&NAME=Phone'], 'no other action while reading');
+    {
+      const [f, trigger] = await actions[0][4](), d = dialog(f), p = trigger();
+      f.els['risk-ok'].listeners.click({detail: 2}); await flush();
+      assert(d.open && f.posts().length === 0, 'second click of a double click: not confirmed');
+      f.els['risk-ok'].listeners.click({detail: 0}); await p; await flush();
+      assert(!d.open && f.posts().length === 1, 'keyboard confirms');
+    }
+    console.log('PASS: risk dialog on install, restore, password removal and network 1 off; undo of Block and Allow');
   }
   {
     /* traceroute times: the firmware counts 10 ms ticks, so 0 is shown as under 10 ms */

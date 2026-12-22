@@ -33,6 +33,8 @@
 #include <http_proc.h>
 #include <http_conf.h>
 #include <string.h>
+#include <errno.h>
+#include <sys/ioctl.h>
 #include <stdio.h>
 #include <http_mime.h>
 #include <http_date.h>
@@ -42,6 +44,7 @@
 #include <health.h>
 extern void group_cfg_lock(void);
 extern void group_cfg_unlock(void);
+int ioctl(int, unsigned long, ...);
 
 #if 0
 #define LEA_DBG(_fmt, _args...) \
@@ -799,23 +802,116 @@ int	httpd_read(http_req *req, char *buf, int len)
 //
 //
 //------------------------------------------------------------------------------
-/* Output is collected in the connection's stdio buffer (HTTPD_OUT_BUF, set after fdopen) and
- * sent when it is full and at fclose: one send per 1460 bytes instead of one per WEB_printf
- * (the Wi-Fi state alone makes ~250 calls). */
+/* Output is collected in httpd_out.buf and sent when it is full and at the end of the
+ * request: one send per 1460 bytes instead of one per WEB_printf (the Wi-Fi state alone
+ * makes ~250 calls). The sends do not block, so that a client which reads very slowly
+ * cannot hold the only worker: a blocking send restarts SO_SNDTIMEO at every ACK. */
+#define HTTPD_OUT_BUF	1460	/* one Ethernet TCP segment */
+#define HTTPD_SEND_TIMEOUT_S	10	/* no progress for this long: client out of range */
+/* after this long blocked in send, a response slower than the minimum rate is dropped;
+ * time the server takes to produce it does not count */
+#define HTTPD_RATE_TICKS	3000	/* 30 s */
+#define HTTPD_RATE_MIN		1024	/* bytes per second */
+#define HTTPD_SNDLOWAT		256	/* room that lets a send go on: how fine progress is seen */
+
+static struct {		/* one response at a time (HTTPD_process) */
+	int len;		/* bytes waiting in buf */
+	int dead;		/* the rest of the answer is dropped */
+	unsigned long sent;	/* bytes taken by the socket */
+	unsigned long blocked;	/* ticks spent waiting for it */
+	char buf[HTTPD_OUT_BUF];
+} httpd_out;
+
+static void httpd_out_start(int fd)
+{
+	int lowat = HTTPD_SNDLOWAT;
+
+	httpd_out.len = 0;
+	httpd_out.dead = 0;
+	httpd_out.sent = 0;
+	httpd_out.blocked = 0;
+	setsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, (char *)&lowat, sizeof(lowat));
+}
+
+static void httpd_send(int fd, const char *p, int n)
+{
+	int on = 1, off = 0, k;
+	unsigned long before, waited, stalled = 0;
+	struct linger lg;
+	struct timeval tv;
+	fd_set fds;
+
+	if (httpd_out.dead)
+		return;
+
+	ioctl(fd, FIONBIO, &on);
+	while (n > 0) {
+		k = send(fd, p, n, 0);
+		if (k > 0) {
+			p += k;
+			n -= k;
+			httpd_out.sent += k;
+			stalled = 0;
+		} else if (k == 0 || errno != EWOULDBLOCK) {
+			httpd_out.dead = 1;
+			break;
+		}
+		if (n <= 0)
+			break;
+
+		if (stalled >= HTTPD_SEND_TIMEOUT_S * 100 ||
+		    (httpd_out.blocked >= HTTPD_RATE_TICKS &&
+		     httpd_out.sent / HTTPD_RATE_MIN < httpd_out.blocked / 100)) {
+			/* reset at close: what is still queued would keep the socket */
+			lg.l_onoff = 1;
+			lg.l_linger = 0;
+			setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+			httpd_out.dead = 1;
+			break;
+		}
+
+		FD_ZERO(&fds);
+		FD_SET(fd, &fds);
+		tv.tv_sec = 1;
+		tv.tv_usec = 0;
+		before = (unsigned long)cyg_current_time();
+		if (select(fd + 1, (fd_set *)NULL, &fds, (fd_set *)NULL, &tv) < 0) {
+			httpd_out.dead = 1;
+			break;
+		}
+		waited = (unsigned long)cyg_current_time() - before;
+		httpd_out.blocked += waited;
+		stalled += waited;
+	}
+	ioctl(fd, FIONBIO, &off);
+}
 
 int httpd_write(http_req *req, char *buf, int len)
 {
+	int n;
+
 	if (len <= 0)
 		return 0;
 
-	/* The client stopped reading (send timeout): drop the rest of the answer instead of
-	 * waiting once more for every segment */
-	if (ferror(req->conn_fp))
+	if (httpd_out.dead)
 		return len;
-	fwrite(buf, 1, len, req->conn_fp);
-	if (ferror(req->conn_fp)) {
-		shutdown(req->conn_fd, SHUT_WR);	/* the final fflush/fclose fails at once */
+
+	n = HTTPD_OUT_BUF - httpd_out.len;
+	if (len < n) {
+		memcpy(httpd_out.buf + httpd_out.len, buf, len);
+		httpd_out.len += len;
 		return len;
+	}
+	memcpy(httpd_out.buf + httpd_out.len, buf, n);
+	httpd_out.len = 0;
+	httpd_send(req->conn_fd, httpd_out.buf, HTTPD_OUT_BUF);
+
+	/* a large rest (gzip page) goes out from the caller's buffer, as the socket takes it */
+	if (len - n >= HTTPD_OUT_BUF) {
+		httpd_send(req->conn_fd, buf + n, len - n);
+	} else {
+		memcpy(httpd_out.buf, buf + n, len - n);
+		httpd_out.len = len - n;
 	}
 	return len;
 }
@@ -824,7 +920,12 @@ int httpd_write(http_req *req, char *buf, int len)
  * in this thread (extern int httpd_flush(http_req *req);) */
 int httpd_flush(http_req *req)
 {
-	return req->conn_fp ? fflush(req->conn_fp) : 0;
+	int n = httpd_out.len;
+
+	httpd_out.len = 0;
+	if (n > 0)
+		httpd_send(req->conn_fd, httpd_out.buf, n);
+	return httpd_out.dead ? EOF : 0;
 }
 
 /* 1 if the form body names field=value exactly, as one of its fields */
@@ -915,9 +1016,7 @@ static int http_same_origin(http_req *req)
 int FirstImageSegment = 0;
 unsigned int write_flsh_cfg_fwm_off = 0;
 
-#define HTTPD_OUT_BUF	1460	/* output buffer of a connection: one Ethernet TCP segment */
 #define HTTPD_HEADER_MAX	8192	/* request line and headers */
-#define HTTPD_SEND_TIMEOUT_S	10	/* a send that makes no progress for this long fails (client out of range) */
 /* Body of a POST: 10 s plus 100 ticks per 16 KB, that is a client must keep up 16 KB/s. The
  * 1 MiB firmware image gets about 74 s on the LAN, a client sending a byte every few seconds
  * does not keep the only worker. */
@@ -1058,29 +1157,8 @@ static void handle_request(struct httpmsg *msg)
 	req->listenif = msg->lif;
 	req->is_ssl = msg->ls->is_ssl;
 	httpd_req_authed = 0;
-	{
-		struct timeval snd_to;
-
-		snd_to.tv_sec = HTTPD_SEND_TIMEOUT_S;
-		snd_to.tv_usec = 0;
-		setsockopt(req->conn_fd, SOL_SOCKET, SO_SNDTIMEO, (char *)&snd_to, sizeof(snd_to));
-	}
-
-	if (req->is_ssl == 0) {
-		req->conn_fp = fdopen( req->conn_fd, "r+");
-		req->cp = NULL;
-
-		if (req->conn_fp == NULL) {
-			diag_printf("%s:%d fdopen fail\n", __FUNCTION__, __LINE__);
-			close(req->conn_fd);
-			return ;
-		}
-		/* full buffering, one TCP segment (the request is read with read(), not stdio).
-		 * The libc mallocs it (CYGSEM_LIBC_STDIO_SETVBUF_MALLOC) in place of the default
-		 * 256-byte buffer fdopen allocated; fclose frees it. If the malloc fails the 256-byte
-		 * buffer stays: still correct, only more sends. */
-		setvbuf(req->conn_fp, NULL, _IOFBF, HTTPD_OUT_BUF);
-	}
+	httpd_out_start(req->conn_fd);
+	req->cp = NULL;
 
 	request_init(req);
 
@@ -1339,7 +1417,7 @@ drain:
 	/* early error reply, body not read: what the client is still sending is read and
 	 * dropped for a moment (never stored), so the close does not reset the connection
 	 * before the client has read the reply */
-	fflush(req->conn_fp);
+	httpd_flush(req);
 	{
 		long left = req->content_length - (req->request_len - req->request_idx);
 		cyg_tick_count_t until = cyg_current_time() + HTTPD_DRAIN_TICKS;
@@ -1351,7 +1429,8 @@ drain:
 err:
 
 	free_request(req);
-	fclose(req->conn_fp);
+	httpd_flush(req);
+	close(req->conn_fd);
 }
 
 //------------------------------------------------------------------------------

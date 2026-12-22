@@ -73,7 +73,7 @@ void DHCPD_WriteDynLeases(void)
     while (CFG_get_strn(CFG_LAN_DHCPD_DLEASE+oldnum+1, lease_str, sizeof(lease_str)) != -1)
         oldnum++;
 
-    newnum = DHCPD_dumplease(dleases2cfg, SHOW_DYNAMIC);
+    newnum = DHCPD_dumplease(dleases2cfg, SHOW_DYNAMIC | SHOW_NEWEST, NULL);
 
     while (newnum < oldnum)
     {

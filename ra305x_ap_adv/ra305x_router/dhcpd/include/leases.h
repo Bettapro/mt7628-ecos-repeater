@@ -55,6 +55,10 @@ int fix_lease_error(void);
 #define SHOW_STATIC             0x2
 #define SHOW_DYNAMIC_STATIC     0x3
 #define SHOW_ALL                0x8
+#define SHOW_NEWEST             0x10    /* at most DHCPD_SAVED_LEASES, latest expiry first */
+
+/* the saved dynamic leases share the settings' flash window */
+#define DHCPD_SAVED_LEASES      64
 
 void DHCPD_WriteDynLeases(void);
 void DHCPD_LoadDynLeases(void);

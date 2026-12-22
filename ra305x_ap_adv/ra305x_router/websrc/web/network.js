@@ -143,17 +143,17 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     fs = body;
     /* the group may manage the minimum signal of a network it does not share: a lock of its own */
     var rl = document.createElement('fieldset'); rl.id = 'net' + n + '-rssi-lock'; rl.className = 'lock'; add(rl); fs = rl;
-    select('net' + n + '-rssi', 'Refuse clients weaker than', [['0', 'Off']].concat(RSSI_STEPS.map(function (v) { return [String(v), v + ' dBm']; })));
-    var rh = document.createElement('small'); rh.textContent = 'New connections below this signal are refused; a connected client is disconnected 5 dB below it, so it can move to the main router. Saved with the network.'; add(rh);
+    var rs = select('net' + n + '-rssi', 'Refuse clients weaker than', [['0', 'Off']].concat(RSSI_STEPS.map(function (v) { return [String(v), v + ' dBm']; })));
+    var rh = document.createElement('small'); rh.id = 'net' + n + '-rssi-hint'; rs.setAttribute('aria-describedby', rh.id); rh.textContent = 'New connections below this signal are refused; a connected client is disconnected 5 dB below it, so it can move to the main router. Saved with the network.'; add(rh);
     fs = body;
     if (n > 1) {
-      input('net' + n + '-sched', 'On only between (local time, optional)', {maxLength: 11, spellcheck: false, autocomplete: 'off', placeholder: '08:00-22:00'});
-      var sh = document.createElement('small'); sh.id = 'net' + n + '-sched-hint'; add(sh);
+      var si = input('net' + n + '-sched', 'On only between (local time, optional)', {maxLength: 11, spellcheck: false, autocomplete: 'off', placeholder: '08:00-22:00'});
+      var sh = document.createElement('small'); sh.id = 'net' + n + '-sched-hint'; si.setAttribute('aria-describedby', sh.id); add(sh);
       /* 802.1Q VLAN on the Ethernet port: bridged network, cable uplink */
       var vb = document.createElement('div'); vb.id = 'net' + n + '-vlan-box'; add(vb);
       keep = fs; fs = vb;
-      input('net' + n + '-vlan', 'VLAN ID (optional)', {maxLength: 4, inputMode: 'numeric', spellcheck: false, autocomplete: 'off', placeholder: '3-4094'});
-      var vh = document.createElement('small'); vh.textContent = 'Tagged on the Ethernet port; the main router handles this network (empty: none)'; add(vh);
+      var vi = input('net' + n + '-vlan', 'VLAN ID (optional)', {maxLength: 4, inputMode: 'numeric', pattern: '\\s*[1-9]\\d{0,3}\\s*', spellcheck: false, autocomplete: 'off', placeholder: '3-4094'});
+      var vh = document.createElement('small'); vh.id = 'net' + n + '-vlan-hint'; vi.setAttribute('aria-describedby', vh.id); vh.textContent = 'Tagged on the Ethernet port; the main router handles this network (empty: none)'; add(vh);
       fs = keep;
     }
     list.appendChild(whole);
@@ -174,15 +174,16 @@ function netSum(n) {
   $('net' + n + '-sum').textContent = [$('net' + n + '-ssid').value || 'no name', $('net' + n + '-security').value === 'open' ? 'open' : 'WPA2',
     nat ? 'NAT' + (addr ? ' ' + addr : '') : 'Bridge'].concat($('net' + n + '-on').checked ? [] : ['off']).join(' · ');
 }
+/* the reach box of a network beyond the active count is hidden but keeps its value: it neither counts nor is saved */
+function netReached(n, key, count) {
+  var c = $('net' + n + '-reach-' + key), m = /^net(\d)$/.exec(key);
+  return !!c && c.checked && !(m && +m[1] > count);
+}
 /* a network is a guest network when it is NAT, has Direct Internet, may reach nothing and isolates its clients (the
  * result of netGuest) */
 function netIsGuest(n) {
   var any = false, count = +$('net-count').value;
-  /* the reach box of a network beyond the active count is hidden but keeps its value: it does not count */
-  REACH.forEach(function (rr) {
-    var c = $('net' + n + '-reach-' + rr[0]), m = /^net(\d)$/.exec(rr[0]);
-    if (c && c.checked && !(m && +m[1] > count)) any = true;
-  });
+  REACH.forEach(function (rr) { if (netReached(n, rr[0], count)) any = true; });
   return $('net' + n + '-type').value === 'nat' && $('net' + n + '-inet').value === 'wan' && !any && $('net' + n + '-isolate').checked;
 }
 /* the "Off" hint only while the network is switched off; the guest button only while it is not a guest network yet */
@@ -527,7 +528,7 @@ setupForm.addEventListener('submit', function (e) {
       var inet = $('net' + n + '-inet').value;
       body.set('INTERNET' + n, inet === 'none' ? '0' : '1');
       body.set('VIA' + n, inet === 'wg' || (inet === 'none' && x.via === 'wg') ? 'wg' : 'wan');
-      body.set('REACH' + n, REACH.map(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); return c && c.checked ? rr[0] : ''; }).filter(Boolean).join(','));
+      body.set('REACH' + n, REACH.filter(function (rr) { return netReached(n, rr[0], count); }).map(function (rr) { return rr[0]; }).join(','));
     }
     body.set('ISOLATE' + n, $('net' + n + '-isolate').checked ? '1' : '0');
     body.set('RSSI' + n, $('net' + n + '-rssi').value);
@@ -610,9 +611,14 @@ $('rescue-save').addEventListener('click', function () {
 });
 /* Wi-Fi network on/off (ACTION=netoff with the numbers of the networks that are off) */
 function netSwitch(n, c) {
-  var out = $('setup-msg'), body = new URLSearchParams(), off = [], k;
-  if (!c.checked && n === 1 && !window.confirm('Switch off network 1? It becomes hidden and nobody can join it; a device connected through it loses the connection. The page stays reachable through the main router\'s network, the Ethernet port and the rescue address ' + ((state.rescue_address || '192.168.11.1/24').replace(/\/.*/, '')) + '.')) { c.checked = true; return; }
+  var off = [], k, on = c.checked;
   for (k = 1; k <= NET_MAX; k++) if (!$('net' + k + '-on').checked) off.push(k);
+  if (on || n !== 1) return netSwitchSend(n, c, off);
+  return P.confirmRisk({title: 'Switch off network 1?', text: 'It becomes hidden and nobody can join it; a device connected through it loses the connection. The page stays reachable through the main router\'s network, the Ethernet port and the rescue address ' + ((state.rescue_address || '192.168.11.1/24').replace(/\/.*/, '')) + '.',
+    action: 'Switch off', from: c}, function () { c.checked = false; return netSwitchSend(n, c, off); }, function () { c.checked = true; });
+}
+function netSwitchSend(n, c, off) {
+  var out = $('setup-msg'), body = new URLSearchParams();
   body.set('ACTION', 'netoff'); body.set('OFF', off.join(','));
   c.disabled = true;
   return fin(postOK('/system_apply.html', body).then(function () {
@@ -853,7 +859,7 @@ function aclRender() {
     if (!x.enabled) return;
     var n = i + 1, div = document.createElement('div'), lab = document.createElement('label'), sel = document.createElement('select');
     lab.htmlFor = 'acl-net' + n; lab.textContent = 'Network ' + n + (x.ssid ? ' (' + x.ssid + ')' : '');
-    sel.id = 'acl-net' + n;
+    sel.id = 'acl-net' + n; sel.setAttribute('aria-describedby', 'acl-hint');
     [['all', 'Everyone except the blocked devices'], ['allowed', 'Only the allowed devices']].forEach(function (o) {
       var opt = document.createElement('option'); opt.value = o[0]; opt.textContent = o[1]; sel.appendChild(opt);
     });

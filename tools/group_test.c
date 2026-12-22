@@ -380,6 +380,14 @@ static void test_outside_manifest(void)
 	assert(group_apply("#GROUP_SET=bogus\n", 17, NULL, get_cb, set_cb, &r) == -1);
 	assert(group_apply("#GROUP_SET=\n", 12, NULL, get_cb, set_cb, &r) == -1);
 	assert(group_apply("", 0, NULL, get_cb, set_cb, &r) == -1);
+	/* a newer controller: a setting unknown here is left out, an unknown category refuses all */
+	member(&m);
+	apply(&m, "#GROUP_SET=fw\nSYS_FUTURE=1\n", 27, &r);
+	assert(r.ignored == 1 && !strcmp(st_get(&m, "SYS_FUTURE"), ""));
+	member(&m);
+	cur = &m;
+	assert(group_apply("#GROUP_SET=fw;future\nSYS_FWRULE1=x\n", 35, NULL, get_cb, set_cb, &r) == -1);
+	assert(strcmp(st_get(&m, "SYS_FWRULE1"), "x"));
 	printf("outside the manifest ok\n");
 }
 
@@ -1297,25 +1305,9 @@ static void test_label_publish(void)
 	assert(!group_publish_ok(1, 0) && !group_publish_ok(0, 1) && !group_publish_ok(1, 1));
 }
 
-/* an announcement sealed earlier and sent again from another address; the transfer request of an
- * address that did not announce; the search result that stays on the page */
+/* the transfer request of an address that did not announce; the search result that stays on the page */
 static void test_replay_serve(void)
 {
-	/* never heard, or heard long ago: nothing to protect */
-	assert(!group_announce_replayed(100, 0, 35, 1, 2, 50, 10));
-	assert(!group_announce_replayed(100, 60, 35, 1, 2, 50, 10));
-	/* heard now from address 1 with uptime 500; the same uptime or less from another is a replay */
-	assert(group_announce_replayed(100, 95, 35, 1, 2, 500, 499));
-	assert(group_announce_replayed(100, 95, 35, 1, 2, 500, 500));
-	assert(!group_announce_replayed(100, 95, 35, 1, 2, 500, 501));
-	/* the same address: a repeated announcement (same uptime) and a restart (low uptime) pass */
-	assert(!group_announce_replayed(100, 95, 35, 1, 1, 500, 500));
-	assert(!group_announce_replayed(100, 95, 35, 1, 1, 500, 3));
-	/* a restart on a new address is refused only while the old one was heard within age seconds:
-	 * not for ever, because a refused announcement does not update the time it was heard */
-	assert(group_announce_replayed(100, 95, 35, 1, 2, 500, 3));
-	assert(group_announce_replayed(130, 95, 35, 1, 2, 500, 3));
-	assert(!group_announce_replayed(131, 95, 35, 1, 2, 500, 3));
 	/* the transfer: announced in the last 35 s, once in 2 s */
 	assert(!group_serve_ok(100, 0, 35, 0, 2));			/* never announced */
 	assert(!group_serve_ok(100, 64, 35, 0, 2));			/* announced 36 s ago */
@@ -1376,6 +1368,140 @@ static void test_still_member(void)
 	assert(!group_still_member("member", hex, key));
 }
 
+/* the table of devices: announcements sealed earlier and sent again from other addresses */
+static struct grp_peer tab[GROUP_PEERS][GROUP_PATHS];
+
+static int peer_hear(int dev, int role, unsigned long gen, unsigned long uptime, unsigned long ip, long now)
+{
+	struct group_announce a;
+	int joined;
+
+	memset(&a, 0, sizeof a);
+	a.mac[5] = (unsigned char)dev;
+	a.role = (unsigned char)role;
+	a.gen = gen;
+	a.uptime = uptime;
+	group_peer_heard(tab, &a, ip, now, &joined);
+	return joined;
+}
+
+static struct grp_peer *peer_of(int dev, long now)
+{
+	unsigned char mac[6] = { 0 };
+	struct grp_peer *row;
+
+	mac[5] = (unsigned char)dev;
+	row = group_peer_row(tab, mac);
+	return row ? group_peer_best(row, now) : NULL;
+}
+
+static int peer_rows(void)
+{
+	int i, n = 0;
+
+	for (i = 0; i < GROUP_PEERS; i++)
+		n += group_peer_best(tab[i], 0) != NULL;
+	return n;
+}
+
+static void test_peer_replay(void)
+{
+	const int ctl = GROUP_ROLE_CONTROLLER, mem = GROUP_ROLE_MEMBER;
+	unsigned char mac[6] = { 0, 0, 0, 0, 0, 1 };
+	struct grp_peer *p;
+	long t;
+	int c, i;
+
+	/* the replay (high uptime, address 9) is heard first after the controller restarted:
+	 * the controller (address 2) is taken in all the same */
+	memset(tab, 0, sizeof tab);
+	assert(peer_hear(1, ctl, 4, 5000, 9, 100));
+	assert(!peer_hear(1, ctl, 4, 3, 2, 101));
+	p = peer_of(1, 101);
+	/* one device in the list and in the count, whatever the addresses */
+	assert(peer_rows() == 1 && group_peer_controller(tab, 101, &c) == p && c == 1);
+	assert(group_peer_unsure(group_peer_row(tab, mac), 101));
+	/* the transfer with the replayed address fails: the other one is tried and stays */
+	assert(p->ip == 9);
+	group_peer_result(p, 0);
+	p = peer_of(1, 106);
+	assert(p->ip == 2);
+	group_peer_result(p, 1);
+	assert(!group_peer_unsure(group_peer_row(tab, mac), 106));
+	/* replays from many addresses, newer generation included: the proven one is kept */
+	for (i = 0; i < 40; i++) {
+		assert(!peer_hear(1, ctl, 5, 9000, 20 + i, 107));
+		assert(peer_of(1, 107)->ip == 2);
+	}
+	assert(peer_rows() == 1);
+	/* one failed transfer does not give way to an address never tried; two do, and the
+	 * proven one comes back once the others failed too */
+	group_peer_result(peer_of(1, 108), 0);
+	assert(peer_of(1, 108)->ip == 2);
+	group_peer_result(peer_of(1, 108), 0);
+	assert(peer_of(1, 108)->ip != 2);
+	for (i = 0; i < GROUP_PATHS - 1 && peer_of(1, 108)->ip != 2; i++)
+		group_peer_result(peer_of(1, 108), 0);
+	assert(peer_of(1, 108)->ip == 2);
+
+	/* a new address (DHCP): used once the old one is silent, with or without a restart */
+	memset(tab, 0, sizeof tab);
+	peer_hear(1, ctl, 4, 500, 2, 100);
+	group_peer_result(peer_of(1, 100), 1);
+	for (t = 105; t <= 140; t += 5)
+		assert(!peer_hear(1, ctl, 4, t - 104, 3, t));
+	assert(peer_of(1, 135)->ip == 2);
+	assert(peer_of(1, 136)->ip == 3 && peer_rows() == 1);
+	/* all silent: the address heard last is listed */
+	assert(peer_of(1, 500)->ip == 3 && !group_peer_controller(tab, 500, &c) && !c);
+
+	/* a full table: a new device takes the place of an unproven one, never of a proven one */
+	memset(tab, 0, sizeof tab);
+	for (i = 1; i <= GROUP_PEERS; i++)
+		peer_hear(i, i == 1 ? ctl : mem, 1, 50, i, 100 + i);
+	group_peer_result(peer_of(1, 110), 1);
+	assert(peer_hear(100, mem, 1, 50, 100, 112));
+	assert(peer_of(1, 112) && !peer_of(2, 112) && peer_of(100, 112) && peer_rows() == GROUP_PEERS);
+}
+
+/* transfers that only the address real answers; the attempt that reached it, 0 if none did */
+static int peer_reach(unsigned long real, int tries, long now)
+{
+	int i;
+
+	for (i = 1; i <= tries; i++) {
+		struct grp_peer *p = peer_of(1, now);
+		group_peer_result(p, p->ip == real);
+		if (p->ip == real)
+			return i;
+	}
+	return 0;
+}
+
+static void test_peer_saturated(void)
+{
+	const int ctl = GROUP_ROLE_CONTROLLER;
+	int i, proven;
+
+	/* both addresses failed for long (the replay at 9 heard first, same generation): the
+	 * controller at 2, once it answers, is asked again within two attempts, also when the
+	 * replayed address was proven once and across the wrap of the counter */
+	for (proven = 0; proven <= 1; proven++) {
+		memset(tab, 0, sizeof tab);
+		grp_tries = ~0u - 3;
+		peer_hear(1, ctl, 4, 5000, 9, 100);
+		if (proven)
+			group_peer_result(peer_of(1, 100), 1);
+		peer_hear(1, ctl, 4, 3, 2, 101);
+		for (i = 0; i < 12; i++) {
+			int n = peer_reach(0, 1, 101);
+			assert(!n);
+		}
+		i = peer_reach(2, 2, 101);
+		assert(i && peer_of(1, 101)->ip == 2);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "seal"))
@@ -1405,6 +1531,8 @@ int main(int argc, char **argv)
 	test_save_retry();
 	test_still_member();
 	test_replay_serve();
+	test_peer_replay();
+	test_peer_saturated();
 	test_label_publish();
 	printf("PASS group\n");
 	return 0;

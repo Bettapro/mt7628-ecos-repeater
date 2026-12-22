@@ -178,19 +178,19 @@
 <div><label for="uplink-security">Security</label>
 <select id="uplink-security"><option value="wpa2">WPA2-Personal (AES)</option><option value="mixed">WPA/WPA2-Personal (mixed)</option><option value="open">Open</option></select></div>
 <div><label for="uplink-password">Password</label>
-<input id="uplink-password" type="password" maxlength="63" autocomplete="new-password"></div>
+<input id="uplink-password" aria-describedby="uplink-password-hint" type="password" maxlength="63" autocomplete="new-password"></div>
 </div>
 <small id="uplink-password-hint">8–63 ASCII characters. Leave empty to keep the saved password for this network.</small>
 <details class="adv"><summary>Advanced</summary>
 <label for="uplink-bssid">Access point (BSSID, optional)</label>
-<input id="uplink-bssid" maxlength="17" autocomplete="off" spellcheck="false" placeholder="aa:bb:cc:dd:ee:ff">
-<small>Pins the uplink to one access point when several share the network name.</small>
+<input id="uplink-bssid" aria-describedby="uplink-bssid-hint" maxlength="17" autocomplete="off" spellcheck="false" placeholder="aa:bb:cc:dd:ee:ff">
+<small id="uplink-bssid-hint">Pins the uplink to one access point when several share the network name.</small>
 <label for="uplink-mat">Clients towards the main router</label>
-<select id="uplink-mat"><option value="0">MAC repeater: one MAC address per client</option><option value="1">MAC translation: one shared MAC address (like relayd)</option></select>
-<small>For bridged networks. With one MAC address the main router sees a single station: its periodic group key renewal no longer drops the uplink. Clients still get their own addresses from the main router's DHCP, but its MAC filters and parental controls cannot tell them apart.</small>
+<select id="uplink-mat" aria-describedby="uplink-mat-hint"><option value="0">MAC repeater: one MAC address per client</option><option value="1">MAC translation: one shared MAC address (like relayd)</option></select>
+<small id="uplink-mat-hint">For bridged networks. With one MAC address the main router sees a single station: its periodic group key renewal no longer drops the uplink. Clients still get their own addresses from the main router's DHCP, but its MAC filters and parental controls cannot tell them apart.</small>
 <label for="ethernet">Ethernet port</label>
-<select id="ethernet"><option value="net1">Part of network 1</option><option value="net2">Part of network 2</option><option value="net3">Part of network 3</option><option value="net4">Part of network 4</option><option value="net5">Part of network 5</option><option value="net6">Part of network 6</option><option value="net7">Part of network 7</option><option value="internet">Bridged with the Internet side</option></select>
-<small>“Part of network 1” needs network 1 as NAT and no bridged network; networks 2–7 must be NAT. A device on the cable then gets that network's addresses.</small>
+<select id="ethernet" aria-describedby="ethernet-hint"><option value="net1">Part of network 1</option><option value="net2">Part of network 2</option><option value="net3">Part of network 3</option><option value="net4">Part of network 4</option><option value="net5">Part of network 5</option><option value="net6">Part of network 6</option><option value="net7">Part of network 7</option><option value="internet">Bridged with the Internet side</option></select>
+<small id="ethernet-hint">“Part of network 1” needs network 1 as NAT and no bridged network; networks 2–7 must be NAT. A device on the cable then gets that network's addresses.</small>
 </details>
 </div>
 </details>
@@ -211,11 +211,11 @@
 <fieldset class="lock" id="grp-f-clients">
 <div class="grid2">
 <div><label for="cl-down">Download ↓ (Mbps)</label>
-<input id="cl-down" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
+<input id="cl-down" aria-describedby="cl-limit-hint" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
 <div><label for="cl-up">Upload ↑ (Mbps)</label>
-<input id="cl-up" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
+<input id="cl-up" aria-describedby="cl-limit-hint" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
 </div>
-<small>0 = no limit. Each client has its own limit, so one big download no longer slows everyone down. Keep it well above video calls (1–4 Mbps). Applied at once, without a restart.</small>
+<small id="cl-limit-hint">0 = no limit. Each client has its own limit, so one big download no longer slows everyone down. Keep it well above video calls (1–4 Mbps). Applied at once, without a restart.</small>
 <div class="row actions"><button type="button" id="climits-save">Save speed limit</button></div>
 <p id="climits-msg" class="msg" role="status" aria-live="polite"></p>
 </fieldset>
@@ -225,7 +225,7 @@
 <details class="pane" aria-labelledby="h-radio" id="radio"><summary><h2 id="h-radio">Wi-Fi radio</h2></summary>
 <div class="grid2">
 <div><label for="channel">Channel</label>
-<select id="channel"></select>
+<select id="channel" aria-describedby="channel-hint"></select>
 <small id="channel-hint">2.4 GHz channel for all networks.</small></div>
 <div><label for="radio-power">Transmit power</label>
 <select id="radio-power">
@@ -240,29 +240,29 @@
 <option value="1">20/40 MHz (faster in clear air)</option>
 </select></div>
 <div><label for="radio-mode">Wi-Fi standards</label>
-<select id="radio-mode">
+<select id="radio-mode" aria-describedby="radio-mode-hint">
 <option value="9">802.11b/g/n (all devices)</option>
 <option value="7">802.11g/n (recommended)</option>
 <option value="6">802.11n only</option>
 </select></div>
 </div>
-<small>g/n sends beacons at 6 Mbps instead of 1 Mbps and saves air time; only very old 802.11b devices need b/g/n.</small>
+<small id="radio-mode-hint">g/n sends beacons at 6 Mbps instead of 1 Mbps and saves air time; only very old 802.11b devices need b/g/n.</small>
 <details class="adv" id="radio-adv">
 <summary>Advanced</summary>
 <div class="grid2">
 <div><label for="radio-prot">Protection for older devices</label>
-<select id="radio-prot">
+<select id="radio-prot" aria-describedby="radio-prot-hint">
 <option value="0">Automatic</option>
 <option value="1">Always on</option>
 <option value="2">Off</option>
 </select></div>
 <div><label for="radio-gi">802.11n guard interval</label>
-<select id="radio-gi">
+<select id="radio-gi" aria-describedby="radio-prot-hint">
 <option value="1">Short (about 11% faster)</option>
 <option value="0">Long (more robust)</option>
 </select></div>
 </div>
-<small>Automatic protection turns on when an 802.11b device is nearby. A long guard interval can help where many walls cause reflections.</small>
+<small id="radio-prot-hint">Automatic protection turns on when an 802.11b device is nearby. A long guard interval can help where many walls cause reflections.</small>
 </details>
 <div class="row actions"><button type="button" id="radio-save">Save &amp; restart</button></div>
 <small>The channel is also saved with the uplink settings; with a Wi-Fi uplink the main router decides it.</small>
@@ -287,30 +287,30 @@
 <div id="addr-fixed" hidden>
 <div class="grid2">
 <div><label for="addr-ip">IP address</label>
-<input id="addr-ip" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.250"></div>
+<input id="addr-ip" pattern="\s*((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)\s*" aria-describedby="addr-hint" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.250"></div>
 <div><label for="addr-mask">Netmask</label>
-<input id="addr-mask" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="255.255.255.0"></div>
+<input id="addr-mask" pattern="\s*((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)\s*" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="255.255.255.0"></div>
 <div><label for="addr-gw">Gateway (main router)</label>
-<input id="addr-gw" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.1"></div>
+<input id="addr-gw" pattern="\s*((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)\s*" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.1"></div>
 <div><label for="addr-dns">DNS server</label>
-<input id="addr-dns" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="empty: the gateway"></div>
+<input id="addr-dns" pattern="\s*((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)\s*" inputmode="decimal" maxlength="15" autocomplete="off" spellcheck="false" placeholder="empty: the gateway"></div>
 </div>
-<small>Choose an address outside the main router's DHCP range, or reserve it there.</small>
+<small id="addr-hint">Choose an address outside the main router's DHCP range, or reserve it there.</small>
 </div>
 <div class="row actions"><button type="button" id="addr-save">Save &amp; restart</button></div>
 <p id="addr-msg" class="msg" role="status" aria-live="polite"></p>
 <h3>Rescue address</h3>
 <label for="rescue-addr">Address/prefix</label>
-<input id="rescue-addr" maxlength="18" autocomplete="off" spellcheck="false" placeholder="192.168.11.1/24">
-<small>Always present next to the address above (currently <span class="rescue-now">192.168.11.1</span>): set a client to a fixed address in that range to reach the page. Empty: 192.168.11.1/24.</small>
+<input id="rescue-addr" aria-describedby="rescue-addr-hint" maxlength="18" autocomplete="off" spellcheck="false" placeholder="192.168.11.1/24">
+<small id="rescue-addr-hint">Always present next to the address above (currently <span class="rescue-now">192.168.11.1</span>): set a client to a fixed address in that range to reach the page. Empty: 192.168.11.1/24.</small>
 <label for="rescue-wait">Without a DHCP lease</label>
-<select id="rescue-wait">
+<select id="rescue-wait" aria-describedby="rescue-wait-hint">
 <option value="now">Use the rescue address at once</option>
 <option value="30">Use it after 30 seconds</option>
 <option value="120">Use it after 2 minutes</option>
 <option value="off">Never use it as the device's address</option>
 </select>
-<small>When the main router gives no address (for example a cable to a PC only). The device keeps asking, and switches to the router's address as soon as one arrives. With "Never" the rescue address is only added next to a DHCP address.</small>
+<small id="rescue-wait-hint">When the main router gives no address (for example a cable to a PC only). The device keeps asking, and switches to the router's address as soon as one arrives. With "Never" the rescue address is only added next to a DHCP address.</small>
 <div class="row actions"><button type="button" id="rescue-save">Save &amp; restart</button></div>
 <p id="rescue-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
@@ -322,7 +322,7 @@
 <p class="lead">Who may join the Wi-Fi networks of this device, and the devices you know. Applied at once, without a restart.</p>
 <h3>Who may connect</h3>
 <div id="acl-nets"></div>
-<small><strong>Only the allowed devices</strong> refuses and disconnects any other device, even with the right password: allow the devices below first. Phones use a private Wi-Fi address for each network: allow the one shown for this network. A filter by address is no substitute for the password.</small>
+<small id="acl-hint"><strong>Only the allowed devices</strong> refuses and disconnects any other device, even with the right password: allow the devices below first. Phones use a private Wi-Fi address for each network: allow the one shown for this network. A filter by address is no substitute for the password.</small>
 <div class="row actions"><button type="button" id="acl-save">Save access</button></div>
 <p id="acl-msg" class="msg" role="status" aria-live="polite"></p>
 <h3>Known devices</h3>
@@ -339,14 +339,14 @@
 <div><label for="dv-name">Name (optional)</label>
 <input id="dv-name" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Living room TV"></div>
 <div><label for="dv-ip">Fixed address (optional)</label>
-<input id="dv-ip" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.1.50"></div>
+<input id="dv-ip" aria-describedby="dv-ip-hint" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.1.50"></div>
 <div><label for="dv-access">Access</label>
 <select id="dv-access"><option value="default">Default</option><option value="allow">Allow</option><option value="block">Block</option></select></div>
 </div>
 <span id="dv-nets-lab" class="fl">Networks</span>
 <div id="dv-nets" class="checks" role="group" aria-labelledby="dv-nets-lab">All</div>
 <div class="row actions"><button type="button" id="dv-add" class="secondary">Add</button><button type="button" id="dv-save">Save devices</button></div>
-<small>Fixed address: used only where this device hands out addresses (router and gateway modes, NAT networks); the address must be in that network. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Block: refused on the networks open to everyone. Allow: counts on the “Only the allowed devices” networks. Networks: none ticked means all. Also from the client list in the Status tab. Up to 48.</small>
+<small id="dv-ip-hint">Fixed address: used only where this device hands out addresses (router and gateway modes, NAT networks); the address must be in that network. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Block: refused on the networks open to everyone. Allow: counts on the “Only the allowed devices” networks. Networks: none ticked means all. Also from the client list in the Status tab. Up to 48.</small>
 <p id="dv-msg" class="msg" role="status" aria-live="polite"></p>
 </fieldset>
 </details>
@@ -371,24 +371,24 @@
 <h3 id="h-fwr-edit">Rule</h3>
 <div id="fwr-form">
 <label for="fwr-name">Name</label>
-<input id="fwr-name" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Block_Guest_LAN">
-<small>1–32 characters, letters, digits and punctuation except “;”.</small>
+<input id="fwr-name" aria-describedby="fwr-name-hint" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Block_Guest_LAN">
+<small id="fwr-name-hint">1–32 characters, letters, digits and punctuation except “;”.</small>
 <div class="grid2">
 <div><label for="fwr-proto">Protocol</label>
 <select id="fwr-proto"><option value="any">Any</option><option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcpudp">TCP+UDP</option><option value="icmp">ICMP</option></select></div>
 <div><label for="fwr-action">Action</label>
-<select id="fwr-action"><option value="accept">Accept</option><option value="reject">Reject</option><option value="drop">Drop</option></select></div>
+<select id="fwr-action" aria-describedby="fwr-action-hint"><option value="accept">Accept</option><option value="reject">Reject</option><option value="drop">Drop</option></select></div>
 </div>
-<small>Reject answers with a TCP reset (or “unreachable” for other traffic); drop discards silently.</small>
+<small id="fwr-action-hint">Reject answers with a TCP reset (or “unreachable” for other traffic); drop discards silently.</small>
 <div class="grid2">
 <div><label for="fwr-src">Source network</label>
-<select id="fwr-src"></select>
+<select id="fwr-src" aria-describedby="fwr-src-note"></select>
 <small id="fwr-src-note" hidden></small></div>
 <div><label for="fwr-src-ip">Source address (optional)</label>
 <input id="fwr-src-ip" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.0.2.50 or 10.0.2.0/24"></div>
 </div>
 <div id="fwr-src-port-box"><label for="fwr-src-port">Source port (optional)</label>
-<input id="fwr-src-port" maxlength="11" autocomplete="off" inputmode="numeric" placeholder="1024-65535"></div>
+<input id="fwr-src-port" pattern="\s*\d{1,5}(-\d{1,5})?\s*" aria-describedby="fwr-port-hint" maxlength="11" autocomplete="off" inputmode="numeric" placeholder="1024-65535"></div>
 <div class="grid2">
 <div><label for="fwr-dest">Destination</label>
 <select id="fwr-dest"></select></div>
@@ -396,15 +396,15 @@
 <input id="fwr-dest-ip" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.147.0.0/16"></div>
 </div>
 <div id="fwr-dest-port-box"><label for="fwr-dest-port">Destination port (optional)</label>
-<input id="fwr-dest-port" maxlength="11" autocomplete="off" inputmode="numeric" placeholder="80 or 8000-8080"></div>
+<input id="fwr-dest-port" pattern="\s*\d{1,5}(-\d{1,5})?\s*" aria-describedby="fwr-port-hint" maxlength="11" autocomplete="off" inputmode="numeric" placeholder="80 or 8000-8080"></div>
 <small id="fwr-port-hint">Ports: one port (80) or a range (8000-8080), for TCP and UDP only.</small>
 <div class="grid2">
 <div><label for="fwr-from">Time from (optional)</label>
-<input id="fwr-from" type="time"></div>
+<input id="fwr-from" aria-describedby="fwr-time-hint" type="time"></div>
 <div><label for="fwr-to">Time to</label>
-<input id="fwr-to" type="time"></div>
+<input id="fwr-to" aria-describedby="fwr-time-hint" type="time"></div>
 </div>
-<small>Device local time; the range may cross midnight (22:00 to 06:00). Empty: always.</small>
+<small id="fwr-time-hint">Device local time; the range may cross midnight (22:00 to 06:00). Empty: always.</small>
 <p class="hint">Days (none ticked: every day)</p>
 <div class="checks">
 <label class="check"><input type="checkbox" id="fwr-day1">Mon</label><label class="check"><input type="checkbox" id="fwr-day2">Tue</label><label class="check"><input type="checkbox" id="fwr-day3">Wed</label><label class="check"><input type="checkbox" id="fwr-day4">Thu</label><label class="check"><input type="checkbox" id="fwr-day5">Fri</label><label class="check"><input type="checkbox" id="fwr-day6">Sat</label><label class="check"><input type="checkbox" id="fwr-day7">Sun</label>
@@ -426,13 +426,13 @@
 <div><label for="pf-proto">Protocol</label>
 <select id="pf-proto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcpudp">TCP+UDP</option></select></div>
 <div><label for="pf-ext">External port</label>
-<input id="pf-ext" maxlength="11" autocomplete="off" inputmode="numeric" placeholder="8080 or 6000-6010"></div>
+<input id="pf-ext" pattern="\s*\d{1,5}(-\d{1,5})?\s*" maxlength="11" autocomplete="off" inputmode="numeric" placeholder="8080 or 6000-6010"></div>
 <div><label for="pf-ip">Device address</label>
-<input id="pf-ip" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.1.50"></div>
+<input id="pf-ip" aria-describedby="pf-ip-hint" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.1.50"></div>
 <div><label for="pf-int">Device port (optional)</label>
-<input id="pf-int" maxlength="5" autocomplete="off" inputmode="numeric" placeholder="the external port"></div>
+<input id="pf-int" pattern="\s*\d{1,5}\s*" maxlength="5" autocomplete="off" inputmode="numeric" placeholder="the external port"></div>
 </div>
-<small>The device must be in a NAT network of this device: give it a fixed address with a DHCP reservation. A port range keeps its length (6000-6010 to port 7000 is 7000-7010). TCP 80 and 23 and UDP 67-68 stay with this device. Up to 16 rules.</small>
+<small id="pf-ip-hint">The device must be in a NAT network of this device: give it a fixed address with a DHCP reservation. A port range keeps its length (6000-6010 to port 7000 is 7000-7010). TCP 80 and 23 and UDP 67-68 stay with this device. Up to 16 rules.</small>
 <div class="row actions"><button type="button" id="pf-add" class="secondary">Add</button><button type="button" id="pf-save">Save</button></div>
 <p id="pf-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
@@ -444,9 +444,9 @@
 <div><label for="rt-dest">Destination network</label>
 <input id="rt-dest" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.9.0.0/16"></div>
 <div><label for="rt-gw">Gateway</label>
-<input id="rt-gw" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.2"></div>
+<input id="rt-gw" aria-describedby="rt-gw-hint" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.2"></div>
 </div>
-<small>The gateway must be on a network this device is directly connected to; a route waits until it is reachable. Up to 16 routes.</small>
+<small id="rt-gw-hint">The gateway must be on a network this device is directly connected to; a route waits until it is reachable. Up to 16 routes.</small>
 <div class="row actions"><button type="button" id="rt-add" class="secondary">Add</button><button type="button" id="rt-save">Save</button></div>
 <p id="rt-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
@@ -465,40 +465,40 @@
 </div>
 <small>Add this key as a peer on the server, with the tunnel address below as its allowed IP. The private key is generated on the device and never leaves it.</small>
 <label for="wg-address">Tunnel address</label>
-<input id="wg-address" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.8.0.30/24">
-<small>This device's address and prefix inside the tunnel; the whole prefix is routed through it.</small>
+<input id="wg-address" aria-describedby="wg-address-hint" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.8.0.30/24">
+<small id="wg-address-hint">This device's address and prefix inside the tunnel; the whole prefix is routed through it.</small>
 <label for="wg-peer">Server public key</label>
 <input id="wg-peer" maxlength="44" autocomplete="off" spellcheck="false" placeholder="44 base64 characters">
 <div class="grid2 wide-first">
 <div><label for="wg-endpoint">Server endpoint</label>
 <input id="wg-endpoint" maxlength="63" autocomplete="off" spellcheck="false" placeholder="host name or IPv4 address"></div>
 <div><label for="wg-port">Port</label>
-<input id="wg-port" inputmode="numeric" maxlength="5"></div>
+<input id="wg-port" pattern="\s*\d{1,5}\s*" inputmode="numeric" maxlength="5"></div>
 </div>
 <details class="adv">
 <summary>Advanced</summary>
 <div class="grid2">
 <div><label for="wg-keepalive">Persistent keepalive (s)</label>
-<input id="wg-keepalive" inputmode="numeric" maxlength="4"></div>
+<input id="wg-keepalive" pattern="\s*\d{1,4}\s*" aria-describedby="wg-timers-hint" inputmode="numeric" maxlength="4"></div>
 <div><label for="wg-watchdog">Restart when down for (min)</label>
-<input id="wg-watchdog" inputmode="numeric" maxlength="4" placeholder="0"></div>
+<input id="wg-watchdog" pattern="\s*\d{1,4}\s*" aria-describedby="wg-timers-hint" inputmode="numeric" maxlength="4" placeholder="0"></div>
 </div>
-<small>Keepalive 25 keeps the tunnel open through NAT (0 disables). Restart: 0 = off, otherwise 5–1440 minutes without a session, useful when nobody is on site.</small>
+<small id="wg-timers-hint">Keepalive 25 keeps the tunnel open through NAT (0 disables). Restart: 0 = off, otherwise 5–1440 minutes without a session, useful when nobody is on site.</small>
 <label for="wg-dns">DNS for networks sent through the tunnel</label>
 <input id="wg-dns" maxlength="15" autocomplete="off" spellcheck="false" placeholder="1.1.1.1">
 <label for="wg-psk">Preshared key (optional)</label>
-<input id="wg-psk" type="password" maxlength="44" autocomplete="off" spellcheck="false">
+<input id="wg-psk" aria-describedby="wg-psk-hint" type="password" maxlength="44" autocomplete="off" spellcheck="false">
 <small id="wg-psk-hint">Leave empty for none.</small>
-<label class="check"><input type="checkbox" id="wg-wss"> Carry WireGuard over HTTPS (wstunnel, TCP 443)</label>
-<small>For networks that block UDP. The server must run wstunnel and forward to the server port above.</small>
+<label class="check"><input type="checkbox" id="wg-wss" aria-describedby="wg-wss-hint"> Carry WireGuard over HTTPS (wstunnel, TCP 443)</label>
+<small id="wg-wss-hint">For networks that block UDP. The server must run wstunnel and forward to the server port above.</small>
 <div id="wg-wss-fields">
 <label for="wg-wss-path">WebSocket path</label>
 <input id="wg-wss-path" maxlength="95" autocomplete="off" spellcheck="false" placeholder="/wstunnel/events">
 <label for="wg-wss-name">TLS name (optional)</label>
 <input id="wg-wss-name" maxlength="63" autocomplete="off" spellcheck="false" placeholder="same as the endpoint">
 <label for="wg-wss-key">Server TLS key (Ed25519, hex)</label>
-<input id="wg-wss-key" maxlength="64" autocomplete="off" spellcheck="false" placeholder="64 hex characters">
-<small>The connection is trusted only if the server's certificate carries this key.</small>
+<input id="wg-wss-key" aria-describedby="wg-wss-key-hint" maxlength="64" autocomplete="off" spellcheck="false" placeholder="64 hex characters">
+<small id="wg-wss-key-hint">The connection is trusted only if the server's certificate carries this key.</small>
 </div>
 </details>
 <div class="row actions"><button type="submit" id="wg-save">Save &amp; restart</button></div>
@@ -522,13 +522,13 @@
 <div id="grp-cfg" hidden>
 <label for="grp-key">Group passphrase</label>
 <div class="inline">
-<input id="grp-key" type="password" maxlength="63" autocomplete="new-password" spellcheck="false">
+<input id="grp-key" aria-describedby="grp-key-hint" type="password" maxlength="63" autocomplete="new-password" spellcheck="false">
 <button type="button" id="grp-key-show" class="secondary" aria-pressed="false">Show</button>
 <button type="button" id="grp-key-gen" class="secondary">Generate</button>
 <button type="button" id="grp-key-copy" class="secondary">Copy</button>
 </div>
 <p id="grp-key-warn" class="msg warn" hidden></p>
-<small>A new secret for the group, not a password you already have: make one up or press Generate on the first device, then type the same one on every device of the group (12–63 printable characters; Generate makes 20). It encrypts what the devices send each other, including the Wi-Fi passwords. The device keeps only a key made from it, not the passphrase, so a saved one cannot be shown again; empty: keep the saved key. A member needs the controller on and in range when it saves a passphrase: it looks for the group for up to a minute.</small>
+<small id="grp-key-hint">A new secret for the group, not a password you already have: make one up or press Generate on the first device, then type the same one on every device of the group (12–63 printable characters; Generate makes 20). It encrypts what the devices send each other, including the Wi-Fi passwords. The device keeps only a key made from it, not the passphrase, so a saved one cannot be shown again; empty: keep the saved key. A member needs the controller on and in range when it saves a passphrase: it looks for the group for up to a minute.</small>
 </div>
 <div class="row actions"><button type="button" id="grp-save">Save</button><button type="button" id="grp-forget" class="secondary" hidden>Forget key</button></div>
 <small id="grp-forget-info" hidden>Not in a group, but a key made from the passphrase (with its salt) and the settings to share are still saved. Forget key removes both from this device; joining a group again needs the passphrase again.</small>
@@ -596,18 +596,18 @@
 <fieldset class="lock" id="grp-f-restart">
 <div class="grid2">
 <div><label for="reboot-mode">Every day</label>
-<select id="reboot-mode">
+<select id="reboot-mode" aria-describedby="reboot-hint">
 <option value="off">Off</option>
 <option value="on">At a fixed time</option>
 </select></div>
 <div id="reboot-time-box" hidden><label for="reboot-time">Local time</label>
-<input id="reboot-time" type="time" value="04:00"></div>
+<input id="reboot-time" aria-describedby="reboot-hint" type="time" value="04:00"></div>
 </div>
-<small>Needs the device to know the time (Internet). It does not restart in the first 10 minutes after power-up. If the time passes while the device is off or in those first minutes, the restart is skipped and happens the next day.</small>
+<small id="reboot-hint">Needs the device to know the time (Internet). It does not restart in the first 65 minutes after power-up. If the time passes while the device is off or in those first minutes, the restart is skipped and happens the next day.</small>
 <div class="row actions"><button type="button" id="reboot-save">Save</button></div>
 <p id="reboot-msg" class="msg" role="status" aria-live="polite"></p>
 <label for="uplink-wd">When the main router is unreachable for</label>
-<select id="uplink-wd">
+<select id="uplink-wd" aria-describedby="uplink-wd-hint">
 <option value="0">Never</option>
 <option value="5">5 minutes</option>
 <option value="10">10 minutes</option>
@@ -615,7 +615,7 @@
 <option value="30">30 minutes</option>
 <option value="60">60 minutes</option>
 </select>
-<small>Only with a Wi-Fi uplink; at most once an hour, never in the first hour after a restart.</small>
+<small id="uplink-wd-hint">Only with a Wi-Fi uplink; at most once an hour, never in the first hour after a restart.</small>
 <div class="row actions"><button type="button" id="uplink-wd-save">Save</button></div>
 <p id="uplink-wd-msg" class="msg" role="status" aria-live="polite"></p>
 </fieldset>
@@ -645,11 +645,11 @@
 <details class="pane" aria-labelledby="h-diag"><summary><h2 id="h-diag">Diagnostics and log</h2></summary>
 <label for="diag-host">Ping and DNS test</label>
 <div class="inline">
-<input id="diag-host" maxlength="63" autocomplete="off" spellcheck="false" placeholder="empty: the main router">
+<input id="diag-host" aria-describedby="diag-hint" maxlength="63" autocomplete="off" spellcheck="false" placeholder="empty: the main router">
 <button type="button" id="diag-run" class="secondary">Test</button>
 <button type="button" id="trace-run" class="secondary">Traceroute</button>
 </div>
-<small>Test resolves the name and sends 3 pings: 8.8.8.8 tests the Internet, www.google.com also DNS. Traceroute shows each router on the way, one row at a time (up to 30, about 1 s per row; * = no answer from that router).</small>
+<small id="diag-hint">Test resolves the name and sends 3 pings: 8.8.8.8 tests the Internet, www.google.com also DNS. Traceroute shows each router on the way, one row at a time (up to 30, about 1 s per row; * = no answer from that router).</small>
 <pre id="diag-out" class="diag" hidden></pre>
 <h3 id="h-log">Log</h3>
 <div class="row log-bar"><button type="button" id="log-refresh" class="secondary">Show log</button><button type="button" id="log-download" class="secondary" hidden>Download log</button>
@@ -667,7 +667,7 @@
 <h3 id="h-logging">Logging</h3>
 <div class="grid2">
 <div><label for="serial-quiet">Serial quiet after (min)</label>
-<input id="serial-quiet" type="number" min="0" max="120" step="1" inputmode="numeric"></div>
+<input id="serial-quiet" aria-describedby="serial-quiet-hint" type="number" min="0" max="120" step="1" inputmode="numeric"></div>
 <div><label for="drv-log">Wi-Fi driver messages</label>
 <select id="drv-log">
 <option value="0">Minimal</option>
@@ -677,7 +677,7 @@
 <option value="4">Info — very verbose, slow</option>
 </select></div>
 </div>
-<small>Serial: 0 = always on. Writing to the serial port keeps the CPU busy; when quiet, pressing Enter on it shows the messages again. The log above always has everything. <span id="serial-state"></span> The driver level is kept until changed here.</small>
+<small id="serial-quiet-hint">Serial: 0 = always on. Writing to the serial port keeps the CPU busy; when quiet, pressing Enter on it shows the messages again. The log above always has everything. <span id="serial-state"></span> The driver level is kept until changed here.</small>
 <div class="row actions"><button type="button" id="logging-save">Save</button></div>
 <p id="logging-msg" class="msg" role="status" aria-live="polite"></p>
 <h3>Remote syslog</h3>
@@ -685,8 +685,8 @@
 <button type="button" class="mini secondary grp-edit" id="grp-e-log" aria-describedby="grp-m-log" hidden>Edit anyway</button>
 <fieldset class="lock" id="grp-f-log">
 <label for="log-server">Server</label>
-<input id="log-server" maxlength="21" autocomplete="off" spellcheck="false" placeholder="10.8.0.1:514">
-<small>Sends the log lines over UDP, for example to the WireGuard server. IPv4 address with an optional :port (default 514); empty turns it off.</small>
+<input id="log-server" aria-describedby="log-server-hint" maxlength="21" autocomplete="off" spellcheck="false" placeholder="10.8.0.1:514">
+<small id="log-server-hint">Sends the log lines over UDP, for example to the WireGuard server. IPv4 address with an optional :port (default 514); empty turns it off.</small>
 <div class="row actions"><button type="button" id="log-save">Save server</button></div>
 <p id="log-msg" class="msg" role="status" aria-live="polite"></p>
 </fieldset>
@@ -711,11 +711,11 @@
 </div>
 <div class="grid2">
 <div><label for="admin-password">New password</label>
-<input id="admin-password" type="password" maxlength="63" autocomplete="new-password"></div>
+<input id="admin-password" aria-describedby="admin-password-hint" type="password" maxlength="63" autocomplete="new-password"></div>
 <div><label for="admin-confirm">Confirm new password</label>
-<input id="admin-confirm" type="password" maxlength="63" autocomplete="new-password"></div>
+<input id="admin-confirm" aria-describedby="admin-password-hint" type="password" maxlength="63" autocomplete="new-password"></div>
 </div>
-<small>8–63 printable ASCII characters, no spaces. Leave both empty to remove the password.</small>
+<small id="admin-password-hint">8–63 printable ASCII characters, no spaces. Leave both empty to remove the password.</small>
 <div class="row actions"><button type="submit">Save credentials</button></div>
 <p id="admin-msg" class="msg" role="status" aria-live="polite"></p>
 </form>
@@ -742,7 +742,7 @@
 <button type="button" class="mini secondary grp-edit" id="grp-e-time" aria-describedby="grp-m-time" hidden>Edit anyway</button>
 <fieldset class="lock" id="grp-f-time">
 <label for="tz-offset">Time zone</label>
-<select id="tz-offset">
+<select id="tz-offset" aria-describedby="tz-hint">
 <optgroup label="Europe, with automatic summer time">
 <option value="EU:0">Lisbon, London, Dublin (UTC+0 / +1)</option>
 <option value="EU:60">Rome, Berlin, Paris, Madrid (UTC+1 / +2)</option>
@@ -755,7 +755,7 @@
 </fieldset>
 <h3>Device name</h3>
 <label for="device-name">Device name</label>
-<input id="device-name" maxlength="63" autocomplete="off" spellcheck="false" placeholder="extender">
+<input id="device-name" aria-describedby="mdns-hint" maxlength="63" autocomplete="off" spellcheck="false" placeholder="extender">
 <small id="mdns-hint">Identifies the device on this page, on the main router (DHCP) and as http://&lt;name&gt;.local/. Changing it changes the .local address too, and restarts the device. Letters, digits and “-”, up to 63.</small>
 <div class="row actions"><button type="button" id="mdns-save">Save name and restart</button></div>
 <p id="mdns-msg" class="msg" role="status" aria-live="polite"></p>
@@ -789,11 +789,11 @@
 </select>
 <div id="led-night" class="grid2" hidden>
 <div><label for="led-from">Off from</label>
-<input id="led-from" type="time" value="22:00"></div>
+<input id="led-from" aria-describedby="led-time-hint" type="time" value="22:00"></div>
 <div><label for="led-to">Until</label>
-<input id="led-to" type="time" value="07:00"></div>
+<input id="led-to" aria-describedby="led-time-hint" type="time" value="07:00"></div>
 </div>
-<small>Device local time (time zone above); the window may cross midnight and waits for the device to know the time. Switched off: the Ethernet port LEDs and the Wi-Fi LED, which the chip drives. A power or system LED wired to the supply cannot be switched off. Applied at once, without a restart.</small>
+<small id="led-time-hint">Device local time (time zone above); the window may cross midnight and waits for the device to know the time. Switched off: the Ethernet port LEDs and the Wi-Fi LED, which the chip drives. A power or system LED wired to the supply cannot be switched off. Applied at once, without a restart.</small>
 <p class="hint">LED functions: up to five LEDs on GPIO pins, each with the level that lights it and what it shows. To find which pin drives which LED, run <code>led test</code> on the console (Telnet or serial): each usable pin lights for 2 seconds in turn. Off and the time window above still switch these LEDs off; a removed LED goes back to its own function.</p>
 <fieldset id="led1-row" hidden><legend>LED 1</legend>
 <div class="grid2">
@@ -901,13 +901,13 @@
 <button type="button" class="mini secondary grp-edit" id="grp-e-buttons" aria-describedby="grp-m-buttons" hidden>Edit anyway</button>
 <fieldset class="lock" id="grp-f-buttons">
 <label for="btn-rst">Reset button, short press</label>
-<select id="btn-rst">
+<select id="btn-rst" aria-describedby="btn-rst-hint">
 <option value="none">Nothing</option>
 <option value="reboot">Restart</option>
 <option value="leds">LEDs off / on</option>
 <option value="uplink">Reconnect to the main router</option>
 </select>
-<small>Held for 5 seconds or more, the reset button always restores the factory defaults when it is released, whatever is chosen here. “LEDs off / on” switches the LEDs the other way round until the LED setting itself changes; “Reconnect” switches the Wi-Fi uplink off and on again.</small>
+<small id="btn-rst-hint">Held for 5 seconds or more, the reset button always restores the factory defaults when it is released, whatever is chosen here. “LEDs off / on” switches the LEDs the other way round until the LED setting itself changes; “Reconnect” switches the Wi-Fi uplink off and on again.</small>
 <p class="hint">Extra buttons: up to two buttons on GPIO pins (for example the WPS button), each with the level of its pin while pressed and an action for a short press and for a press of 3 seconds or more, run when it is released. To find the pin, run <code>button test</code> on the console (Telnet or serial) and press the button a few times: the pin that changes is listed with its level.</p>
 <fieldset id="btn1-row" hidden><legend>Button 1</legend>
 <div class="grid2">
@@ -978,6 +978,12 @@
 </details>
 </div>
 </main>
+<dialog id="risk-dlg" aria-labelledby="risk-title" aria-describedby="risk-text">
+<h3 id="risk-title"></h3>
+<p id="risk-text"></p>
+<div class="row actions"><button type="button" id="risk-cancel" class="secondary">Cancel</button><button type="button" id="risk-ok" class="risk"></button></div>
+</dialog>
+<div role="status" aria-live="polite"><div id="undo-toast" class="toast" hidden><span id="undo-text"></span><button type="button" id="undo-btn" class="secondary">Undo</button></div></div>
 <script src="/index.js"></script>
 </body>
 </html>

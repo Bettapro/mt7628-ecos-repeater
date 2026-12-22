@@ -222,13 +222,6 @@ void group_label(const char *name, const unsigned char mac[6], char *out, int si
 void group_log_label(const char *name, const unsigned char mac[6], char *out, int size);
 /* a controller may announce and serve: nothing being applied, nothing left unsaved */
 int group_publish_ok(int busy, int unsaved);
-/* 1 if an announcement must be ignored as a replay: the device was heard (seen, 0 if never)
- * within age seconds from another address (old_ip) and the uptime does not grow (an
- * announcement sealed earlier and sent again by someone else). The same address is never a
- * replay (a repeated announcement, a restart); a device that restarts on a new address is
- * ignored for at most age seconds after the last announcement accepted. */
-int group_announce_replayed(long now, long seen, long age, unsigned long old_ip, unsigned long ip,
-			    unsigned long old_uptime, unsigned long uptime);
 /* 1 if the controller serves a transfer request: the address announced (peer_seen, 0 if
  * not) within age seconds, and the last request from it (last, 0 if none) at least gap
  * seconds ago */

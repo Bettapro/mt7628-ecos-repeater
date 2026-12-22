@@ -31,7 +31,7 @@ typedef void pfun1(char *, int, void *);
 struct dhcpd;
 struct dhcpInfo;
 static struct { uint32_t lease, min_lease; unsigned int max_leases; } server_config = { 3600, 60, 4 };
-static struct dhcpOfferedAddr leases[4];
+static struct dhcpOfferedAddr leases[80];
 static int handled[9];
 
 static void discover(void *p) { (void)p; handled[1]++; }
@@ -56,7 +56,7 @@ struct dhcpOfferedAddr *DHCPD_FindLeaseByChaddr(unsigned char *chaddr)
 {
 	int i;
 
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < (int)server_config.max_leases; i++)
 		if (!memcmp(leases[i].chaddr, chaddr, 6))
 			return &leases[i];
 	return NULL;
@@ -72,7 +72,7 @@ int DHCPD_LeaseExpired(struct dhcpOfferedAddr *lease) { (void)lease; return 0; }
 /* configuration list: the saved dynamic leases, entry 1 onwards */
 #define CFG_LAN_DHCPD_DLEASE 0
 #define CFG_NO_EVENT 0
-static char cfg[8][200];
+static char cfg[128][200];
 static __attribute__((unused)) int CFG_get(int id, void *val)	/* unbounded read, not used by the sources */
 {
 	if (!cfg[id][0])
@@ -174,7 +174,7 @@ static void flush(void)
 {
 	int i;
 
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < (int)server_config.max_leases; i++)
 		DHCPD_FlushLeaseEntry(&leases[i]);
 }
 
@@ -291,6 +291,44 @@ static void option_bounds(void)
 	free(p);
 }
 
+/* more leases than are saved: the latest expiry wins, whatever the table order */
+static void saved_limit(void)
+{
+	unsigned char mac[6] = { 2, 0, 0, 0, 0, 0 };
+	struct in_addr a;
+	int i, n, total;
+
+	flush();
+	server_config.max_leases = 80;
+	for (i = 0; i < 70; i++)
+		add(i * 37 % 70 + 1, "h");	/* 1..70, expiry 1000 + 100 n */
+	for (i = 1; i <= 70; i++)	/* a longer list saved earlier */
+		CFG_set(CFG_LAN_DHCPD_DLEASE + i, "stale");
+	DHCPD_WriteDynLeases();
+	assert(cfg[64][0] && !cfg[65][0] && !cfg[70][0]);
+	assert(DHCPD_dumplease(NULL, SHOW_DYNAMIC, NULL) == 70);	/* served ones: no limit */
+	flush();
+	DHCPD_LoadDynLeases();
+	for (n = 1; n <= 70; n++) {
+		mac[5] = (unsigned char)n;
+		assert(!DHCPD_FindLeaseByChaddr(mac) == (n <= 6));
+	}
+
+	/* equal expiry: still exactly the limit */
+	flush();
+	for (n = 1; n <= 70; n++) {
+		mac[5] = (unsigned char)n;
+		a.s_addr = htonl(0xc0a80164 + n);
+		assert(DHCPD_AddLease(mac, a, 100, (unsigned char *)"h", 0));
+	}
+	DHCPD_WriteDynLeases();
+	for (total = 0, i = 1; i < 128; i++)
+		total += cfg[i][0] != '\0';
+	assert(total == 64);
+	flush();
+	server_config.max_leases = 4;
+}
+
 int main(void)
 {
 	static const unsigned char empty[] = { DHCP_MESSAGE_TYPE, 0, DHCP_END };
@@ -331,6 +369,7 @@ int main(void)
 	assert(!strcmp(ack_name(""), ""));
 
 	saved_leases();
+	saved_limit();
 	option_bounds();
 	puts("PASS: dhcpd message type bounds, lease host name and saved leases");
 	return 0;

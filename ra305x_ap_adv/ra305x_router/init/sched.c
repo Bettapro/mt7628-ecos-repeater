@@ -60,7 +60,8 @@ int sched_hhmm(const char *s)
 /* did minute-of-day at fall in (last, now]? A round of the schedule thread takes 30 s plus
  * its work (SNTP, DNS), so it can skip a minute: an exact at == now could miss a whole day.
  * Same minute as the last round: already decided then. last < 0 (first round) or a step of
- * more than 10 minutes (clock set or synchronized): only at == now. */
+ * more than 10 minutes (clock set or synchronized): only at == now. A step of 60 to 70 minutes
+ * counts as a normal one: the clock jumps forward when summer time starts. */
 int sched_due(int last, int now, int at)
 {
 	int step;
@@ -71,7 +72,7 @@ int sched_due(int last, int now, int at)
 	step = (now - last + 1440) % 1440;
 	if (step == 0)
 		return 0;
-	if (step > 10)
+	if (step > 10 && (step < 60 || step > 70))
 		return at == now;
 	return (at - last + 1440) % 1440 >= 1 && (at - last + 1440) % 1440 <= step;
 }
@@ -135,6 +136,15 @@ int sched_eu_dst(unsigned long unix_time)
  * same minute, so this does not repeat within the minute). While it is sent and not refused
  * it is not sent again: mon_snd_cmd keeps a restart that does not fit in the mailbox. */
 static volatile int sched_reboot_sent;
+
+/* No scheduled restart before this uptime (10 ms ticks): when summer time ends the same local
+ * hour comes again, about an hour after a restart made in it (and the sent flag is lost). */
+#define SCHED_REBOOT_MIN_TICKS (65 * 60 * 100)
+
+int sched_reboot_uptime_ok(unsigned long long uptime)
+{
+	return uptime > SCHED_REBOOT_MIN_TICKS;
+}
 
 int sched_reboot_due(int last, int now, int at)
 {
@@ -346,11 +356,11 @@ static void sched_thread(cyg_addrword_t arg)
 			health_clock_sync();
 		}
 		now = sched_minute(t, sched_tz());
-		/* scheduled restart SYS_REBOOT_AT "HH:MM" (local time); never in the first 10 minutes,
-		 * so it does not repeat in the same minute after the restart */
+		/* scheduled restart SYS_REBOOT_AT "HH:MM" (local time); not right after a start
+		 * (sched_reboot_uptime_ok), so it does not repeat after the restart */
 		v[0] = 0;
 		CFG_get_str(CFG_SYS_REBOOT_AT, v);
-		if (v[0] && cyg_current_time() > 60000) {
+		if (v[0] && sched_reboot_uptime_ok(cyg_current_time())) {
 			/* a group member restarts some minutes after the shared time (init/group.c) */
 			extern int group_reboot_minutes(void);
 			int at = sched_hhmm(v);

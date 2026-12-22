@@ -28,6 +28,12 @@ static unsigned long test_dns;
 static unsigned long DNS_group_get(int i) { (void)i; return test_dns; }
 static void FW_setrule(char *r) { (void)r; }
 static unsigned long lan_rescue_ip(void) { return inet_addr("192.168.11.1"); }
+#define SYS_lan_if "br0"
+struct ifnet;
+static struct ifnet *ifunit(const char *name) { return (struct ifnet *)name; } /* wg0 is up */
+static char nat[16][160];
+static int nnat;
+static void NAT_setrule(char *r) { assert(nnat < 16); strcpy(nat[nnat++], r); }
 #define extern static /* the file's extern declarations refer to the stubs above */
 #include "net_extra.c"
 #undef extern
@@ -203,6 +209,21 @@ int main(void)
 	nrules = 0; net_extra_fw_flushed(); net_extra_fw_rules(collect);
 	assert(nrules > 0);
 	{ int i; for (i = 0; i < nrules; i++) assert(!strstr(rules[i], "203.0.113.7")); }
+	/* NAT rules of a bridge setup: the network through WireGuard is also
+	 * translated on the bridge, ping included */
+	{
+		char two[2][8] = { "ra1", "ra2" };
+
+		strcpy(cfg[CFG_SYS_NET2_VIA], "wg");
+		strcpy(cfg[CFG_SYS_NET3_VIA], "");
+		nat_to_bridge(two, 2);
+		assert(nnat == 6);
+		assert(!strcmp(nat[0], "map wg0 fromif ra1 0/0 -> 0/32 portmap tcp/udp 10000:13499\n"));
+		assert(!strcmp(nat[1], "map wg0 fromif ra1 0/0 -> 0/32 icmpidmap icmp 45000:46399\n"));
+		assert(!strcmp(nat[2], "map br0 fromif ra1 0/0 -> 0/32 portmap tcp/udp 10000:13499\n"));
+		assert(!strcmp(nat[3], "map br0 fromif ra1 0/0 -> 0/32 icmpidmap icmp 45000:46399\n"));
+		assert(!strncmp(nat[4], "map br0 fromif ra2 ", 19) && !strncmp(nat[5], "map br0 fromif ra2 ", 19));
+	}
 	puts("PASS: routed networks, address parsing and isolation rules (reach list, Internet, device access, via WireGuard, network 1 in bridge setups)");
 	return 0;
 }

@@ -4,7 +4,7 @@
 'use strict';
 (glob.lvwrMods = glob.lvwrMods || {}).system = {api: 1, init: function (P) {
 var $ = P.$, delay = P.delay, msg = P.msg, postOK = P.postOK, refresh = P.refresh;
-var saveRestart = P.saveRestart;
+var saveRestart = P.saveRestart, confirmRisk = P.confirmRisk;
 var state = {};
 P.watchState(function (s) { state = s; });
 var adminForm = $('admin-form');
@@ -15,15 +15,19 @@ adminForm.addEventListener('submit', function (e) {
   if (!/^[\x21-\x39\x3b-\x7e]{1,31}$/.test(user)) return msg(out, 'User name: 1–31 printable ASCII characters, no spaces or colons.', 'bad');
   if (pw && !/^[\x21-\x7e]{8,63}$/.test(pw)) return msg(out, 'Password: 8–63 printable ASCII characters, no spaces.', 'bad');
   if (pw !== confirmPw) return msg(out, 'The new passwords do not match.', 'bad');
-  if (!pw && state.admin_password_set && !window.confirm('Remove the admin password? Anyone on the network will be able to change settings, and Telnet will be disabled.')) return;
   var body = new URLSearchParams();
   body.set('USER', user); body.set('PASSWORD', pw); body.set('CONFIRM', confirmPw); body.set('CURRENT', $('admin-current').value);
+  if (!pw && state.admin_password_set) return confirmRisk({title: 'Remove the admin password?', text: 'Anyone on the network will be able to change settings, and Telnet will be disabled.',
+    action: 'Remove password', from: e.submitter || $('admin-password')}, function () { return adminSave(body, pw, out); });
+  return adminSave(body, pw, out);
+});
+function adminSave(body, pw, out) {
   return postOK('/admin_apply.html', body).then(function () {
     ['admin-current', 'admin-password', 'admin-confirm'].forEach(function (id) { $(id).value = ''; });
     msg(out, pw ? 'Saved. Your browser will ask you to sign in with the new credentials.' : 'Saved. The admin password was removed.', 'good');
     return delay(1500).then(function () { refresh(); });
   }).then(null, function (err) { msg(out, err.message || 'Could not save the credentials.', 'bad'); });
-});
+}
 
 var BOOT_LINES = 16;
 function fillStartup() {

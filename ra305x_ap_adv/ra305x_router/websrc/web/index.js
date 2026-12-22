@@ -263,6 +263,40 @@ if (document.addEventListener) document.addEventListener('click', function (e) {
 });
 
 function msg(el, text, kind) { el.textContent = text; el.className = 'msg' + (kind ? ' ' + kind : ''); }
+/* Confirmation of a risky action, o = {title, text, action, from}: yes runs only from the button
+ * named after the action, once; Cancel, Esc and closing run no. window.confirm where <dialog> is missing. */
+var riskOpen = null;
+function confirmRisk(o, yes, no) {
+  var dlg = $('risk-dlg');
+  if (typeof dlg.showModal !== 'function') {
+    if (window.confirm(o.title + ' ' + o.text)) return yes();
+    if (no) no();
+    return;
+  }
+  if (riskOpen) return Promise.resolve();
+  $('risk-title').textContent = o.title; $('risk-text').textContent = o.text; $('risk-ok').textContent = o.action;
+  return new Promise(function (done) {
+    riskOpen = {done: done, from: o.from};
+    dlg.showModal();
+    $('risk-cancel').focus();
+  }).then(function (ok) {
+    if (ok) return yes();
+    if (no) no();
+  });
+}
+function riskEnd(ok) {
+  var r = riskOpen, dlg = $('risk-dlg');
+  if (!r) return;
+  riskOpen = null;
+  if (dlg.open) dlg.close();
+  if (r.from) r.from.focus();
+  r.done(ok);
+}
+/* the second click of a double click on the button that opened the dialog is not a confirmation */
+$('risk-ok').addEventListener('click', function (e) { if (!(e && e.detail > 1)) riskEnd(true); });
+$('risk-cancel').addEventListener('click', function () { riskEnd(false); });
+/* the close event is queued: ignore the one of an earlier opening */
+$('risk-dlg').addEventListener('close', function () { if (!$('risk-dlg').open) riskEnd(false); });
 function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 function asciiKey(v) { return /^[\x20-\x7e]{8,63}$/.test(v); }
 function ssidOK(v) { return v.length > 0 && new TextEncoder().encode(v).length <= 32 && !/[\x00-\x1f\x7f]/.test(v); }
@@ -1038,8 +1072,81 @@ function clCell(tr, main, sub) {
 }
 /* Disconnect a client (it may reconnect), block it, allow it, name it or give it a fixed address
  * (ACTION=client; the last four are saved in the Devices list at once) */
+var clSeq = 0, clPending = 0, clReading = false, clUndoing = false, clUndo = null, clUndoTimer = null;
+function clUndoHide() { clearTimeout(clUndoTimer); clUndo = null; $('undo-toast').hidden = true; }
+function clUndoShow(text, button) {
+  clearTimeout(clUndoTimer);
+  $('undo-text').textContent = text; $('undo-btn').hidden = !button; $('undo-toast').hidden = false;
+}
+function clUndoExpire() { clUndoTimer = setTimeout(clUndoHide, 10000); }
+/* what a device list holds for a client, to tell whether it changed after the action */
+function clFind(list, mac) { return list.filter(function (d) { return d.mac === mac.toLowerCase(); })[0]; }
+function clEntry(list, mac) {
+  var d = clFind(list, mac) || {name: '', ip: '', access: 'default', nets: []};
+  return [d.access, d.name, d.ip, d.nets].join('|');
+}
+/* from the settings s just read: the requests that put back the entry as it was before Block or Allow,
+ * and the entry they leave; null when an undo could not be exact: list not read, or managed by the
+ * group (the controller replaces it) */
+function clBefore(s, op, mac, name) {
+  if (!s.devices || (s.group_role === 'member' && grpParse(s.group_managed || '').clients)) return null;
+  var d = clFind(s.devices, mac), steps = [['remove', null]], list = [];
+  if (d) {
+    steps = [[d.access || 'default', null]];
+    if (name != null) steps.push(['name', d.name || '']);
+    list.push({mac: d.mac, name: d.name, ip: d.ip, access: d.access, nets: d.nets});
+  }
+  dvOne(list, true, op, mac.toLowerCase(), name, null);
+  return {steps: steps, after: clEntry(list, mac)};
+}
+function clOfferUndo(text, mac, label, before) {
+  clUndo = {mac: mac, label: label, steps: before.steps, after: before.after};
+  $('undo-btn').disabled = false;
+  clUndoShow(text, true);
+  clUndoExpire();
+}
+$('undo-btn').addEventListener('click', function () {
+  var u = clUndo, out = $('cl-msg');
+  if (!u || clUndoing) return;
+  clUndo = null;
+  function failed(text) {
+    clUndoShow(text, false); clUndoExpire();
+    msg(out, text, 'bad');
+  }
+  var done = 0;
+  clUndoing = true; $('undo-btn').disabled = true;
+  clUndoShow('Undoing…', false);
+  /* the device is asked: the page's copy may be old, or come from a poll sent before the action */
+  return fetchState().then(function (now) {
+    if (!now.devices) throw new Error();
+    return now.devices;
+  }).then(null, function () { throw new Error('the device list could not be read.'); }).then(function (list) {
+    if (restarting || clEntry(list, u.mac) !== u.after) {
+      clUndoing = false;
+      return failed(u.label + ' has changed since: nothing was undone.');
+    }
+    return u.steps.reduce(function (p, s) {
+      return p.then(function () {
+        var body = new URLSearchParams();
+        body.set('ACTION', 'client'); body.set('OP', s[0]); body.set('MAC', u.mac);
+        if (s[1] != null) body.set('NAME', s[1]);
+        return postOK('/system_apply.html', body).then(function () { done++; dvMergeState(s[0], u.mac, s[1], null); });
+      });
+    }, Promise.resolve()).then(function () {
+      clUndoing = false; clUndoHide();
+      msg(out, u.label + ': the change was undone.', 'good');
+      setTimeout(clLoad, 1500);
+    });
+  }).then(null, function (err) {
+    clUndoing = false;
+    failed((done ? 'Only partly undone: ' : 'Could not undo: ') + (err.message || 'no answer from the device.'));
+    if (done) setTimeout(clLoad, 1500);
+  });
+});
 function clAction(op, mac, label, c, saved) {
   var out = $('cl-msg'), body = new URLSearchParams(), name = null, ip = null;
+  if (clUndoing) return msg(out, 'Wait: the previous change is being undone.', 'bad');
+  if (clReading) return msg(out, 'Wait: the previous change is being sent.', 'bad');
   if (op === 'block' && !window.confirm('Block ' + label + ' (' + mac + ')? It will be disconnected and refused on the networks open to everyone.')) return;
   if (op === 'name') {
     var nm = window.prompt('Name of ' + label + ' (up to 16 bytes, without ; | =), empty to remove it:', saved.name || dvCleanName(c.name || ''));
@@ -1052,20 +1159,34 @@ function clAction(op, mac, label, c, saved) {
     ip = ad.trim();
     if (ip && !IPV4.test(ip)) return msg(out, 'Address: four numbers 0-255, for example 10.0.1.50.', 'bad');
     if (ip && (state.devices || []).some(function (d) { return d.mac !== mac && d.ip === ip; })) return msg(out, ip + ' is already the fixed address of another device.', 'bad');
-  } else if ((op === 'allow' || op === 'block') && !saved.name && c.name) name = dvCleanName(c.name) || null;
+  } else if ((op === 'allow' || op === 'block') && !dvSaved(mac).name && c.name) name = dvCleanName(c.name) || null;
   body.set('ACTION', 'client'); body.set('OP', op); body.set('MAC', mac);
   if (name != null) body.set('NAME', name);
   if (ip != null) body.set('IP', ip);
-  return postOK('/system_apply.html', body).then(function () {
-    if (op !== 'disconnect') dvMergeState(op, mac, name, ip);
-    msg(out, op === 'block' ? label + ' blocked. Unblock it under Network → Devices.'
-      : op === 'allow' ? label + ' allowed: it may join the networks open only to the allowed devices (Network → Devices).'
-      : op === 'default' ? label + ' is back to the default access.'
-      : op === 'name' ? (name ? label + ' named ' + name + '.' : 'Name removed.')
-      : op === 'fixip' ? (ip ? label + ' gets ' + ip + ' from its next request (reconnect it to apply at once).' : 'Fixed address removed.')
-      : label + ' disconnected; it may connect again.', 'good');
-    setTimeout(clLoad, 1500);
-  }).then(null, function (err) { msg(out, err.message || 'Could not apply.', 'bad'); });
+  clUndoHide();
+  /* with another action still unanswered the list does not tell the previous state */
+  var seq = ++clSeq, undoable = (op === 'allow' || op === 'block') && !clPending;
+  clPending++;
+  function send(before) {
+    return postOK('/system_apply.html', body).then(function () {
+      clPending--;
+      if (op !== 'disconnect') dvMergeState(op, mac, name, ip);
+      if (before && seq === clSeq) clOfferUndo(label + (op === 'block' ? ' blocked.' : ' allowed.'), mac, label, before);
+      msg(out, op === 'block' ? label + ' blocked. Unblock it under Network → Devices.'
+        : op === 'allow' ? label + ' allowed: it may join the networks open only to the allowed devices (Network → Devices).'
+        : op === 'default' ? label + ' is back to the default access.'
+        : op === 'name' ? (name ? label + ' named ' + name + '.' : 'Name removed.')
+        : op === 'fixip' ? (ip ? label + ' gets ' + ip + ' from its next request (reconnect it to apply at once).' : 'Fixed address removed.')
+        : label + ' disconnected; it may connect again.', 'good');
+      setTimeout(clLoad, 1500);
+    }, function (err) { clPending--; throw err; }).then(null, function (err) { msg(out, err.message || 'Could not apply.', 'bad'); });
+  }
+  if (!undoable) return send(null);
+  /* the previous state is read now: the entry may have been saved elsewhere since the last reading.
+   * No other action meanwhile, so the requests leave in the order of the clicks */
+  clReading = true;
+  return fetchState().then(function (s) { return clBefore(s, op, mac, name); }).then(null, function () { return null; })
+    .then(function (before) { clReading = false; return send(before); });
 }
 var IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 function getJSON(url) {
@@ -1347,7 +1468,7 @@ if (location.protocol) {
 var P = {
   watchState: function (fn) { stateWatchers.push(fn); fn(state); }, on: uiOn, ready: function () { return stateReady; }, tab: function () { return currentTab; },
   restarting: function () { return restarting; }, devLast: devLast, resetTraffic: resetTraffic, $: $,
-  IPV4: IPV4, asciiKey: asciiKey, copyText: copyText, delay: delay,
+  IPV4: IPV4, asciiKey: asciiKey, confirmRisk: confirmRisk, copyText: copyText, delay: delay,
   devUptime: devUptime, dvNameOK: dvNameOK, dvOne: dvOne, fetchState: fetchState,
   fin: fin, getJSON: getJSON, listEmpty: listEmpty, listItem: listItem,
   modeText: modeText, msg: msg, netError: netError, pane: pane,
