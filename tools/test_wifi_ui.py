@@ -117,6 +117,7 @@ for p in ('webpages/Makefile', 'websrc/scripts/Makefile'):
 for f in ('webcomp.sh', 'webcomp_sin.c', 'Makefile', 'web.cfg'):
     assert (repo / 'ra305x_ap_adv/ra305x_router/webpages' / f).read_bytes() == (repo / 'ra305x_ap_adv/ra305x_router/websrc/scripts' / f).read_bytes(), 'webpages copy equals websrc/scripts: ' + f
 assert re.search(r'^ra305x_ap_adv/ra305x_router/webpages/webcomp_sin$', (repo / '.gitignore').read_text(), re.M), 'webcomp_sin binary is ignored'
+assert 'else make -C ra305x_router webpages && make -C ra305x_router ;' in (repo / 'ra305x_ap_adv/Makefile').read_text(), 'an incremental build regenerates CGI, pages and scripts'
 assert 'cmp -s' in (repo / 'ra305x_ap_adv/ra305x_router/config/ap_router/Makefile').read_text(), 'scripts are copied by content'
 script = js_all
 js_ids = {i for i in re.findall(r"\$\('([^']+)'\)", script) if not i.endswith('-') and not re.match(r'net\d-', i)}  # netN-* are built by the script
@@ -321,6 +322,8 @@ dhcps_src = (router / 'dhcpd/src/dhcps_net.c').read_bytes().decode('latin1').rep
 assert 'dev_fix_load(t->f, DEV_MAX)' in dhcps_src and 'dev_fix_find(t->f, t->n, mac, n, m, a)' in dhcps_src and 'dev_fix_other(t->f, t->n, a, mac)' in dhcps_src
 assert 'dhcp_res_get(k, rmac, &rip)' in (router / 'dhcpd/src/dhcpd.c').read_bytes().decode('latin1')
 assert '#define RES_MAX' not in dhcps_src and 'struct res_tab { int n; struct dev_fix f[DEV_MAX]; };' in dhcps_src
+assert re.search(r'#define LEASES\s+64\b', dhcps_src), 'leases of each NAT network'
+assert '64 per network' in dhcps_src
 # group: "clients" carries the devices list; no "dhcp" category
 grp_c = (router / 'init/group.c').read_text()
 grp_h = (router / 'include/group.h').read_text()
@@ -946,6 +949,17 @@ assert '(cyg_thread_entry_t *)mon_main' in source_of('init/mon_task.c')
 assert '"lstate_full\\":%lu", fr_lstate_full' in source_of('websrc/cgi/cgi_v2/cgi_api.c')
 res = c_function(source_of('init/health.c'), 'static void health_resources(void)')
 assert 'fr_lstate_full != lstate_seen' in res and 'lstate_quiet = 10;' in res and 'health_event("State table full:' in res, 'state table pressure event, rate limited'
+# network buffer peaks and drops between two health rounds still give an event
+assert 'health_buf_peak(&buf_peak, pct, drops)' in res and 'health_event("Network buffers at %u%% peak since start, %lu times full", pct, drops);' in res
+assert res.count('buf_said = 1;') == 2 and 'if (health_buf_peak(&buf_peak, pct, drops) && !buf_said)' in res, 'one buffer event a round, peak state always updated'
+with tempfile.TemporaryDirectory(prefix='tomada-health-peak-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    peak_src = source_of('init/health.c')
+    peak_impl = peak_src[peak_src.index('#define BUF_PEAK_MIN'):peak_src.index('/* Failed handshake events', peak_src.index('#define BUF_PEAK_MIN'))]
+    cfile.write_text((repo / 'tools/health_peak_test.c').read_text().replace('/* IMPLEMENTATION */', peak_impl))
+    subprocess.run(['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
 assert 'lstate_full' in source_of('websrc/web/llms.txt')
 print('PASS: 3.6.12 DHCP manual timeout in ticks, WPS pin group GPIO, group commands locked, button reconnect vs Wi-Fi worker, entropy lock, fast NAT prototypes and NULL check, 32 login slots, state table pressure')
 
@@ -1345,7 +1359,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-health-flow-') as temp:
     cfile.write_text((repo / 'tools/health_flow_test.c').read_text().replace('/* EVENTS */', ev_def + chr(10) + c_function(health_src, 'static int health_event_amend(')).replace('/* IMPLEMENTATION */', impl))
     subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-DHEALTH_EVENT_TEXT_MAX={ev_text_max}', str(cfile), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
-# Event text buffer (B47: 72 characters cut "dBm)" off events with a 32-character name) and rate limit of "Wrong Wi-Fi password" events (B40)
+# Event text buffer (B47: 72 characters cut "dBm)" off events with a 32-character name) and rate limit of "Wi-Fi handshake failed" events (B40)
 ev_max = re.search(r'#define HEALTH_EVENT_TEXT_MAX	(\d+)', source_of('include/health.h'))
 assert ev_max and int(ev_max.group(1)) >= 80 and re.search(r'#define EV_TEXT_MAX	HEALTH_EVENT_TEXT_MAX\b', health_src) and 'char text[EV_TEXT_MAX];' in health_src, 'event text buffer holds the longest client event'
 # every buffer that copies the text of an event has the same size (the page sent 72 characters of it: B47)
@@ -1357,12 +1371,13 @@ assert wpsk_quiet and int(wpsk_quiet.group(1)) == 300
 with tempfile.TemporaryDirectory(prefix='tomada-health-event-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
-    cfile.write_text((repo / 'tools/health_event_test.c').read_text().replace('/* IMPLEMENTATION */', health_src[health_src.index('#define WPSK_QUIET_S'):health_src.index('/* wrong Wi-Fi password reports queued')]))
+    cfile.write_text((repo / 'tools/health_event_test.c').read_text().replace('/* IMPLEMENTATION */', health_src[health_src.index('#define WPSK_QUIET_S'):health_src.index('/* failed Wi-Fi handshake reports queued')]))
     subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-DEV_TEXT_MAX={ev_max.group(1)}', str(cfile), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 wp = c_function(health_src, 'static void health_wrong_psk(void)')
 assert 'health_wpsk_allow(tab, WPSK_TAB, mac, uptime_s(), &more)' in wp and wp.index('health_wpsk_allow') < wp.index('health_event('), 'wrong password events go through the rate limit'
-assert 'diag_printf("wrong Wi-Fi password' in wp and 'tab, WPSK_TAB, mac,' in wp, 'held back reports still go to the serial console'
+assert wp.count('health_event("Wi-Fi handshake failed from') == 3 and 'Wrong Wi-Fi' not in wp, 'the event does not claim a wrong password'
+assert 'diag_printf("Wi-Fi handshake failed' in wp and 'tab, WPSK_TAB, mac,' in wp, 'held back reports still go to the serial console'
 # held-back counts are flushed after the quiet period (B2) and a global cap bounds forged MACs (B3)
 assert 'health_wpsk_flush(tab, WPSK_TAB, uptime_s(), mac, &more)' in wp and 'health_wpsk_global(&glob, uptime_s(), 1)' in wp, 'flush and global cap are used by health_wrong_psk'
 assert wp.index('health_wpsk_global(&glob, uptime_s(), 0)') < wp.index('health_wpsk_allow') < wp.index('health_wpsk_global(&glob, uptime_s(), 1)') < wp.index('health_event(') < wp.index('health_wpsk_flush('), 'per-MAC limit, then global cap, then flush'
@@ -1398,7 +1413,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-dhcps-send-') as temp:
     cfile.write_text((repo / 'tools/dhcps_send_test.c').read_text().replace('/* IMPLEMENTATION */', send_block.group(1)))
     subprocess.run(['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
-print('PASS: event text size, Wrong Wi-Fi password rate limit, dhcps send failure test')
+print('PASS: event text size, failed handshake rate limit, dhcps send failure test')
 
 # B9: the driver's "AP SETKEYS DONE" messages say which client and which key (pairwise / group)
 wpa_drv = (repo / 'ra305x_drivers/Jedi_7628/embedded/common/cmm_wpa.c').read_bytes().decode('latin1')
@@ -1444,6 +1459,11 @@ api_src = source_of('websrc/cgi/cgi_v2/cgi_api.c')
 ccs = c_function(api_src, 'static int cfg_commit_save(void)')
 assert ccs.index('group_cfg_lock();') < ccs.index('group_cfg_precommit();') < ccs.index('CFG_commit(CFG_NO_EVENT)') < ccs.index('CFG_save_user()'), 'generation set under the lock before the commit'
 worker = c_function(api_src, 'static void wifi_ui_worker(cyg_addrword_t arg)')
+# no package for a member while a Wi-Fi change is not saved: busy from before the POST releases the lock until after the save
+serve = c_function(grp_src, 'static void grp_serve(')
+assert serve.index('grp_refresh(buf);') < serve.index('if (wifi_ui_is_busy()) {') < serve.index('grp_cmd_find(') < serve.index('group_reply_seal('), 'unsaved generation not served'
+assert worker.index('CFG_save_user()') < worker.index('wifi_ui_busy = 0;'), 'busy until the settings are saved'
+assert '&& !(g_role == GROUP_ROLE_CONTROLLER && wifi_ui_is_busy())) {\n\t\t\tg_ann_now = 0;\n\t\t\tgrp_announce(us);' in grp_src, 'announcement put off, not lost, while a change is unsaved'
 assert worker.index('group_cfg_lock();') < worker.index('group_cfg_precommit();') < worker.index('CFG_save_user()')
 
 # 4. boot: wait for ra0 / apcli0 by polling (10 ticks, at most 200) instead of a fixed 2 s

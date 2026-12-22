@@ -49,7 +49,7 @@ module:
 	fi
 	@if [ ! -d ra305x_router/webpages/web_c ]; \
 	then make -C ra305x_router/config/$(PRJ_NAME) ;\
-	else make -C ra305x_router ;\
+	else make -C ra305x_router webpages && make -C ra305x_router ;\
 	fi
 
 clean: module_clean kernel_clean

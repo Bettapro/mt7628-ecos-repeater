@@ -1,5 +1,5 @@
-/* Host test for the event text size and the "Wrong Wi-Fi password" rate limit (init/health.c).
- * the Wrong Wi-Fi password limiter (WPSK_QUIET_S to health_wrong_psk) are cut from the source by tools/test_wifi_ui.py and
+/* Host test for the event text size and the "Wi-Fi handshake failed" rate limit (init/health.c).
+ * the failed handshake limiter (WPSK_QUIET_S to health_wrong_psk) are cut from the source by tools/test_wifi_ui.py and
  * pasted at IMPLEMENTATION; EV_TEXT_MAX and WPSK_QUIET_S are passed with -D from the source. */
 #include <assert.h>
 #include <stdarg.h>
@@ -101,6 +101,6 @@ int main(void)
 		assert(health_wpsk_global(&g, 100 + WPSK_GLOBAL_S + 2, 1));
 		assert(!health_wpsk_global(&g, 100 + WPSK_GLOBAL_S + 3, 1));
 	}
-	puts("PASS: event text size and Wrong Wi-Fi password rate limit");
+	puts("PASS: event text size and failed handshake rate limit");
 	return 0;
 }

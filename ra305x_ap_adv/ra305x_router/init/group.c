@@ -2032,6 +2032,8 @@ static int grp_serve_allowed(unsigned long ip)
 	return ok;
 }
 
+extern int wifi_ui_is_busy(void);	/* websrc/cgi: a Wi-Fi change is being applied and saved */
+
 /* controller: answer one transfer request */
 static void grp_serve(int ls, char *buf)
 {
@@ -2055,6 +2057,12 @@ static void grp_serve(int ls, char *buf)
 	}
 	/* the generation that goes with the package sent, and the package itself (built once) */
 	n = grp_refresh(buf);
+	/* a Wi-Fi change not saved yet: its generation is only in RAM, the member asks again.
+	 * Checked after grp_refresh, which waits for the POST that is making the change */
+	if (wifi_ui_is_busy()) {
+		close(s);
+		return;
+	}
 	if (n >= 0)
 		memmove(buf + GROUP_REPLY_HDR + 5, buf, n);
 	if (n >= 0 && x_getrandom(nonce, sizeof nonce) >= 0) {
@@ -2444,7 +2452,10 @@ static void group_thread(cyg_addrword_t arg)
 			continue;
 		}
 		if (g_role != GROUP_ROLE_CONTROLLER && ts >= 0) { close(ts); ts = -1; }
-		if (g_have_key && (g_ann_now || now - last_ann >= GROUP_ANNOUNCE_S)) {
+		/* a controller does not announce a generation it will not serve yet; g_ann_now and
+		 * last_ann stay, so the announcement goes out as soon as the change is saved */
+		if (g_have_key && (g_ann_now || now - last_ann >= GROUP_ANNOUNCE_S)
+		    && !(g_role == GROUP_ROLE_CONTROLLER && wifi_ui_is_busy())) {
 			g_ann_now = 0;
 			grp_announce(us);
 			last_ann = now;

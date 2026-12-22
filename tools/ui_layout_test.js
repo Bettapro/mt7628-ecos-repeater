@@ -26,15 +26,17 @@ assert(/\.scroll>table\{min-width:\d+px\}/.test(css), 'wide table scrolls');
 assert((html.match(/role="tabpanel" aria-labelledby="t-/g) || []).length === 6, 'panels labelled');
 assert(/setAttribute\('aria-selected'/.test(js) && /setAttribute\('tabindex'/.test(js) && /setAttribute\('aria-controls'/.test(js), 'roving tabindex and aria-controls');
 ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].forEach(k => assert(js.indexOf("'" + k + "'") > 0, k));
-/* firmware line: in the header markup (phone), pushed to the bottom of the sidebar on desktop, above the footer */
+/* firmware line: in the header markup (phone), at the bottom of the sidebar on desktop, below the llms.txt footer */
 assert(/\.side header,\.side \.hdr-text\{display:contents\}/.test(m[1]), 'header children are sidebar items');
-assert(/\.side #subtitle\{[^}]*order:5[^}]*margin:auto 0 0/.test(m[1]), 'firmware line at the bottom of the sidebar');
+assert(/\.side #subtitle\{order:9;/.test(m[1]), 'firmware details last in the sidebar');
+assert(/\.side #subtitle \.sep\{display:none\}/.test(m[1]) && /\.side #subtitle \.built\{display:block\}/.test(m[1]), 'sidebar: build date on its own line, no separator');
+assert(/textContent = ' · ';/.test(js) && /textContent = 'built ' \+ built;/.test(js) && !/#subtitle \.(sep|built)/.test(css.slice(0, css.indexOf('@media screen and (min-width:1024px)'))), 'phone: one line with the separator');
 assert(/\.side \.logo\{[^}]*margin:\d+px auto 0/.test(m[1]) && /\.side header h1\{[^}]*text-align:center/.test(m[1]), 'logo and title centred');
 assert(/\.side \.pill\{[^}]*margin:\d+px auto 0/.test(m[1]), 'uplink badge centred');
 assert(/<p id="subtitle">/.test(side[1]), 'subtitle stays in the header markup');
-/* llms footer: last child of the sidebar on desktop (a copy hidden there stays after the content for the phone) */
+/* llms footer: last child of the sidebar markup (a copy hidden there stays after the content for the phone) */
 assert(/<footer class="side-foot">[^<]*<a href="\/llms\.txt">[^<]*<\/a><\/footer>\s*$/.test(side[1]), 'footer is the last element of the sidebar');
-assert(/\.side>footer\{display:block;order:9/.test(m[1]) && /main>footer\{display:none\}/.test(m[1]), 'sidebar footer shown, page footer hidden on desktop');
+assert(/\.side>footer\{display:block;order:5;margin:auto 0 0;/.test(m[1]) && /main>footer\{display:none\}/.test(m[1]), 'sidebar footer shown, page footer hidden on desktop');
 assert(/\.side>footer\{display:none\}/.test(css.slice(0, css.indexOf('@media screen and (min-width:1024px)'))), 'phone: sidebar footer hidden');
 assert(/<footer>Instructions for agents/.test(html.slice(html.indexOf('</aside>'))), 'phone footer stays after the content');
 assert(!/footer\{position:fixed/.test(css), 'no loose fixed footer');

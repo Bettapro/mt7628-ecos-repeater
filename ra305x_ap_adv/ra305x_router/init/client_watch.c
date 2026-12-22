@@ -8,7 +8,7 @@
  * - association event: the MAC waits CW_SETTLE_S seconds; if no leave event came meanwhile
  *   and the MAC is in the client list, "Client joined" (with the signal) is reported. A station
  *   that associates and is thrown out within that time (wrong password) gives no client line;
- *   the "Wrong Wi-Fi password" line comes from init/wpa_fail.c;
+ *   the "Wi-Fi handshake failed" line comes from init/wpa_fail.c;
  * - leave event of a reported client: "Client left" with the reason, or "Client seen briefly"
  *   when it had joined less than CW_BRIEF_S seconds before;
  * - refusal by the device access list: "Client refused", at most one per MAC every CW_REFUSE_HOLD ticks;

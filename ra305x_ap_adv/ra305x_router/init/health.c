@@ -267,7 +267,30 @@ static void health_clients(void *dev)
 	led_clients = dev ? wifi_ui_get_clients(dev, cur, WIFI_UI_MAX_CLIENTS) : 0;
 }
 
-/* Wrong Wi-Fi password events are rate-limited per device: one device retrying with a wrong
+/* network buffer peaks and drops since start, which the check of the current use (every 30 s)
+ * misses: an event is due when the drop counter grew, or when the peak reaches BUF_PEAK_MIN
+ * percent and then every BUF_PEAK_STEP points more; at most one every BUF_PEAK_QUIET rounds */
+#define BUF_PEAK_MIN	70
+#define BUF_PEAK_STEP	10
+#define BUF_PEAK_QUIET	10
+struct buf_peak { unsigned long drops; unsigned int next, quiet; };
+
+static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long drops)
+{
+	unsigned int next = b->next ? b->next : BUF_PEAK_MIN;
+
+	if (b->quiet)
+		b->quiet--;
+	if (b->quiet || (drops == b->drops && peak < next))
+		return 0;
+	b->drops = drops;
+	if (peak >= next)
+		b->next = peak + BUF_PEAK_STEP;
+	b->quiet = BUF_PEAK_QUIET;
+	return 1;
+}
+
+/* Failed handshake events are rate-limited per device: one device retrying with a wrong
  * password reports every few seconds and would push every other event out of the table, but
  * it must not silence a different device. The first report of a MAC goes out at once, the
  * following ones within WPSK_QUIET_S seconds are only counted, and the next event of that MAC
@@ -365,7 +388,7 @@ static int health_wpsk_global(struct wpsk_glob *g, unsigned long up, int take)
 	return 1;
 }
 
-/* wrong Wi-Fi password reports queued by the driver (init/wpa_fail.c) */
+/* failed Wi-Fi handshake reports queued by the driver (init/wpa_fail.c) */
 static void health_wrong_psk(void)
 {
 	static struct wpsk_ent tab[WPSK_TAB];
@@ -377,28 +400,28 @@ static void health_wrong_psk(void)
 	while (wpa_fail_take(mac, &bss)) {
 		/* the global cap is asked first: a denied report must not use up the window of its MAC */
 		if (!health_wpsk_global(&glob, uptime_s(), 0)) {
-			diag_printf("wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d (no event, too many devices)\n",
+			diag_printf("Wi-Fi handshake failed from %02x:%02x:%02x:%02x:%02x:%02x on network %d (no event, too many devices)\n",
 				mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1);
 			continue;
 		}
 		if (!health_wpsk_allow(tab, WPSK_TAB, mac, uptime_s(), &more)) {
-			diag_printf("wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d (no event)\n",
+			diag_printf("Wi-Fi handshake failed from %02x:%02x:%02x:%02x:%02x:%02x on network %d (no event)\n",
 				mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1);
 			continue;
 		}
 		health_wpsk_global(&glob, uptime_s(), 1);
 		if (more)
-			health_event("Wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d (+%u more)",
+			health_event("Wi-Fi handshake failed from %02x:%02x:%02x:%02x:%02x:%02x on network %d (+%u more)",
 				mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1, more);
 		else
-			health_event("Wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x on network %d",
+			health_event("Wi-Fi handshake failed from %02x:%02x:%02x:%02x:%02x:%02x on network %d",
 				mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], bss + 1);
 	}
 	/* held-back counts of devices that stopped retrying; a count blocked by the global cap stays
 	 * pending and goes out in a later round */
 	while (health_wpsk_global(&glob, uptime_s(), 0) && health_wpsk_flush(tab, WPSK_TAB, uptime_s(), mac, &more)) {
 		health_wpsk_global(&glob, uptime_s(), 1);
-		health_event("Wrong Wi-Fi password from %02x:%02x:%02x:%02x:%02x:%02x (+%u more)",
+		health_event("Wi-Fi handshake failed from %02x:%02x:%02x:%02x:%02x:%02x (+%u more)",
 			mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], more);
 	}
 }
@@ -408,6 +431,8 @@ static void health_resources(void)
 	static int mem_low, buf_high;
 	static unsigned long lstate_seen;
 	static unsigned int lstate_quiet;
+	static struct buf_peak buf_peak;
+	int buf_said = 0;
 	static char stack_warned[16][24];
 	static unsigned int stack_round;
 	struct mallinfo mi = mallinfo();
@@ -433,12 +458,18 @@ static void health_resources(void)
 		pct = cu * 100 / ct;
 	if (!buf_high && pct >= 70) {
 		buf_high = 1;
+		buf_said = 1;
 		health_event("Network buffers at %u%% (peak %u%%), %lu times full", pct,
 			ct ? cp * 100 / ct : 0, drops);
 	} else if (buf_high && pct < 50) {
 		buf_high = 0;
+		buf_said = 1;
 		health_event("Network buffers back to %u%%", pct);
 	}
+	pct = ct ? cp * 100 / ct : 0;
+	/* one buffer event a round; the peak state is updated even when the check above wrote it */
+	if (health_buf_peak(&buf_peak, pct, drops) && !buf_said)
+		health_event("Network buffers at %u%% peak since start, %lu times full", pct, drops);
 
 	/* light state table full: entries were replaced since the last round; at most one event
 	 * every 10 rounds (5 minutes) */

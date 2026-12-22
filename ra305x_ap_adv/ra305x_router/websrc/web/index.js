@@ -296,7 +296,15 @@ function renderStatus() {
   var devName = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(state.device_name || '') ? state.device_name : 'MT7628KN Wi-Fi Extender';
   $('hdr-name').textContent = devName;
   document.title = devName;
-  $('subtitle').textContent = 'Firmware ' + (state.version || '?') + (built ? ' · built ' + built : '');
+  /* one line on the phone; the desktop sidebar hides the separator and breaks before the build date */
+  var fwLine = $('subtitle');
+  fwLine.textContent = 'Firmware ' + (state.version || '?');
+  if (built) {
+    var fwSep = document.createElement('span'), fwBuilt = document.createElement('span');
+    fwSep.className = 'sep'; fwSep.textContent = ' · ';
+    fwBuilt.className = 'built'; fwBuilt.textContent = 'built ' + built;
+    fwLine.appendChild(fwSep); fwLine.appendChild(fwBuilt);
+  }
   $('st-mode').textContent = (rep ? 'Wi-Fi' : 'Ethernet cable' + (state.wan_address ? ' (' + state.wan_address + ')' : '')) + (state.ethernet === 'net1' ? ' · Ethernet port in network 1' : '');
   $('st-ssid').textContent = (state.ssid || '–') + (state.device_security === 'open' ? ' (open)' : ' (WPA2)');
   var up = $('st-uplink');

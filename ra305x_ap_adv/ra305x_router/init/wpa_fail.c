@@ -1,7 +1,7 @@
 /*
- * Wrong Wi-Fi password: the driver reports every handshake message 2 whose MIC
- * does not match (the client derived its keys from another passphrase). The
- * client retries every second, so reports are rate limited and only queued
+ * Failed Wi-Fi handshake (usually a wrong password): the driver reports every
+ * handshake message 2 whose MIC does not match (the client derived its keys from
+ * another passphrase). The client retries every second, so reports are rate limited and only queued
  * here; the sched thread turns them into "Recent events" (health_tick), which
  * keeps the driver path free of formatting and logging work.
  *
