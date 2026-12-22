@@ -19,7 +19,7 @@ jobs:
           - board: HX7628_L2
             lv: 0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Board profile (BOARD_LV_WR01M)
         shell: bash
@@ -87,7 +87,7 @@ jobs:
           mv eCos_root.img "eCos_${{ matrix.board }}_${VER}.img"
           ls -la eCos_*.img
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: firmware-${{ matrix.board }}

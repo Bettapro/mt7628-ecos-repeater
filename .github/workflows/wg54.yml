@@ -13,7 +13,7 @@ jobs:
   mipsel-linux24:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu qemu-user wireguard-tools iperf3 >/dev/null
@@ -34,7 +34,7 @@ jobs:
         run: qemu-mipsel -cpu 4KEcR1 wg54/build/wg54 selftest
       - name: end to end with kernel WireGuard through IPIP
         run: sudo sh wg54/test/e2e.sh "qemu-mipsel -cpu 4KEcR1" wg54/build/wg54
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wg54-mipsel-linux24
           path: |

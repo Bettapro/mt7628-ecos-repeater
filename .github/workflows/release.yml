@@ -20,7 +20,7 @@ jobs:
           - board: HX7628_L2
             lv: 0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Board profile (BOARD_LV_WR01M)
         shell: bash
@@ -94,7 +94,7 @@ jobs:
           cp ra305x_ap_adv/ra305x_router/xrouter "xrouter_${{ matrix.board }}_${VER}.elf"
           ls -la eCos_*.img xrouter_*.elf
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ matrix.board }}
           if-no-files-found: error
@@ -109,9 +109,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: firmware-*
           path: dist
