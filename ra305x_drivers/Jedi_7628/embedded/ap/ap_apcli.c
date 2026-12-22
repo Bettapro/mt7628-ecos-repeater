@@ -1140,6 +1140,38 @@ VOID ApCliIfDown(RTMP_ADAPTER *pAd)
         APCLI Interface Monitor.
     ==========================================================================
  */
+/* uplink link decisions (host tested by tools/apcli_link_test.c) */
+
+/* ages are signed: the tick counter wraps, and a scan may move the last time past now */
+static BOOLEAN apcli_probe_due(ULONG now, ULONG last_heard)
+{
+	/* more than 2 s of silence: ask the main router with a probe request */
+	return (LONG)(now - last_heard) > (LONG)(2 * OS_HZ);
+}
+
+static BOOLEAN apcli_link_lost(ULONG now, ULONG last_heard)
+{
+#ifdef CONFIG_MULTI_CHANNEL
+	return (LONG)(now - last_heard) > (LONG)(12 * OS_HZ);
+#else
+	return (LONG)(now - last_heard) > (LONG)(8 * OS_HZ);
+#endif /* CONFIG_MULTI_CHANNEL */
+}
+
+/* restart the local AP only for another channel or another 40 MHz extension;
+   a 20 MHz main router fits inside any width on the same primary channel */
+static BOOLEAN apcli_ap_restart_needed(UCHAR channel, UCHAR extcha,
+	UCHAR root_channel, UCHAR root_width, UCHAR root_extcha)
+{
+	if (channel != root_channel)
+		return TRUE;
+	if (root_width == 0 || root_extcha == EXTCHA_NONE)
+		return FALSE;
+	return extcha != root_extcha;
+}
+
+/* end of uplink link decisions */
+
 VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 {
 	UCHAR index;
@@ -1221,12 +1253,7 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 				why = 1;
 			}
 
-#ifdef CONFIG_MULTI_CHANNEL
- 			//increase to 12
- 			if (RTMP_TIME_AFTER(pAd->Mlme.Now32 , (pApCliEntry->ApCliRcvBeaconTime + (12 * OS_HZ))))
-#else
-			if (RTMP_TIME_AFTER(pAd->Mlme.Now32 , (pApCliEntry->ApCliRcvBeaconTime + (4 * OS_HZ))))
-#endif /* CONFIG_MULTI_CHANNEL */
+			if (apcli_link_lost(pAd->Mlme.Now32, pApCliEntry->ApCliRcvBeaconTime))
 			{
 				bForceBrocken = TRUE;
 				why = 2;
@@ -1245,6 +1272,13 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 #endif /* CONFIG_MULTI_CHANNEL */
 			)
 				ApCliRTMPSendNullFrame(pAd, pMacEntry->CurrTxRate, ApclibQosNull, pMacEntry, PWR_ACTIVE);
+
+			/* one directed probe per second while silent; not while a scan is off channel */
+			if ((bForceBrocken == FALSE)
+				&& apcli_probe_due(pAd->Mlme.Now32, pApCliEntry->ApCliRcvBeaconTime)
+				&& !ApScanRunning(pAd))
+				ApCliEnqueueProbeRequest(pAd, pApCliEntry->SsidLen, (PCHAR)pApCliEntry->Ssid,
+					index, pMacEntry->Addr);
 		}
 		else
 			continue;
@@ -1253,7 +1287,7 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 		{
 			/* reason of the uplink drop, at the default level (one line per drop) */
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("uplink: apcli%d dropped by the repeater: %s (last beacon %lu ms ago, rssi %d dBm)\n",
-				index, why == 2 ? "no beacon from the main router for 4 s" : why == 1 ? "WPA keys not completed 30 s after connecting" : "link check",
+				index, why == 2 ? "no beacon or probe response from the main router for 8 s" : why == 1 ? "WPA keys not completed 30 s after connecting" : "link check",
 				beacon_age, (int)rssi));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("ApCliIfMonitor: Reconnect the Root-Ap again.\n"));
 
@@ -3022,9 +3056,19 @@ BOOLEAN ApCliAutoConnectExec(
 		UCHAR tempBuf[20];
 		BSS_ENTRY *pBssEntry = &pSsidBssTab->BssEntry[pSsidBssTab->BssNr -1];
 
-		if (pAd->CommonCfg.Channel != pBssEntry->Channel ||
-			pAd->CommonCfg.RegTransmitSetting.field.EXTCHA != pBssEntry->AddHtInfo.AddHtInfo.ExtChanOffset)
+		if (apcli_ap_restart_needed(pAd->CommonCfg.Channel,
+				pAd->CommonCfg.RegTransmitSetting.field.EXTCHA,
+				pBssEntry->Channel,
+				pBssEntry->AddHtInfo.AddHtInfo.RecomWidth,
+				pBssEntry->AddHtInfo.AddHtInfo.ExtChanOffset))
 		{
+			/* every client of the local AP is disassociated (extension: 1 above, 3 below, 0 none) */
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("uplink: restarting the AP: channel %d -> %d, width %d -> %d MHz, extension %d -> %d\n",
+				pAd->CommonCfg.Channel, pBssEntry->Channel,
+				pAd->CommonCfg.RegTransmitSetting.field.BW == BW_40 ? 40 : 20,
+				pBssEntry->AddHtInfo.AddHtInfo.RecomWidth ? 40 : 20,
+				pAd->CommonCfg.RegTransmitSetting.field.EXTCHA,
+				pBssEntry->AddHtInfo.AddHtInfo.ExtChanOffset));
 			sprintf(tempBuf, "%d", pBssEntry->Channel);
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Switch to channel :%s\n", tempBuf));
 #ifdef APCLI_AUTO_BW_TMP /* should be removed after apcli auto-bw is applied */
@@ -3113,6 +3157,8 @@ VOID ApCliSwitchCandidateAP(
 			Set_ApCli_Enable_Proc(pAd, "0");
 			sprintf(tempBuf, "%d", pSsidBssTab->BssEntry[lastEntryIdx].Channel);
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Switch to channel :%s\n", tempBuf));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("uplink: restarting the AP: channel %d -> %s (next candidate)\n",
+				pAd->CommonCfg.Channel, tempBuf));
 			Set_Channel_Proc(pAd, tempBuf);
 		}
 	}

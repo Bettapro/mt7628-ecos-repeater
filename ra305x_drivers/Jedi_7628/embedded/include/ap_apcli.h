@@ -150,6 +150,13 @@ VOID ApCliIfUp(
 VOID ApCliIfDown(
 	IN PRTMP_ADAPTER pAd);
 
+VOID ApCliEnqueueProbeRequest(
+	IN PRTMP_ADAPTER pAd,
+	IN UCHAR SsidLen,
+	OUT PCHAR Ssid,
+	IN USHORT ifIndex,
+	IN PUCHAR pBssid);
+
 VOID ApCliIfMonitor(
 	IN PRTMP_ADAPTER pAd);
 

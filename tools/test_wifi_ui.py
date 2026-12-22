@@ -19,7 +19,7 @@ GROUPS = (
     'cmd_boot', 'telnet_auth', 'net_extra', 'fw_rules', 'port_fwd', 'static_rt', 'group', 'cfg_restore',
     'cfg_state', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'diag',
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'health_peak', 'health_brief', 'health_flow',
-    'health_event', 'client_watch', 'dhcps_send', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo',
+    'health_event', 'client_watch', 'dhcps_send', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
 )
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 args.add_argument('--only', action='append', metavar='NAME', help='run only these groups: ' + ', '.join(GROUPS))
@@ -1387,7 +1387,23 @@ mlme_src = (drv_ap / 'ap_mlme.c').read_bytes().decode('latin1').replace('\r\n', 
 assert re.search(r'\n\tApCliIfMonitor\(pAd\);\n', mlme_src) and not re.search(r'OneSecPeriodicRound % 2 == 0\)\n\t\tApCliIfMonitor', mlme_src), 'ApCliIfMonitor runs every second'
 apcli_src = (drv_ap / 'ap_apcli.c').read_bytes().decode('latin1').replace('\r\n', '\n')
 monitor = c_function(apcli_src, 'VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)')
-assert '(4 * OS_HZ)' in monitor and '((pAd->Mlme.OneSecPeriodicRound % 2) == 0)' in monitor.split('ApCliRTMPSendNullFrame')[0][-300:], 'beacon threshold stays 4 s, null frame every 2 s'
+assert '((pAd->Mlme.OneSecPeriodicRound % 2) == 0)' in monitor.split('ApCliRTMPSendNullFrame')[0][-300:], 'null frame every 2 s'
+# silent main router: directed probes after 2 s, drop after 8 s, local AP restarted only when needed
+assert 'apcli_link_lost(' in monitor and 'apcli_probe_due(' in monitor and 'ApCliEnqueueProbeRequest(' in monitor, 'probe before dropping the uplink'
+assert 'apcli_ap_restart_needed(' in c_function(apcli_src, 'BOOLEAN ApCliAutoConnectExec('), 'reconnect restarts the AP only when needed'
+assert 'APCLI_SYNC_IDLE, APCLI_MT2_PEER_PROBE_RSP' in (drv_ap / 'apcli_sync.c').read_bytes().decode('latin1'), 'probe response handled while connected'
+sync_src = (drv_ap / 'apcli_sync.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+probe_rsp = sync_src[sync_src.rindex('static VOID ApCliPeerProbeRspConnectedAction(\n\tIN'):]
+probe_rsp = probe_rsp[:probe_rsp.index('\n}\n')]
+assert re.search(r'if \(MAC_ADDR_EQUAL\(pFrame->Hdr\.Addr1, pApCliEntry->wdev\.if_addr\)\s*&& MAC_ADDR_EQUAL\(pFrame->Hdr\.Addr2, pAd->MacTab\.Content\[pApCliEntry->MacTabWCID\]\.Addr\)\)\s*pApCliEntry->ApCliRcvBeaconTime = ', probe_rsp), 'only a probe response from the main router to us counts as life'
+assert re.search(r'&& !ApScanRunning\(pAd\)\)\s*ApCliEnqueueProbeRequest\(', monitor), 'no probe while a scan is off channel'
+link = apcli_src[apcli_src.index('/* uplink link decisions'):apcli_src.index('/* end of uplink link decisions */')]
+with tempfile.TemporaryDirectory(prefix='tomada-apcli-link-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/apcli_link_test.c').read_text().replace('/* IMPLEMENTATION */', link))
+    run('apcli_link', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('apcli_link', [str(binary)], check=True)
 
 # 2. "Client left" also for a client that was removed and joined again between two rounds (driver flush after an uplink drop)
 health_src = source_of('init/health.c')

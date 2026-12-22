@@ -52,11 +52,9 @@ static VOID ApCliInvalidStateWhenJoin(
 	IN PRTMP_ADAPTER pAd, 
 	IN MLME_QUEUE_ELEM *Elem);
 
-static VOID ApCliEnqueueProbeRequest(
+static VOID ApCliPeerProbeRspConnectedAction(
 	IN PRTMP_ADAPTER pAd,
-	IN UCHAR SsidLen,
-	OUT PCHAR Ssid,
-	IN USHORT ifIndex);
+	IN MLME_QUEUE_ELEM *Elem);
 
 DECLARE_TIMER_FUNCTION(ApCliProbeTimeout);
 BUILD_TIMER_FUNCTION(ApCliProbeTimeout);
@@ -88,6 +86,7 @@ VOID ApCliSyncStateMachineInit(
 
 	/* column 1 */
 	StateMachineSetAction(Sm, APCLI_SYNC_IDLE, APCLI_MT2_MLME_PROBE_REQ, (STATE_MACHINE_FUNC)ApCliMlmeProbeReqAction);
+	StateMachineSetAction(Sm, APCLI_SYNC_IDLE, APCLI_MT2_PEER_PROBE_RSP, (STATE_MACHINE_FUNC)ApCliPeerProbeRspConnectedAction);
 
 	/*column 2 */
 	StateMachineSetAction(Sm, APCLI_JOIN_WAIT_PROBE_RSP, APCLI_MT2_MLME_PROBE_REQ, (STATE_MACHINE_FUNC)ApCliInvalidStateWhenJoin);
@@ -209,7 +208,8 @@ static VOID ApCliMlmeProbeReqAction(
 	NdisCopyMemory(pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Ssid, pAd->ApCfg.ApCliTab[ifIndex].CfgSsid, pAd->ApCfg.ApCliTab[ifIndex].CfgSsidLen);
 #endif /* APCLI_CONNECTION_TRIAL */
 
-	ApCliEnqueueProbeRequest(pAd, Info->SsidLen, (PCHAR) Info->Ssid, ifIndex);
+	ApCliEnqueueProbeRequest(pAd, Info->SsidLen, (PCHAR) Info->Ssid, ifIndex,
+		pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid);
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("ApCli SYNC - ifIndex = %u, CfgSSID = %s, CfgBSSID = %s\n", 
 		ifIndex, 
@@ -673,11 +673,12 @@ static VOID ApCliInvalidStateWhenJoin(
 	Description:
 	==========================================================================
  */
-static VOID ApCliEnqueueProbeRequest(
+VOID ApCliEnqueueProbeRequest(
 	IN PRTMP_ADAPTER pAd,
 	IN UCHAR SsidLen,
 	OUT PCHAR Ssid,
-	IN USHORT ifIndex)
+	IN USHORT ifIndex,
+	IN PUCHAR pBssid)
 {
 	NDIS_STATUS     NState;
 	PUCHAR          pOutBuffer;
@@ -705,12 +706,12 @@ static VOID ApCliEnqueueProbeRequest(
 	}
 	else
 	{
-		if(MAC_ADDR_EQUAL(pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid, ZERO_MAC_ADDR))
+		if(MAC_ADDR_EQUAL(pBssid, ZERO_MAC_ADDR))
 			ApCliMgtMacHeaderInit(pAd, &Hdr80211, SUBTYPE_PROBE_REQ, 0,
 				BROADCAST_ADDR, BROADCAST_ADDR, ifIndex);
 		else
 			ApCliMgtMacHeaderInit(pAd, &Hdr80211, SUBTYPE_PROBE_REQ, 0,
-				pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid, pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid, ifIndex);
+				pBssid, pBssid, ifIndex);
 
 		ssidLen = SsidLen;
 		NdisZeroMemory(ssid, MAX_LEN_OF_SSID);
@@ -815,5 +816,31 @@ static VOID ApCliEnqueueProbeRequest(
 	return;
 }
 
-#endif /* APCLI_SUPPORT */
+/*
+    ==========================================================================
+    Description:
+        Probe response while connected: a sign of life of the main router,
+        like its beacon
+    ==========================================================================
+ */
+static VOID ApCliPeerProbeRspConnectedAction(
+	IN PRTMP_ADAPTER pAd,
+	IN MLME_QUEUE_ELEM *Elem)
+{
+	PFRAME_802_11 pFrame = (PFRAME_802_11)Elem->Msg;
+	USHORT ifIndex = (USHORT)(Elem->Priv);
+	APCLI_STRUCT *pApCliEntry;
 
+	if (ifIndex >= MAX_APCLI_NUM || Elem->MsgLen < sizeof(HEADER_802_11))
+		return;
+
+	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
+	if (pApCliEntry->Valid != TRUE || !VALID_WCID(pApCliEntry->MacTabWCID))
+		return;
+
+	if (MAC_ADDR_EQUAL(pFrame->Hdr.Addr1, pApCliEntry->wdev.if_addr)
+		&& MAC_ADDR_EQUAL(pFrame->Hdr.Addr2, pAd->MacTab.Content[pApCliEntry->MacTabWCID].Addr))
+		pApCliEntry->ApCliRcvBeaconTime = pAd->Mlme.Now32;
+}
+
+#endif /* APCLI_SUPPORT */
