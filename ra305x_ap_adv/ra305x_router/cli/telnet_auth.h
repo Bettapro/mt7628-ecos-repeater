@@ -1,6 +1,7 @@
 /* Telnet login helpers for cli/cmd_proc.c: attempt limit, discard of the
  * input queued while a wrong password was being refused, option negotiation
- * parser, input accepted before login, bounded output and idle limit.
+ * parser, input accepted before login, bounded output, idle limit and pacing of
+ * the "still allowed" check.
  * Pure functions, so tools/telnet_auth_test.c can build them on the host. */
 #ifndef TELNET_AUTH_H
 #define TELNET_AUTH_H
@@ -52,6 +53,18 @@ static inline int telnet_login_idle(int logged_in, unsigned long long now,
 				    unsigned long long last_rx)
 {
 	return !logged_in && now - last_rx >= TELNET_LOGIN_IDLE_TICKS;
+}
+
+/* how often an open session checks that telnet is still allowed (reads the settings) */
+#define TELNET_ALLOWED_CHECK_TICKS	(2 * 100)
+
+/* 1 when the check is due, and then *last is moved to now; safe on counter wrap */
+static inline int telnet_allowed_check_due(unsigned long long now, unsigned long long *last)
+{
+	if (now - *last < TELNET_ALLOWED_CHECK_TICKS)
+		return 0;
+	*last = now;
+	return 1;
 }
 
 /* logged in client with a full send buffer: waits of 100 ms, 3 s in total */

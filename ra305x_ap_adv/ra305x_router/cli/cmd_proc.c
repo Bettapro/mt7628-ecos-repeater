@@ -91,6 +91,7 @@ static char *userNameError = "Invalid User Name\r\n";
 static char *password = "Password:";
 static char *telnetDisabled = "\r\nTelnet is disabled. In the web interface, set a Wi-Fi password and an admin password.\r\n";
 extern int CFG_telnet_allowed(void);
+static char *telnetSwitchedOff = "\r\nTelnet has been disabled: closing the connection.\r\n";
 static char *passwordError = "Access denied\r\n";
 #endif // MODULE_TELNET //
 #endif //CMD_HISTORY
@@ -241,6 +242,8 @@ static int telnet_login_len;
 static struct telnet_iac telnet_iac;
 /* last byte received from the client, for the idle timeout before login */
 static cyg_tick_count_t telnet_last_rx;
+/* last check that the open session is still allowed */
+static unsigned long long telnet_last_check;
 
 /* Close the telnet client and go back to accepting connections */
 static void telnet_close_client(void)
@@ -314,6 +317,16 @@ static void get_cmd(char *buf, char *promt)
             /* a command half typed by the client is not left to the serial port */
             if (haveAuth == TELNET_PASS_AUTH)
                 size = 0;
+            telnet_close_client();
+        }
+
+        /* telnet switched off with a session open: close it too */
+        if (fd_client >= 0 && haveAuth == TELNET_PASS_AUTH
+            && telnet_allowed_check_due(cyg_current_time(), &telnet_last_check)
+            && !CFG_telnet_allowed())
+        {
+            telnet_write(telnetSwitchedOff, strlen(telnetSwitchedOff));
+            size = 0;
             telnet_close_client();
         }
 #endif

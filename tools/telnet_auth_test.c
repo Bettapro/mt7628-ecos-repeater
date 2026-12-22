@@ -1,6 +1,6 @@
 /* Host test for cli/telnet_auth.h: attempt limit, discard of queued input,
- * option negotiation parser, input accepted before login, bounded output and
- * idle limit.
+ * option negotiation parser, input accepted before login, bounded output,
+ * idle limit and pacing of the "still allowed" check.
  * Built by tools/test_wifi_ui.py with -DCMD_PROC_AUTH_HOST_TEST and -I cli. */
 #include <assert.h>
 #include <stdio.h>
@@ -207,6 +207,27 @@ static void test_send_and_idle(void)
 	assert(!telnet_login_idle(1, 1000000, 1000));
 }
 
+static void test_allowed_check(void)
+{
+	unsigned long long last = 0, now;
+	int due = 0;
+
+	assert(telnet_allowed_check_due(1000, &last) && last == 1000);
+	assert(!telnet_allowed_check_due(1000, &last));
+	assert(!telnet_allowed_check_due(1199, &last) && last == 1000);
+	assert(telnet_allowed_check_due(1200, &last) && last == 1200);
+
+	/* a client writing all the time: still one check every 2 s */
+	for (now = 1201; now <= 2200; now++)
+		due += telnet_allowed_check_due(now, &last);
+	assert(due == 5);
+
+	/* counter wrap */
+	last = ~0ULL - 50;
+	assert(!telnet_allowed_check_due(100, &last));
+	assert(telnet_allowed_check_due(149, &last) && last == 149);
+}
+
 int main(void)
 {
 	struct fake f;
@@ -259,6 +280,7 @@ int main(void)
 
 	test_iac_and_login_input();
 	test_send_and_idle();
+	test_allowed_check();
 
 	printf("PASS\n");
 	return 0;

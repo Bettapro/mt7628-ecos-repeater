@@ -517,6 +517,9 @@ with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     gate = gate[:gate.index('switch (c) {')]
     assert 'if (haveAuth != TELNET_PASS_AUTH)' in gate and 'telnet_login_input(c, telnet_login' in gate and 'continue;' in gate, 'no telnet byte reaches the command switch before login'
     assert 'int may_wait = console && cyg_scheduler_read_lock() == 0;' in cp and 'waits = may_wait && ' in cp and 'TELNET_SEND_FULL && may_wait' in cp, 'telnet output never sleeps with the scheduler locked'
+    off = cp[cp.index('/* telnet switched off with a session open'):cp.index('struct timeval wait_timeout = select_timeout;')]
+    assert re.search(r'haveAuth == TELNET_PASS_AUTH\s*&& telnet_allowed_check_due\(cyg_current_time\(\), &telnet_last_check\)\s*&& !CFG_telnet_allowed\(\)', off), 'an open session is closed when telnet is switched off'
+    assert off.index('telnet_write(telnetSwitchedOff') < off.index('size = 0;') < off.index('telnet_close_client();'), 'message, half typed command dropped, client closed'
     assert 'telnet_iac_feed(&telnet_iac, c)' in cp and cp.count('read(fd_client,') == 1, 'one telnet read per select round'
     # one bounded output path: a client that does not read cannot stop the console
     assert not re.search(r'(?<![\w])(write|send)\(fd_client,(?! msg, len, MSG_DONTWAIT)', cp) and cp.count('send(fd_client, msg, len, MSG_DONTWAIT)') == 1, 'a single function writes to the telnet client'
