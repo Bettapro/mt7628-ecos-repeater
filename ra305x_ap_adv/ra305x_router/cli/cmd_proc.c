@@ -285,7 +285,8 @@ static void get_cmd(char *buf, char *promt)
 {
 	unsigned char c;
 	int clen, size=0;
-	int esc_f1=0, esc_f2=0;
+	unsigned char esc_state = 0;
+	int esc;
 	int idx = cmd_index;
 	char erase_line[]={0x1b, '[', '2', 'K', '\0'};
     int err;
@@ -371,6 +372,13 @@ static void get_cmd(char *buf, char *promt)
         }
 
 #ifdef MODULE_TELNET
+        /* a serial byte is in c: the sockets stay readable for the next round */
+        if (FD_ISSET( ser0, &rd_res ))
+        {
+            FD_ZERO(&rd_res);
+            FD_SET(ser0, &rd_res);
+        }
+
         if(fd_telnet >= 0 && FD_ISSET(fd_telnet, &rd_res ))
         {       
             fd_client = accept( fd_telnet, (struct sockaddr *)&sa_client, &sa_client_len);
@@ -425,29 +433,16 @@ static void get_cmd(char *buf, char *promt)
             {
                 unsigned char ResponseOption[3];
 
-                ResponseOption[0] = TELNET_IAC;
-                switch (telnet_iac.cmd)
-                {
-                    case TELNET_DONT:
-                        ResponseOption[1] = TELNET_WONT;
-                        break;
-                    case TELNET_DO:
-                        ResponseOption[1] = TELNET_WILL;
-                        break;
-                    case TELNET_WONT:
-                        ResponseOption[1] = TELNET_DONT;
-                        break;
-                    default:    /* TELNET_WILL */
-                        ResponseOption[1] = TELNET_DO;
-                        break;
-                }
                 if (c == TELNET_ECHO)
                 {                
                     if ((telnet_iac.cmd == TELNET_WILL) || (telnet_iac.cmd == TELNET_DO))
                         isEACOMode = TRUE;                    
                 }
+                ResponseOption[0] = TELNET_IAC;
+                ResponseOption[1] = telnet_option_reply(&telnet_iac, c);
                 ResponseOption[2] = c;
-                telnet_write(ResponseOption, 3);
+                if (ResponseOption[1])
+                    telnet_write(ResponseOption, 3);
                 continue;
             }
 
@@ -571,6 +566,10 @@ static void get_cmd(char *buf, char *promt)
         }
 #endif // MODULE_TELNET //
 
+        esc = console_esc_feed(&esc_state, c);
+        if (esc == CONSOLE_ESC_PART)
+            continue;
+
        	switch (c) {
         	case 0x8:    /* drop through */
             case 0x7f:
@@ -609,18 +608,8 @@ static void get_cmd(char *buf, char *promt)
                     diag_printf("\r");
                 }
                 continue;
-            case 0x1b:
-				esc_f1 = 1;
-				continue;
-			case 0x5b:
-				if(esc_f1){
-					esc_f2 = 1;
-					continue;
-				}
-				esc_f1 = 0;
-				break;
 			case 0x41: // up
-				if(esc_f1 && esc_f2 ){
+				if(esc == CONSOLE_ESC_FINAL){
 					clen = 4;
                     diag_printf("%s", erase_line);
 					diag_printf("\r%s>", promt);
@@ -635,7 +624,7 @@ static void get_cmd(char *buf, char *promt)
 				}
 				break;
 			case 0x42: //down
-				if(esc_f1 && esc_f2 ){
+				if(esc == CONSOLE_ESC_FINAL){
 					clen = 4;
                     diag_printf("%s", erase_line);
 					diag_printf("\r%s>", promt);

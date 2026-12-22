@@ -9,7 +9,8 @@
  *  - the load of the last second and of the last 10 seconds (the Status page),
  *  - averages over 1, 5 and 15 minutes, updated every second with the same
  *    exponential decay as the Linux load average (the figures are a percentage of
- *    the CPU, not the number of runnable tasks Linux shows).
+ *    the CPU, not the number of runnable tasks Linux shows). Until a window is full
+ *    its average is the plain mean of the seconds so far.
  * Measuring costs a few instructions per tick and always runs; the previous
  * measurement used a busy thread that took the idle time it measured.
  */
@@ -41,12 +42,25 @@ static unsigned int win[10];			/* per-mille load of the last ten 100 ms slots */
 static unsigned int win_pos, samples;		/* samples: 100 ms slots since the start */
 static unsigned int load_1s, load_10s;		/* per mille */
 static unsigned long avg[3];			/* 1, 5, 15 min: per mille << LA_SHIFT */
+static unsigned int avg_n;			/* seconds in the averages, stops at LA_ONE */
 static unsigned int sec_sum, sec_n;		/* the current second, for the averages */
 static unsigned long acc_10s;			/* sum of the last 100 slots */
 static unsigned short hist[100];		/* the last 100 slots (10 s) */
 static unsigned int hist_pos;
 /* per second, for the console: WAITs, short WAITs, idle loops */
 static cyg_uint32 d_waits, d_short, d_loops, d_last_w, d_last_s, d_last_l;
+
+/* The average with its n-th one-second sample x (both << LA_SHIFT, n from 1); e is the decay of
+ * the window. The new sample weighs the larger of 1/n (plain mean: the first seconds, busy with
+ * the start, do not stay as a seed) and (LA_ONE - e) / LA_ONE (the normal decay) */
+static unsigned long cpuload_avg(unsigned long old, unsigned long x, unsigned int n, unsigned int e)
+{
+	if (n <= 1)
+		return x;
+	if (n < LA_ONE && n * (LA_ONE - e) < LA_ONE)
+		return (unsigned long)(((cyg_uint64)old * (n - 1) + x) / n);
+	return (unsigned long)(((cyg_uint64)old * e + (cyg_uint64)x * (LA_ONE - e)) >> LA_SHIFT);
+}
 
 /* alarm (DSR context, scheduler locked): every 10 ticks */
 static void cpuload_tick(cyg_handle_t alarm, cyg_addrword_t data)
@@ -80,13 +94,10 @@ static void cpuload_tick(cyg_handle_t alarm, cyg_addrword_t data)
 	if (++sec_n == 10) {
 		unsigned long x = (unsigned long)(sec_sum / 10) << LA_SHIFT;
 		static const unsigned int e[3] = { LA_EXP_1, LA_EXP_5, LA_EXP_15 };
-		for (i = 0; i < 3; i++) {
-			/* the first second seeds the averages: no slow climb from 0 after a restart */
-			if (samples == 10)
-				avg[i] = x;
-			else
-				avg[i] = (unsigned long)(((cyg_uint64)avg[i] * e[i] + (cyg_uint64)x * (LA_ONE - e[i])) >> LA_SHIFT);
-		}
+		if (avg_n < LA_ONE)
+			avg_n++;
+		for (i = 0; i < 3; i++)
+			avg[i] = cpuload_avg(avg[i], x, avg_n, e[i]);
 		sec_sum = sec_n = 0;
 		d_waits = hal_idle_waits - d_last_w; d_last_w = hal_idle_waits;
 		d_short = hal_idle_short - d_last_s; d_last_s = hal_idle_short;

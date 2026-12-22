@@ -138,16 +138,18 @@ static void drop_blocks(void)
 }
 /* The load buffer sits above 0x80000000 like the device RAM: CFG_load relies on the address
  * arithmetic to reject a record without its checksum object. */
+static int boot_low;	/* load buffer below 0x80000000: CFG_load must not depend on the address */
 static void *boot_malloc(size_t n)
 {
-	static void *ram;
-	if (!ram) {
-		ram = mmap((void *)0x80400000, 0x10000, PROT_READ | PROT_WRITE,
-			   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-		assert(ram == (void *)0x80400000);
+	static void *ram[2];
+	void *at = (void *)(boot_low ? 0x10000000 : 0x80400000);
+	if (!ram[boot_low]) {
+		ram[boot_low] = mmap(at, 0x10000, PROT_READ | PROT_WRITE,
+				     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+		assert(ram[boot_low] == at);
 	}
 	assert(n <= 0x10000);
-	return ram;
+	return ram[boot_low];
 }
 
 /* ---- configuration state of cfg_prof.c ---- */
@@ -228,7 +230,7 @@ struct state {
 	unsigned int data[2048];
 	cfgobj_list list;
 	struct cfg_flash_t pos;
-	int from_backup, erase_nobak, update_cnt, state_cnt;
+	int from_backup, erase_nobak, update_cnt, state_cnt, keep_off, keep_len;
 };
 static void keep(struct state *s)
 {
@@ -237,6 +239,7 @@ static void keep(struct state *s)
 	s->list = cfg_list; s->pos = cfg_flash;
 	s->from_backup = cfg_from_backup; s->erase_nobak = cfg_erase_nobak;
 	s->update_cnt = cfg_update_cnt; s->state_cnt = cfg_state_cnt;
+	s->keep_off = cfg_keep_off; s->keep_len = cfg_keep_len;
 }
 static void put_back(const struct state *s)
 {
@@ -245,6 +248,7 @@ static void put_back(const struct state *s)
 	cfg_list = s->list; cfg_flash = s->pos;
 	cfg_from_backup = s->from_backup; cfg_erase_nobak = s->erase_nobak;
 	cfg_update_cnt = s->update_cnt; cfg_state_cnt = s->state_cnt;
+	cfg_keep_off = s->keep_off; cfg_keep_len = s->keep_len;
 }
 
 /* Power on: RAM is lost, CFG_load chooses the copy and CFG_start repairs the window when the
@@ -265,6 +269,7 @@ static int boot(void)
 	memset(cfg_data, 0, sizeof(cfg_data));
 	memset(&cfg_flash, 0, sizeof(cfg_flash));
 	cfg_from_backup = cfg_erase_nobak = 0;
+	cfg_keep_off = cfg_keep_len = 0;
 	err = CFG_load(0);
 	boot_from_backup = !err && cfg_from_backup == 1;
 	ops = 0; fault_at = boot_at; fault_mode = boot_mode; fault_variant = boot_variant;
@@ -371,14 +376,14 @@ static void sc_from_backup(void)
 	plain_save();
 	damage_record();
 }
-static const struct { const char *name; void (*build)(void); int nobak; } scenarios[] = {
-	{ "append", sc_append, 0 }, { "window run-out", sc_runout, 0 }, { "backup sector full", sc_backup_full, 0 },
-	{ "no backup, append", sc_nobak_append, 1 }, { "no backup, run-out", sc_nobak_runout, 1 },
-	{ "loaded from backup", sc_from_backup, 0 },
+static const struct { const char *name; void (*build)(void); } scenarios[] = {
+	{ "append", sc_append }, { "window run-out", sc_runout }, { "backup sector full", sc_backup_full },
+	{ "no backup, append", sc_nobak_append }, { "no backup, run-out", sc_nobak_runout },
+	{ "loaded from backup", sc_from_backup },
 };
 
 static const char *scenario;
-static int failures, known, checks;
+static int failures, checks;
 static void broken(const char *what, int n, int mode, int variant, int m, int found)
 {
 	if (failures++ < 12)
@@ -402,7 +407,7 @@ static void recovers(int n, int mode, int variant)
 }
 
 /* second fault: power off during the save that follows the failed one */
-static void second_cut(const struct state *after, int old, int new, int nobak, int n, int mode, int variant)
+static void second_cut(const struct state *after, int old, int new, int n, int mode, int variant)
 {
 	int m, retry_ops, got, cut;
 
@@ -416,11 +421,7 @@ static void second_cut(const struct state *after, int old, int new, int nobak, i
 		got = boot();
 		if (got == old || got == new || got == 1000)
 			continue;
-		/* KNOWN DEFECT (see below), only without a backup copy */
-		if (nobak && got == -1)
-			known++;
-		else
-			broken("no whole copy after two faults", n, mode, variant, m, got);
+		broken("no whole copy after two faults", n, mode, variant, m, got);
 	}
 }
 
@@ -446,6 +447,46 @@ static const struct { const char *name; void (*build)(void); } repairs[] = {
 	{ "repair, first record", dmg_first }, { "repair, second record", dmg_second },
 	{ "repair, blank window", dmg_blank },
 };
+
+/* only a whole record (header, checksum object, matching checksum) is taken for the backup copy */
+static void check_record(void)
+{
+	int off, len;
+
+	sc_append();
+	off = cfg_flash.offset;
+	len = cfg_flash.len;
+	flsh_config_window(0);
+	assert(cfg_record_ok(off, len));
+	assert(!cfg_record_ok(off, len - 4) && !cfg_record_ok(off + 4, len - 4));
+	assert(!cfg_record_ok(-4, len) && !cfg_record_ok(off, 0) && !cfg_record_ok(off, (int)flsh_cfg_sz));
+	assert(!cfg_record_ok((int)flsh_cfg_sz - 8, len));
+	flashmem[TF_CFG_FIRST + off + 40] ^= 1;
+	assert(!cfg_record_ok(off, len));
+	memset(flashmem + TF_CFG_FIRST, 0xff, TF_CFG_END - TF_CFG_FIRST);
+	assert(!cfg_record_ok(off, len));
+}
+
+/* power went off before the checksum object of the new record was written */
+static void check_no_chksum(void)
+{
+	int low;
+
+	for (low = 0; low <= 1; low++) {
+		factory();
+		plain_save();
+		memset(flashmem + TF_CFG_FIRST + cfg_flash.offset + cfg_flash.len - 12, 0xff, 12);
+		boot_low = low;
+		assert(boot() == generation && boot_from_backup);	/* the backup copy */
+		factory();
+		plain_save();
+		memset(flashmem + TF_CFG_FIRST + cfg_flash.offset + cfg_flash.len - 12, 0xff, 12);
+		wipe_backup();
+		assert(boot() == -1);					/* never a part of a record */
+		assert(cfg_flash.len == (int)flsh_cfg_sz);		/* the next save erases */
+		boot_low = 0;
+	}
+}
 
 /* a fault at every operation of the repair itself */
 static void sweep_repair(void)
@@ -486,7 +527,7 @@ static void sweep_repair(void)
 				broken("no whole copy", n, mode, variant, 0, found);
 			keep(&after);
 			recovers(n, mode, variant);
-			second_cut(&after, gen, gen, 0, n, mode, variant);
+			second_cut(&after, gen, gen, n, mode, variant);
 		}
 		printf("cfg_save: %-22s %3d flash operations\n", scenario, total);
 	}
@@ -501,6 +542,9 @@ int main(void)
 	FlshParm.block_num = 32;
 	for (s = 0; s < 32; s++)
 		FlshParm.block[s] = 64;
+
+	check_record();
+	check_no_chksum();
 
 	/* loaded from the backup with a record that is not the first damaged: the repair at boot
 	 * leaves a window in which the first save works */
@@ -548,7 +592,7 @@ int main(void)
 				broken("error in the configuration window not reported", n, mode, variant, 0, found);
 			keep(&after);
 			recovers(n, mode, variant);
-			second_cut(&after, old, new, scenarios[s].nobak, n, mode, variant);
+			second_cut(&after, old, new, n, mode, variant);
 		}
 		printf("cfg_save: %-18s %3d flash operations\n", scenario, total);
 	}
@@ -557,13 +601,6 @@ int main(void)
 		printf("cfg_save: %d failure(s)\n", failures);
 		return 1;
 	}
-	/* KNOWN DEFECT: after a save that failed in the window, CFG_save sets cfg_flash.len =
-	 * flsh_cfg_sz, so the following save erases the window without copying the current record
-	 * to the backup first (the "cfg_flash.len < flsh_cfg_sz" condition). With no backup copy
-	 * yet (settings written by an older firmware) a power cut there leaves factory defaults.
-	 * When the firmware is fixed, known becomes 0: replace this assert with the plain check. */
-	assert(known);
-	printf("KNOWN DEFECT: no backup copy + failed save + power cut in the next one: factory defaults (%d cases)\n", known);
 	printf("PASS: settings save and boot repair survive an error, silent corruption or power cut at every flash operation (%d cases)\n", checks);
 	return 0;
 }

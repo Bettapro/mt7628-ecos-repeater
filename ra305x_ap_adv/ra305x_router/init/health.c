@@ -55,6 +55,41 @@ static struct health_event {
 	char text[EV_TEXT_MAX];
 } ev_tab[EV_MAX];
 static int ev_next, ev_count;
+static int ev_started;	/* "Started" is in the table */
+
+/* store a complete entry in the next slot (scheduler locked) */
+static void health_event_store(const struct health_event *ev)
+{
+	ev_tab[ev_next] = *ev;
+	ev_next = (ev_next + 1) % EV_MAX;
+	if (ev_count < EV_MAX)
+		ev_count++;
+}
+
+/* "Started" must be the oldest event of this run: clients join before the first health round, so
+ * whichever comes first, an event or the round, records it. It is dated at the start (uptime 0);
+ * without a clock yet, health_clock() fills in the time later */
+static void health_started(void)
+{
+	struct health_event ev;
+	unsigned long now;
+	int stored = 0;
+
+	if (ev_started)
+		return;
+	ev.up = 0;
+	now = wg_ecos_unix_time(0);
+	ev.when = now ? now - uptime_s() : 0;
+	snprintf(ev.text, sizeof(ev.text), "Started (%s)", restart_reason_text(restart_reason_last(0)));
+	cyg_scheduler_lock();
+	if (!ev_started) {	/* another thread may have been faster */
+		ev_started = stored = 1;
+		health_event_store(&ev);
+	}
+	cyg_scheduler_unlock();
+	if (stored)
+		diag_printf("event: %s\n", ev.text);
+}
 
 void health_event(const char *fmt, ...)
 {
@@ -68,11 +103,9 @@ void health_event(const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(ev.text, sizeof(ev.text), fmt, ap);
 	va_end(ap);
+	health_started();
 	cyg_scheduler_lock();
-	ev_tab[ev_next] = ev;
-	ev_next = (ev_next + 1) % EV_MAX;
-	if (ev_count < EV_MAX)
-		ev_count++;
+	health_event_store(&ev);
 	cyg_scheduler_unlock();
 	diag_printf("event: %s\n", ev.text);
 }
@@ -715,7 +748,6 @@ void health_clock_sync(void)
 
 void health_tick(void)
 {
-	static int first = 1;
 	unsigned long up = uptime_s();
 	void *dev = ra0_dev();
 
@@ -740,10 +772,7 @@ void health_tick(void)
 			full = 0;
 	}
 	LAN_dhcp_watch();	/* LAN DHCP retries still scheduled */
-	if (first) {
-		first = 0;
-		health_event("Started (%s)", restart_reason_text(restart_reason_last(0)));
-	}
+	health_started();	/* no event yet since the start */
 	health_clock();
 	health_uplink(dev, up);
 	health_clients(dev);

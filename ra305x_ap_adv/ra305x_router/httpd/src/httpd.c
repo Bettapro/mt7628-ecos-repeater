@@ -442,6 +442,7 @@ static void httpd_pend_hand(struct httpd_pend *p)
 	msg->fd = p->fd;
 	msg->ls = &listener[p->lif];
 	msg->lif = p->lif;
+	msg->ready = (unsigned long)cyg_current_time();
 
 	if (!cyg_mbox_tryput(httpd_conn_mbox_hdl, (void *)msg)) {
 		/* fail to put message */
@@ -572,6 +573,58 @@ static void httpd_drop_report(cyg_tick_count_t now)
 	diag_printf("[HTTPD]: worker queue full, %u connections dropped\n", httpd_drops);
 	httpd_drops = 0;
 	httpd_drop_logged = now;
+}
+
+/* Request line and headers, read by the only worker. Alone, a client has
+ * HTTPD_HEADER_TICKS and may be silent for HTTPD_HEADER_SILENT_TICKS. With other requests
+ * queued it is given up HTTPD_HEADER_BUSY_TICKS after it became readable, so a queue of
+ * unfinished requests expires together and not one after the other; the worker still spends
+ * HTTPD_HEADER_GRACE_TICKS on it, enough to read what arrived while it was queued. */
+#define HTTPD_HEADER_TICKS		1000	/* 10 s to receive them, whatever the pace */
+#define HTTPD_HEADER_SILENT_TICKS	500	/* 5 s */
+#define HTTPD_HEADER_BUSY_TICKS		200	/* 2 s */
+#define HTTPD_HEADER_GRACE_TICKS	20	/* 0.2 s */
+#define HTTPD_HEADER_POLL_TICKS		10	/* how soon a new queued request is noticed */
+
+/* 1 when a request still incomplete must give way to the queued ones; start: the worker
+ * took it, ready: it was handed to the worker (low bits of the tick count) */
+static int httpd_header_give_way(unsigned long now, unsigned long start, unsigned long ready)
+{
+	return now - ready >= HTTPD_HEADER_BUSY_TICKS && now - start >= HTTPD_HEADER_GRACE_TICKS
+	       && cyg_mbox_peek(httpd_conn_mbox_hdl) > 0;
+}
+
+/* waits for more header bytes (or EOF, or an error: the read tells). 0: give up */
+static int httpd_header_wait(int fd, unsigned long start, unsigned long ready)
+{
+	unsigned long now, since = (unsigned long)cyg_current_time();
+	fd_set fds;
+	struct timeval tv;
+
+	for (;;) {
+		now = (unsigned long)cyg_current_time();
+
+		if (now - start >= HTTPD_HEADER_TICKS || now - since >= HTTPD_HEADER_SILENT_TICKS)
+			return 0;
+
+		if (httpd_header_give_way(now, start, ready)) {
+			/* a reset, as in httpd_drop(): the client may never close its side */
+			struct linger lg;
+
+			lg.l_onoff = 1;
+			lg.l_linger = 0;
+			setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+			return 0;
+		}
+
+		FD_ZERO(&fds);
+		FD_SET(fd, &fds);
+		tv.tv_sec = 0;
+		tv.tv_usec = HTTPD_HEADER_POLL_TICKS * 10000;
+
+		if (select(fd + 1, &fds, (fd_set *)NULL, (fd_set *)NULL, &tv) != 0)
+			return 1;
+	}
 }
 
 void HTTPD_daemon(cyg_addrword_t data)
@@ -864,7 +917,6 @@ unsigned int write_flsh_cfg_fwm_off = 0;
 
 #define HTTPD_OUT_BUF	1460	/* output buffer of a connection: one Ethernet TCP segment */
 #define HTTPD_HEADER_MAX	8192	/* request line and headers */
-#define HTTPD_HEADER_TICKS	1000	/* 10 s to receive them, whatever the pace */
 #define HTTPD_SEND_TIMEOUT_S	10	/* a send that makes no progress for this long fails (client out of range) */
 /* Body of a POST: 10 s plus 100 ticks per 16 KB, that is a client must keep up 16 KB/s. The
  * 1 MiB firmware image gets about 74 s on the LAN, a client sending a byte every few seconds
@@ -995,6 +1047,7 @@ static void handle_request(struct httpmsg *msg)
 	char buf[2048];//old value[1024]
 	int r;
 	cyg_tick_count_t deadline, body_deadline;
+	unsigned long header_start;
 
 	LEA_DBG("New http request...\n");
 	/* Initialize the request variables. */
@@ -1033,6 +1086,7 @@ static void handle_request(struct httpmsg *msg)
 
 	/* request line and headers: read before any check, so bounded in size and in time
 	 * (HTTPD_daemon hands the connection over only when data has arrived) */
+	header_start = (unsigned long)cyg_current_time();
 	deadline = cyg_current_time() + HTTPD_HEADER_TICKS;
 
 	for (;;) {
@@ -1041,6 +1095,9 @@ static void handle_request(struct httpmsg *msg)
 				    "Request headers too large." );
 			goto err;
 		}
+
+		if (!httpd_header_wait(req->conn_fd, header_start, msg->ready))
+			goto err;
 
 		r = httpd_read_by(req, buf, sizeof(buf), deadline);
 

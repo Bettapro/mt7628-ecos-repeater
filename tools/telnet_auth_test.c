@@ -1,6 +1,6 @@
 /* Host test for cli/telnet_auth.h: attempt limit, discard of queued input,
- * option negotiation parser, input accepted before login, bounded output,
- * idle limit and pacing of the "still allowed" check.
+ * option negotiation parser and replies, input accepted before login, bounded
+ * output, idle limit, pacing of the "still allowed" check and console arrow keys.
  * Built by tools/test_wifi_ui.py with -DCMD_PROC_AUTH_HOST_TEST and -I cli. */
 #include <assert.h>
 #include <stdio.h>
@@ -228,6 +228,69 @@ static void test_allowed_check(void)
 	assert(telnet_allowed_check_due(149, &last) && last == 149);
 }
 
+/* reply to IAC cmd opt, fed as the daemon does */
+static int reply(struct telnet_iac *s, int cmd, int opt)
+{
+	assert(telnet_iac_feed(s, TELNET_IAC) == TELNET_IAC_NONE);
+	assert(telnet_iac_feed(s, cmd) == TELNET_IAC_NONE);
+	assert(telnet_iac_feed(s, opt) == TELNET_IAC_OPTION);
+	return telnet_option_reply(s, opt);
+}
+
+static void test_option_reply(void)
+{
+	struct telnet_iac s;
+	int i, opt;
+
+	telnet_iac_reset(&s);
+
+	/* ECHO and SUPPRESS-GO-AHEAD: mirrored, every time */
+	for (i = 0; i < 2; i++)
+		for (opt = 1; opt <= 3; opt += 2) {
+			assert(reply(&s, TELNET_DO, opt) == TELNET_WILL);
+			assert(reply(&s, TELNET_WILL, opt) == TELNET_DO);
+			assert(reply(&s, TELNET_DONT, opt) == TELNET_WONT);
+			assert(reply(&s, TELNET_WONT, opt) == TELNET_DONT);
+		}
+
+	/* all the others: refused once, WONT and DONT never answered */
+	for (opt = 0; opt < 256; opt++) {
+		if (opt == TELNET_OPT_ECHO || opt == TELNET_OPT_SGA)
+			continue;
+		assert(reply(&s, TELNET_WONT, opt) == 0 && reply(&s, TELNET_DONT, opt) == 0);
+		assert(reply(&s, TELNET_DO, opt) == TELNET_WONT);
+		assert(reply(&s, TELNET_DO, opt) == 0);
+		assert(reply(&s, TELNET_WILL, opt) == TELNET_DONT);
+		assert(reply(&s, TELNET_WILL, opt) == 0 && reply(&s, TELNET_DO, opt) == 0);
+		assert(reply(&s, TELNET_WONT, opt) == 0 && reply(&s, TELNET_DONT, opt) == 0);
+	}
+
+	/* a new connection is answered again */
+	telnet_iac_reset(&s);
+	assert(reply(&s, TELNET_DO, 31) == TELNET_WONT && reply(&s, TELNET_WILL, 31) == TELNET_DONT);
+}
+
+/* 'T' text, 'P' part of a sequence, 'F' final byte */
+static void esc_is(const char *in, const char *want)
+{
+	unsigned char state = 0;
+	int i;
+
+	for (i = 0; in[i]; i++)
+		assert("TPF"[console_esc_feed(&state, in[i])] == want[i]);
+}
+
+static void test_console_esc(void)
+{
+	esc_is("AB[", "TTT");
+	esc_is("\x1b[AAB", "PPFTT");
+	esc_is("\x1b[BB[A", "PPFTTT");
+	esc_is("\x1b[CA", "PPFT");
+	esc_is("\x1bxA", "PTT");
+	esc_is("\x1bx[A", "PTTT");
+	esc_is("\x1b\x1b[A", "PPPF");
+}
+
 int main(void)
 {
 	struct fake f;
@@ -281,6 +344,8 @@ int main(void)
 	test_iac_and_login_input();
 	test_send_and_idle();
 	test_allowed_check();
+	test_option_reply();
+	test_console_esc();
 
 	printf("PASS\n");
 	return 0;

@@ -1,10 +1,12 @@
 /* Telnet login helpers for cli/cmd_proc.c: attempt limit, discard of the
  * input queued while a wrong password was being refused, option negotiation
- * parser, input accepted before login, bounded output, idle limit and pacing of
- * the "still allowed" check.
+ * parser and replies, input accepted before login, bounded output, idle limit,
+ * pacing of the "still allowed" check and the arrow keys of the console.
  * Pure functions, so tools/telnet_auth_test.c can build them on the host. */
 #ifndef TELNET_AUTH_H
 #define TELNET_AUTH_H
+
+#include <string.h>
 
 /* wrong passwords allowed on one connection; the last one closes it */
 #define TELNET_AUTH_MAX_FAILS	3
@@ -120,12 +122,14 @@ static inline int telnet_send_all(void *ctx, int (*wr)(void *, const char *, int
 struct telnet_iac {
 	unsigned char state;
 	unsigned char cmd;	/* WILL, WONT, DO or DONT waiting for its option */
+	/* options already refused on this connection, one bit each */
+	unsigned char refused_do[32];
+	unsigned char refused_will[32];
 };
 
 static inline void telnet_iac_reset(struct telnet_iac *s)
 {
-	s->state = TELNET_ST_DATA;
-	s->cmd = 0;
+	memset(s, 0, sizeof(*s));	/* TELNET_ST_DATA is 0 */
 }
 
 /* Feed one received byte. IAC IAC is the data byte 255; a subnegotiation
@@ -160,6 +164,62 @@ static inline int telnet_iac_feed(struct telnet_iac *s, unsigned char c)
 		s->state = TELNET_ST_IAC;
 		return TELNET_IAC_NONE;
 	}
+}
+
+#define TELNET_OPT_ECHO		1
+#define TELNET_OPT_SGA		3	/* suppress go ahead */
+
+/* Verb to answer with (IAC verb opt) after TELNET_IAC_OPTION, or 0 for no answer.
+ * ECHO and SUPPRESS-GO-AHEAD are mirrored. Every other option is refused, once per
+ * option: DO gets WONT, WILL gets DONT, WONT and DONT get nothing, so no loop. */
+static inline unsigned char telnet_option_reply(struct telnet_iac *s, unsigned char opt)
+{
+	unsigned char *refused, bit = 1 << (opt & 7);
+
+	if (opt == TELNET_OPT_ECHO || opt == TELNET_OPT_SGA) {
+		switch (s->cmd) {
+		case TELNET_DONT:
+			return TELNET_WONT;
+		case TELNET_DO:
+			return TELNET_WILL;
+		case TELNET_WONT:
+			return TELNET_DONT;
+		default:	/* TELNET_WILL */
+			return TELNET_DO;
+		}
+	}
+	if (s->cmd == TELNET_DO)
+		refused = s->refused_do;
+	else if (s->cmd == TELNET_WILL)
+		refused = s->refused_will;
+	else
+		return 0;
+	if (refused[opt >> 3] & bit)
+		return 0;
+	refused[opt >> 3] |= bit;
+	return s->cmd == TELNET_DO ? TELNET_WONT : TELNET_DONT;
+}
+
+#define CONSOLE_ESC_TEXT	0	/* not part of a sequence */
+#define CONSOLE_ESC_PART	1	/* ESC or the '[' after it */
+#define CONSOLE_ESC_FINAL	2	/* the byte that ends ESC [ x */
+
+/* Feed every console byte: *state (0 at start) goes back to 0 after any byte that
+ * does not continue a sequence, so a later 'A' is not taken as an arrow key. */
+static inline int console_esc_feed(unsigned char *state, unsigned char c)
+{
+	unsigned char was = *state;
+
+	*state = 0;
+	if (c == 0x1b) {
+		*state = 1;
+		return CONSOLE_ESC_PART;
+	}
+	if (was && c == '[') {
+		*state = 2;
+		return CONSOLE_ESC_PART;
+	}
+	return was == 2 ? CONSOLE_ESC_FINAL : CONSOLE_ESC_TEXT;
 }
 
 /* One byte of user name or password: text is appended (up to cap - 1),

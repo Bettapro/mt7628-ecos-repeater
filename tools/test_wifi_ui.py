@@ -28,7 +28,7 @@ GROUPS = (
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'client_watch', 'dhcps_send', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
     'smoke', 'health_diag',
-    'cfg_save', 'reboot_guard',
+    'cfg_save', 'reboot_guard', 'cpuload',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -528,6 +528,10 @@ with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     printf_fn = printf_fn[:printf_fn.index('\n}\n')]
     assert 'telnet_write(message, messagelen);' in printf_fn and 'FD_' not in printf_fn and 'close(' not in printf_fn, 'telnet_printf leaves the close to get_cmd'
     assert 'telnet_lost || telnet_login_idle(' in cp, 'get_cmd closes lost and idle clients'
+    assert 'ResponseOption[1] = telnet_option_reply(&telnet_iac, c);' in cp and 'if (ResponseOption[1])' in cp, 'telnet options answered by telnet_option_reply'
+    ser_first = cp[cp.index('/* a serial byte is in c'):cp.index('fd_client = accept(')]
+    assert 'if (FD_ISSET( ser0, &rd_res ))' in ser_first and 'FD_ZERO(&rd_res);' in ser_first and 'FD_SET(ser0, &rd_res);' in ser_first, 'a serial byte is not overwritten by the telnet client'
+    assert cp.index('esc = console_esc_feed(&esc_state, c);') < cp.index('switch (c) {\n        	case 0x8:') and 'esc_f1' not in cp, 'the escape state is fed every console byte'
     print('PASS: source assertions, telnet closes after 3 wrong passwords')
 
 # Routed networks and isolation rules (init/net_extra.c)
@@ -1081,11 +1085,19 @@ assert putc.index('HAL_DISABLE_INTERRUPTS(old);') < putc.index('ring[i & (LOG_SI
 # flash: an erase that does not finish is an error; kept data read back
 spi_src = (repo / 'packages/devs/flash/spi/ra305x/v3_0/src/mx25lxxx.c').read_bytes().decode('latin1').replace('\r\n', '\n')
 erase = c_function(spi_src, 'static int mx25lxxx_erase_sector(struct cyg_flash_dev *dev, cyg_flashaddr_t block_base)')
-assert erase.count('retval = raspi_wait_ready(950) ? CYG_FLASH_ERR_ERASE : CYG_FLASH_ERR_OK;') == 2 and 'retval = CYG_FLASH_ERR_OK;' not in erase
+assert erase.count('retval = raspi_wait_ready(1500) ? CYG_FLASH_ERR_ERASE : CYG_FLASH_ERR_OK;') == 2 and 'retval = CYG_FLASH_ERR_OK;' not in erase
+assert 'tBE2' in erase and 'raspi_wait_ready(950)' not in spi_src, 'erase wait above the datasheet maximum (VS011)'
 flsh_src = source_of('drivers/flshdrv.c')
 ferase = c_function(flsh_src, 'int flsh_erase(unsigned int addr, unsigned int len)')
 assert ferase.count('flsh_verify(') == 2 and 'if (rc != CYG_FLASH_ERR_OK) {' in ferase, 'program-back verified, a failed erase stops'
 assert 'static int flsh_verify(cyg_flashaddr_t a, const char *p, unsigned int len)' in flsh_src
+commit_prof = source_of('cfg/cfg_prof.c')
+commit = c_function(commit_prof, 'int CFG_commit(int id)\n{')
+assert 'CFG_commit: %d change(s), last key %s (%08x), flags %x, caller %08x\\n' in commit
+assert 'CFG_id2str(cfg_last_cid), cfg_last_cid, id,' in commit and '__builtin_return_address(0)' in commit
+load_fn = c_function(commit_prof, 'int CFG_load(')
+assert re.search(r'if \(!rc && cfg_from_backup == 1\) \{.*?cfg_flash\.offset = 0;\s*cfg_flash\.len = flsh_cfg_sz;', load_fn, re.S), 'after a load from the backup copy the next save erases the main window'
+assert 'cfg_last_cid = cid;' in c_function(commit_prof, 'static void cfg_count_update(unsigned int cid)')
 
 # time after the 2036 NTP rollover, seed saved under the group lock, random pool locked
 wg_src = source_of('wg/wg_ecos.c')
@@ -1273,7 +1285,7 @@ assert '500000' not in wait and 'cyg_current_time()' in wait and '#include <cyg/
 assert 'unsigned int ms = (unsigned int)sleep_ms * 2 + 20;' in wait and 'max_polls = ms * 100' in wait and 'udelay(10);' in wait, 'twice the requested time plus 20 ms; the poll count bounds it if the clock does not run'
 assert 'cyg_uint8 busy = SR_WIP;' in wait and wait.index('spi_chip_info->id == MFR_ATMEL') < wait.index('busy |= SR_EPE;') and 'SR_WIP | SR_EPE' not in wait, 'SR_EPE counts only on the Atmel AT25DF'
 assert '#define MFR_ATMEL\t\t0x1f' in spi_src
-assert 'raspi_wait_ready(950)' in spi_src and wait.index('raspi_read_sr(&sr)') < wait.index('return 0;') < wait.index('flash: not ready after')
+assert 'raspi_wait_ready(1500)' in spi_src and wait.index('raspi_read_sr(&sr)') < wait.index('return 0;') < wait.index('flash: not ready after')
 # 3.6.13 review fixes: login limiter during a refusal, group read deadline, SNTP era 1, timeout table
 auth_fx = source_of('websrc/auth/auth_v2/auth_check.c')
 assert 'auth_refused = s >= 0 && auth_fail[s].until > now;' in auth_fx, 'a refused address is still checked'
@@ -1345,7 +1357,8 @@ assert '| 0x20000000U' in rr_src and 'extern unsigned char restart_reason_area[]
 main_src = source_of('init/main.c')
 assert main_src.index('restart_reason_take(0);') < main_src.index('logbuf_capture();') < main_src.index('CFG_start(1);'), 'the record is read first thing in main()'
 health_src = source_of('init/health.c')
-assert 'health_event("Started (%s)", restart_reason_text(restart_reason_last(0)));' in health_src and 'health_event("Started");' not in health_src, 'the Started event carries the reason'
+assert 'snprintf(ev.text, sizeof(ev.text), "Started (%s)", restart_reason_text(restart_reason_last(0)));' in health_src and 'health_event("Started' not in health_src, 'the Started event carries the reason'
+assert 'health_started();' in c_function(health_src, 'void health_tick(void)') and 'health_started();' in c_function(health_src, 'void health_event(const char *fmt, ...)'), '"Started" is recorded by the first event or round'
 assert health_src.index('restart_reason_set(RR_UPLINK, 0);') < health_src.index('mon_snd_cmd(MON_CMD_REBOOT);', health_src.index('restart_reason_set(RR_UPLINK, 0);')) and health_src.index('health_event("Restarting: %s", d);') < health_src.index('restart_reason_set(RR_UPLINK, 0);'), 'uplink restart announces its reason'
 sched_src = source_of('init/sched.c')
 # default time zone: UTC in the firmware, in the factory settings and on the page
@@ -1585,9 +1598,19 @@ with tempfile.TemporaryDirectory(prefix='tomada-health-brief-') as temp:
     binary = Path(temp) / 'test'
     ev_text_max = re.search(r'#define HEALTH_EVENT_TEXT_MAX	(\d+)', source_of('include/health.h')).group(1)
     ev_def = health_src[health_src.index('#define EV_MAX'):health_src.index('static int ev_next, ev_count;') + len('static int ev_next, ev_count;')]
-    cfile.write_text((repo / 'tools/health_brief_test.c').read_text().replace('/* IMPLEMENTATION */', ev_def + chr(10) + c_function(health_src, 'static int health_event_amend(')))
+    started = health_src[health_src.index('static int ev_started;'):health_src.index('/* i-th event from the newest')] + c_function(health_src, 'static void health_clock(void)')
+    cfile.write_text((repo / 'tools/health_brief_test.c').read_text().replace('/* IMPLEMENTATION */', ev_def + chr(10) + c_function(health_src, 'static int health_event_amend(')).replace('/* STARTED */', started))
     run('health_brief', ['gcc', '-std=gnu99', '-Wall', f'-DHEALTH_EVENT_TEXT_MAX={ev_text_max}', str(cfile), '-o', str(binary)], check=True)
     run('health_brief', [str(binary)], check=True)
+with tempfile.TemporaryDirectory(prefix='tomada-cpuload-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cpu_src = source_of('cli/cmd_cpuload.c')
+    la = cpu_src[cpu_src.index('#define LA_SHIFT'):cpu_src.index('static cyg_alarm cpuload_alarm_obj;')]
+    cfile.write_text((repo / 'tools/cpuload_test.c').read_text().replace('/* IMPLEMENTATION */', la + c_function(cpu_src, 'static unsigned long cpuload_avg(')))
+    run('cpuload', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    run('cpuload', [str(binary)], check=True)
+assert 'avg[i] = cpuload_avg(avg[i], x, avg_n, e[i]);' in c_function(source_of('cli/cmd_cpuload.c'), 'static void cpuload_tick('), 'the averages go through cpuload_avg'
 # behaviour of health_wrong_psk and health_clients with stubbed kernel and driver calls (B2, B3, B10)
 with tempfile.TemporaryDirectory(prefix='tomada-health-flow-') as temp:
     cfile = Path(temp) / 'test.c'

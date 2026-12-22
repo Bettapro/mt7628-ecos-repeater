@@ -137,6 +137,7 @@ struct httpmsg{
 	int fd;
 	struct listen_sock *ls;
 	unsigned char lif;
+	unsigned long ready;	/* tick when handed to HTTPD_process */
 };
 
 // typedef void vFunc();

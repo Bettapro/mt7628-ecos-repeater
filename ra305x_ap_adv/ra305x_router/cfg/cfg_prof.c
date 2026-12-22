@@ -243,12 +243,16 @@ static int cfg_is_state_key(unsigned int cid)
            k == (unsigned int)(CFG_WLN_CLN_MAC & 0xffffff00U);
 }
 
+static unsigned int cfg_last_cid;      /* last user key changed: for the CFG_commit message */
+
 static void cfg_count_update(unsigned int cid)
 {
     if (cfg_is_state_key(cid))
         cfg_state_cnt++;
-    else
+    else {
         cfg_update_cnt++;
+        cfg_last_cid = cid;
+    }
 }
 
 // FUNCTION
@@ -1390,10 +1394,14 @@ retry:
 
 			len = endp - (unsigned int) p ;
 			ep = cfg_find( (char*)p, len, CFG_ID_CHKSUM );
-			if ( ep )
-				cfg_flash.len = (unsigned int ) ep - (unsigned int) p + (sizeof(*p) + 4) ;
-			else
-				cfg_flash.len = endp - (unsigned int ) ep ;
+			if ( !ep ) {
+				/* save interrupted before the checksum object: not a whole record
+				 * (cfg_flash.len stays at the window size: the next write erases) */
+				diag_printf("CFG_load: Error, No chksum found\n");
+				rc = CFG_ETYPE;
+				goto errout;
+			}
+			cfg_flash.len = (unsigned int ) ep - (unsigned int) p + (sizeof(*p) + 4) ;
 			
 			diag_printf("CFG_load: flash offset=%04x, len=%04x\n", cfg_flash.offset, cfg_flash.len );	 
 			break;
@@ -1411,24 +1419,17 @@ retry:
 		goto errout;
 	}
 
-	if (ep)
+	len=(unsigned int)ep - (unsigned int)p ;
+	chksum = chk_sum( (int*)p, len );
+	CFG_get(CFG_ID_CHKSUM, &org_sum);
+	if (org_sum != chksum )
 	{
-		len=(unsigned int)ep - (unsigned int)p ;
-		chksum = chk_sum( (int*)p, len );
-		CFG_get(CFG_ID_CHKSUM, &org_sum);
-		if (org_sum != chksum )
-		{
-			diag_printf("CFG_load: Chksum err,org=%08x, calculated=%08x\n", org_sum, chksum);
-			/* damaged copy: prefer the backup copy, if any (otherwise as before) */
-			if (!cfg_from_backup) {
-				rc = CFG_ETYPE;
-				goto errout;
-			}
+		diag_printf("CFG_load: Chksum err,org=%08x, calculated=%08x\n", org_sum, chksum);
+		/* damaged copy: prefer the backup copy, if any (otherwise as before) */
+		if (!cfg_from_backup) {
+			rc = CFG_ETYPE;
+			goto errout;
 		}
-	}
-	else
-	{
-		diag_printf("CFG_load: Error, No chksum found\n");
 	}
 
 	if (_cfgfmw_idstr != NULL) {
@@ -1530,6 +1531,12 @@ errout:
 				goto retry;
 			}
 		}
+	}
+	if (!rc && cfg_from_backup == 1) {
+		/* offset and length found above are those of the backup copy: the main one is
+		 * not valid, so the next save must erase its window and not append to it */
+		cfg_flash.offset = 0;
+		cfg_flash.len = flsh_cfg_sz;
 	}
 	if (cfgbuf != NULL)
 		free(cfgbuf);
@@ -2036,6 +2043,36 @@ static void cfg_save_unlock(void)
     cyg_mutex_unlock(&cfg_save_mx);
 }
 
+/* The last whole record in the window after a failed save: cfg_flash then no longer points
+ * at it (offset 0, len = window: the next save erases). len 0: none. */
+static int cfg_keep_off, cfg_keep_len;
+
+/* 1 if the flash holds a whole record at window offset off: header object first, checksum
+ * object last, checksum matching. */
+static int cfg_record_ok(int off, int len)
+{
+    unsigned int w[64], head[3], tail[3], sum=0;
+    int pos, n, body = len - (int)(sizeof(cfgobj) + 4);
+
+    if (off < 0 || body < (int)sizeof(head) || (len & 3) || len > (int)flsh_cfg_sz ||
+        off > (int)flsh_cfg_sz - len)
+        return 0;
+    if (flsh_read(flsh_cfg_off + off, (unsigned int)head, sizeof(head)) ||
+        flsh_read(flsh_cfg_off + off + body, (unsigned int)tail, sizeof(tail)))
+        return 0;
+    if (head[0] != CFG_ID_HEADER || head[1] != 4 || head[2] != CFG_HEADER_MAGIC ||
+        tail[0] != CFG_ID_CHKSUM || tail[1] != 4)
+        return 0;
+    for (pos=0; pos<body; pos+=n) {
+        n = body-pos;
+        if (n > (int)sizeof(w)) n = sizeof(w);
+        if (flsh_read(flsh_cfg_off + off + pos, (unsigned int)w, n))
+            return 0;
+        sum += chk_sum((int *)w, n);
+    }
+    return sum == tail[2];
+}
+
 int CFG_save(int id)
 {
     int rc =-1;
@@ -2045,7 +2082,7 @@ int CFG_save(int id)
     int savep = -1;
     unsigned int old_offset=cfg_flash.offset, old_len=cfg_flash.len;
     unsigned char verify[256];
-    int vpos, writing_started=0;
+    int vpos, writing_started=0, verified=0;
     char *snap = NULL;
 
     if (!flsh_config_is_open() || cfg_save_owner != cyg_thread_self()) return -1;
@@ -2102,14 +2139,22 @@ int CFG_save(int id)
 
     if ( ( cfg_flash.offset +  cfg_flash.len + len ) > flsh_cfg_sz )
     {
+        int cur_off = cfg_flash.offset, cur_len = cfg_flash.len;
+        int kept = cur_len == (int)flsh_cfg_sz && cfg_record_ok(cfg_keep_off, cfg_keep_len);
+
         diag_printf("CFG_save: flsh run-out, erase.\n");
+        if (kept) {
+            cur_off = cfg_keep_off;
+            cur_len = cfg_keep_len;
+        }
         /* the erase below leaves no main copy until the new record is written:
          * make sure the backup holds the current record (normally it already
-         * does and nothing is written); skipped when there is no known-good record */
-        if (cfg_from_backup == 0 && cfg_flash.offset >= 0 && cfg_flash.len > 0 &&
-            (unsigned int)cfg_flash.len < flsh_cfg_sz &&
-            (unsigned int)(cfg_flash.offset + cfg_flash.len) <= flsh_cfg_sz) {
-            if (cfg_backup_write(flsh_cfg_off + cfg_flash.offset, cfg_flash.len)) {
+         * does and nothing is written); skipped when there is no known-good record. After
+         * a failed save that record is the one remembered then, checked again above */
+        if (kept || (cfg_from_backup == 0 && cur_off >= 0 && cur_len > 0 &&
+            (unsigned int)cur_len < flsh_cfg_sz &&
+            (unsigned int)(cur_off + cur_len) <= flsh_cfg_sz)) {
+            if (cfg_backup_write(flsh_cfg_off + cur_off, cur_len)) {
                 /* the current record exists nowhere else: a power loss between the erase
                  * and the new record would leave factory defaults. The save is refused
                  * (the next one tries again); after 3 refusals in a row the erase goes
@@ -2125,7 +2170,7 @@ int CFG_save(int id)
             }
         }
         cfg_erase_nobak = 0;
-        /* scheduler not locked: the erase takes up to about a second, and with the scheduler
+        /* scheduler not locked: the erase can take seconds (limit about 4 s), and with the scheduler
          * locked no DSR ran (Wi-Fi and Ethernet receive rings overflowed); the flash layer
          * has its own lock and this save holds cfg_save_mx */
         writing_started=1;
@@ -2159,6 +2204,7 @@ int CFG_save(int id)
         rc=flsh_read(flsh_cfg_off+cfg_flash.offset+vpos,(unsigned int)verify,n);
         if(rc || memcmp(verify,snap+vpos,n)) { rc=-1; goto err; }
     }
+    verified = 1;
     if (savep >= 0 )
     {
         int zero = 0;
@@ -2182,6 +2228,20 @@ int CFG_save(int id)
 err:
     if (snap)
         free(snap);
+    if (rc && writing_started) {
+        /* keep track of the record that is still whole: the new one if only retiring the
+         * old header failed, else the previous one (if the flash still holds it) */
+        if (verified) {
+            cfg_keep_off = cfg_flash.offset;
+            cfg_keep_len = cfg_flash.len;
+        }
+        else if (old_len < flsh_cfg_sz) {
+            cfg_keep_off = old_offset;
+            cfg_keep_len = old_len;
+        }
+    }
+    if (!rc)
+        cfg_keep_len = 0;
     if (rc) {
         cfg_flash.offset=writing_started ? 0 : old_offset;
         cfg_flash.len=writing_started ? flsh_cfg_sz : old_len;
@@ -2313,7 +2373,11 @@ int CFG_commit(int id)
 	int update_cnt = 0;
 	
 	if (cfg_update_cnt)
-		diag_printf("CFG_commit: %d update!\n", cfg_update_cnt);
+		/* key name and id only, never the value; the caller address is looked up in the
+		 * symbols of the image (xrouter.elf) */
+		diag_printf("CFG_commit: %d change(s), last key %s (%08x), flags %x, caller %08x\n",
+			cfg_update_cnt, CFG_id2str(cfg_last_cid), cfg_last_cid, id,
+			(unsigned int)__builtin_return_address(0));
 	if (cfg_verify_flag)
 		cfg_verify_chk();
 

@@ -1,5 +1,6 @@
 /* Host test of the table of the accepted, not yet readable connections of the web server
- * (httpd/src/httpd.c): which connections reach the single worker and which are dropped. */
+ * (httpd/src/httpd.c): which connections reach the single worker and which are dropped,
+ * and how long the worker waits for the headers of one. */
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -17,7 +18,7 @@
 typedef unsigned long long cyg_tick_count_t;
 typedef unsigned long cyg_handle_t;
 struct listen_sock { int s; unsigned int access; };
-struct httpmsg { int fd; struct listen_sock *ls; unsigned int ip; int lif; };
+struct httpmsg { int fd; struct listen_sock *ls; unsigned int ip; int lif; unsigned long ready; };
 
 static struct listen_sock listener[1] = { { LS, 0 } };
 static int (*http_access_check)(struct sockaddr *client_address);
@@ -28,6 +29,8 @@ static cyg_tick_count_t now;
 static struct { unsigned int ip; int open, readable, reset, linger0, worker; } conn[FDS];
 static int queue[FDS], queued, taken, next_fd;
 static int mbox_room, logs, last_logged;
+/* header wait: queued requests from tick queued_at, data on the socket at data_at */
+static cyg_tick_count_t queued_at, data_at;
 
 static cyg_tick_count_t cyg_current_time(void) { return now; }
 static void cyg_thread_delay(int ticks) { (void)ticks; }
@@ -57,11 +60,17 @@ static int cyg_mbox_tryput(cyg_handle_t h, void *item)
 	return 1;
 }
 
+static int cyg_mbox_peek(cyg_handle_t h)
+{
+	(void)h;
+	return now >= queued_at;
+}
+
 static int fake_select(int nfd, fd_set *in, fd_set *out, fd_set *ex, struct timeval *tv)
 {
 	int fd, n = 0;
 
-	(void)out; (void)ex; (void)tv;
+	(void)out; (void)ex;
 	for (fd = 0; fd < nfd; fd++) {
 		if (!FD_ISSET(fd, in))
 			continue;
@@ -69,6 +78,13 @@ static int fake_select(int nfd, fd_set *in, fd_set *out, fd_set *ex, struct time
 			n++;
 		else
 			FD_CLR(fd, in);
+	}
+	/* a wait with nothing ready: its time passes, then the data may be there */
+	if (n == 0 && tv && tv->tv_usec) {
+		now += tv->tv_usec / 10000;
+		if (now >= data_at)
+			for (fd = 0; fd < nfd; fd++)
+				conn[fd].readable = conn[fd].open;
 	}
 	return n;
 }
@@ -118,6 +134,7 @@ static void reset(void)
 	next_fd = 10;
 	now = 5000;
 	mbox_room = FDS;
+	queued_at = data_at = ~0ULL;
 	httpd_drops = 0;
 	httpd_drop_logged = 0;
 	for (k = 0; k < HTTPD_PEND_MAX; k++)
@@ -183,6 +200,64 @@ static int count(int first, int last, int what)	/* 0: open, 1: reset, 2: at the 
 	for (fd = first; fd <= last; fd++)
 		n += what == 0 ? conn[fd].open : what == 1 ? conn[fd].reset : conn[fd].worker;
 	return n;
+}
+
+/* the worker takes, at tick 'now', a connection handed to it 'waited' ticks before and
+ * waits for its next bytes: returns the ticks it waited, *got tells the outcome */
+static int header_wait(int waited, int started, int *got)
+{
+	cyg_tick_count_t begin = now;
+	int fd = next_fd++;
+
+	conn[fd].open = 1;
+	*got = httpd_header_wait(fd, (unsigned long)(now - started),
+				 (unsigned long)(now - waited));
+	/* given up for the queued ones: reset; otherwise left to the caller to close */
+	assert(conn[fd].linger0 == (!*got && now >= queued_at));
+	return (int)(now - begin);
+}
+
+static void test_header_wait(void)
+{
+	int got;
+
+	/* no queue: 5 s of silence, or 10 s in all, as before */
+	reset();
+	assert(header_wait(0, 0, &got) == HTTPD_HEADER_SILENT_TICKS && !got);
+	reset();
+	assert(header_wait(900, 900, &got) == HTTPD_HEADER_TICKS - 900 && !got);
+	reset();
+	data_at = now + 450;
+	assert(header_wait(0, 0, &got) == 450 && got);
+
+	/* queue: given up 2 s after the hand-off, also if it appears during the wait */
+	reset();
+	queued_at = now;
+	assert(header_wait(0, 0, &got) == HTTPD_HEADER_BUSY_TICKS && !got);
+	reset();
+	queued_at = now + 300;
+	assert(header_wait(0, 0, &got) == 300 && !got);
+
+	/* slow link: the rest of the headers within 2 s is accepted */
+	reset();
+	queued_at = now;
+	data_at = now + 150;
+	assert(header_wait(0, 0, &got) == 150 && got);
+
+	/* already waited in the queue: only the grace; data already there is read */
+	reset();
+	queued_at = now;
+	assert(header_wait(600, 0, &got) == HTTPD_HEADER_GRACE_TICKS && !got);
+	reset();
+	queued_at = now;
+	data_at = now + 10;
+	assert(header_wait(600, 0, &got) == 10 && got);
+
+	/* tick counter wrap */
+	reset();
+	now = (cyg_tick_count_t)(unsigned long)-50;
+	queued_at = 0;		/* queued before and after the wrap */
+	assert(header_wait(0, 0, &got) == HTTPD_HEADER_BUSY_TICKS && !got);
 }
 
 int main(void)
@@ -293,6 +368,8 @@ int main(void)
 	b = arrive(0x0a000001, 0);
 	rounds();
 	assert(conn[a].reset && conn[b].open && pending() == 1);
+
+	test_header_wait();
 
 	puts("PASS: web server pending connections: silent ones never reach the worker and do not block other clients");
 	return 0;

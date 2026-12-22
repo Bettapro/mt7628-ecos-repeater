@@ -664,9 +664,9 @@ static inline int raspi_unprotect(void)
 }
 
 /* Waits until the write in progress ends. sleep_ms is the time the operation may take (the
- * chip maximum, 5 ms for a page write, about 1 s for a 64 KB erase); the wait gives up after
+ * chip maximum, 5 ms for a page write; for a 64 KB erase see mx25lxxx_erase_sector); the wait gives up after
  * twice that plus 20 ms, so a slow chip is not cut short and a hung one holds the caller for
- * a second or two, not minutes. Returns 0 when the chip is ready, -1 on timeout or error. */
+ * a few seconds, not minutes. Returns 0 when the chip is ready, -1 on timeout or error. */
 static int raspi_wait_ready(int sleep_ms)
 {
 	cyg_uint8 sr = 0;
@@ -713,6 +713,11 @@ static int mx25lxxx_erase_sector(struct cyg_flash_dev *dev, cyg_flashaddr_t bloc
 	if (raspi_wait_ready(3))
 		return retval;
 
+	/* The erase waits below use raspi_wait_ready(1500), at least 3 s: the GD25Q16C datasheet
+	 * gives a maximum 64 KB block erase time (tBE2) of 2.0 s at 85 C and 3.0 s at 105 C.
+	 * The wait ends as soon as the chip is ready. Not longer: cyg_flash_erase keeps the
+	 * interrupts off, so the clock and the feeding of the 10 s hardware watchdog stand still. */
+
 	/* Send write enable, then erase commands. */
 	raspi_write_enable();
 	raspi_unprotect();
@@ -720,7 +725,7 @@ static int mx25lxxx_erase_sector(struct cyg_flash_dev *dev, cyg_flashaddr_t bloc
 	bbu_spic_trans(OPCODE_SE, block_base, NULL, 4, 0, 0);
 	/* the erase is done only when the chip says so: a status read failure or a busy
 	 * chip is an erase error, not success */
-	retval = raspi_wait_ready(950) ? CYG_FLASH_ERR_ERASE : CYG_FLASH_ERR_OK;
+	retval = raspi_wait_ready(1500) ? CYG_FLASH_ERR_ERASE : CYG_FLASH_ERR_OK;
 #else
 
 	/* Set up command buffer. */
@@ -731,7 +736,7 @@ static int mx25lxxx_erase_sector(struct cyg_flash_dev *dev, cyg_flashaddr_t bloc
 
 	spic_write(buf, 4, 0 , 0);
 	/* Wait until finished write command. */
-	retval = raspi_wait_ready(950) ? CYG_FLASH_ERR_ERASE : CYG_FLASH_ERR_OK;
+	retval = raspi_wait_ready(1500) ? CYG_FLASH_ERR_ERASE : CYG_FLASH_ERR_OK;
 #endif
 	return retval;
 }
