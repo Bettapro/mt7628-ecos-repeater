@@ -16,7 +16,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [BS008](BS008.md) | Leftovers of the 3.6.18 review | Built, not yet tested | P3 |
 | [VU009](VU009.md) | Page split not covered by host tests | Built, not yet tested | P4 |
 | [IS010](IS010.md) | Login limiter with every slot refusing: a wrong password... | Light | P3 |
-| [VS011](VS011.md) | SPI erase limit is now about 1.9 s per 64 KB block: check... | Light | P2 |
 | [ES012](ES012.md) | `net ntp` is missing (`MODULE_NTP` off); the date of the... | Light | P4 |
 | [IG015](IG015.md) | A continuous flood of announcements faster than the... | Light | P4 |
 | [BS101](BS101.md) | Telnet and log leftovers of the console review | Light | P4 |
@@ -44,14 +43,12 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [VS047](VS047.md) | Boot wait for the Wi-Fi interfaces: confirm that... | Light | P3 |
 | [IW049](IW049.md) | SETKEYS about every 5 min per client: find which clients... | Light | P3 |
 | [IG050](IG050.md) | The controller published generation 13 of the group 8 s... | Light | P4 |
-| [IS052](IS052.md) | Event order and time at boot (owner, 3.6.22 build on the... | Light | P3 |
 | [BN053](BN053.md) | DHCP leases per NAT network (`LEASES` 64, to be tested)... | Light | P3 |
 | [VW056](VW056.md) | Check `CW_SETTLE_S` (5 s) with a wrong password on other... | Light | P4 |
 | [IW057](IW057.md) | Client reconciliation runs only in the `client_watch`... | Light | P3 |
 | [VS058](VS058.md) | Memory measures (test unit, 3.6.22 builds) | Light | P3 |
 | [BG098](BG098.md) | Generation N+1 kept only in RAM after a failed save or with `SAVE=0`... | Light | P3 |
-| [BS102](BS102.md) | HTTP: one byte then silence holds the only worker for 10 s | Light | P3 |
-| [BS103](BS103.md) | Settings save without a backup copy: two failures give the factory values | Light | P3 |
+| [BS102](BS102.md) | HTTP: answered connections the client never closes keep their socket | Light | P3 |
 | [BU104](BU104.md) | Per-client traffic counter is 32 bit and restarts past 4 GB | Light | P4 |
 | [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 |
 | [EG062](EG062.md) | Group member restart (owner request 10/12/2026): a member... | Medium | P3 |
@@ -76,7 +73,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [EW081](EW081.md) | After an uplink drop all AP clients are disassociated and... | Wi-Fi behaviour | P2 |
 | [IW084](IW084.md) | Beacon queue recovery (`BcnPkt not idle`, `flush result`)... | Wi-Fi behaviour | P3 |
 | [IW085](IW085.md) | "ICV Error" bursts about every 2 h at hh:16 (main router... | Wi-Fi behaviour | P4 |
-| [IS088](IS088.md) | CPU 15-minute average 27% while 1 and 5 min were 1%... | Observation | P3 |
 | [IS089](IS089.md) | Periodic SNTP step ("clock corrected by 3 s" every few... | Observation | P4 |
 | [IN090](IN090.md) | Bridge `-- loop` messages (low priority, observed once)... | Observation | P4 |
 | [IS091](IS091.md) | `CFG_commit: 1 update!` about 1 h after boot (low priority... | Observation | P4 |
