@@ -19,8 +19,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [IS010](IS010.md) | Login limiter with every slot refusing: a wrong password... | Light | P3 |
 | [VS011](VS011.md) | SPI erase limit is now about 1.9 s per 64 KB block: check... | Light | P2 |
 | [ES012](ES012.md) | `net ntp` is missing (`MODULE_NTP` off); the date of the... | Light | P4 |
-| [IS013](IS013.md) | The address of the restart-reason record changes from build... | Light | P3 |
-| [VS014](VS014.md) | Check that the restart-reason record survives a restart... | Light | P3 |
 | [IG015](IG015.md) | A continuous flood of announcements faster than the... | Light | P4 |
 | [BS101](BS101.md) | Telnet and log leftovers of the console review | Light | P4 |
 | [BS017](BS017.md) | From the survey: `sched_net_apply` without a lock between... | Light | P2 |
@@ -40,7 +38,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [VW034](VW034.md) | "lvwr: ps retrieve failed" frequency | Light | P2 |
 | [IW036](IW036.md) | `late` spikes in `txd diag` (not corruption): `late` counts... | Light | P3 |
 | [EG039](EG039.md) | Group NAT networks: one address plan for the whole group, a... | Light | P3 |
-| [IW040](IW040.md) | Idea (to study, 14/12/2026, from memory and not verified... | Light | P4 |
 | [BS041](BS041.md) | Telnet misbehaves with PuTTY (owner, 12/12/2026; screenshot... | Light | P3 |
 | [EU043](EU043.md) | Page lists as their own file (follow-up of the `index.js`... | Light | P4 |
 | [VN044](VN044.md) | NAT networks with a client were never tested in router or... | Light | P3 |
@@ -79,7 +76,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [IU076](IU076.md) | HTTP single worker with `Connection: close`... | Performance (measure first) | P4 |
 | [IS077](IS077.md) | Router modules pre-linked with `-Wl,-r` may defeat... | Performance (measure first) | P4 |
 | [IS078](IS078.md) | Thread stacks over-provisioned (sched 3.2/8 KB, monitor... | Performance (measure first) | P3 |
-| [IS079](IS079.md) | `health_tick` and the SNTP retry share the sched thread... | Performance (measure first) | P3 |
 | [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing | Wi-Fi behaviour | P1 |
 | [EW081](EW081.md) | After an uplink drop all AP clients are disassociated and... | Wi-Fi behaviour | P2 |
 | [IW084](IW084.md) | Beacon queue recovery (`BcnPkt not idle`, `flush result`)... | Wi-Fi behaviour | P3 |
