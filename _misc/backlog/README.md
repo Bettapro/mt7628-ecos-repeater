@@ -1,10 +1,10 @@
 # Open items (backlog)
 
-Updated 18/12/2026, after 3.6.23.
+Updated 22/12/2026, after 3.6.23.
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 097. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 098. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
@@ -53,18 +53,16 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [BG045](BG045.md) | `group_cfg_precommit`: a member can pull generation N+1... | Light | P3 |
 | [IW046](IW046.md) | `health_client_rejoined` depends on `StaConnectTime` (3 s... | Light | P3 |
 | [VS047](VS047.md) | Boot wait for the Wi-Fi interfaces: confirm that... | Light | P3 |
-| [BS048](BS048.md) | Incremental builds in `/work` do not refresh... | Light | P4 |
 | [IW049](IW049.md) | SETKEYS about every 5 min per client: find which clients... | Light | P3 |
 | [IG050](IG050.md) | The controller published generation 13 of the group 8 s... | Light | P4 |
 | [ES051](ES051.md) | Default time zone: with `SYS_TZ_OFFSET` empty the device... | Light | P3 |
 | [IS052](IS052.md) | Event order and time at boot (owner, 3.6.22 build on the... | Light | P3 |
-| [BN053](BN053.md) | DHCP leases per NAT network: this file says 32 (`LEASES`)... | Light | P3 |
+| [BN053](BN053.md) | DHCP leases per NAT network (`LEASES` 64, to be tested)... | Light | P3 |
 | [IW054](IW054.md) | `stainfo=all` column Idle reads about 300 for every IoT... | Light | P4 |
-| [BS055](BS055.md) | Test environment only: `/work` in the `ecosbuild` container... | Light | P1 |
 | [VW056](VW056.md) | Check `CW_SETTLE_S` (5 s) with a wrong password on other... | Light | P4 |
 | [IW057](IW057.md) | Client reconciliation runs only in the `client_watch`... | Light | P3 |
 | [VS058](VS058.md) | Memory measures (test unit, 3.6.22 builds) | Light | P3 |
-| [IS059](IS059.md) | Test count: 100 PASS in one run of the round against 104 in... | Light | P4 |
+| [BG098](BG098.md) | Generation N+1 kept only in RAM after a failed save or with `SAVE=0`... | Light | P3 |
 | [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 |
 | [EG062](EG062.md) | Group member restart (owner request 10/12/2026): a member... | Medium | P3 |
 | [ES063](ES063.md) | Behaviour tests instead of source assertions, most valuable... | Medium | P2 |
