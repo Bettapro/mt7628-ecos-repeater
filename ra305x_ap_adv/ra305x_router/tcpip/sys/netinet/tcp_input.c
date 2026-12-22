@@ -105,6 +105,12 @@ static int	tcprexmtthresh = 3;
 tcp_cc	tcp_ccgen;
 
 struct	tcpstat tcpstat;
+
+/* connection requests dropped (no socket or listen queue full), for tcpip/os/support.c */
+unsigned long tcp_listen_drops(void)
+{
+	return tcpstat.tcps_listendrop;
+}
 SYSCTL_STRUCT(_net_inet_tcp, TCPCTL_STATS, stats, CTLFLAG_RD, 
     &tcpstat , tcpstat, "TCP statistics (struct tcpstat, netinet/tcp_var.h)");
 

@@ -8560,6 +8560,13 @@ void CGI_device_state(http_req *req)
                 ul.rssi, ul.channel, ul.rate_mbps, ul.tx_bytes, ul.rx_bytes);
         else
             WEB_printf(req, ",\"uplink\":null");
+        {
+            /* recoveries of the radio, only when there were some (init/health.c) */
+            extern void health_radio_json(char *out, int len);
+            char radio[200];
+            health_radio_json(radio, sizeof(radio));
+            WEB_printf(req, "%s", radio);
+        }
         /* thread closest to running out of stack (excluding exited ones). Measuring
          * scans every thread's stack under the scheduler lock: the result is kept for
          * 60 s (stack use is a high-water mark, it only grows) instead of every poll */

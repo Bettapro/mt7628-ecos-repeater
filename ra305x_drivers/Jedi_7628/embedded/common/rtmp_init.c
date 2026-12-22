@@ -1675,6 +1675,7 @@ VOID UserCfgInit(RTMP_ADAPTER *pAd)
 	pAd->PSETriggerType1Count = 0;
 	pAd->PSETriggerType1Count = 0;
 	pAd->PSEResetFailCount = 0;
+	pAd->PSEResetRunCount = 0;
 	pAd->pse_reset_exclude_flag = FALSE;
 #ifdef DMA_RESET_SUPPORT	
 	pAd->PSEResetFailRecover = FALSE;

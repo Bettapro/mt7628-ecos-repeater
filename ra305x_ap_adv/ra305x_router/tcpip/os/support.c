@@ -585,6 +585,32 @@ void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *
     *cl_used = cl > clf ? (cl - clf) * MCLBYTES : 0;
 }
 
+extern unsigned long tcp_listen_drops(void);	/* netinet/tcp_input.c */
+
+/*
+ * For the supervision (init/health.c): the sockets of the stack come from a fixed zone, and
+ * with none free a new connection is dropped without an answer. total stays 0 if the zone
+ * does not exist yet. listen_drops: connection requests dropped (no socket or queue full).
+ */
+void net_sock_stats(unsigned int *total, unsigned int *free_now, unsigned int *fails,
+                    unsigned long *listen_drops)
+{
+    vm_zone_t zone;
+    int s;
+
+    *total = *free_now = *fails = 0;
+    s = splimp();
+    for (zone = vm_zones; zone; zone = zone->next)
+        if (!strcmp(zone->name, "socket")) {
+            *total = zone->total;
+            *free_now = zone->free;
+            *fails = zone->alloc_fails;
+            break;
+        }
+    *listen_drops = tcp_listen_drops();
+    splx(s);
+}
+
 // This API is for our own automated network tests.  It's not in any header
 // files because it's not at all supported.
 int cyg_net_get_mem_stats( int which, cyg_mempool_info *p )

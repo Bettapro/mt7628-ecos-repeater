@@ -402,3 +402,30 @@ int wifi_ui_get_uplink(void *dev, struct wifi_ui_uplink *u)
 	return 0;
 #endif
 }
+
+/* Web UI and supervision (init/health.c): recoveries of the radio since the interface was set
+ * up. Only reads aligned counters: no lock, no driver state touched. */
+int wifi_ui_get_radio(void *dev, struct wifi_ui_radio *r)
+{
+	RTMP_ADAPTER *pAd;
+	PNET_DEV net_dev = (PNET_DEV)dev;
+	int i;
+
+	if (net_dev == NULL || r == NULL)
+		return 0;
+	pAd = RTMP_OS_NETDEV_GET_PRIV(net_dev);
+	if (pAd == NULL)
+		return 0;
+	NdisZeroMemory(r, sizeof(*r));
+#if defined(DBG) && defined(MT_MAC)
+	for (i = 0; i < WIFI_UI_RADIO_BSS && i < MAX_MBSSID_NUM(pAd); i++)
+		r->bcn_recovery[i] = pAd->ApCfg.MBSSID[i].bcn_recovery_num;
+#endif
+	r->pse_resets = pAd->PSEResetRunCount;
+	r->pse_fails = pAd->PSEResetFailCount;
+#ifdef RTMP_PCI_SUPPORT
+	r->dma_resets = pAd->TxDMAResetCount + pAd->RxDMAResetCount;
+	r->dma_fails = pAd->PDMAResetFailCount;
+#endif
+	return 1;
+}

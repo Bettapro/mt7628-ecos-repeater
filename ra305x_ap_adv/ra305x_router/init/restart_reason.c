@@ -98,6 +98,7 @@ const char *restart_reason_text(int reason)
 	case RR_GROUP:		return "group";
 	case RR_INSTALL:	return "install";
 	case RR_UPLINK:		return "uplink";
+	case RR_SOCKETS:		return "sockets";
 	case RR_UNANNOUNCED:	return "unannounced";
 	default:		return "power_on";
 	}

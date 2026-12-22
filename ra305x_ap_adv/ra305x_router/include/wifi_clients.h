@@ -49,6 +49,19 @@ struct wifi_ui_uplink {
 	unsigned int rx_bytes;
 };
 
+/* Recoveries of the radio since the interface was set up */
+#define WIFI_UI_RADIO_BSS	8
+struct wifi_ui_radio {
+	unsigned int bcn_recovery[WIFI_UI_RADIO_BSS];	/* beacon queue flushes per network */
+	unsigned int pse_resets;	/* resets of the packet engine (PSE), failed ones included */
+	unsigned int pse_fails;
+	unsigned int dma_resets;	/* resets asked by the DMA watchdog */
+	unsigned int dma_fails;
+};
+
+/* Driver: 1 and the counters in *r, 0 if not available. */
+int wifi_ui_get_radio(void *net_dev, struct wifi_ui_radio *r);
+
 /* Driver: 1 and data in *u if the uplink is associated, 0 otherwise. */
 int wifi_ui_get_uplink(void *net_dev, struct wifi_ui_uplink *u);
 

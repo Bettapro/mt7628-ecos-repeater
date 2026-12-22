@@ -2475,6 +2475,8 @@ VOID PSEResetAndRecovery(RTMP_ADAPTER *pAd)
 	UINT32 Loop = 0;
 	UINT32 Value;
 
+	pAd->PSEResetRunCount++;	/* counter only: the callers may run at interrupt time */
+
 
 #ifdef RTMP_PCI_SUPPORT
 	NdisAcquireSpinLock(&pAd->IndirectUpdateLock);

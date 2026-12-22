@@ -4694,6 +4694,7 @@ struct _RTMP_ADAPTER {
 	ULONG PSETriggerType1Count;
 	ULONG PSETriggerType2Count;
 	ULONG PSEResetFailCount;
+	ULONG PSEResetRunCount;	/* every PSE reset, whatever asked for it (web status) */
 	BOOLEAN pse_reset_exclude_flag;
 	BOOLEAN PsmWatchDogDisabled;
 #ifdef DMA_RESET_SUPPORT

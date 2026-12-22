@@ -6,6 +6,8 @@
  * - memory, thread stacks and network buffers: a log line and an event when
  *   they cross a threshold and when they recover; the network buffer use also goes
  *   to the log once an hour;
+ * - sockets of the stack and radio resets: log lines and events; with no free socket for
+ *   5 minutes it restarts;
  * - recent events (uplink, clients, warnings) and uplink history for the status page;
  * - clock for the time on log lines.
  */
@@ -32,6 +34,8 @@ extern unsigned long wg_ecos_unix_time(int sync);
 extern void logbuf_set_clock(long local_base);
 extern void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
 	unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak, unsigned long *drops);
+extern void net_sock_stats(unsigned int *total, unsigned int *free_now, unsigned int *fails,
+	unsigned long *listen_drops);
 
 extern int wpa_fail_take(unsigned char *mac, int *bss);	/* init/wpa_fail.c */
 extern unsigned long fr_lstate_full;	/* ipfilter/ip_state.c */
@@ -536,6 +540,148 @@ static void health_resources(void)
 	} while (more);
 }
 
+/* ---------------- sockets and radio ---------------- */
+
+/* a counter that grew is reported at most once every GROW_QUIET rounds (5 minutes); what grew
+ * in between is in the next report. A counter that went back (driver set up again) restarts */
+#define GROW_QUIET	10
+struct grow { unsigned long seen; unsigned int quiet; };
+
+static int health_grew(struct grow *g, unsigned long count, unsigned long *more)
+{
+	if (count < g->seen)
+		g->seen = 0;
+	if (g->quiet)
+		g->quiet--;
+	if (g->quiet || count == g->seen)
+		return 0;
+	*more = count - g->seen;
+	g->seen = count;
+	g->quiet = GROW_QUIET;
+	return 1;
+}
+
+/* 1: fewer than SOCK_LOW sockets free; -1: more than SOCK_OK free again; 0: no change */
+#define SOCK_LOW	32
+#define SOCK_OK		64
+static int health_sock_low(int *low, unsigned int free_now)
+{
+	if (!*low && free_now < SOCK_LOW) {
+		*low = 1;
+		return 1;
+	}
+	if (*low && free_now > SOCK_OK) {
+		*low = 0;
+		return -1;
+	}
+	return 0;
+}
+
+/* no socket free for SOCK_OUT_ROUNDS rounds in a row (5 minutes) after the first hour: a
+ * restart is due. The count starts again after that, so a refused restart is not repeated
+ * at every round */
+#define SOCK_OUT_ROUNDS	10
+#define SOCK_OUT_MIN_UP	3600
+static int health_sock_out(unsigned int *rounds, unsigned int free_now, unsigned long up)
+{
+	if (free_now) {
+		*rounds = 0;
+		return 0;
+	}
+	if (*rounds < SOCK_OUT_ROUNDS)
+		(*rounds)++;
+	if (*rounds < SOCK_OUT_ROUNDS || up <= SOCK_OUT_MIN_UP)
+		return 0;
+	*rounds = 0;
+	return 1;
+}
+
+static void health_sockets(unsigned long up)
+{
+	static int low;
+	static unsigned int out_rounds, log_round;
+	static struct grow drops;
+	unsigned int total, free_now, fails;
+	unsigned long listen, more;
+	int edge;
+
+	net_sock_stats(&total, &free_now, &fails, &listen);
+	if (!total)
+		return;
+	edge = health_sock_low(&low, free_now);
+	if (edge > 0)
+		health_event("Only %u of %u sockets free (%u refused)", free_now, total, fails);
+	else if (edge < 0)
+		health_event("Sockets free again: %u of %u", free_now, total);
+	if (++log_round >= BUF_LOG_ROUNDS) {
+		log_round = 0;
+		diag_printf("health: sockets %u/%u free, %u times none, %lu listen drops\n", free_now, total,
+			fails, listen);
+	}
+	if (health_grew(&drops, listen, &more))
+		diag_printf("health: %lu connection requests dropped (%lu since start), sockets %u/%u free\n",
+			more, listen, free_now, total);
+
+	if (!health_sock_out(&out_rounds, free_now, up))
+		return;
+	health_event("Restarting: no free socket for 5 min");
+	/* the mon thread applies the rules of every restart (firmware install, settings save) */
+	restart_reason_set(RR_SOCKETS, 0);
+	mon_snd_cmd(MON_CMD_REBOOT);
+}
+
+/* the "radio" member of the status JSON, only when a counter is not zero */
+static void health_radio_format(const struct wifi_ui_radio *r, char *out, int len)
+{
+	unsigned int any = r->pse_resets | r->pse_fails | r->dma_resets | r->dma_fails;
+	int i, n;
+
+	out[0] = 0;
+	for (i = 0; i < WIFI_UI_RADIO_BSS; i++)
+		any |= r->bcn_recovery[i];
+	if (!any)
+		return;
+	n = snprintf(out, len, ",\"radio\":{\"bcn\":[");
+	for (i = 0; i < WIFI_UI_RADIO_BSS && n < len; i++)
+		n += snprintf(out + n, len - n, "%s%u", i ? "," : "", r->bcn_recovery[i]);
+	if (n < len)
+		n += snprintf(out + n, len - n, "],\"pse\":%u,\"pse_fail\":%u,\"dma\":%u,\"dma_fail\":%u}",
+			r->pse_resets, r->pse_fails, r->dma_resets, r->dma_fails);
+	if (n >= len)
+		out[0] = 0;	/* never half a member */
+}
+
+/* for the status page (CGI) */
+void health_radio_json(char *out, int len)
+{
+	struct wifi_ui_radio r;
+	void *dev = ra0_dev();
+
+	out[0] = 0;
+	if (dev && wifi_ui_get_radio(dev, &r))
+		health_radio_format(&r, out, len);
+}
+
+/* one event when the driver has reset the radio; the driver itself only counts, since its
+ * recovery can run at interrupt time */
+static void health_radio(void)
+{
+	static struct grow resets;
+	struct wifi_ui_radio r;
+	void *dev = ra0_dev();
+	unsigned long more, bcn = 0;
+	int i;
+
+	if (!dev || !wifi_ui_get_radio(dev, &r))
+		return;
+	if (!health_grew(&resets, (unsigned long)r.pse_resets + r.dma_resets, &more))
+		return;
+	for (i = 0; i < WIFI_UI_RADIO_BSS; i++)
+		bcn += r.bcn_recovery[i];
+	health_event("Wi-Fi radio reset: PSE %u (%u failed), DMA %u (%u failed), beacon flushes %lu",
+		r.pse_resets, r.pse_fails, r.dma_resets, r.dma_fails, bcn);
+}
+
 /* time for log lines: local time = uptime + base (0 until the time is known) */
 static void health_clock(void)
 {
@@ -603,6 +749,8 @@ void health_tick(void)
 	health_clients(dev);
 	health_wrong_psk();
 	health_resources();
+	health_sockets(up);
+	health_radio();
 	{
 		/* 64-bit interface totals (lib/net_stat.c): fold before a 32-bit wrap */
 		extern void netif_totals_update(void);
