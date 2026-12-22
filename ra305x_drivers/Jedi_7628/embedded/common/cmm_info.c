@@ -6446,42 +6446,6 @@ INT show_mboxinfo_proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 	return TRUE;
 }
 
-extern UINT32 MemDumpLen;
-INT show_memdump_proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
-{
-	UINT32 addr;
-
-	if(!arg)
-		diag_printf("addr = NULL\n");
-
-    addr = simple_strtol(arg, 0, 16);
-
-	if((addr&0x80000000 != 0x80000000) ||(addr&0xa0000000 != 0xa0000000))
-	{
-		diag_printf("mem addr error! should be 0x80xxxxxx or 0xa0xxxxxx\n");
-		return TRUE;
-	}		
-
-	//hex_dump
-	{
-		unsigned char *pt;
-		int x;
-		
-		pt = addr;
-		printf("memdump: %p, len = %d\n",  addr, MemDumpLen);
-		for (x=0; x<MemDumpLen; x++)
-		{
-			if (x % 16 == 0) 
-				printf("0x%04x : ", x);
-			printf("%02x ", ((unsigned char)pt[x]));
-			if (x%16 == 15) printf("\n");
-		}
-		printf("\n");
-	}	
-
-	return TRUE;
-}
-
 #endif
 
 INT show_wdev_info(RTMP_ADAPTER *pAd, struct wifi_dev *wdev)

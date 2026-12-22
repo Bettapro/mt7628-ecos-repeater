@@ -1885,29 +1885,6 @@ INT Set_BcnCheck_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 	return TRUE;
 }
 
-UINT32 MemDumpLen = 32;
-
-INT Set_MemDumpLen_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
-{
-	UINT32 Dbg;
-
-    Dbg = simple_strtol(arg, 0, 10);
-
-	if (Dbg > 0)
-	{
-		MemDumpLen = Dbg;
-		diag_printf("set MemDumpLen=>%d bytes\n",Dbg);
-	}
-	else
-	{
-		MemDumpLen = 32;
-		diag_printf("set MemDumpLen=>default 32 bytes\n");
-	}
-
-	return TRUE;
-}
-
-
 INT SetPsmWatchDog_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 {
 	UINT32 val = 0;

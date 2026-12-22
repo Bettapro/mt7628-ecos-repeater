@@ -1022,7 +1022,6 @@ static struct {
 	{"pse_dbg", SetPSEWatchDog_Proc},
 	{"pdma_dbg", Set_PDMAWatchDog_Proc},
 	{"bcn_dbg", Set_BcnCheck_Proc},
-	{"memdumplen", Set_MemDumpLen_Proc},
 #endif
 	{"get_thermal_sensor", Set_themal_sensor},
 	{"rx_pspoll_filter", Set_rx_pspoll_filter_proc},
@@ -1088,7 +1087,6 @@ static struct {
 	{"trinfo",	show_trinfo_proc},
 #ifdef __ECOS
 	{"mboxinfo",	show_mboxinfo_proc},
-	{"memdump",	show_memdump_proc},
 #endif	
 	{"pwrinfo", show_pwr_info},
 	{"txqinfo",			show_txqinfo_proc},

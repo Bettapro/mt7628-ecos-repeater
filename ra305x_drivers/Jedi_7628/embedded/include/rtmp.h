@@ -7487,7 +7487,6 @@ INT SetPsmWatchDog_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
 #ifdef RTMP_MAC_PCI
 INT Set_PDMAWatchDog_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
 INT Set_BcnCheck_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
-INT Set_MemDumpLen_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
 #endif
 
 INT	Set_RadioOn_Proc(
@@ -8562,7 +8561,6 @@ INT show_trinfo_proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
 INT show_txqinfo_proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
 #ifdef __ECOS
 INT show_mboxinfo_proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
-INT show_memdump_proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
 #endif
 INT	Set_ResetStatCounter_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
 
