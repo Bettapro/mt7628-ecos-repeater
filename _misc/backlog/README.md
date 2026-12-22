@@ -4,7 +4,7 @@ Updated 18/12/2026, after 3.6.23.
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 096. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 097. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
@@ -76,6 +76,7 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [EU070](EU070.md) | Forms: `aria-describedby` for help, `label for=`... | Page (UI) | P4 |
 | [BU071](BU071.md) | Repaint: client rows rebuilt every 10 s can move a button... | Page (UI) | P3 |
 | [EU096](EU096.md) | Sidebar header and footer take too much vertical space | Page (UI) | P4 |
+| [EU097](EU097.md) | Graphic state of networks that are off in the traffic table | Page (UI) | P4 |
 | [IU072](IU072.md) | Polling: Status does 3 fetches every 10 s (`device_state`... | Performance (measure first) | P3 |
 | [EU073](EU073.md) | Payload: minify JS/CSS in the build and lazy-load rarely... | Performance (measure first) | P3 |
 | [IS074](IS074.md) | Wi-Fi driver built with `-DDBG`... | Performance (measure first) | P3 |
