@@ -33,7 +33,7 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
   for (var n = 1; n <= NET_MAX; n++) {
     var whole = document.createElement('div'), hdr = document.createElement('div');
     var hd = document.createElement('button'), hn = document.createElement('span'), hs = document.createElement('span'), tog = document.createElement('input');
-    var body = document.createElement('div'), fs = body;
+    var body = document.createElement('fieldset'), fs = body;	/* a fieldset: locked on a group member */
     whole.id = 'net' + n + '-box'; whole.className = 'net-box'; hdr.className = 'net-hd';
     /* the header row is a button that opens and closes the box (name, then a summary when closed, chevron at the
      * right); the on/off switch sits in the row, outside the button, so it does not toggle the box */
@@ -50,6 +50,13 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
       tog.addEventListener('change', function () { return netSwitch(n, tog); });
     })(n, tog);
     function add(el) { fs.appendChild(el); return el; }
+    /* network 1 shares only some of its fields with a group (grpLockNets): each of them gets a lock of its own,
+     * the address settings stay outside; the other networks are locked as a whole box */
+    function shared(name, tag) {
+      var el = document.createElement(n === 1 ? 'fieldset' : tag);
+      if (n === 1) { el.id = 'net1-lock-' + name; el.className = 'lock'; }
+      return el;
+    }
     (function (n) {
       /* the switch is applied at once (ACTION=netoff), separate from Save & restart */
       var row = document.createElement('div'), sm = document.createElement('small');
@@ -61,7 +68,7 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
       var gb = document.createElement('button');
       gb.type = 'button'; gb.id = 'net' + n + '-guest'; gb.className = 'mini secondary'; gb.textContent = 'Make it a guest network';
       gb.addEventListener('click', function () { netGuest(n); });
-      row.appendChild(gb);
+      var gl = shared('guest', 'span'); gl.appendChild(gb); row.appendChild(gl);
       add(row);
     })(n);
     function input(id, label, attrs) {
@@ -97,8 +104,8 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
       hint.id = id + '-hint'; hint.textContent = 'Bridge: same network as the Internet side. NAT: own address range and DHCP.'; add(hint);
     }
     /* two columns on wide screens (SSID | Security, Password | Type); the order of the fields stays the same */
-    var g1 = document.createElement('div'), g1a = document.createElement('div'), g1b = document.createElement('div');
-    var g2 = document.createElement('div'), g2a = document.createElement('div'), g2b = document.createElement('div');
+    var g1 = document.createElement('div'), g1a = shared('ssid', 'div'), g1b = shared('security', 'div');
+    var g2 = document.createElement('div'), g2a = shared('password', 'div'), g2b = document.createElement('div');
     g1.className = g2.className = 'net-grid';
     g1.appendChild(g1a); g1.appendChild(g1b); g2.appendChild(g2a); g2.appendChild(g2b); add(g1); add(g2);
     fs = g1a; input('net' + n + '-ssid', 'Network name (SSID)', {maxLength: 32, spellcheck: false, autocomplete: 'off'});
@@ -131,9 +138,14 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
       l.appendChild(c); l.appendChild(document.createTextNode(' ')); l.appendChild(t); box.appendChild(l);
     });
     fs = keep;
+    var il = shared('isolate', 'div'); add(il); fs = il;
     check('net' + n + '-isolate', 'Clients cannot see each other');
+    fs = body;
+    /* the group may manage the minimum signal of a network it does not share: a lock of its own */
+    var rl = document.createElement('fieldset'); rl.id = 'net' + n + '-rssi-lock'; rl.className = 'lock'; add(rl); fs = rl;
     select('net' + n + '-rssi', 'Refuse clients weaker than', [['0', 'Off']].concat(RSSI_STEPS.map(function (v) { return [String(v), v + ' dBm']; })));
     var rh = document.createElement('small'); rh.textContent = 'New connections below this signal are refused; a connected client is disconnected 5 dB below it, so it can move to the main router. Saved with the network.'; add(rh);
+    fs = body;
     if (n > 1) {
       input('net' + n + '-sched', 'On only between (local time, optional)', {maxLength: 11, spellcheck: false, autocomplete: 'off', placeholder: '08:00-22:00'});
       var sh = document.createElement('small'); sh.id = 'net' + n + '-sched-hint'; add(sh);
@@ -841,7 +853,7 @@ $('acl-save').addEventListener('click', function () {
     var sel = $('acl-net' + n);
     if (sel ? sel.value === 'allowed' : (state.allow_nets || []).indexOf(n) >= 0) nets.push(n);
   }
-  if (nets.length && !(state.devices || []).some(function (d) { return d.access === 'allow'; })) { msg(out, 'Allow at least one device first: in Devices, or Allow in the client list.', 'bad'); return; }
+  if (nets.length && !(state.devices || []).some(function (d) { return d.access === 'allow'; })) { msg(out, 'Allow at least one device first: below, or Allow in the client list.', 'bad'); return; }
   body.set('ACTION', 'wifiaccess'); body.set('ALLOW_NETS', nets.join(','));
   return postOK('/system_apply.html', body).then(function () {
     state.allow_nets = nets;
@@ -881,6 +893,10 @@ function clientLimits(rssi, dn, up, out, done) {
     msg(out, done, 'good');
   }).then(null, function (err) { msg(out, err.message || 'Could not save.', 'bad'); });
 }
+/* inside the networks form: Enter saves the limit, it must not save and restart the networks */
+['cl-down', 'cl-up'].forEach(function (id) {
+  $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('climits-save').click(); } });
+});
 $('climits-save').addEventListener('click', function () {
   var out = $('climits-msg'), dn = $('cl-down').value.trim() || '0', up = $('cl-up').value.trim() || '0';
   if (!/^\d{1,3}$/.test(dn) || +dn > 200) { msg(out, 'Speed limits: whole numbers from 0 (none) to 200 Mbps.', 'bad'); return reveal($('cl-down')); }

@@ -51,6 +51,13 @@ var currentTab = 'status';
  * h2 id; panes opened by the page (a link, a field with an error) are not remembered. */
 var PANE_KEY = 'panes', paneSaved = {};
 try { paneSaved = JSON.parse(localStorage.getItem(PANE_KEY) || '{}') || {}; } catch (e) { paneSaved = {}; }
+/* the former "Client access" card is now part of Devices: its saved state and links go there */
+if ('h-clacc' in paneSaved) {
+  if (paneSaved['h-clacc'] === 1 || paneSaved['h-devices'] === undefined) paneSaved['h-devices'] = paneSaved['h-clacc'];
+  delete paneSaved['h-clacc'];
+  try { localStorage.setItem(PANE_KEY, JSON.stringify(paneSaved)); } catch (e) {}
+}
+var HASH_ALIAS = {clients: 'devices'};
 function pane(id) { var h = $(id); return h && h.closest ? h.closest('details.pane') : null; }
 function tabOf(el) {
   var t = el && el.closest ? el.closest('.tab') : null;
@@ -198,6 +205,7 @@ function modFill(n) {
   if (!m || m.st !== 'ready' || m.filled) return;
   m.filled = true;
   try { if (m.api.fill) m.api.fill(); } catch (e) { modDead(n); }
+  grpBanners();	/* locks what the module has just built */
 }
 function showTab(name) {
   if (!TABS[name]) name = 'status';
@@ -238,7 +246,9 @@ Array.prototype.forEach.call(document.querySelectorAll('nav.tabs button'), funct
 /* #<tab> selects a tab; #<id of a pane> (for example #admin, #firewall) also opens the pane and
  * scrolls to it */
 function tabFromHash() {
-  var h = (location.hash || '').replace('#', ''), d = !TABS[h] && /^[\w-]+$/.test(h) ? $(h) : null;
+  var h = (location.hash || '').replace('#', '');
+  if (HASH_ALIAS.hasOwnProperty(h)) h = HASH_ALIAS[h];
+  var d = !TABS[h] && /^[\w-]+$/.test(h) ? $(h) : null;
   if (!d || !d.querySelector || !d.closest || d.closest('details.pane') !== d || !tabOf(d)) return showTab(h);
   d.open = true;
   showTab(tabOf(d));
@@ -260,7 +270,7 @@ function ssidOK(v) { return v.length > 0 && new TextEncoder().encode(v).length <
 var RESTART_TEXT = {
   requested: 'Requested (page, command or settings change)', scheduled: 'Scheduled restart', ram_test: 'Test in RAM',
   watchdog: 'Watchdog (a thread stopped answering)', button: 'Reset button', group: 'Group controller',
-  install: 'Firmware installed', uplink: 'No main router for too long',
+  install: 'Firmware installed', uplink: 'No main router for too long', sockets: 'No free network socket for too long',
   unannounced: 'Not announced (crash or hardware reset)', power_on: 'Power on, power loss or reset'
 };
 
@@ -359,7 +369,7 @@ function fetchState() {
 }
 function refresh() {
   if (!stateReady || restarting) return Promise.resolve();	/* stateInit is still trying; or the device is restarting */
-  return fetchState().then(function (s) { setState(s); renderStatus(); }).then(null, function () {});
+  return fetchState().then(function (s) { setState(s); renderStatus(); grpBanners(); }).then(null, function () {});
 }
 /* First read of the settings, retried until the device answers (busy, timeout) */
 function stateInit() {
@@ -500,6 +510,15 @@ function upQuality(rssi) {
   if (rssi >= -80) return [2, 'weak', 'The extender is far from the main router: move it closer, halfway between the router and the area to cover.'];
   return [1, 'very weak', 'The connection may drop: move the extender much closer to the main router.'];
 }
+/* recoveries of the Wi-Fi radio since start ("radio" of the device state, sent only when there
+ * were some): beacon queue flushes per network (N1...), resets of the packet engine and DMA */
+function radioText(r) {
+  if (!r) return '';
+  var beacons = (r.bcn || []).map(function (n, i) { return n ? 'N' + (i + 1) + ' ' + n : ''; }).filter(Boolean).join(', ');
+  function resets(label, n, failed) { return n || failed ? label + ' ' + (n || 0) + (failed ? ' (' + failed + ' failed)' : '') : ''; }
+  var parts = [beacons && 'beacon queue flushes ' + beacons, resets('engine resets', r.pse, r.pse_fail), resets('DMA resets', r.dma, r.dma_fail)].filter(Boolean);
+  return parts.length ? 'Wi-Fi radio recoveries since start: ' + parts.join(' \u00b7 ') : '';
+}
 function devExtra(d) {
   var pill = $('hdr-pill'), rep = state && state.mode === 'repeater';
   $('h-uplink').textContent = rep || d.uplink ? 'Connection to the main router' : 'Network connection';
@@ -525,6 +544,9 @@ function devExtra(d) {
     setTile('dev-stk', d.stack_pct, d.stack_pct + '%', 70, 85);
     $('dev-stk-txt').textContent = 'busiest: ' + d.stack_thread + ' (' + devBytes(d.stack_used) + ' of ' + devBytes(d.stack_size) + ')';
   }
+  var radio = radioText(d.radio);
+  $('dev-radio').hidden = !radio;
+  $('dev-radio').textContent = radio;
   if (d.macs) { $('det-mac-eth').textContent = d.macs.eth0; $('det-mac-wifi').textContent = d.macs.ra0; $('det-mac-up').textContent = d.macs.apcli0; }
   if (d.dns) $('det-dns').textContent = d.dns.length ? d.dns.join(', ') : 'none';
   $('up-hist-box').hidden = !(rep || d.uplink);
@@ -1036,7 +1058,7 @@ function clAction(op, mac, label, c, saved) {
   return postOK('/system_apply.html', body).then(function () {
     if (op !== 'disconnect') dvMergeState(op, mac, name, ip);
     msg(out, op === 'block' ? label + ' blocked. Unblock it under Network → Devices.'
-      : op === 'allow' ? label + ' allowed: it may join the networks open only to the allowed devices (Network → Client access).'
+      : op === 'allow' ? label + ' allowed: it may join the networks open only to the allowed devices (Network → Devices).'
       : op === 'default' ? label + ' is back to the default access.'
       : op === 'name' ? (name ? label + ' named ' + name + '.' : 'Name removed.')
       : op === 'fixip' ? (ip ? label + ' gets ' + ip + ' from its next request (reconnect it to apply at once).' : 'Fixed address removed.')
@@ -1063,7 +1085,8 @@ function listItem(ul, text, status, good, on, toggle, remove) {
 function listEmpty(ul, text) { ul.textContent = ''; var li = document.createElement('li'); li.textContent = text; ul.appendChild(li); }
 
 /* Group of devices: what a member applies from the group (state.group_managed, for example
- * "wifi:1,3;clients;fw;time;admin;maint") is said on the panes it concerns, and a save of
+ * "wifi:1,3;clients;fw;time;admin;maint") is said on the panes it concerns, where those settings
+ * are locked (a disabled fieldset) until "Edit anyway", and a save of
  * one of them on a member asks first (grpGuard, from post). The Group tab's code (/group.js) is
  * loaded the first time the tab is shown, like firewall.js: groupTab(ui) gets this page's
  * helpers and returns {tab}, called at each tab change and once the settings are read. */
@@ -1086,12 +1109,42 @@ function grpDescribe(s) {
   GRP_CATS.forEach(function (c) { if (g[c]) out.push(GRP_NAMES[c]); });
   return out.length ? out.join(', ') : 'nothing';
 }
+/* "Edit anyway": the cards unlocked until the page is reloaded or the group manages something else */
+var GRP_PANES = ['networks', 'clients', 'devices', 'firewall', 'time', 'leds', 'buttons', 'admin', 'restart', 'log', 'telnet'];
+var GRP_FOCUS = {clients: 'cl-down', devices: 'dv-mac', firewall: 'fwr-add', time: 'tz-offset', leds: 'led-mode', buttons: 'btn-rst',
+  admin: 'admin-user', restart: 'reboot-mode', log: 'log-server', telnet: 'telnet-mode'};
+var grpOpen = {}, grpOpenFor = '';
+/* networks: only the shared ones, and the minimum signal (a client limit) of each; their boxes are built by network.js */
+function grpLockNets(shared, limits) {
+  [1, 2, 3, 4, 5, 6, 7].forEach(function (n) {
+    var body = $('net' + n + '-body'), on = $('net' + n + '-on'), rssi = $('net' + n + '-rssi-lock'), lock = shared.indexOf(n) >= 0;
+    if (!body) return;
+    /* network 1: its address settings are never shared, only the fields with a lock of their own are */
+    if (n === 1) ['guest', 'ssid', 'security', 'password', 'isolate'].forEach(function (f) { $('net1-lock-' + f).disabled = lock; });
+    else body.disabled = lock;
+    /* the switch is outside the box; left alone otherwise (a switch being applied is disabled) */
+    if (lock || on.grpLocked) on.disabled = on.grpLocked = lock;
+    rssi.disabled = limits;
+  });
+}
+GRP_PANES.forEach(function (k) {
+  $('grp-e-' + k).addEventListener('click', function () {
+    grpOpen[k] = true;
+    grpBanners();
+    /* the button is gone: the keyboard goes on from the first field (the box header for the networks) */
+    var el = $(k === 'networks' ? 'net' + grpParse(state.group_managed).wifi[0] + '-head' : GRP_FOCUS[k]);
+    if (el && el.focus) el.focus();
+  });
+});
 function grpBanners() {
+  var now = state.group_role === 'member' && state.group_managed || '';
+  if (now !== grpOpenFor) { grpOpen = {}; grpOpenFor = now; }
   var member = state.group_role === 'member' && !!state.group_managed, g = grpParse(member ? state.group_managed : '');
   var tail = ' A change made here is replaced at the next sync.';
-  [['networks', g.wifi.length, 'From the group: ' + grpNets(g.wifi) + ' (name, security, password, on/off, VLAN) come from the controller: change them there. The other networks stay this device’s.' + tail],
+  [['networks', g.wifi.length, 'From the group: ' + grpNets(g.wifi) + ' (name, security, password, client isolation, on/off; networks 2–7 also address, access, schedule and VLAN) come from the controller: change them there. The other networks' +
+      (g.wifi.indexOf(1) >= 0 ? ' and the address settings of network 1' : '') + ' stay this device’s.' + tail],
     ['clients', g.clients, 'From the group: the minimum signal and the speed limits come from the controller: change them there.' + tail],
-    ['devices', g.clients, 'From the group: the devices (names, fixed addresses, access) come from the controller: change them there.' + tail],
+    ['devices', g.clients, 'From the group: the devices (names, fixed addresses, access) and who may connect come from the controller: change them there.' + tail],
     ['firewall', g.fw, 'From the group: the traffic rules come from the controller: change them there.' + tail],
     ['time', g.time, 'From the group: the time zone comes from the controller (name and region stay this device’s).' + tail],
     ['leds', g.time, 'From the group: the LED mode and the LED functions come from the controller.' + tail],
@@ -1100,10 +1153,14 @@ function grpBanners() {
     ['restart', g.maint, 'From the group: the daily restart and the restart without the main router come from the controller (this device restarts a few minutes after the time set there).' + tail],
     ['log', g.maint, 'From the group: the remote syslog server comes from the controller.' + tail],
     ['telnet', g.maint, 'From the group: Telnet on or off comes from the controller.' + tail]].forEach(function (b) {
-    var el = $('grp-m-' + b[0]);
-    el.hidden = !(member && b[1]);
+    var k = b[0], el = $('grp-m-' + k), on = !!(member && b[1]), lock = on && !grpOpen[k], fs = $('grp-f-' + k);
+    el.hidden = !on;
     el.textContent = b[2];
+    $('grp-e-' + k).hidden = !lock;
+    if (fs) fs.disabled = lock;
   });
+  /* "Edit anyway" of the networks card unlocks its minimum signal menus too */
+  grpLockNets(member && !grpOpen.networks ? g.wifi : [], !!(member && g.clients && !grpOpen.clients && !grpOpen.networks));
 }
 /* the category a save changes: by page, or by ACTION of /system_apply.html */
 var GRP_SAVES = {'/setup_apply.html': 'wifi', '/admin_apply.html': 'admin', '/fw_apply.html': 'fw'};

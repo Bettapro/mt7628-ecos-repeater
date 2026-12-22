@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>MT7628KN Wi-Fi Extender</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%231f5fbf'/><rect x='22' y='9' width='5' height='11' rx='2.5' fill='%23fff'/><rect x='37' y='9' width='5' height='11' rx='2.5' fill='%23fff'/><path d='M14 34a25 25 0 0 1 36 0M20.5 41a16 16 0 0 1 23 0M27 48a7 7 0 0 1 10 0' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round'/><circle cx='32' cy='54' r='3.2' fill='%23fff'/></svg>">
-<link rel="describedby" href="/llms.txt">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="Instructions for agents">
 <link rel="stylesheet" href="/index.css">
 </head>
 <body>
@@ -26,7 +26,6 @@
 <button type="button" role="tab" id="t-maintenance" data-tab="maintenance">Maintenance</button>
 <button type="button" role="tab" id="t-system" data-tab="system">System</button>
 </nav>
-<footer class="side-foot">Instructions for agents: <a href="/llms.txt">/llms.txt</a></footer>
 </aside>
 <p id="mod-msg" class="msg" role="status"></p>
 
@@ -107,6 +106,7 @@
 <tbody id="dev-ifs"><tr><td colspan="6">–</td></tr></tbody>
 </table>
 </div>
+<small id="dev-radio" hidden></small>
 <small>Seen from this device: on the uplink, received is what comes from the main router; on a network, what comes from its clients. Totals since the last restart or counter reset (Maintenance tab).</small>
 <details class="more" id="th-if-box"><summary>Traffic history (last hour)</summary>
 <div class="hist">
@@ -196,6 +196,7 @@
 </details>
 <details class="pane" aria-labelledby="h-networks" id="networks"><summary><h2 id="h-networks">Wi-Fi networks</h2></summary>
 <p class="banner" id="grp-m-networks" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-networks" aria-describedby="grp-m-networks" hidden>Edit anyway</button>
 <p class="lead">The networks this device offers. <strong>Bridge</strong>: clients get their addresses from the main router. <strong>NAT</strong>: its own address range behind this device, with the access you allow. Up to 7 networks share the radio.</p>
 <label for="net-count">Active networks</label>
 <select id="net-count" class="short"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select>
@@ -204,6 +205,20 @@
 <small>Saves the uplink settings above and the Wi-Fi networks, then restarts (about one minute). Keep a way back: a NAT network's address, the rescue address <span class="rescue-now">192.168.11.1</span>, or WireGuard.</small>
 <p id="setup-msg" class="msg" role="status" aria-live="polite"></p>
 <small>Filter traffic between the NAT networks: <a href="#firewall">Traffic rules</a> below.</small>
+<h3>Speed limit per client</h3>
+<p class="banner" id="grp-m-clients" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-clients" aria-describedby="grp-m-clients" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-clients">
+<div class="grid2">
+<div><label for="cl-down">Download ↓ (Mbps)</label>
+<input id="cl-down" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
+<div><label for="cl-up">Upload ↑ (Mbps)</label>
+<input id="cl-up" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
+</div>
+<small>0 = no limit. Each client has its own limit, so one big download no longer slows everyone down. Keep it well above video calls (1–4 Mbps). Applied at once, without a restart.</small>
+<div class="row actions"><button type="button" id="climits-save">Save speed limit</button></div>
+<p id="climits-msg" class="msg" role="status" aria-live="polite"></p>
+</fieldset>
 </details>
 </form>
 
@@ -302,7 +317,15 @@
 
 <details class="pane" aria-labelledby="h-devices" id="devices"><summary><h2 id="h-devices">Devices</h2></summary>
 <p class="banner" id="grp-m-devices" hidden></p>
-<p class="lead">A name, a fixed address and an access for the devices you know. Applied at once.</p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-devices" aria-describedby="grp-m-devices" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-devices">
+<p class="lead">Who may join the Wi-Fi networks of this device, and the devices you know. Applied at once, without a restart.</p>
+<h3>Who may connect</h3>
+<div id="acl-nets"></div>
+<small><strong>Only the allowed devices</strong> refuses and disconnects any other device, even with the right password: allow the devices below first. Phones use a private Wi-Fi address for each network: allow the one shown for this network. A filter by address is no substitute for the password.</small>
+<div class="row actions"><button type="button" id="acl-save">Save access</button></div>
+<p id="acl-msg" class="msg" role="status" aria-live="polite"></p>
+<h3>Known devices</h3>
 <div class="scroll">
 <table id="dv-table">
 <thead><tr><th>Name</th><th>MAC</th><th>Fixed address</th><th>Access</th><th title="None ticked: all the networks">Networks</th><th class="right">Actions</th></tr></thead>
@@ -322,14 +345,17 @@
 </div>
 <span id="dv-nets-lab" class="fl">Networks</span>
 <div id="dv-nets" class="checks" role="group" aria-labelledby="dv-nets-lab">All</div>
-<div class="row actions"><button type="button" id="dv-add" class="secondary">Add</button><button type="button" id="dv-save">Save</button></div>
-<small>Fixed address: used only where this device hands out addresses (router and gateway modes, NAT networks); the address must be in that network. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Block: refused on the networks open to everyone. Allow: used only by the networks open only to the allowed devices. Networks: none ticked means all. Also from the client list in the Status tab. Up to 48.</small>
+<div class="row actions"><button type="button" id="dv-add" class="secondary">Add</button><button type="button" id="dv-save">Save devices</button></div>
+<small>Fixed address: used only where this device hands out addresses (router and gateway modes, NAT networks); the address must be in that network. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Block: refused on the networks open to everyone. Allow: counts on the “Only the allowed devices” networks. Networks: none ticked means all. Also from the client list in the Status tab. Up to 48.</small>
 <p id="dv-msg" class="msg" role="status" aria-live="polite"></p>
+</fieldset>
 </details>
 
 <!-- its code is loaded by index.js on the first opening of the pane -->
 <details class="pane" aria-labelledby="h-fwr-rules" id="firewall"><summary><h2 id="h-fwr-rules">Traffic rules <small id="fwr-count" class="fwr-count"></small></h2></summary>
 <p class="banner" id="grp-m-firewall" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-firewall" aria-describedby="grp-m-firewall" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-firewall">
 <p class="lead">Accept, reject or drop traffic from the NAT networks of this device. Applied at once and saved, without a restart.</p>
 <ul class="fwr-notes">
 <li>The rules are checked in order: the first matching rule wins.</li>
@@ -387,6 +413,7 @@
 <p id="fwr-edit-msg" class="msg" role="status" aria-live="polite"></p>
 </div>
 </div>
+</fieldset>
 </details>
 
 <details class="pane" aria-labelledby="h-pfwd" id="portfwd"><summary><h2 id="h-pfwd">Port forwarding</h2></summary>
@@ -422,26 +449,6 @@
 <small>The gateway must be on a network this device is directly connected to; a route waits until it is reachable. Up to 16 routes.</small>
 <div class="row actions"><button type="button" id="rt-add" class="secondary">Add</button><button type="button" id="rt-save">Save</button></div>
 <p id="rt-msg" class="msg" role="status" aria-live="polite"></p>
-</details>
-
-<details class="pane" aria-labelledby="h-clacc" id="clients"><summary><h2 id="h-clacc">Client access</h2></summary>
-<p class="banner" id="grp-m-clients" hidden></p>
-<p class="lead">For the devices connected to the Wi-Fi networks of this device. Applied at once, without a restart.</p>
-<h3>Speed limit per client</h3>
-<div class="grid2">
-<div><label for="cl-down">Download ↓ (Mbps)</label>
-<input id="cl-down" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
-<div><label for="cl-up">Upload ↑ (Mbps)</label>
-<input id="cl-up" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
-</div>
-<small>0 = no limit. Each client has its own limit, so one big download no longer slows everyone down. Keep it well above video calls (1–4 Mbps).</small>
-<div class="row actions"><button type="button" id="climits-save">Save</button></div>
-<p id="climits-msg" class="msg" role="status" aria-live="polite"></p>
-<h3>Who may connect</h3>
-<div id="acl-nets"></div>
-<div class="row actions"><button type="button" id="acl-save">Save</button></div>
-<small><strong>Everyone except the blocked devices</strong> is the usual choice. <strong>Only the allowed devices</strong> refuses any other device, even with the right password, and disconnects it: allow the devices first. Phones use a private Wi-Fi address for each network: allow the address the phone shows for this network, or turn its private address off. A filter by address keeps out casual guests, not someone determined: the password protects the network.</small>
-<p id="acl-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 </div>
 
@@ -585,6 +592,8 @@
 
 <details class="pane" aria-labelledby="h-reboot-at" id="autorestart"><summary><h2 id="h-reboot-at">Automatic restart</h2></summary>
 <p class="banner" id="grp-m-restart" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-restart" aria-describedby="grp-m-restart" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-restart">
 <div class="grid2">
 <div><label for="reboot-mode">Every day</label>
 <select id="reboot-mode">
@@ -609,6 +618,7 @@
 <small>Only with a Wi-Fi uplink; at most once an hour, never in the first hour after a restart.</small>
 <div class="row actions"><button type="button" id="uplink-wd-save">Save</button></div>
 <p id="uplink-wd-msg" class="msg" role="status" aria-live="polite"></p>
+</fieldset>
 </details>
 
 <details class="pane" aria-labelledby="h-backup" id="settings"><summary><h2 id="h-backup">Settings (backup &amp; restore)</h2></summary>
@@ -672,11 +682,14 @@
 <p id="logging-msg" class="msg" role="status" aria-live="polite"></p>
 <h3>Remote syslog</h3>
 <p class="banner" id="grp-m-log" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-log" aria-describedby="grp-m-log" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-log">
 <label for="log-server">Server</label>
 <input id="log-server" maxlength="21" autocomplete="off" spellcheck="false" placeholder="10.8.0.1:514">
 <small>Sends the log lines over UDP, for example to the WireGuard server. IPv4 address with an optional :port (default 514); empty turns it off.</small>
 <div class="row actions"><button type="button" id="log-save">Save server</button></div>
 <p id="log-msg" class="msg" role="status" aria-live="polite"></p>
+</fieldset>
 </details>
 </details>
 </div>
@@ -685,6 +698,8 @@
 <div class="tab" id="tab-system" role="tabpanel" aria-labelledby="t-system">
 <details class="pane" aria-labelledby="h-admin" id="admin"><summary><h2 id="h-admin">Access</h2></summary>
 <p class="banner" id="grp-m-admin" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-admin" aria-describedby="grp-m-admin" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-admin">
 <form id="admin-form" novalidate>
 <p class="banner" id="admin-open-warn" hidden>No admin password is set: anyone who can reach this device's IP address can download the settings backup, which contains the Wi-Fi, uplink and admin passwords, and can change every setting. Set a password below.</p>
 <p class="lead">The credentials protect this page and Telnet.</p>
@@ -704,10 +719,13 @@
 <div class="row actions"><button type="submit">Save credentials</button></div>
 <p id="admin-msg" class="msg" role="status" aria-live="polite"></p>
 </form>
+</fieldset>
 </details>
 
 <details class="pane" aria-labelledby="h-telnet" id="telnet"><summary><h2 id="h-telnet">Telnet</h2></summary>
 <p class="banner" id="grp-m-telnet" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-telnet" aria-describedby="grp-m-telnet" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-telnet">
 <p class="lead">Console of the device over the network, with the admin credentials.</p>
 <label for="telnet-mode">Telnet console (TCP 23)</label>
 <select id="telnet-mode">
@@ -716,10 +734,13 @@
 </select>
 <div class="row actions"><button type="button" id="telnet-save">Save</button></div>
 <p id="telnet-msg" class="msg" role="status" aria-live="polite"></p>
+</fieldset>
 </details>
 
 <details class="pane" aria-labelledby="h-name" id="name"><summary><h2 id="h-name">Time, name and region</h2></summary>
 <p class="banner" id="grp-m-time" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-time" aria-describedby="grp-m-time" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-time">
 <label for="tz-offset">Time zone</label>
 <select id="tz-offset">
 <optgroup label="Europe, with automatic summer time">
@@ -731,6 +752,7 @@
 </select>
 <small id="tz-hint">Used by network schedules. -180 is Brasília time.</small>
 <div class="row actions"><button type="button" id="tz-save">Save time zone</button></div>
+</fieldset>
 <h3>Device name</h3>
 <label for="device-name">Device name</label>
 <input id="device-name" maxlength="63" autocomplete="off" spellcheck="false" placeholder="extender">
@@ -757,6 +779,8 @@
 
 <details class="pane" aria-labelledby="h-led" id="leds"><summary><h2 id="h-led">LEDs</h2></summary>
 <p class="banner" id="grp-m-leds" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-leds" aria-describedby="grp-m-leds" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-leds">
 <label for="led-mode">LEDs</label>
 <select id="led-mode">
 <option value="on">On</option>
@@ -869,10 +893,13 @@
 <div class="row"><button type="button" class="secondary" id="led-add">Add LED</button></div>
 <div class="row actions"><button type="button" id="led-save">Save</button></div>
 <p id="led-msg" class="msg" role="status" aria-live="polite"></p>
+</fieldset>
 </details>
 
 <details class="pane" aria-labelledby="h-btn" id="buttons"><summary><h2 id="h-btn">Buttons</h2></summary>
 <p class="banner" id="grp-m-buttons" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-buttons" aria-describedby="grp-m-buttons" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-buttons">
 <label for="btn-rst">Reset button, short press</label>
 <select id="btn-rst">
 <option value="none">Nothing</option>
@@ -935,6 +962,7 @@
 <div class="row"><button type="button" class="secondary" id="btn-add">Add button</button></div>
 <div class="row actions"><button type="button" id="btn-save">Save</button></div>
 <p id="btn-msg" class="msg" role="status" aria-live="polite"></p>
+</fieldset>
 </details>
 
 <details class="pane" aria-labelledby="h-startup" id="startup"><summary><h2 id="h-startup">Startup script</h2></summary>
@@ -949,8 +977,6 @@
 </form>
 </details>
 </div>
-
-<footer>Instructions for agents: <a href="/llms.txt">/llms.txt</a></footer>
 </main>
 <script src="/index.js"></script>
 </body>

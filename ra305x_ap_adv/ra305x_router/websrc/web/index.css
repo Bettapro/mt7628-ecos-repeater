@@ -66,6 +66,7 @@ button{font:inherit;font-weight:600;padding:9px 16px;border-radius:6px;border:1p
 button.secondary{background:transparent;color:var(--accent)}
 button.danger{background:transparent;color:var(--bad);border-color:var(--bad)}
 button:disabled{opacity:.55;cursor:wait}
+fieldset:disabled input:not([type=radio]),fieldset:disabled select,fieldset:disabled textarea,fieldset:disabled .seg{opacity:.6}fieldset:disabled button{cursor:not-allowed}
 .banner{background:var(--warn-bg);border-left:4px solid var(--warn-line);padding:10px 12px;border-radius:6px;font-size:.92rem}
 .msg{min-height:1.4em;margin:10px 0 0;font-size:.92rem}
 .msg:empty{min-height:0;margin:0}
@@ -83,7 +84,8 @@ meter{width:140px;height:14px;vertical-align:middle}
 .tile meter{width:100%;height:8px}.t-sub{color:var(--muted);font-size:.78rem;line-height:1.35}
 #dev-ifs tr{cursor:default}#dev-ifs td:nth-child(n+3),#dev-table th:nth-child(n+3){text-align:right;font-variant-numeric:tabular-nums}
 #dev-table th:first-child,#dev-ifs td:first-child{width:1%}.if-name{display:inline-block;max-width:11em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
-.scroll{overflow-x:auto}.scroll>table{min-width:560px}.side{display:contents}.side>footer{display:none}
+@media (max-width:560px){.if-name{max-width:6em}}
+.scroll{overflow-x:auto}.scroll>table{min-width:560px}.side{display:contents}
 #cl-list tr{cursor:default}#cl-list td{vertical-align:top}
 /* client list in the style of the OpenWrt station list: network badge and signal box */
 .netbadge,.sigbox{display:inline-flex;flex-direction:column;align-items:center;gap:1px;border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:var(--bg);font-size:.8rem;line-height:1.25;text-align:center}
@@ -107,7 +109,7 @@ meter{width:140px;height:14px;vertical-align:middle}
 #cl-table td.c-rate::before,#cl-table td.c-act::before,#cl-table td.c-conn::before{content:attr(data-label);display:block;font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
 #cl-table td.c-btn{text-align:left}#cl-table .acts{justify-content:flex-start}
 }
-#dv-list tr{cursor:default}#dv-list td{vertical-align:middle}#dv-list input,#dv-list select{padding:5px 8px;min-width:7em}#dv-list .check{margin:0}#dv-list td.dv-nets{white-space:nowrap}#dv-list td.dv-nets .check{display:inline-flex;margin:0 8px 0 0;font-weight:400}
+#dv-list tr{cursor:default}#dv-list td{vertical-align:middle}#dv-list input:not([type=checkbox]),#dv-list select{padding:5px 8px;min-width:7em}#dv-list .check{margin:0}#dv-list td.dv-nets{white-space:nowrap}#dv-list td.dv-nets .check{display:inline-flex;margin:0 8px 0 0;font-weight:400}
 button.mini{padding:3px 8px;font-size:.8rem;font-weight:500;margin:0 4px 4px 0}
 a.mini-link{display:inline-block;padding:3px 8px;font-size:.8rem;font-weight:500;border:1px solid var(--accent);border-radius:6px;color:var(--accent);text-decoration:none;margin:0 4px 4px 0}
 #grp-table td{vertical-align:middle}#grp-table .sub{font-family:inherit}.grp-acts{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}.grp-acts button.mini,.grp-acts a.mini-link{margin:0}
@@ -127,7 +129,6 @@ th{color:var(--muted);font-weight:600}
 .bar i{display:block;height:100%;background:var(--accent)}
 .key{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.85rem;overflow-wrap:anywhere;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:4px 0 0}
 .check{display:flex;gap:10px;align-items:center;font-weight:600;margin:12px 0}.check input{width:auto}
-footer{color:var(--muted);font-size:.85rem;text-align:center;margin-top:24px}
 a{color:var(--accent)}
 /* tabs: one row; on narrow screens it scrolls sideways (no second row). The line under
  * the row is an inset shadow, so the selected tab covers it without overflowing the row */
@@ -139,6 +140,8 @@ nav.tabs button[aria-selected=true]{background:var(--card);color:var(--fg);borde
 @media (max-width:560px){nav.tabs{gap:2px}nav.tabs button{padding:8px 10px}}
 fieldset{border:1px solid var(--line);border-radius:8px;padding:12px;margin:12px 0}
 legend{font-weight:600;padding:0 4px}
+/* fieldsets that only lock what the group manages: they look like no box at all */
+.lock{border:0;border-radius:0;padding:0;margin:0;min-width:0}.grp-edit{margin:0 0 10px}
 /* Network boxes (Network tab): a header row like the pane summaries (grey bar, bold name, summary when closed, switch and chevron at the right), the fields under a separator line */
 .net-box{border:1px solid var(--line);border-radius:8px;margin:12px 0;overflow:hidden}
 .net-hd{position:relative;background:var(--bg)}
@@ -149,9 +152,9 @@ legend{font-weight:600;padding:0 4px}
 .net-head:hover::after{border-color:var(--accent)}
 .net-name{font-weight:700}.net-sum{font-weight:400;color:var(--muted);font-size:.9rem;min-width:0;overflow-wrap:anywhere}
 .net-hd input.net-tog{position:absolute;right:46px;top:50%;margin:-11px 0 0}
-.net-body{padding:4px 14px 12px;border-top:1px solid var(--line)}
+.net-body{margin:0;min-width:0;border:0;border-radius:0;border-top:1px solid var(--line);padding:4px 14px 12px}
 .net-grid>div{min-width:0}@media (min-width:900px){.net-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}}
-.net-switch{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:8px 0 6px}.net-switch small{margin:0}.net-switch button{margin:0 0 0 auto}
+.net-switch{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:8px 0 6px}.net-switch small{margin:0}.net-switch>:last-child{margin:0 0 0 auto}.net-switch button{margin:0}
 .net-box.net-off .net-name,.net-box.net-off .net-sum{opacity:.6}.net-box.net-off .net-body>:not(.net-switch){opacity:.5}
 /* two-way choice as side-by-side buttons: the radios stay focusable, their labels are drawn */
 .seg{display:flex}.seg label{display:flex;flex:1;position:relative;margin:0;font-weight:500;cursor:pointer}
@@ -203,28 +206,26 @@ input.fwr-switch:checked{background:var(--good)}input.fwr-switch:checked::before
 .chan-col span{border-top:1px solid var(--line);padding-top:2px;color:var(--muted)}
 .chan-col.cur span{color:var(--fg);font-weight:700}.chan-col.sug span{color:var(--accent);font-weight:700}
 [hidden]{display:none!important}
-/* desktop (>= 1024 px): header and tab bar form a full-height sidebar panel (176 px) on the left, the content has the whole height on the right; below that nothing changes (.side is display:contents) */
+/* desktop (>= 1024 px): header and tab bar form a full-height sidebar panel (148 px) on the left, the content has the whole height on the right; below that nothing changes (.side is display:contents) */
 @media screen and (min-width:1024px){
 :root{font-size:14.5px;line-height:1.45}
-main{display:grid;grid-template-columns:minmax(24px,1fr) minmax(0,1080px) minmax(24px,1fr);row-gap:0;align-items:start;max-width:none;margin:0;padding:0 0 48px 176px}
-main>.side{display:flex;flex-direction:column;position:fixed;left:0;top:0;bottom:0;width:176px;height:100vh;overflow-y:auto;padding:16px 10px 12px;background:var(--card);border-right:1px solid var(--line);z-index:6}
+main{display:grid;grid-template-columns:minmax(24px,1fr) minmax(0,1080px) minmax(24px,1fr);row-gap:0;align-items:start;max-width:none;margin:0;padding:0 0 48px 148px}
+main>.side{display:flex;flex-direction:column;position:fixed;left:0;top:0;bottom:0;width:148px;height:100vh;overflow-y:auto;padding:16px 8px 12px;background:var(--card);border-right:1px solid var(--line);z-index:6}
 .side header,.side .hdr-text{display:contents}
 .side .logo{width:40px;height:40px;margin:2px auto 0}
-.side header h1{font-size:1.1rem;line-height:1.25;text-align:center;margin:8px 0 0}
+.side header h1{font-size:1.1rem;line-height:1.25;text-align:center;margin:8px 0 0;overflow-wrap:anywhere}
 .side .pill{display:flex;width:max-content;max-width:100%;margin:6px auto 0}
-.side #subtitle{order:9;margin:0;padding:4px 2px 0;font-size:.72rem;line-height:1.35;text-align:left;color:var(--muted)}
+.side #subtitle{order:9;margin:auto 0 0;padding:8px 2px 0;font-size:.72rem;line-height:1.35;text-align:left;color:var(--muted);border-top:1px solid var(--line)}
 .side #subtitle .sep{display:none}.side #subtitle .built{display:block}.side #subtitle .built::first-letter{text-transform:uppercase}
 main>:not(.side){grid-column:2}
 .side nav.tabs{flex-direction:column;gap:2px;overflow:visible;position:static;margin:16px 0 0;padding:0;box-shadow:none;background:transparent}
-.side>footer{display:block;order:5;margin:auto 0 0;padding:8px 2px 0;font-size:.72rem;text-align:left;border-top:1px solid var(--line)}
-main>footer{display:none}
 nav.tabs button{width:100%;text-align:left;border:none;border-left:3px solid transparent;border-radius:6px;padding:8px 12px}
 nav.tabs button:hover{background:var(--bg)}
 nav.tabs button[aria-selected=true]{background:var(--bg);border-left-color:var(--accent);box-shadow:none}
 details.pane{margin:12px 0;padding:0 16px}details.pane[open]{padding-bottom:14px}
 details.pane>summary{margin:0 -16px;padding:10px 16px}
 details.pane>summary h2{font-size:1.05rem}
-.pane>h3{margin-top:16px;padding-top:12px}
+.pane>h3,.pane>.lock>h3{margin-top:16px;padding-top:12px}
 label{margin:10px 0 4px}
 input:not([type=checkbox]):not([type=radio]),select{padding-top:6px;padding-bottom:6px}
 th,td{padding:4px 8px}
@@ -235,7 +236,7 @@ th,td{padding:4px 8px}
 /* printing: cards flat and open-looking, no tabs, buttons or forms chrome */
 @media print{
 body{background:#fff;color:#000}main{max-width:none;padding:0}
-nav.tabs,.refresh-bar,#session-banner,footer,.side-foot,button:not(.net-head),.row.actions,.log-bar,.th-chips,.th-foot,.net-tog,.net-head::after{display:none!important}
+nav.tabs,.refresh-bar,#session-banner,button:not(.net-head),.row.actions,.log-bar,.th-chips,.th-foot,.net-tog,.net-head::after{display:none!important}
 details.pane{box-shadow:none;border:1px solid #999;break-inside:avoid;margin:10px 0;padding:0 12px}
 details.pane>summary{padding:8px 0;margin:0;border-radius:0}details.pane>summary::after{display:none}
 input,select,textarea{border:1px solid #999;background:#fff;color:#000}
