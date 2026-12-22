@@ -16,7 +16,6 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [IW005](IW005.md) | What the client-event listener should feed | Client events (done in 3.6.22, driver event; what is left) | P4 | partly done |
 | [BU007](BU007.md) | Submit guard and Traffic rules | Built, not yet tested | P3 | to do |
 | [BS008](BS008.md) | Leftovers of the 3.6.18 review | Built, not yet tested | P3 | to test |
-| [VU009](VU009.md) | Page split not covered by host tests | Built, not yet tested | P4 | to test |
 | [BS124](BS124.md) | Configuration list in RAM grows without a size check | Built, not yet tested | P2 | to test |
 | [BN125](BN125.md) | DHCP server: unchecked message type and host name written over a literal | Built, not yet tested | P2 | to test |
 | [BW126](BW126.md) | Networks 2+ can stay without beacons after a DMA reset | Built, not yet tested | P2 | to test |
