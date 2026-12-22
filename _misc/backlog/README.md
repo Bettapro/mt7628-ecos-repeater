@@ -30,7 +30,7 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [EU025](EU025.md) | Page layout: the "Who may connect" part of the "Client... | Light | P3 |
 | [VN026](VN026.md) | Load test with many clients, to be done on another device... | Light | P3 |
 | [EG027](EG027.md) | Cards managed by the group (member device): today a yellow... | Light | P3 |
-| [IW028](IW028.md) | Wi-Fi radio firmware provenance (checked 11/12/2026; no... | Light | P4 |
+| [IW028](IW028.md) | Wi-Fi radio firmware: a newer E2 build exists, not tried | Light | P4 |
 | [BU030](BU030.md) | Interface counters leave out the NAT networks (seen on... | Light | P2 |
 | [BW032](BW032.md) | Buffer exhaustion from clients in power save | Light | P1 |
 | [VN033](VN033.md) | Per-client speed limit on NAT networks | Light | P2 |
@@ -44,7 +44,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [VS047](VS047.md) | Boot wait for the Wi-Fi interfaces: confirm that... | Light | P3 |
 | [IW049](IW049.md) | SETKEYS about every 5 min per client: find which clients... | Light | P3 |
 | [IG050](IG050.md) | The controller published generation 13 of the group 8 s... | Light | P4 |
-| [ES051](ES051.md) | Default time zone: with `SYS_TZ_OFFSET` empty the device... | Light | P3 |
 | [IS052](IS052.md) | Event order and time at boot (owner, 3.6.22 build on the... | Light | P3 |
 | [BN053](BN053.md) | DHCP leases per NAT network (`LEASES` 64, to be tested)... | Light | P3 |
 | [VW056](VW056.md) | Check `CW_SETTLE_S` (5 s) with a wrong password on other... | Light | P4 |
