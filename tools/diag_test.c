@@ -19,18 +19,35 @@ typedef bool cyg_bool;
 
 #define TELNET_BUF_LENGTH 512
 static char telnetBuf[TELNET_BUF_LENGTH + 10];
-static int PRINTF_FLAG;
-static int telnet_calls;
-void telnet_printf(char *message, int messagelen) { (void)message; (void)messagelen; telnet_calls++; }
+/* what was copied to telnet */
+static char telnet[4096];
+static int telnet_len;
+void telnet_printf(char *message, int messagelen)
+{
+	memcpy(telnet + telnet_len, message, messagelen);
+	telnet_len += messagelen;
+	telnet[telnet_len] = 0;
+}
 
 /* what reached the console */
 static char console[4096];
 static int console_len;
 void diag_write_char(char c) { console[console_len++] = c; console[console_len] = 0; }
+/* run once while a console character is written: another thread preempting the print */
+static void (*preempt)(void);
 static void diag_write_string(const char *s) { while (*s) diag_write_char(*s++); }
 static void diag_write_hex(cyg_uint32 n) { char t[16]; sprintf(t, "%08x", n); diag_write_string(t); }
 __attribute__((unused)) static void diag_write_long_num(long long n, cyg_ucount8 b, cyg_ucount8 s, cyg_bool z, cyg_ucount8 w) { (void)n; (void)b; (void)s; (void)z; (void)w; }
-static void _con_putc(char c, void **param) { (void)param; diag_write_char(c); }
+static void _con_putc(char c, void **param)
+{
+	void (*p)(void) = preempt;
+	(void)param;
+	diag_write_char(c);
+	if (p) {
+		preempt = NULL;
+		p();
+	}
+}
 static void (*_putc)(char c, void **param) = _con_putc;
 
 /* IMPLEMENTATION */
@@ -59,6 +76,9 @@ static int vp(const char *fmt, ...)
 	va_end(ap);
 	return r;
 }
+
+static char other[64];
+static void other_thread(void) { diag_sprintf(other, "other %d\n", 7); }
 
 /* copy of s without its NUL, in a heap buffer of exactly strlen(s) bytes */
 static char *unterminated(const char *s)
@@ -96,7 +116,7 @@ int main(void)
 		memset(big, 'x', 3000);
 		big[3000] = 0;
 		r = diag_sprintf(out, "%s", big);
-		CHECK(r == 1024 && out[1023] == 'x' && out[1024] == 0, "sprintf keeps the 1024 limit, no 2048 check, NUL written");
+		CHECK(r == 1023 && out[1022] == 'x' && out[1023] == 0, "sprintf keeps the 1024 byte limit, no 2048 check, NUL written");
 		r = diag_snprintf(out, 3100, "%s", big);
 		CHECK(r == 3000 && !strcmp(out, big), "snprintf copies a string longer than 2048");
 		free(big);
@@ -124,7 +144,31 @@ int main(void)
 	CHECK(r == 7 && !strcmp(console, "ab|   7"), "console: * width and precision");
 	console_len = 0;
 	r = diag_printf("x%dy\n", 5);
-	CHECK(r == 4 && !strcmp(console, "x5y\n") && PRINTF_FLAG == 0, "diag_printf still goes to the console");
+	CHECK(r == 4 && !strcmp(console, "x5y\n"), "diag_printf still goes to the console");
+
+	/* 2a. the telnet copy belongs to the call */
+	{
+		char big[700];
+		telnet_len = 0;
+		vp("v %d\n", 1);
+		diag_sprintf(buf, "s %d\n", 2);
+		diag_snprintf(buf, sizeof buf, "n %d\n", 3);
+		vs(buf, "vs %d\n", 4);
+		CHECK(telnet_len == 0, "vprintf and the buffer functions do not copy to telnet");
+		console_len = 0;
+		preempt = other_thread;
+		r = diag_printf("ab %s cd %d\n", "ef", 5);
+		CHECK(r == 11 && !strcmp(console, "ab ef cd 5\n"), "diag_printf preempted by diag_sprintf: console");
+		CHECK(!strcmp(telnet, "ab ef cd 5\r\n"), "diag_printf preempted by diag_sprintf: whole telnet copy");
+		CHECK(!strcmp(other, "other 7\n"), "the preempting diag_sprintf output");
+		memset(big, 'y', sizeof big - 1);
+		big[sizeof big - 1] = 0;
+		console_len = 0;
+		telnet_len = 0;
+		preempt = other_thread;
+		diag_printf("%s|%600d", big, 9);
+		CHECK(telnet_len == console_len && !strcmp(telnet, console), "long output: telnet copy complete across flushes");
+	}
 
 	/* 2b. console with a precision: only the first N bytes are checked and read */
 	{
@@ -168,6 +212,26 @@ int main(void)
 		memset(buf, 'Z', sizeof buf);
 		r = vs(buf, nf);
 		CHECK(r == 0 && buf[0] == 0, "vsprintf: NULL format returns 0");
+	}
+
+	/* 2d. truncation of sprintf and vsprintf: 1024 bytes at most, NUL included */
+	{
+		static const int lens[] = { 1023, 1024, 1025, 3000 };
+		char src[3001];
+		char *out = malloc(1025);
+		unsigned i;
+		assert(out);
+		for (i = 0; i < sizeof lens / sizeof lens[0]; i++) {
+			memset(src, 'x', lens[i]);
+			src[lens[i]] = 0;
+			memset(out, 'Z', 1025);
+			r = diag_sprintf(out, "%s", src);
+			CHECK(r == 1023 && strlen(out) == 1023 && out[1024] == 'Z', "sprintf truncation and sentinel");
+			memset(out, 'Z', 1025);
+			r = vs(out, "%s", src);
+			CHECK(r == 1023 && strlen(out) == 1023 && out[1024] == 'Z', "vsprintf truncation and sentinel");
+		}
+		free(out);
 	}
 
 	/* 3. precision: at most N bytes read */

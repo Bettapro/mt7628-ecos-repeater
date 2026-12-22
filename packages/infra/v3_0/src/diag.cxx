@@ -68,7 +68,6 @@ CYG_HAL_DIAG_LOCK_DATA_DEFN;
 
 #define TELNET_BUF_LENGTH	512
 static char telnetBuf[TELNET_BUF_LENGTH + 10] = {0};
-static int PRINTF_FLAG = 0;
 externC void telnet_printf(char * message, int messagelen); 
 
 /*----------------------------------------------------------------------*/
@@ -291,7 +290,7 @@ _cvt(unsigned long long val, char *buf, long radix, char *digits)
 static void _sputc(char c, void **param);
 
 static int
-_vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_list ap)
+_vprintf(void (*putc)(char c, void **param), void **param, int telnet, const char *fmt, va_list ap)
 {
     char buf[sizeof(long long)*8];
     char c, sign, *cp=buf;
@@ -318,7 +317,7 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
     if (fmt == NULL)
         return 0;
     while ((c = *fmt++) != '\0') {
-        if ((PRINTF_FLAG) 
+        if ((telnet) 
           && (pTelnetBuf - &telnetBuf[0]) >= TELNET_BUF_LENGTH) {
             telnet_printf(&telnetBuf[0], (pTelnetBuf - &telnetBuf[0]));
             pTelnetBuf = &telnetBuf[0];
@@ -425,10 +424,10 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
             switch (c) {
             case 'p':  // Pointer
                 (*putc)('0', param);
-                if (PRINTF_FLAG)
+                if (telnet)
                     *(pTelnetBuf++) = '0';
                 (*putc)('x', param);
-                if (PRINTF_FLAG)
+                if (telnet)
                     *(pTelnetBuf++) = 'x';
                 zero_fill = true;
                 left_prec = sizeof(unsigned long)*2;
@@ -476,7 +475,7 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
             case 'C':
                 c = va_arg(ap, int /*char*/);
                 (*putc)(c, param);
-                if (PRINTF_FLAG)
+                if (telnet)
                     *(pTelnetBuf++) = c;
                 res++;
                 continue;
@@ -498,16 +497,16 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
                 break;
             case '%':
                 (*putc)('%', param);
-                if (PRINTF_FLAG)
+                if (telnet)
                     *(pTelnetBuf++) = '%';
                 res++;
                 continue;
             default:
                 (*putc)('%', param);
-                if (PRINTF_FLAG)
+                if (telnet)
                     *(pTelnetBuf++) = '%';
                 (*putc)(c, param);
-                if (PRINTF_FLAG)
+                if (telnet)
                     *(pTelnetBuf++) = c;
                 res += 2;
                 continue;
@@ -521,7 +520,7 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
                 c = '0';
                 if (sign != '\0') {
                     (*putc)(sign, param);
-                    if (PRINTF_FLAG)
+                    if (telnet)
                         *(pTelnetBuf++) = sign;
                     res++;
                     sign = '\0';
@@ -532,7 +531,7 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
             if (!pad_on_right) {
                 while (pad-- > 0) {
                     (*putc)(c, param);
-                if (PRINTF_FLAG) {
+                if (telnet) {
                         *(pTelnetBuf++) = c;
                         if ((pTelnetBuf - &telnetBuf[0]) >= TELNET_BUF_LENGTH) {
                           telnet_printf(&telnetBuf[0], (pTelnetBuf - &telnetBuf[0]));
@@ -544,14 +543,14 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
             }
             if (sign != '\0') {
                 (*putc)(sign, param);
-                if (PRINTF_FLAG)
+                if (telnet)
                         *(pTelnetBuf++) = sign;
                 res++;
             }
             while (length-- > 0) {
                 c = *cp++;
                 (*putc)(c, param);
-                if (PRINTF_FLAG) {
+                if (telnet) {
                     *(pTelnetBuf++) = c;
                     if ((pTelnetBuf - &telnetBuf[0]) >= TELNET_BUF_LENGTH) {
                         telnet_printf(&telnetBuf[0], (pTelnetBuf - &telnetBuf[0]));
@@ -563,7 +562,7 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
             if (pad_on_right) {
                 while (pad-- > 0) {
                     (*putc)(' ', param);
-                    if (PRINTF_FLAG) {
+                    if (telnet) {
                         *(pTelnetBuf++) = ' ';
                        if ((pTelnetBuf - &telnetBuf[0]) >= TELNET_BUF_LENGTH) {
                            telnet_printf(&telnetBuf[0], (pTelnetBuf - &telnetBuf[0]));
@@ -577,7 +576,7 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
 	else {
             (*putc)(c, param);
 
-            if (PRINTF_FLAG) {
+            if (telnet) {
                 if ( c == '\n') {
                     *(pTelnetBuf++) = '\r';
                     *(pTelnetBuf++) = '\n';
@@ -592,7 +591,7 @@ _vprintf(void (*putc)(char c, void **param), void **param, const char *fmt, va_l
         }
     }
 
-    if (PRINTF_FLAG)
+    if (telnet)
         telnet_printf(&telnetBuf[0], (pTelnetBuf - &telnetBuf[0]));
     return (res);
 }
@@ -623,9 +622,9 @@ diag_sprintf(char *buf, const char *fmt, ...)
 
     va_start(ap, fmt);
     info.ptr = buf;
-    info.max = 1024;  // Unlimited
+    info.max = 1023;  // at most 1024 bytes, NUL included
     info.len = 0;
-    ret = _vprintf(_sputc, (void **)&info, fmt, ap);
+    ret = _vprintf(_sputc, (void **)&info, 0, fmt, ap);
     va_end(ap);
     if (info.len == 0)
         buf[0] = '\0';  // after the formatting: the arguments may point into buf
@@ -643,7 +642,7 @@ diag_snprintf(char *buf, size_t len, const char *fmt, ...)
     info.ptr = buf;
     info.len = 0;
     info.max = len-1;
-    ret = _vprintf(_sputc, (void **)&info, fmt, ap);
+    ret = _vprintf(_sputc, (void **)&info, 0, fmt, ap);
     va_end(ap);
     if (info.len == 0 && len > 0)
         buf[0] = '\0';
@@ -657,9 +656,9 @@ diag_vsprintf(char *buf, const char *fmt, va_list ap)
     struct _sputc_info info;
 
     info.ptr = buf;
-    info.max = 1024;  // Unlimited
+    info.max = 1023;  // at most 1024 bytes, NUL included
     info.len = 0;
-    ret = _vprintf(_sputc, (void **)&info, fmt, ap);
+    ret = _vprintf(_sputc, (void **)&info, 0, fmt, ap);
     if (info.len == 0)
         buf[0] = '\0';
     return (info.len);
@@ -672,9 +671,7 @@ diag_printf(const char *fmt, ...)
     int ret;
 
     va_start(ap, fmt);
-	PRINTF_FLAG = 1;
-    ret = _vprintf(_putc, (void **)0, fmt, ap);
-	PRINTF_FLAG = 0;
+    ret = _vprintf(_putc, (void **)0, 1, fmt, ap);
     va_end(ap);
 
     return (ret);
@@ -685,7 +682,7 @@ diag_vprintf(const char *fmt, va_list ap)
 {
     int ret;
 
-    ret = _vprintf(_putc, (void **)0, fmt, ap);
+    ret = _vprintf(_putc, (void **)0, 0, fmt, ap);
     return (ret);
 }
 

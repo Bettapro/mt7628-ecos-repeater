@@ -615,7 +615,7 @@ sp15 = diag15[diag15.index('struct _sputc_info'):diag15.index('int\ndiag_printf(
 nul15 = "buf[0] = '\\0';"
 assert sp15.count(nul15) == 3 and 'info.len == 0 && len > 0' in sp15, 'diag: NUL for an empty output'
 assert sp15.index(nul15) > sp15.index('_vprintf(_sputc'), 'diag: the NUL of an empty output is written after _vprintf'
-assert 'info.max = 1024;' in sp15 and sp15.count('return (info.len);') == 3, 'diag: 1024 limit and return value unchanged'
+assert 'info.max = 1023;' in sp15 and sp15.count('return (info.len);') == 3, 'diag: 1023 + NUL limit (1024 bytes) and return value unchanged'
 assert "(unsigned char)c < ' ' || c == 0x7f" in diag15, 'diag: bytes >= 0x80 (UTF-8) pass the printable check'
 
 # diag_check_string of the Wi-Fi driver console printer accepts UTF-8 (SSIDs), both driver trees
