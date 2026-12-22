@@ -951,7 +951,8 @@ res = c_function(source_of('init/health.c'), 'static void health_resources(void)
 assert 'fr_lstate_full != lstate_seen' in res and 'lstate_quiet = 10;' in res and 'health_event("State table full:' in res, 'state table pressure event, rate limited'
 # network buffer peaks and drops between two health rounds still give an event
 assert 'health_buf_peak(&buf_peak, pct, drops)' in res and 'health_event("Network buffers at %u%% peak since start, %lu times full", pct, drops);' in res
-assert res.count('buf_said = 1;') == 2 and 'if (health_buf_peak(&buf_peak, pct, drops) && !buf_said)' in res, 'one buffer event a round, peak state always updated'
+assert res.count('buf_said = 1;') == 2 and 'if (buf_said)\n\t\thealth_buf_reported(&buf_peak, pct, drops);\n\telse if (health_buf_peak(&buf_peak, pct, drops))' in res, 'one buffer event a round, its values marked as reported'
+assert 'health_event("Network buffers back to %u%% (peak %u%%), %lu times full", pct,' in res, 'the recovery event carries peak and drops'
 with tempfile.TemporaryDirectory(prefix='tomada-health-peak-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'

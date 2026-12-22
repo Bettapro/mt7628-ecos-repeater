@@ -275,6 +275,15 @@ static void health_clients(void *dev)
 #define BUF_PEAK_QUIET	10
 struct buf_peak { unsigned long drops; unsigned int next, quiet; };
 
+/* an event carried this peak and drop count: they are not due again */
+static void health_buf_reported(struct buf_peak *b, unsigned int peak, unsigned long drops)
+{
+	b->drops = drops;
+	if (peak >= (b->next ? b->next : BUF_PEAK_MIN))
+		b->next = peak + BUF_PEAK_STEP;
+	b->quiet = BUF_PEAK_QUIET;
+}
+
 static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long drops)
 {
 	unsigned int next = b->next ? b->next : BUF_PEAK_MIN;
@@ -283,10 +292,7 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
 		b->quiet--;
 	if (b->quiet || (drops == b->drops && peak < next))
 		return 0;
-	b->drops = drops;
-	if (peak >= next)
-		b->next = peak + BUF_PEAK_STEP;
-	b->quiet = BUF_PEAK_QUIET;
+	health_buf_reported(b, peak, drops);
 	return 1;
 }
 
@@ -464,11 +470,14 @@ static void health_resources(void)
 	} else if (buf_high && pct < 50) {
 		buf_high = 0;
 		buf_said = 1;
-		health_event("Network buffers back to %u%%", pct);
+		health_event("Network buffers back to %u%% (peak %u%%), %lu times full", pct,
+			ct ? cp * 100 / ct : 0, drops);
 	}
 	pct = ct ? cp * 100 / ct : 0;
-	/* one buffer event a round; the peak state is updated even when the check above wrote it */
-	if (health_buf_peak(&buf_peak, pct, drops) && !buf_said)
+	/* one buffer event a round: the check above, which carries peak and drops, or this one */
+	if (buf_said)
+		health_buf_reported(&buf_peak, pct, drops);
+	else if (health_buf_peak(&buf_peak, pct, drops))
 		health_event("Network buffers at %u%% peak since start, %lu times full", pct, drops);
 
 	/* light state table full: entries were replaced since the last round; at most one event
