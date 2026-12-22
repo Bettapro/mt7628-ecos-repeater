@@ -26,8 +26,8 @@ TFTP_DIR = $(shell pwd)
 #$(warning  ===================>  $(TFTP_DIR))
 #Flash Layout - SMALL_UBOOT_PARTITION, NORMAL_UBOOT_PARTITION, see document in detail
 FLASH_LAYOUT = NORMAL_UBOOT_PARTITION
-#Output image file: <IMAGE_NAME>.img
-IMAGE_NAME = eCos_$(shell whoami)
+#Output image file: <IMAGE_NAME>.img (fixed name: with the user name in it, the CI did not find the image)
+IMAGE_NAME = eCos_root
 
 
 PATH :=$(ECOS_TOOL_PATH):$(ECOS_MIPSTOOL_PATH):$(PATH)
