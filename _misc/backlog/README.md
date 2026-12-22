@@ -51,25 +51,23 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BG098](BG098.md) | Generation N+1 kept only in RAM after a failed save or with `SAVE=0`... | Light | P3 | to test |
 | [BS102](BS102.md) | HTTP: slow or never-closing clients can hold the only worker or the sockets | Light | P2 | partly done |
 | [BU104](BU104.md) | Per-client traffic counter is 32 bit and restarts past 4 GB | Light | P4 | to do |
-| [BS106](BS106.md) | Settings restore accepts a truncated file, backup can be short | Light | P2 | to do |
-| [BS107](BS107.md) | One failed settings save after a power loss between two records | Light | P4 | to do |
-| [BN108](BN108.md) | WireGuard WSS mode: the watchdog is not reached while DNS fails | Light | P2 | to do |
-| [BN109](BN109.md) | WireGuard UDP: the peer name is resolved once per boot | Light | P2 | to do |
-| [BG110](BG110.md) | Group member: no retry after a failed save of a pulled configuration | Light | P3 | to do |
+| [BS106](BS106.md) | Settings restore accepts a truncated file, backup can be short | Light | P2 | to test |
+| [BS107](BS107.md) | One failed settings save after a power loss between two records | Light | P4 | to test |
+| [BN108](BN108.md) | WireGuard WSS mode: the watchdog is not reached while DNS fails | Light | P2 | to test |
+| [BN109](BN109.md) | WireGuard UDP: the peer name is resolved once per boot | Light | P2 | to test |
+| [BG110](BG110.md) | Group member: no retry after a failed save of a pulled configuration | Light | P3 | to test |
 | [BG111](BG111.md) | A replayed announcement can shut out the group controller | Light | P4 | to do |
-| [BG112](BG112.md) | ROLE=off saved during a pull: the last package is still applied | Light | P4 | to do |
-| [BN113](BN113.md) | Router modes: the management page answers at the WAN address | Light | P2 | to do |
-| [BN114](BN114.md) | DHCPDECLINE on NAT networks frees the address at once | Light | P3 | to do |
+| [BG112](BG112.md) | ROLE=off saved during a pull: the last package is still applied | Light | P4 | to test |
+| [BN113](BN113.md) | Router modes: the management page answers at the WAN address | Light | P2 | to test |
+| [BN114](BN114.md) | DHCPDECLINE on NAT networks frees the address at once | Light | P3 | to test |
 | [BN115](BN115.md) | Repeater mode: no ping to the upstream LAN from a WireGuard network | Light | P4 | to do |
 | [BS117](BS117.md) | Scheduled restart in the hour of the daylight saving change | Light | P4 | to do |
 | [BS118](BS118.md) | Web install and Telnet ramboot at the same moment can mix modes | Light | P4 | to do |
-| [BS119](BS119.md) | devproxy.py: unchecked command endpoint and unsafe Telnet login | Light | P2 | to do |
-| [BS120](BS120.md) | Flash backup is not verified by a second read | Light | P2 | to do |
-| [BU121](BU121.md) | Saving the device name does not wait for the restart | Light | P4 | to do |
-| [BS122](BS122.md) | CI: images uploaded after a failed check, no image size check | Light | P4 | to do |
+| [BS120](BS120.md) | Flash backup is not verified by a second read | Light | P2 | to test |
+| [BU121](BU121.md) | Saving the device name does not wait for the restart | Light | P4 | to test |
 | [BN128](BN128.md) | Saved DHCP leases can fill the settings window in router mode | Light | P3 | to do |
-| [BS129](BS129.md) | CFG_set2 appends to the factory block without a size check | Light | P4 | to do |
-| [BN130](BN130.md) | DHCP option parsing reads past the options and skips wrongly | Light | P4 | to do |
+| [BS129](BS129.md) | CFG_set2 appends to the factory block without a size check | Light | P4 | to test |
+| [BN130](BN130.md) | DHCP option parsing reads past the options and skips wrongly | Light | P4 | to test |
 | [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 | to do |
 | [EG062](EG062.md) | Group member restart (owner request 10/12/2026): a member... | Medium | P3 | to do |
 | [ES063](ES063.md) | Behaviour tests instead of source assertions, most valuable... | Medium | P2 | partly done |
@@ -81,7 +79,7 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [EU070](EU070.md) | Forms: `aria-describedby` for help, `label for=`... | Page (UI) | P4 | partly done |
 | [BU071](BU071.md) | Repaint: client rows rebuilt every 10 s can move a button... | Page (UI) | P3 | to test |
 | [EU097](EU097.md) | Graphic state of networks that are off in the traffic table | Page (UI) | P4 | to test |
-| [IU099](IU099.md) | Forced colours: selected button of the network Type control... | Page (UI) | P4 | to do |
+| [IU099](IU099.md) | Forced colours: selected button of the network Type control... | Page (UI) | P4 | to test |
 | [IU072](IU072.md) | Polling: Status does 3 fetches every 10 s (`device_state`... | Performance (measure first) | P3 | partly done |
 | [EU073](EU073.md) | Payload: minify JS/CSS in the build and lazy-load rarely... | Performance (measure first) | P3 | to do |
 | [IS074](IS074.md) | Wi-Fi driver built with `-DDBG`... | Performance (measure first) | P3 | to do |
