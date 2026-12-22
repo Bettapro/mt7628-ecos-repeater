@@ -1,6 +1,6 @@
 # Open items (backlog)
 
-Updated 22/12/2026, after 3.6.23.
+Updated 22/12/2026, after 3.6.23 (code review and a production Status reading; BW029 merged into BW032).
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
@@ -36,7 +36,6 @@ Kept current at every release: what is still open, so that whoever works on the 
 | [VN026](VN026.md) | Load test with many clients, to be done on another device... | Light | P3 |
 | [EG027](EG027.md) | Cards managed by the group (member device): today a yellow... | Light | P3 |
 | [IW028](IW028.md) | Wi-Fi radio firmware provenance (checked 11/12/2026; no... | Light | P4 |
-| [BW029](BW029.md) | Network buffer exhaustion on the test unit `.251`... | Light | P2 |
 | [BU030](BU030.md) | Interface counters leave out the NAT networks (seen on... | Light | P2 |
 | [BW032](BW032.md) | Buffer exhaustion from clients in power save | Light | P1 |
 | [VN033](VN033.md) | Per-client speed limit on NAT networks | Light | P2 |
