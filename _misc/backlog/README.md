@@ -21,15 +21,11 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BN125](BN125.md) | DHCP server: unchecked message type and host name written over a literal | Built, not yet tested | P2 | to test |
 | [BW126](BW126.md) | Networks 2+ can stay without beacons after a DMA reset | Built, not yet tested | P2 | to test |
 | [BU127](BU127.md) | Every networks save erases UPLINK_BSSID | Built, not yet tested | P2 | to test |
-| [IS010](IS010.md) | Login limiter with every slot refusing: a wrong password... | Light | P3 | to do |
-| [ES012](ES012.md) | `net ntp` is missing (`MODULE_NTP` off); the date of the... | Light | P4 | to do |
-| [IG015](IG015.md) | A continuous flood of announcements faster than the... | Light | P4 | to do |
 | [BS101](BS101.md) | Telnet and log leftovers of the console review | Light | P4 | to do |
 | [BS017](BS017.md) | From the survey: `sched_net_apply` without a lock between... | Light | P2 | to test |
 | [VN018](VN018.md) | Tests still to do on the device: B8/B9 (a drop rule on an... | Light | P3 | to test |
 | [BW019](BW019.md) | Network 1 key mismatch after saving with a second network... | Light | P2 | observe |
 | [BN020](BN020.md) | When the first DNS changes, clients of NAT networks keep... | Light | P2 | to test |
-| [ES022](ES022.md) | `ifconfig` counters are per address, not per interface... | Light | P3 | to do |
 | [BU023](BU023.md) | Graphic glitch on the Status page | Light | P3 | to test |
 | [EN024](EN024.md) | DHCP of the NAT networks is not configurable... | Light | P3 | to do |
 | [EU025](EU025.md) | Page layout: the "Who may connect" part of the "Client... | Light | P3 | to test |
@@ -51,7 +47,6 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [IG050](IG050.md) | The controller published generation 13 of the group 8 s... | Light | P4 | observe |
 | [BN053](BN053.md) | DHCP leases per NAT network (`LEASES` 64, to be tested)... | Light | P3 | to test |
 | [VW056](VW056.md) | Check `CW_SETTLE_S` (5 s) with a wrong password on other... | Light | P4 | to test |
-| [IW057](IW057.md) | Client reconciliation runs only in the `client_watch`... | Light | P3 | to do |
 | [VS058](VS058.md) | Memory measures (test unit, 3.6.22 builds) | Light | P3 | to test |
 | [BG098](BG098.md) | Generation N+1 kept only in RAM after a failed save or with `SAVE=0`... | Light | P3 | to test |
 | [BS102](BS102.md) | HTTP: slow or never-closing clients can hold the only worker or the sockets | Light | P2 | partly done |
@@ -91,7 +86,6 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [EU073](EU073.md) | Payload: minify JS/CSS in the build and lazy-load rarely... | Performance (measure first) | P3 | to do |
 | [IS074](IS074.md) | Wi-Fi driver built with `-DDBG`... | Performance (measure first) | P3 | to do |
 | [IS075](IS075.md) | UART putc waits for THRE twice per char with interrupts off... | Performance (measure first) | P2 | to do |
-| [IU076](IU076.md) | HTTP single worker with `Connection: close`... | Performance (measure first) | P4 | to do |
 | [IS077](IS077.md) | Router modules pre-linked with `-Wl,-r` may defeat... | Performance (measure first) | P4 | to do |
 | [IS078](IS078.md) | Thread stacks over-provisioned (sched 3.2/8 KB, monitor... | Performance (measure first) | P3 | to do |
 | [EN116](EN116.md) | Two configuration lookups per packet check in fil.c | Performance (measure first) | P4 | to do |
@@ -101,8 +95,6 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [IW084](IW084.md) | Beacon queue recovery (`BcnPkt not idle`, `flush result`)... | Wi-Fi behaviour | P3 | to test |
 | [IW085](IW085.md) | "ICV Error" bursts about every 2 h at hh:16 (main router... | Wi-Fi behaviour | P4 | observe |
 | [IS089](IS089.md) | Periodic SNTP step ("clock corrected by 3 s" every few... | Observation | P4 | observe |
-| [IN090](IN090.md) | Bridge `-- loop` messages (low priority, observed once)... | Observation | P4 | observe |
 | [IS091](IS091.md) | `CFG_commit: 1 update!` about 1 h after boot (low priority... | Observation | P4 | observe |
 | [IW092](IW092.md) | Guest network minimum signal about -80 dBm: client "Gavin"... | Settings to apply on the units (not firmware) | P3 | to do |
 | [IW093](IW093.md) | .252 uplink -70/-74 dBm: position or antenna | Settings to apply on the units (not firmware) | P3 | to do |
-| [IG094](IG094.md) | Group security depends on the quality of the passphrase... | Group security (reduced, not closed) | P4 | partly done |
