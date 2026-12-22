@@ -212,6 +212,7 @@ static volatile int wifi_ui_error;
 static int wifi_ui_save_pending;
 static int wifi_ui_saved;
 extern int CFG_save_user(void);
+extern volatile int cfg_user_unsaved; /* cleared by any CFG_save_user that works */
 static const char *wifi_ui_stage = "idle";
 static cyg_handle_t wifi_ui_handle;
 static cyg_thread wifi_ui_thread;
@@ -809,6 +810,7 @@ void CGI_wifi_apply(http_req *req)
     free(changes);
     /* Suppress automatic monitor events: this worker applies without reboot. */
     CFG_commit(CFG_NO_EVENT);
+    cfg_user_unsaved = 1; /* until saved: stays so with SAVE=0 or a failed restart or save */
     {
         /* a group controller: the new generation is set now, so the group thread does not publish
          * and save it before the worker (or the save below) writes the change: one save */
@@ -7084,7 +7086,8 @@ static int admin_ui_text(const char *s, int min, int max, int allow_colon)
 /* Commit and save the settings changed by a request. Nothing is written when no value
  * changed (the same form saved again): no flash write or sector erase, the request
  * ends at once. CFG_save clears the change count also when it fails, so after a
- * failed save the next one is written even without changes. 0: saved or nothing to save. */
+ * failed save the next one is written even without changes, and so it is while the
+ * settings in RAM are not in the flash (cfg_user_unsaved). 0: saved or nothing to save. */
 static int cfg_save_failed;
 static int cfg_commit_save(void)
 {
@@ -7096,7 +7099,7 @@ static int cfg_commit_save(void)
     group_cfg_lock();
     /* a group controller: the new generation of the package goes into this same save */
     group_cfg_precommit();
-    if (!CFG_commit(CFG_NO_EVENT) && !cfg_save_failed) {
+    if (!CFG_commit(CFG_NO_EVENT) && !cfg_save_failed && !cfg_user_unsaved) {
         group_cfg_unlock();
         return 0;
     }

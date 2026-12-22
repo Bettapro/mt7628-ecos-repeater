@@ -30,6 +30,9 @@ void health_event(const char *fmt, ...)
 }
 void health_client_seen_briefly(const unsigned char *mac) { memcpy(brief_mac, mac, 6); nbrief++; }
 void *health_wifi_dev(void) { return (void *)1; }
+static unsigned char forgot_mac[6];
+static int nforgot;
+void wpa_fail_forget(const unsigned char *mac) { memcpy(forgot_mac, mac, 6); nforgot++; }
 int wifi_ui_get_clients(void *dev, struct wifi_ui_client *out, int max)
 {
 	(void)dev;
@@ -350,6 +353,12 @@ int main(void)
 	step(5000);
 	mac(m, 231);
 	assert(cw_cache_find(m) >= 0);
+
+	/* handshake completed (WPA1, WPA2): the failed report is dropped, nothing goes in the ring */
+	mac(m, 40);
+	assert(cw_queue(0x020D, m, 0, 1) == 0 && cw_queue(0x020E, m, 0, 2) == 0 && cw_queue(0x020E, NULL, 0, 3) == 0);
+	assert(nforgot == 2 && !memcmp(forgot_mac, m, 6) && cw_head == cw_tail);
+	assert(cw_queue(F_OTHER, m, 0, 4) == 0 && nforgot == 2);
 
 	puts("client_watch_test: PASS");
 	return 0;

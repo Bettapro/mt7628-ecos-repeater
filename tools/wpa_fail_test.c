@@ -13,6 +13,9 @@ int main(void)
 	int bss, i;
 	unsigned long t;
 
+	/* clock far ahead of the report times used below: they are all old enough to be taken */
+	wf_host_ticks = 100ULL * 100000;
+
 	/* the first report passes; the same client every second is held for 60 s */
 	assert(wpa_fail_note(A, 0, 1000) == 1);
 	for (t = 1001; t < 1060; t++) assert(wpa_fail_note(A, 0, t) == 0);
@@ -62,7 +65,30 @@ int main(void)
 		assert(wpa_fail_report(m, 1) == 0); /* same client within 60 s */
 		wf_host_ticks += 100ULL * 31;
 		assert(wpa_fail_report(m, 1) == 1); /* 61 s later */
+		wf_host_ticks += 100ULL * WF_SETTLE;
 		assert(wpa_fail_take(mac, &bss) && !memcmp(mac, m, 6) && bss == 1);
+	}
+
+	/* a report waits WF_SETTLE seconds; a client that gets in meanwhile is not reported */
+	{
+		unsigned char m[6] = { 10, 0, 0, 0, 0, 1 }, o[6] = { 10, 0, 0, 0, 0, 2 };
+		while (wpa_fail_take(mac, &bss)) ;
+		wf_host_ticks = 100ULL * 20000;
+		assert(wpa_fail_report(m, 0) == 1);
+		wf_host_ticks += 100ULL * (WF_SETTLE - 1);
+		assert(!wpa_fail_take(mac, &bss));
+		assert(wpa_fail_report(o, 1) == 1);
+		wpa_fail_forget(m);
+		wf_host_ticks += 100ULL * WF_SETTLE;
+		assert(wpa_fail_take(mac, &bss) && !memcmp(mac, o, 6) && bss == 1); /* the other one stays */
+		assert(!wpa_fail_take(mac, &bss));
+		/* after the success a new failure of that client is not held for 60 s */
+		assert(wpa_fail_report(m, 0) == 1);
+		wf_host_ticks += 100ULL * WF_SETTLE;
+		assert(wpa_fail_take(mac, &bss) && !memcmp(mac, m, 6));
+		/* a success without a waiting report keeps the 60 s limit */
+		wpa_fail_forget(m);
+		assert(wpa_fail_report(m, 0) == 0);
 	}
 
 	puts("PASS: wrong Wi-Fi password reports (per client and global rate limit, queue)");

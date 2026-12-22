@@ -1158,6 +1158,42 @@ static void grp_jstep(struct grp_jbuf *j, int k)
 }
 #define GRP_JADD(j, ...) do { if (!(j)->bad) grp_jstep((j), snprintf((j)->buf + (j)->n, (j)->size - (j)->n, __VA_ARGS__)); } while (0)
 
+/* how a log line or the page names a device: its name, else its MAC. The name comes from the
+ * network: at most 32 characters, printable ASCII only and no '%' */
+void group_label(const char *name, const unsigned char mac[6], char *out, int size)
+{
+	int i;
+
+	if (!name || !name[0]) {
+		snprintf(out, size, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+		return;
+	}
+	for (i = 0; i < 32 && i < size - 1 && name[i]; i++) {
+		unsigned char c = (unsigned char)name[i];
+		out[i] = c < 0x20 || c >= 0x7f || c == '%' ? '?' : (char)c;
+	}
+	out[i] = 0;
+}
+
+/* the name alone does not tell units apart (they share the default one): with the MAC */
+void group_log_label(const char *name, const unsigned char mac[6], char *out, int size)
+{
+	int n;
+
+	group_label(name, mac, out, size);
+	if (!name || !name[0])
+		return;
+	n = strlen(out);
+	snprintf(out + n, size - n, " (%02x:%02x:%02x:%02x:%02x:%02x)", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+/* a controller announces and serves only settings that are saved: not while a Wi-Fi change is
+ * applied (busy), nor while the settings in RAM are not in the flash (unsaved) */
+int group_publish_ok(int busy, int unsaved)
+{
+	return !busy && !unsaved;
+}
+
 /* s as a JSON string; characters outside printable ASCII as \u00xx (the bytes of a name) */
 static void grp_jstr(struct grp_jbuf *j, const char *s)
 {
@@ -1868,9 +1904,10 @@ static void grp_heard(const unsigned char *in, int n, unsigned long ip)
 		i = free_i >= 0 ? free_i : old_i;
 	if (!g_peers[i].seen || memcmp(g_peers[i].a.mac, a.mac, 6)) {
 		g_peers[i].served = 0;
-		diag_printf("group: %s %02x:%02x:%02x:%02x:%02x:%02x (%s) joined\n",
-			    a.role == GROUP_ROLE_CONTROLLER ? "controller" : "member",
-			    a.mac[0], a.mac[1], a.mac[2], a.mac[3], a.mac[4], a.mac[5], a.name[0] ? a.name : "no name");
+		char who[GROUP_LOG_LABEL];
+
+		group_log_label(a.name, a.mac, who, sizeof who);
+		diag_printf("group: %s %s joined\n", a.role == GROUP_ROLE_CONTROLLER ? "controller" : "member", who);
 	}
 	g_peers[i].a = a;
 	g_peers[i].ip = ip;
@@ -1980,6 +2017,24 @@ static const char *grp_cmd_name(int cmd)
 	return cmd == GROUP_CMD_IDENTIFY ? "identify" : cmd == GROUP_CMD_SYNC ? "sync" : cmd == GROUP_CMD_RESTART ? "restart" : "none";
 }
 
+/* the name announced by the device with this MAC, or NULL */
+static const char *grp_peer_name(const unsigned char mac[6])
+{
+	const char *name = NULL;
+	int i;
+
+	for (i = 0; i < GROUP_PEERS; i++)
+		if (g_peers[i].seen && !memcmp(g_peers[i].a.mac, mac, 6))
+			name = g_peers[i].a.name;
+	return name;
+}
+
+/* the announced name, else the MAC */
+static void grp_who(const unsigned char mac[6], char *out, int size)
+{
+	group_label(grp_peer_name(mac), mac, out, size);
+}
+
 /* controller: the command waiting for mac (GROUP_CMD_NONE if none), copied under the lock. The request names the
  * MAC without proof, so the command goes only to the address that member announces from
  * (its announcements are sealed): another host of the LAN cannot fetch and so drop it.
@@ -2033,12 +2088,14 @@ static int grp_serve_allowed(unsigned long ip)
 }
 
 extern int wifi_ui_is_busy(void);	/* websrc/cgi: a Wi-Fi change is being applied and saved */
+extern volatile int cfg_user_unsaved;	/* cfg/cfg_prof.c: the settings in RAM are not in the flash */
 
 /* controller: answer one transfer request */
 static void grp_serve(int ls, char *buf)
 {
 	struct sockaddr_in from;
 	unsigned char req[GROUP_REQ_LEN], nonce_m[16], nonce[12], mac[6];
+	char who[33], who_log[GROUP_LOG_LABEL];
 	socklen_t fl = sizeof from;
 	int s, n, i, cmd;
 
@@ -2057,9 +2114,9 @@ static void grp_serve(int ls, char *buf)
 	}
 	/* the generation that goes with the package sent, and the package itself (built once) */
 	n = grp_refresh(buf);
-	/* a Wi-Fi change not saved yet: its generation is only in RAM, the member asks again.
-	 * Checked after grp_refresh, which waits for the POST that is making the change */
-	if (wifi_ui_is_busy()) {
+	/* a change not saved (yet, or because the save failed): its generation is only in RAM, the
+	 * member asks again. Checked after grp_refresh, which waits for the POST making the change */
+	if (!group_publish_ok(wifi_ui_is_busy(), cfg_user_unsaved)) {
 		close(s);
 		return;
 	}
@@ -2076,9 +2133,10 @@ static void grp_serve(int ls, char *buf)
 				if (g_cmds[i].cmd == cmd && !memcmp(g_cmds[i].mac, mac, 6))
 					g_cmds[i].cmd = GROUP_CMD_NONE;
 			cyg_scheduler_unlock();
-			snprintf(g_last, sizeof g_last, "%s sent to %02x:%02x:%02x:%02x:%02x:%02x", grp_cmd_name(cmd),
-				 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-			diag_printf("group: %s\n", g_last);
+			grp_who(mac, who, sizeof who);
+			snprintf(g_last, sizeof g_last, "%s sent to %s", grp_cmd_name(cmd), who);
+			group_log_label(grp_peer_name(mac), mac, who_log, sizeof who_log);
+			diag_printf("group: %s sent to %s\n", grp_cmd_name(cmd), who_log);
 		}
 	}
 	close(s);
@@ -2455,7 +2513,7 @@ static void group_thread(cyg_addrword_t arg)
 		/* a controller does not announce a generation it will not serve yet; g_ann_now and
 		 * last_ann stay, so the announcement goes out as soon as the change is saved */
 		if (g_have_key && (g_ann_now || now - last_ann >= GROUP_ANNOUNCE_S)
-		    && !(g_role == GROUP_ROLE_CONTROLLER && wifi_ui_is_busy())) {
+		    && !(g_role == GROUP_ROLE_CONTROLLER && !group_publish_ok(wifi_ui_is_busy(), cfg_user_unsaved))) {
 			g_ann_now = 0;
 			grp_announce(us);
 			last_ann = now;
@@ -2487,7 +2545,10 @@ static void group_thread(cyg_addrword_t arg)
 		}
 		if (g_role == GROUP_ROLE_CONTROLLER) {
 			int c;
-			g_state = grp_controller(&c) ? "another controller in the group" : "controller";
+			if (cfg_user_unsaved && !wifi_ui_is_busy())	/* nothing is announced or served */
+				g_state = "changes not saved, the group gets no updates";
+			else
+				g_state = grp_controller(&c) ? "another controller in the group" : "controller";
 			continue;
 		}
 		if (!g_have_key) {
@@ -2565,6 +2626,7 @@ int group_command(const unsigned char mac[6], int cmd)
 {
 	long now = grp_now();
 	int i, slot = -1;
+	char who[33];
 
 	if (g_role != GROUP_ROLE_CONTROLLER || !g_started || cmd == GROUP_CMD_NONE)
 		return -1;
@@ -2586,8 +2648,8 @@ int group_command(const unsigned char mac[6], int cmd)
 	g_cmds[slot].cmd = (unsigned char)cmd;
 	cyg_scheduler_unlock();
 	g_ann_now = 1;		/* announced at once: the member fetches it within a second */
-	snprintf(g_last, sizeof g_last, "%s waiting for %02x:%02x:%02x:%02x:%02x:%02x", grp_cmd_name(cmd),
-		 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	grp_who(mac, who, sizeof who);
+	snprintf(g_last, sizeof g_last, "%s waiting for %s", grp_cmd_name(cmd), who);
 	return 0;
 }
 

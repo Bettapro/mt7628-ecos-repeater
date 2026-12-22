@@ -4,7 +4,8 @@
  * - Wi-Fi uplink check: without a link for SYS_UPLINK_WD minutes it restarts
  *   (at most once an hour: never in the first hour after start);
  * - memory, thread stacks and network buffers: a log line and an event when
- *   they cross a threshold and when they recover;
+ *   they cross a threshold and when they recover; the network buffer use also goes
+ *   to the log once an hour;
  * - recent events (uplink, clients, warnings) and uplink history for the status page;
  * - clock for the time on log lines.
  */
@@ -296,6 +297,22 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
 	return 1;
 }
 
+/* one log line every BUF_LOG_ROUNDS rounds (1 hour) with the cluster memory in use, its peak
+ * (bytes in, KB out) and the failed allocations since start, to follow them over time in a
+ * downloaded log; no event */
+#define BUF_LOG_ROUNDS	120
+
+static void health_buf_log(unsigned int used, unsigned int total, unsigned int peak, unsigned long drops)
+{
+	static unsigned int round;
+
+	if (++round < BUF_LOG_ROUNDS)
+		return;
+	round = 0;
+	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full\n", used / 1024, total / 1024,
+		peak / 1024, drops);
+}
+
 /* Failed handshake events are rate-limited per device: one device retrying with a wrong
  * password reports every few seconds and would push every other event out of the table, but
  * it must not silence a different device. The first report of a MAC goes out at once, the
@@ -459,6 +476,7 @@ static void health_resources(void)
 
 	/* network buffers in use now (not the maximum since start) */
 	net_buf_stats(&mt, &mu, &mp, &ct, &cu, &cp, &drops);
+	health_buf_log(cu, ct, cp, drops);
 	pct = mt ? mu * 100 / mt : 0;
 	if (ct && cu * 100 / ct > pct)
 		pct = cu * 100 / ct;

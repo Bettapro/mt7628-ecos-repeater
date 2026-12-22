@@ -152,6 +152,16 @@ legend{font-weight:600;padding:0 4px}
 .net-grid>div{min-width:0}@media (min-width:900px){.net-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}}
 .net-switch{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:8px 0 6px}.net-switch small{margin:0}.net-switch button{margin:0 0 0 auto}
 .net-box.net-off .net-name,.net-box.net-off .net-sum{opacity:.6}.net-box.net-off .net-body>:not(.net-switch){opacity:.5}
+/* two-way choice as side-by-side buttons: the radios stay focusable, their labels are drawn */
+.seg{display:flex}.seg label{display:flex;flex:1;position:relative;margin:0;font-weight:500;cursor:pointer}
+.seg input{position:absolute;width:1px;height:1px;margin:0;padding:0;opacity:0}
+.seg span{display:flex;flex:1;align-items:center;justify-content:center;padding:6px 10px;text-align:center;border:1px solid var(--accent);color:var(--accent)}
+.seg label:first-child span{border-radius:6px 0 0 6px;border-right:0}.seg label:last-child span{border-radius:0 6px 6px 0}
+.seg input:checked+span{background:var(--accent);color:var(--accent-fg)}
+.seg input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.net-nat{border:1px solid var(--line);border-radius:8px;padding:0 12px 10px;margin:12px 0 8px}
+/* interface table: a network switched off */
+tr.if-off td{color:var(--muted)}tr.if-off .fwr-badge{margin-left:8px}
 .pw-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 10px}.pw-head small{margin:0}
 .fl{display:block;font-weight:600;font-size:.95rem;margin:14px 0 5px}
 .checks{display:flex;flex-wrap:wrap;gap:4px 16px}.checks .check{margin:4px 0;font-weight:400}
@@ -228,4 +238,5 @@ nav.tabs,.refresh-bar,#session-banner,footer,.side-foot,button:not(.net-head),.r
 details.pane{box-shadow:none;border:1px solid #999;break-inside:avoid;margin:10px 0;padding:0 12px}
 details.pane>summary{padding:8px 0;margin:0;border-radius:0}details.pane>summary::after{display:none}
 input,select,textarea{border:1px solid #999;background:#fff;color:#000}
+.seg input:not(:checked)+span{display:none}
 }

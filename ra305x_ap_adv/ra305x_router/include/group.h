@@ -201,6 +201,13 @@ int group_reboot_offset(const unsigned char mac[6]);
 /* the group talks only to the LAN of network 1: ip in the subnet of lan_ip/mask (all three in
  * the same byte order); nothing is while the LAN has no address (lan_ip 0) */
 int group_on_lan(unsigned long ip, unsigned long lan_ip, unsigned long mask);
+/* the name of a device for logs and messages (made safe), its MAC when it has none */
+void group_label(const char *name, const unsigned char mac[6], char *out, int size);
+/* for a log line that has to tell devices apart: "name (MAC)", else the MAC */
+#define GROUP_LOG_LABEL	54
+void group_log_label(const char *name, const unsigned char mac[6], char *out, int size);
+/* a controller may announce and serve: nothing being applied, nothing left unsaved */
+int group_publish_ok(int busy, int unsaved);
 /* 1 if an announcement must be ignored as a replay: the device was heard (seen, 0 if never)
  * within age seconds from another address (old_ip) and the uptime does not grow (an
  * announcement sealed earlier and sent again by someone else). The same address is never a

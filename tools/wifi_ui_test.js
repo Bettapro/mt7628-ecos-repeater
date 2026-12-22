@@ -193,6 +193,17 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert(f.els['st-nets'].textContent.includes('NAT 192.168.11.1/24'));
   assert.strictEqual(f.els['net-count'].value, '1'); assert(!f.els['net1-box'].hidden && f.els['net2-box'].hidden);
   assert.strictEqual(f.els['net1-type'].value, 'nat'); assert(!f.els['net1-nat'].hidden && f.els['net1-dhcp'].checked);
+  /* Type: two radio buttons of one group (keyboard: arrow keys), Bridge first; the group answers .value */
+  {
+    const box = f.els['net2-type'], radios = box.children.map(l => l.children[0]), was = box.value;
+    assert.strictEqual(box.className, 'seg'); assert.strictEqual(box.attrs.role, 'radiogroup'); assert.strictEqual(box.attrs['aria-labelledby'], 'net2-type-label');
+    assert.deepStrictEqual(radios.map(r => [r.type, r.name, r.value]), [['radio', 'net2-type', 'bridge'], ['radio', 'net2-type', 'nat']]);
+    assert.deepStrictEqual(box.children.map(l => l.children[1].textContent), ['Bridge', 'Separate network (NAT)']);
+    assert(radios.every(r => !r.disabled));
+    radios[0].checked = true; radios[1].checked = false; assert.strictEqual(box.value, 'bridge', 'a click on Bridge');
+    box.value = 'nat'; assert.deepStrictEqual(radios.map(r => r.checked), [false, true]);
+    box.value = was;
+  }
   assert(f.els['net1-reach-device'].checked && !f.els['net1-reach-net1'], 'a network does not list itself');
 
   /* Cable + open network 1 NAT: one request to setup_apply */
@@ -1419,6 +1430,9 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     await refreshNow();
     assert.deepStrictEqual(names(), [['Ethernet (down)', undefined], ['Network 1', 'home · bridge'], ['Network 2', 'gu<est · NAT'],
       ['Network 3', 'iot · bridge · switched off'], ['Uplink', undefined]]);
+    /* a network switched off: greyed row with an "off" badge, the others unchanged */
+    const offRows = () => f.els['dev-ifs'].children.map(tr => [tr.className || '', tr.children[0].children.map(c => c.className + ':' + c.textContent).join()]);
+    assert.deepStrictEqual(offRows(), [['', ''], ['', ''], ['', ''], ['if-off', 'fwr-badge:off'], ['', '']]);
     await wait(30); await refreshNow();
     const chips = () => f.els['th-if-items'].children.slice(1).map(b => [b.children[1].textContent, b.title]);
     assert.deepStrictEqual(chips(), [['Uplink', undefined], ['Network 1', 'home · bridge'], ['Network 2', 'gu<est · NAT'], ['Network 3', 'iot · bridge · switched off'], ['Ethernet', undefined]]);

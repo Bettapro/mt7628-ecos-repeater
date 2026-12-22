@@ -950,6 +950,12 @@ function devLoad() {
        devBytes(x.rx_total ? x.rx_total[0] * 4294967296 + x.rx_total[1] : x.rx), devBytes(x.tx_total ? x.tx_total[0] * 4294967296 + x.tx_total[1] : x.tx)].forEach(function (v, i) {
         var td = document.createElement('td'); td.textContent = v; if (i) td.className = 'nowrap'; else if (x.net) td.title = ifTip(x); tr.appendChild(td);
       });
+      if (x.net && x.off) {	/* switched off: greyed row with a visible badge */
+        var badge = document.createElement('span');
+        badge.className = 'fwr-badge'; badge.textContent = 'off';
+        tr.className = 'if-off';
+        tr.children[0].appendChild(badge);
+      }
       target.appendChild(tr);
     });
     thSampleIfs(list, t);

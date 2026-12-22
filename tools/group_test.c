@@ -1264,6 +1264,39 @@ static void test_key_cat(void)
 	assert(kc_count > 100);
 }
 
+static void test_label_publish(void)
+{
+	static const unsigned char mac[6] = { 2, 0, 0, 0xab, 0xcd, 0xef };
+	char log[GROUP_LOG_LABEL];
+	char out[33], small[5], raw[32];
+
+	group_label("kitchen", mac, out, sizeof out);
+	assert(!strcmp(out, "kitchen"));
+	group_label("", mac, out, sizeof out);
+	assert(!strcmp(out, "02:00:00:ab:cd:ef"));
+	group_label(NULL, mac, out, sizeof out);
+	assert(!strcmp(out, "02:00:00:ab:cd:ef"));
+	/* from the network: no control characters, no format sequences, no high bytes */
+	group_label("a\r\nb%s\x1b\x7f\xc3", mac, out, sizeof out);
+	assert(!strcmp(out, "a??b?s???"));
+	/* a name read while it is being replaced may miss its NUL: 32 characters at most */
+	memset(raw, 'x', sizeof raw);
+	group_label(raw, mac, out, sizeof out);
+	assert(strlen(out) == 32);
+	group_log_label("kitchen", mac, log, sizeof log);
+	assert(!strcmp(log, "kitchen (02:00:00:ab:cd:ef)"));
+	group_log_label("", mac, log, sizeof log);
+	assert(!strcmp(log, "02:00:00:ab:cd:ef"));
+	group_log_label("0123456789012345678901234567890%", mac, log, sizeof log);
+	assert(!strcmp(log, "0123456789012345678901234567890? (02:00:00:ab:cd:ef)"));
+	group_log_label("01234567890123456789012345678901", mac, log, sizeof log);
+	assert(strlen(log) == GROUP_LOG_LABEL - 2);
+	group_label("kitchen", mac, small, sizeof small);
+	assert(!strcmp(small, "kitc"));
+	assert(group_publish_ok(0, 0));
+	assert(!group_publish_ok(1, 0) && !group_publish_ok(0, 1) && !group_publish_ok(1, 1));
+}
+
 /* an announcement sealed earlier and sent again from another address; the transfer request of an
  * address that did not announce; the search result that stays on the page */
 static void test_replay_serve(void)
@@ -1329,6 +1362,7 @@ int main(int argc, char **argv)
 	test_key_cat();
 	test_retry_wait();
 	test_replay_serve();
+	test_label_publish();
 	printf("PASS group\n");
 	return 0;
 }

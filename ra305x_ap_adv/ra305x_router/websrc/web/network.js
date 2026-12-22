@@ -78,6 +78,24 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
       var l = document.createElement('label'); l.className = 'check';
       var c = document.createElement('input'); c.type = 'checkbox'; c.id = id; l.appendChild(c); l.appendChild(document.createTextNode(' ' + label)); return add(l);
     }
+    /* Type: two radio buttons side by side; the group answers .value ('bridge' or 'nat') like a select */
+    function typeButtons(n) {
+      var id = 'net' + n + '-type', title = document.createElement('div'), box = document.createElement('div'), hint = document.createElement('small');
+      title.className = 'fl'; title.id = id + '-label'; title.textContent = 'Type'; add(title);
+      box.id = id; box.className = 'seg'; box.setAttribute('role', 'radiogroup'); box.setAttribute('aria-labelledby', title.id); box.setAttribute('aria-describedby', id + '-hint');
+      var radios = [['bridge', 'Bridge'], ['nat', 'Separate network (NAT)']].map(function (o) {
+        var l = document.createElement('label'), r = document.createElement('input'), t = document.createElement('span');
+        r.type = 'radio'; r.name = id; r.id = id + '-' + o[0]; r.value = o[0]; r.checked = o[0] === 'nat';
+        t.textContent = o[1]; l.appendChild(r); l.appendChild(t); box.appendChild(l);
+        return r;
+      });
+      Object.defineProperty(box, 'value', {
+        get: function () { return radios[0].checked ? 'bridge' : 'nat'; },
+        set: function (v) { radios[0].checked = v === 'bridge'; radios[1].checked = v !== 'bridge'; }
+      });
+      add(box);
+      hint.id = id + '-hint'; hint.textContent = 'Bridge: same network as the Internet side. NAT: own address range and DHCP.'; add(hint);
+    }
     /* two columns on wide screens (SSID | Security, Password | Type); the order of the fields stays the same */
     var g1 = document.createElement('div'), g1a = document.createElement('div'), g1b = document.createElement('div');
     var g2 = document.createElement('div'), g2a = document.createElement('div'), g2b = document.createElement('div');
@@ -96,9 +114,9 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     (function (n) { pb.addEventListener('click', function () { pwShow(n, $('net' + n + '-password').type === 'password'); }); })(n);
     pr.appendChild(pi); pr.appendChild(pb); add(pr);
     fs = g2b;
-    select('net' + n + '-type', 'Type', [['nat', 'NAT: own address range and DHCP'], ['bridge', 'Bridge with the Internet side']]);
+    typeButtons(n);
     fs = body;
-    var nat = document.createElement('div'); nat.id = 'net' + n + '-nat'; add(nat);
+    var nat = document.createElement('div'); nat.id = 'net' + n + '-nat'; nat.className = 'net-nat'; add(nat);
     var keep = fs; fs = nat;
     input('net' + n + '-address', 'Address/prefix', {maxLength: 18, spellcheck: false, autocomplete: 'off', placeholder: n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24'});
     if (n === 1) check('net1-dhcp', 'Hand out addresses (DHCP)');

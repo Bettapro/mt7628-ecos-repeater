@@ -11,6 +11,8 @@
  *   the "Wi-Fi handshake failed" line comes from init/wpa_fail.c;
  * - leave event of a reported client: "Client left" with the reason, or "Client seen briefly"
  *   when it had joined less than CW_BRIEF_S seconds before;
+ * - handshake completed (keys set): not queued, only drops the waiting "handshake failed"
+ *   report of that MAC (init/wpa_fail.c);
  * - refusal by the device access list: "Client refused", at most one per MAC every CW_REFUSE_HOLD ticks;
  * - the list is read every CW_RECON_S seconds (and earlier when the ring lost events) only to
  *   correct the state of this thread in silence: a listed client that was never reported joined, or
@@ -50,6 +52,7 @@ static int cw_host_lock;
 extern void health_event(const char *fmt, ...);			/* init/health.c */
 extern void health_client_seen_briefly(const unsigned char *mac);	/* init/health.c */
 extern void *health_wifi_dev(void);				/* init/health.c */
+extern void wpa_fail_forget(const unsigned char *mac);		/* init/wpa_fail.c */
 
 /* ---------------- ring, filled by the driver ---------------- */
 
@@ -106,6 +109,11 @@ static int cw_queue(unsigned int flag, const unsigned char *addr, int bss, unsig
 	unsigned char kind, i;
 	int queued = 0;
 
+	if (flag == 0x020D || flag == 0x020E) {	/* IW_SET_KEY_DONE_WPA1/WPA2_EVENT_FLAG */
+		if (addr)
+			wpa_fail_forget(addr);
+		return 0;	/* not in the ring: a group rekey would fill it */
+	}
 	switch (flag) {	/* IW_*_EVENT_FLAG of the driver (include/rtmp_def.h) */
 	case 0x0200: kind = CW_JOIN; break;		/* IW_ASSOC_EVENT_FLAG */
 	case 0x0201: kind = CW_LEAVE_DISASSOC; break;	/* IW_DISASSOC_EVENT_FLAG */

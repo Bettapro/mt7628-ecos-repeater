@@ -1,7 +1,22 @@
 /* Host test for the network buffer peak and drop events (init/health.c): health_buf_peak,
- * health_buf_reported and their defines are cut from the source by tools/test_wifi_ui.py and pasted at IMPLEMENTATION. */
+ * health_buf_reported, health_buf_log and their defines are cut from the source by tools/test_wifi_ui.py and pasted at IMPLEMENTATION. */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
+
+static int log_calls;
+static char log_last[128];
+
+static void diag_printf(const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(log_last, sizeof(log_last), fmt, ap);
+	va_end(ap);
+	log_calls++;
+}
 
 /* IMPLEMENTATION */
 
@@ -48,6 +63,16 @@ int main(void)
 	assert(rounds(&b, BUF_PEAK_QUIET - 1, BUF_PEAK_MIN + 5 + BUF_PEAK_STEP, 6) == 0);
 	assert(health_buf_peak(&b, BUF_PEAK_MIN + 5 + BUF_PEAK_STEP, 6));
 	assert(rounds(&b, 100, BUF_PEAK_MIN + 5 + BUF_PEAK_STEP, 6) == 0);
-	puts("PASS: network buffer peak and drop events");
+	/* the periodic log line: one every BUF_LOG_ROUNDS rounds, with the current values */
+	for (b.next = 1; b.next < BUF_LOG_ROUNDS; b.next++)
+		health_buf_log(20480, 262144, 153600, 2);
+	assert(log_calls == 0);
+	/* bytes, as net_buf_stats gives them: 128 clusters of 2048 bytes */
+	health_buf_log(24576, 262144, 194560, 7);
+	assert(log_calls == 1 && !strcmp(log_last, "health: net buffers 24/256 KB, peak 190 KB, 7 times full\n"));
+	for (b.next = 0; b.next < 2 * BUF_LOG_ROUNDS; b.next++)
+		health_buf_log(20480, 262144, 194560, 7);
+	assert(log_calls == 3);
+	puts("PASS: network buffer peak and drop events, periodic log line");
 	return 0;
 }

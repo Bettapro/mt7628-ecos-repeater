@@ -1,10 +1,53 @@
 #!/usr/bin/env python3
-"""Validate Wi-Fi API behavior and browser form logic without hardware."""
+"""Validate Wi-Fi API behavior and browser form logic without hardware.
+
+--only NAME (repeatable, or comma separated) builds and runs only the host programs of the named groups,
+for quick iterations. The assertions on the sources always run. Without --only everything runs.
+"""
 from pathlib import Path
 from html.parser import HTMLParser
+import argparse
 import re
 import subprocess
+import sys
 import tempfile
+
+# one group per host test: its gcc build and run, or its Node script (wifi_ui has both)
+GROUPS = (
+    'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'dhcp', 'wg', 'mdns',
+    'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
+    'cmd_boot', 'telnet_auth', 'net_extra', 'fw_rules', 'port_fwd', 'static_rt', 'group', 'cfg_restore',
+    'cfg_state', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'diag',
+    'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'health_peak', 'health_brief', 'health_flow',
+    'health_event', 'client_watch', 'dhcps_send', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo',
+)
+args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+args.add_argument('--only', action='append', metavar='NAME', help='run only these groups: ' + ', '.join(GROUPS))
+only = args.parse_args().only
+if only is not None:
+    only = {name for value in only for name in value.split(',')}
+    if only - set(GROUPS):
+        sys.exit('unknown group: ' + ', '.join(sorted(repr(n) for n in only - set(GROUPS)))
+                 + '\nvalid groups: ' + ', '.join(GROUPS))
+reached = set()
+skipped = set()
+
+
+def selected(group):
+    assert group in GROUPS, f'group {group} is missing from GROUPS'
+    reached.add(group)
+    if only is None or group in only:
+        return True
+    skipped.add(group)
+    return False
+
+
+def run(group, command, **options):
+    """subprocess.run for a command of a test group: nothing happens when the group is not selected."""
+    if selected(group):
+        return subprocess.run(command, **options)
+
+
 
 repo = Path(__file__).resolve().parents[1]
 web = repo / 'ra305x_ap_adv/ra305x_router/websrc/web'
@@ -39,14 +82,14 @@ with tempfile.TemporaryDirectory(prefix='tomada-wifi-tests-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text(harness)
-    subprocess.run(['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', f'-I{repo}/ra305x_ap_adv/ra305x_router/init', f'-I{repo}/ra305x_ap_adv/ra305x_router/include', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
-subprocess.run(['node', str(repo / 'tools/wifi_ui_test.js'), str(web / 'index.html')], check=True)
-subprocess.run(['node', str(repo / 'tools/firewall_ui_test.js'), str(web / 'index.html')], check=True)
-subprocess.run(['node', str(repo / 'tools/ui_layout_test.js'), str(web)], check=True)
+    run('wifi_ui', ['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', f'-I{repo}/ra305x_ap_adv/ra305x_router/init', f'-I{repo}/ra305x_ap_adv/ra305x_router/include', str(cfile), '-o', str(binary)], check=True)
+    run('wifi_ui', [str(binary)], check=True)
+run('wifi_ui', ['node', str(repo / 'tools/wifi_ui_test.js'), str(web / 'index.html')], check=True)
+run('firewall_ui', ['node', str(repo / 'tools/firewall_ui_test.js'), str(web / 'index.html')], check=True)
+run('ui_layout', ['node', str(repo / 'tools/ui_layout_test.js'), str(web)], check=True)
 # a name left behind in the other file by the split of index.js is a ReferenceError only when the code runs: find them by parsing
-subprocess.run(['node', '--expose-internals', str(repo / 'tools/js_scope_check.js'), '--self-test'], check=True)
-subprocess.run(['node', '--expose-internals', str(repo / 'tools/js_scope_check.js'), '--core', str(web / 'index.js')]
+run('js_scope', ['node', '--expose-internals', str(repo / 'tools/js_scope_check.js'), '--self-test'], check=True)
+run('js_scope', ['node', '--expose-internals', str(repo / 'tools/js_scope_check.js'), '--core', str(web / 'index.js')]
                + [str(web / n) for n in ('index.js', 'firewall.js', 'group.js') + modules], check=True)
 
 class FormParser(HTMLParser):
@@ -163,14 +206,14 @@ with tempfile.TemporaryDirectory(prefix='tomada-flash-tests-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text(scaffold.replace('/* IMPLEMENTATION */', policy + '\nstatic volatile int rb_fw_incomplete;  /* declared before the extracted fragment in ramboot.c */\n' + fragment))
-    subprocess.run(['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('flash_policy', ['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', str(cfile), '-o', str(binary)], check=True)
+    run('flash_policy', [str(binary)], check=True)
 with tempfile.TemporaryDirectory(prefix='tomada-blank-tests-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/ramboot_blank_test.c').read_text().replace('/* IMPLEMENTATION */', policy + '\nstatic volatile int rb_fw_incomplete;\n' + fragment))
-    subprocess.run(['gcc', '-std=gnu99', '-w', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('ramboot_blank', ['gcc', '-std=gnu99', '-w', str(cfile), '-o', str(binary)], check=True)
+    run('ramboot_blank', [str(binary)], check=True)
 
 # Reproduce the cold-boot regression with a legacy static-IP profile.
 lan_source = (repo / 'ra305x_ap_adv/ra305x_router/init/lan_start.c').read_bytes().decode('latin1')
@@ -181,8 +224,8 @@ harness = '#include <assert.h>\n#define CFG_SYS_OPMODE 1\n#define CFG_WLN_ApCliE
 with tempfile.TemporaryDirectory(prefix='tomada-dhcp-tests-') as temp:
     cfile=Path(temp)/'test.c';binary=Path(temp)/'test'
     cfile.write_text(harness)
-    subprocess.run(['gcc',str(cfile),'-o',str(binary)],check=True)
-    subprocess.run([str(binary)],check=True)
+    run('dhcp', ['gcc',str(cfile),'-o',str(binary)],check=True)
+    run('dhcp', [str(binary)],check=True)
 print('PASS: bridged AP/repeater cold boot uses DHCP despite a legacy static-IP setting; WISP router keeps a static LAN')
 
 # WireGuard protocol core (wg/wg_proto.c): keyed BLAKE2s KAT and TAI64N.
@@ -191,51 +234,51 @@ router = repo / 'ra305x_ap_adv/ra305x_router'
 with tempfile.TemporaryDirectory(prefix='tomada-wg-tests-') as temp:
     binary = Path(temp) / 'wg_host_test'
     sources = [repo / 'tools/wg_host_test.c', router / 'wg/wg_proto.c'] + [router / 'crypto' / f for f in ('blake2s.c', 'c25519.c', 'aead.c', 'sha2.c')]
-    subprocess.run(['gcc', '-O2', '-std=gnu99', '-Wall', f'-I{router}/crypto', f'-I{router}/wg', '-o', str(binary)] + [str(f) for f in sources], check=True)
-    subprocess.run([str(binary), '--selftest'], check=True)
+    run('wg', ['gcc', '-O2', '-std=gnu99', '-Wall', f'-I{router}/crypto', f'-I{router}/wg', '-o', str(binary)] + [str(f) for f in sources], check=True)
+    run('wg', [str(binary), '--selftest'], check=True)
 
 # mDNS responder parsing and answers (init/mdns.c)
 with tempfile.TemporaryDirectory(prefix='tomada-mdns-tests-') as temp:
     binary = Path(temp) / 'mdns_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DMDNS_HOST_TEST', f'-I{router}/init', '-o', str(binary), str(repo / 'tools/mdns_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('mdns', ['gcc', '-std=gnu99', '-Wall', '-DMDNS_HOST_TEST', f'-I{router}/init', '-o', str(binary), str(repo / 'tools/mdns_test.c')], check=True)
+    run('mdns', [str(binary)], check=True)
 
 # Console log ring and syslog server parsing (init/logbuf.c)
 with tempfile.TemporaryDirectory(prefix='tomada-log-tests-') as temp:
     binary = Path(temp) / 'logbuf_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DLOGBUF_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/logbuf_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('logbuf', ['gcc', '-std=gnu99', '-Wall', '-DLOGBUF_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/logbuf_test.c')], check=True)
+    run('logbuf', [str(binary)], check=True)
 
 # Reason for the last restart (init/restart_reason.c)
 with tempfile.TemporaryDirectory(prefix='tomada-restart-tests-') as temp:
     binary = Path(temp) / 'restart_reason_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DRESTART_REASON_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/restart_reason_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('restart_reason', ['gcc', '-std=gnu99', '-Wall', '-DRESTART_REASON_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/restart_reason_test.c')], check=True)
+    run('restart_reason', [str(binary)], check=True)
 
 # Secrets masked in the CLI (cli/cmd_cfg_secret.h)
 with tempfile.TemporaryDirectory(prefix='tomada-cfgsecret-tests-') as temp:
     binary = Path(temp) / 'cfg_secret_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/cfg_secret_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('cfg_secret', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/cfg_secret_test.c')], check=True)
+    run('cfg_secret', [str(binary)], check=True)
 assert 'cfg_mask_secret_lines(' in (router / 'cli/cmd_wireless.c').read_text(errors='replace'), 'iwpriv show masks the keys and passphrases'
 
 # Wrong Wi-Fi password reports (init/wpa_fail.c)
 with tempfile.TemporaryDirectory(prefix='tomada-wpafail-tests-') as temp:
     binary = Path(temp) / 'wpa_fail_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DWPA_FAIL_HOST_TEST', '-o', str(binary), str(repo / 'tools/wpa_fail_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('wpa_fail', ['gcc', '-std=gnu99', '-Wall', '-DWPA_FAIL_HOST_TEST', '-o', str(binary), str(repo / 'tools/wpa_fail_test.c')], check=True)
+    run('wpa_fail', [str(binary)], check=True)
 
 # Network schedule (init/sched.c)
 with tempfile.TemporaryDirectory(prefix='tomada-sched-tests-') as temp:
     binary = Path(temp) / 'sched_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DSCHED_HOST_TEST', f'-I{router}/init', '-o', str(binary), str(repo / 'tools/sched_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('sched', ['gcc', '-std=gnu99', '-Wall', '-DSCHED_HOST_TEST', f'-I{router}/init', '-o', str(binary), str(repo / 'tools/sched_test.c')], check=True)
+    run('sched', [str(binary)], check=True)
 
 # LED functions (init/led_func.c) and the LED night setting (init/sched.c)
 with tempfile.TemporaryDirectory(prefix='tomada-led-tests-') as temp:
     binary = Path(temp) / 'led_func_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DSCHED_HOST_TEST', '-DLED_FUNC_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/led_func_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('led_func', ['gcc', '-std=gnu99', '-Wall', '-DSCHED_HOST_TEST', '-DLED_FUNC_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/led_func_test.c')], check=True)
+    run('led_func', [str(binary)], check=True)
 # LED setting keys: id, settings table and factory profile agree; the card points to the console test
 cfg_id = (router / 'include/cfg_id.h').read_text()
 for n, idx in ((1, 192), (2, 193), (3, 194), (4, 195), (5, 196)):
@@ -253,8 +296,8 @@ print('PASS: LED setting keys, card rows and console test documented')
 # Buttons (init/btn_func.c): parsing, pins, debounce and press timing; keys, card, console test, 5 s reset
 with tempfile.TemporaryDirectory(prefix='tomada-btn-tests-') as temp:
     binary = Path(temp) / 'btn_func_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DLED_FUNC_HOST_TEST', '-DBTN_FUNC_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/btn_func_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('btn_func', ['gcc', '-std=gnu99', '-Wall', '-DLED_FUNC_HOST_TEST', '-DBTN_FUNC_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/btn_func_test.c')], check=True)
+    run('btn_func', [str(binary)], check=True)
 for key, idx in (('BTN_RST', 197), ('BTN1', 198), ('BTN2', 199)):
     assert re.search(rf'#define CFG_SYS_{key}\s+CFG_SYS_\({idx},CFG_TYPE_STR\)', cfg_id), f'CFG_SYS_{key}'
     assert f'CFG_STR_ENTRY_( SYS_{key} )' in (router / 'cfg/cfg_data.c').read_text()
@@ -276,8 +319,8 @@ print('PASS: buttons (parsing, pins, timing, 5 s factory reset, keys, card, cons
 # Devices list (init/wifi_acl.c): parsing, keys, per-network ACLs, lockout checks; keys, CGI, apply, DHCP servers, group
 with tempfile.TemporaryDirectory(prefix='tomada-acl-tests-') as temp:
     binary = Path(temp) / 'wifi_acl_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DWIFI_ACL_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/wifi_acl_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('wifi_acl', ['gcc', '-std=gnu99', '-Wall', '-DWIFI_ACL_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/wifi_acl_test.c')], check=True)
+    run('wifi_acl', [str(binary)], check=True)
 cfg_data_txt = (router / 'cfg/cfg_data.c').read_text()
 profile_txt = (router / 'config/ap_router/outline/profile.txt').read_text()
 acl_h = (router / 'include/wifi_acl.h').read_text()
@@ -331,8 +374,8 @@ assert '"dhcp"' not in grp_c and 'GROUP_C_DHCP' not in grp_c + grp_h and 'grp_dh
 assert all(f'"SYS_DEV{i}"' in grp_c for i in range(1, dev_keys + 1)) and re.search(r'"SYS_WIFI_ALLOWNET",\s+"SYS_RSSI_MIN", "SYS_RSSI_NET", "SYS_RATE_DOWN", "SYS_RATE_UP", NULL \};', grp_c) and 'grp_clients_keys' in grp_c and 'grp_devices_margin' in grp_c
 with tempfile.TemporaryDirectory(prefix='tomada-rssi-') as temp:
     binary = Path(temp) / 'rssi_net_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DWIFI_ACL_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/rssi_net_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('rssi', ['gcc', '-std=gnu99', '-Wall', '-DWIFI_ACL_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/rssi_net_test.c')], check=True)
+    run('rssi', [str(binary)], check=True)
 lan_c = (router / 'init/lan_start.c').read_text()
 assert 'rssi_net_get(rnet, v, n + 1)' in lan_c and 'CFG_SYS_RSSI_NET' in lan_c and 'AssocReqRssiThres=%d' in lan_c
 assert 'CFG_SYS_(229,CFG_TYPE_STR)' in cfg_id and 'CFG_STR_ENTRY_( SYS_RSSI_NET )' in (router / 'cfg/cfg_data.c').read_text() and re.search(r'^SYS_RSSI_NET=$', (router / 'config/ap_router/outline/profile.txt').read_text(), re.M)
@@ -366,15 +409,15 @@ repo_dirs = [repo] + [d for d in (repo.parent, Path('/router')) if (d / 'patches
 # Startup script executor (cli/cmd_boot.c) with a fake command tree
 with tempfile.TemporaryDirectory(prefix='tomada-boot-tests-') as temp:
     binary = Path(temp) / 'cli_boot_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DCLI_BOOT_HOST_TEST', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/cli_boot_test.c')], check=True)
-    subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
+    run('cmd_boot', ['gcc', '-std=gnu99', '-Wall', '-DCLI_BOOT_HOST_TEST', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/cli_boot_test.c')], check=True)
+    run('cmd_boot', [str(binary)], check=True, stdout=subprocess.PIPE)
     print('PASS: startup script command-tree walk, results and isolation from the config')
 
 # Telnet login: attempt limit and discard of queued input (cli/telnet_auth.h)
 with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     binary = Path(temp) / 'telnet_auth_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DCMD_PROC_AUTH_HOST_TEST', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/telnet_auth_test.c')], check=True)
-    subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
+    run('telnet_auth', ['gcc', '-std=gnu99', '-Wall', '-DCMD_PROC_AUTH_HOST_TEST', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/telnet_auth_test.c')], check=True)
+    run('telnet_auth', [str(binary)], check=True, stdout=subprocess.PIPE)
     print('PASS: telnet login attempt limit and discard of queued input (limit, closed peer, flood)')
     cp = (router / 'cli/cmd_proc.c').read_text()
     ta = (router / 'cli/telnet_auth.h').read_text()
@@ -393,52 +436,54 @@ with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
 # Routed networks and isolation rules (init/net_extra.c)
 with tempfile.TemporaryDirectory(prefix='tomada-net-tests-') as temp:
     binary = Path(temp) / 'net_extra_test'
-    subprocess.run(['gcc', '-std=gnu99', '-DNET_EXTRA_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/net_extra_test.c')], check=True)
-    subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
+    run('net_extra', ['gcc', '-std=gnu99', '-DNET_EXTRA_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/net_extra_test.c')], check=True)
+    run('net_extra', [str(binary)], check=True, stdout=subprocess.PIPE)
     print('PASS: routed networks, address parsing and isolation rules (reach list, Internet, device access, via WireGuard, network 1 in bridge setups)')
 
 # Traffic rules (init/fw_rules.c): parsing, checks and the IPFilter lines
 with tempfile.TemporaryDirectory(prefix='tomada-fw-rules-') as temp:
     binary = Path(temp) / 'fw_rules_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DFW_RULES_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/fw_rules_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('fw_rules', ['gcc', '-std=gnu99', '-Wall', '-DFW_RULES_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/fw_rules_test.c')], check=True)
+    run('fw_rules', [str(binary)], check=True)
 
 # Port forwarding (init/port_fwd.c): parsing, checks and the rdr and filter lines
 with tempfile.TemporaryDirectory(prefix='tomada-port-fwd-') as temp:
     binary = Path(temp) / 'port_fwd_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DPORT_FWD_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/port_fwd_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('port_fwd', ['gcc', '-std=gnu99', '-Wall', '-DPORT_FWD_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/port_fwd_test.c')], check=True)
+    run('port_fwd', [str(binary)], check=True)
 
 # Static routes (init/static_rt.c): parsing, checks and the RT_ENTRY values
 with tempfile.TemporaryDirectory(prefix='tomada-static-rt-') as temp:
     binary = Path(temp) / 'static_rt_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DSTATIC_RT_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/static_rt_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('static_rt', ['gcc', '-std=gnu99', '-Wall', '-DSTATIC_RT_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/static_rt_test.c')], check=True)
+    run('static_rt', [str(binary)], check=True)
 
 # Group of nodes (init/group.c): what is shared, how a member applies it, sealed messages
 with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
     binary = Path(temp) / 'group_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DGROUP_HOST_TEST', f'-I{router}/init', f'-I{router}/include', f'-I{router}/crypto', '-o', str(binary),
+    run('group', ['gcc', '-std=gnu99', '-Wall', '-DGROUP_HOST_TEST', f'-I{router}/init', f'-I{router}/include', f'-I{router}/crypto', '-o', str(binary),
                     str(repo / 'tools/group_test.c'), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
-    subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE)
+    run('group', [str(binary)], check=True, stdout=subprocess.PIPE)
     print('PASS: group of nodes (shared settings and networks, what a member accepts, uplink following the shared network, member writes only the manifest, networks without gaps, LVG3: salted PBKDF2 key and id with fixed vectors, sealed announcements with the salt in the associated data, LVG2 recognised and refused, table of groups heard, truncation of packages and JSON, UTF-8 round trip, transfer, replay, when to fetch, commands, LAN check)')
     # the PC tool (_misc/tools/group_peer.py in this repository) and the
     # firmware make the same bytes from the same values and open each other's messages
     peer = next((d / '_misc/tools/group_peer.py' for d in repo_dirs if (d / '_misc/tools/group_peer.py').is_file()), None)
-    if peer is None:
+    if not selected('group'):
+        print('SKIP: group interop with _misc/tools/group_peer.py (group not selected)')
+    elif peer is None:
         print('SKIP: group interop with _misc/tools/group_peer.py (the repository is not next to the source tree)')
     else:
         import importlib.util
         spec = importlib.util.spec_from_file_location('group_peer', peer)
         gp = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gp)
-        sealed = subprocess.run([str(binary), 'seal'], check=True, stdout=subprocess.PIPE, text=True).stdout
+        sealed = run('group', [str(binary), 'seal'], check=True, stdout=subprocess.PIPE, text=True).stdout
         out = dict(line.split(' ', 1) for line in sealed.splitlines() if line)
         salt = bytes(range(0xa0, 0xb0))
         key = gp.derive_key('interop test passphrase', salt)
         gid = gp.group_id(key)
         assert key.hex() == out['key'] and gid.hex() == out['gid'], 'same key and group id from the same passphrase and salt (PBKDF2-HMAC-SHA256 in C and in Python)'
-        subprocess.run(['python3', str(peer), 'selftest'], check=True, stdout=subprocess.PIPE)
+        run('group', ['python3', str(peer), 'selftest'], check=True, stdout=subprocess.PIPE)
         blob = b'#GROUP_SET=fw;time\nSYS_TZ_OFFSET=60\n'
         mac, nm = bytes.fromhex('021122334455'), b'\x22' * 16
         fields = dict(fw='3.6.7', uplink=2, uptime=3600, accept=(0x09, 0x05), flags=8, rssi=-61, rate=144, clients=3, channel=6, cpu=12, mem_kb=1234)
@@ -450,7 +495,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
         assert d['role'] == 'member' and d['accept'] == 'wifi:1,3;time' and d['rssi'] == -61 and d['mem_kb'] == 1234 and d['fw'] == '3.6.7'
         assert gp.open_reply(key, gid, nm, bytes.fromhex(out['reply'])) == (42, 3, blob)
         ann = gp.announce(key, gid, salt, 2, 7, b'\xab' * 16, mac, 'node-b', **fields)
-        subprocess.run([str(binary), 'open', ann.hex(), gp.reply(key, gid, nm, 42, blob, 3).hex()], check=True, stdout=subprocess.PIPE)
+        run('group', [str(binary), 'open', ann.hex(), gp.reply(key, gid, nm, 42, blob, 3).hex()], check=True, stdout=subprocess.PIPE)
         print('PASS: group interop with _misc/tools/group_peer.py (same PBKDF2 key and id, same announcement, request and reply bytes; each side opens the other; the PC tool selftest)')
 
 # 3.6.14: CFG_restore_text starts from the defaults (a key missing from the file is not kept)
@@ -461,8 +506,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-cfg-restore-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/cfg_restore_test.c').read_text().replace('/* IMPLEMENTATION */', cfgp_text[rs_start:rs_end]))
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Werror=implicit-function-declaration', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('cfg_restore', ['gcc', '-std=gnu99', '-Wall', '-Werror=implicit-function-declaration', str(cfile), '-o', str(binary)], check=True)
+    run('cfg_restore', [str(binary)], check=True)
 
 # B12: at a restart only the internal state reaches the flash
 cfgp_text = (router / 'cfg/cfg_prof.c').read_bytes().decode('latin1')
@@ -476,8 +521,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-cfg-state-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/cfg_state_test.c').read_text().replace('/* IMPLEMENTATION */', cfgp_text[st_a:st_b] + cfgp_text[fd_a:fd_b] + cfgp_text[kp_a:kp_b]))
-    subprocess.run(['gcc', '-m32', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('cfg_state', ['gcc', '-m32', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('cfg_state', [str(binary)], check=True)
 print('PASS: B12 restart saves only the internal state (user changes dropped, state kept, no write when nothing changed)')
 
 # Request query table (httpd/src/http_api.c): no write past NUM_QUERYVAR entries, with 300 or 10000 '&'
@@ -488,8 +533,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-http-api-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/http_api_test.c').read_text().replace('/* IMPLEMENTATION */', api[api_start:api_end]))
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('http_api', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    run('http_api', [str(binary)], check=True)
 
 # 3.6.9: URL decoding and the boundary search of http_api.c, built with AddressSanitizer
 un_start = api.index('static int unescape_hex(int ch)')
@@ -501,8 +546,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-http-unescape-') as temp:
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/http_unescape_test.c').read_text().replace('/* IMPLEMENTATION */', api[un_start:un_end] + '\n' + api[cp_start:cp_end]))
     sanitize = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', *sanitize, str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('http_unescape', ['gcc', '-std=gnu99', '-Wall', *sanitize, str(cfile), '-o', str(binary)], check=True)
+    run('http_unescape', [str(binary)], check=True)
 
 # Stability fixes of 3.5.17: assertions on the sources that no host test can build
 def c_function(text, signature):
@@ -515,14 +560,14 @@ def source_of(rel):
 # SNTP clock helpers (wg/wg_time.h): NTP to UNIX around 2036, 2038 and 2106, reply validation
 with tempfile.TemporaryDirectory(prefix='tomada-wg-time-tests-') as temp:
     binary = Path(temp) / 'wg_time_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(repo / 'tools/wg_time_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('wg_time', ['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(repo / 'tools/wg_time_test.c')], check=True)
+    run('wg_time', [str(binary)], check=True)
 
 # time budget of one SNTP attempt (wg/wg_sntp_budget.h)
 with tempfile.TemporaryDirectory(prefix='tomada-sntp-budget-tests-') as temp:
     binary = Path(temp) / 'sntp_budget_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(repo / 'tools/sntp_budget_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('sntp_budget', ['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(repo / 'tools/sntp_budget_test.c')], check=True)
+    run('sntp_budget', [str(binary)], check=True)
 wg_ecos_src = source_of('wg/wg_ecos.c')
 assert '#include "wg_sntp_budget.h"' in wg_ecos_src and 'wg_sntp_left(' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)'), 'sntp_sync uses the attempt budget'
 assert 'if (feed_wd)' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)') and 'wd_alive(WD_SCHED)' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)'), 'sntp_sync feeds the watchdog after each server only when asked'
@@ -532,14 +577,14 @@ assert 'wg_sntp_rcv_timeout(' in c_function(wg_ecos_src, 'static int sntp_ask(')
 # HTTP Date format (httpd/include/http_date.h): 1970, 2038, 2100 and 2106 with an unsigned time
 with tempfile.TemporaryDirectory(prefix='tomada-httpd-date-tests-') as temp:
     binary = Path(temp) / 'httpd_date_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DHTTPD_DATE_HOST_TEST', f'-I{router}/httpd/include', '-o', str(binary), str(repo / 'tools/httpd_date_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('httpd_date', ['gcc', '-std=gnu99', '-Wall', '-DHTTPD_DATE_HOST_TEST', f'-I{router}/httpd/include', '-o', str(binary), str(repo / 'tools/httpd_date_test.c')], check=True)
+    run('httpd_date', [str(binary)], check=True)
 
 # Content-Type code of the web server (httpd/include/http_mime.h): table, charset, JSON pages
 with tempfile.TemporaryDirectory(prefix='tomada-httpd-mime-tests-') as temp:
     binary = Path(temp) / 'httpd_mime_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/httpd/include', '-o', str(binary), str(repo / 'tools/httpd_mime_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('httpd_mime', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/httpd/include', '-o', str(binary), str(repo / 'tools/httpd_mime_test.c')], check=True)
+    run('httpd_mime', [str(binary)], check=True)
 
 diag15 = (router.parent.parent / 'packages/infra/v3_0/src/diag.cxx').read_bytes().decode('latin1').replace('\r\n', '\n')
 diag15_start = diag15.index('static cyg_bool diag_check_string(')
@@ -549,8 +594,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-diag-') as temp:
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/diag_test.c').read_text().replace('/* IMPLEMENTATION */', diag15[diag15_start:diag15_end]))
     sanitize = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-to-int-cast', '-Wno-unused-but-set-variable', '-Wno-shift-count-overflow', *sanitize, str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('diag', ['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-to-int-cast', '-Wno-unused-but-set-variable', '-Wno-shift-count-overflow', *sanitize, str(cfile), '-o', str(binary)], check=True)
+    run('diag', [str(binary)], check=True)
 vprintf15 = diag15[diag15.index('_vprintf(void (*putc)'):diag15.index('struct _sputc_info')]
 assert 'int console = (putc != _sputc);' in vprintf15 and 'if (console && !diag_check_string(fmt, -1))' in vprintf15 and 'else if (console && !diag_check_string(cp, right_prec))' in vprintf15, 'diag: the printable checks apply to the console only, not to buffers'
 assert "if (c == '*')" in vprintf15 and vprintf15.count('va_arg(ap, int)') >= 3 and '(right_prec < 0 || length < right_prec) && cp[length]' in vprintf15, 'diag: * width and precision; %s reads at most the precision'
@@ -569,8 +614,8 @@ for drv_rt in ('ra305x_drivers/Jedi_7628/embedded/os/ecos/rt_ecos.c', 'ra305x_dr
         cfile = Path(temp) / 'test.c'
         binary = Path(temp) / 'test'
         cfile.write_text((repo / 'tools/rt_ecos_check_test.c').read_text().replace('/* IMPLEMENTATION */', rt_part))
-        subprocess.run(['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(cfile)], check=True)
-        subprocess.run([str(binary)], check=True)
+        run('rt_ecos', ['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(cfile)], check=True)
+        run('rt_ecos', [str(binary)], check=True)
 
 # B58 / B6: sources
 cmm_info = (router.parent.parent / 'ra305x_drivers/Jedi_7628/embedded/common/cmm_info.c').read_text(errors='replace')
@@ -582,9 +627,9 @@ print('PASS: 3.6.15 diag_printf family: any byte in %s into a buffer, * width an
 # PBKDF2-HMAC-SHA256 (crypto/sha2.c): RFC 7914 vectors, known vectors, parameter errors
 with tempfile.TemporaryDirectory(prefix='tomada-pbkdf2-') as temp:
     binary = Path(temp) / 'pbkdf2_test'
-    subprocess.run(['gcc', '-O2', '-std=gnu99', '-Wall', f'-I{router}/crypto', '-o', str(binary),
+    run('pbkdf2', ['gcc', '-O2', '-std=gnu99', '-Wall', f'-I{router}/crypto', '-o', str(binary),
                     str(repo / 'tools/pbkdf2_test.c'), str(router / 'crypto/sha2.c'), str(router / 'crypto/aead.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('pbkdf2', [str(binary)], check=True)
     print('PASS: PBKDF2-HMAC-SHA256 (RFC 7914 vectors, c=1/2/4096/20000, long keys and salts, several output lengths, parameter errors)')
 
 ping_src = source_of('lib/ping.c')
@@ -710,8 +755,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-auth-host-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/auth_host_test.c').read_text().replace('/* IMPLEMENTATION */', c_function(auth_src, 'int auth_host_is_local(const char *host)')))
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('auth_host', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('auth_host', [str(binary)], check=True)
 assert "return auth_host_is_local(req->host) ? 0 : HTTP_FORBIDDEN;" in c_function(auth_src, 'int auth_check( http_req *req)'), 'without a password only an address or a .local name opens the page'
 mon_src = source_of('init/mon_task.c')
 reboot = mon_src[mon_src.index('if (cmd & MON_CMD_REBOOT)\n'):]
@@ -771,8 +816,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-http-post-') as temp:
             + c_function(api_b, 'char *check_pattern(char *sp, int len, char *pattern)')
             + c_function(hcfg_b, 'void process_multipart(http_req *req)'))
     cfile.write_text((repo / 'tools/http_post_test.c').read_text().replace('/* IMPLEMENTATION */', impl))
-    subprocess.run(['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('http_post', ['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('http_post', [str(binary)], check=True)
 assert 'if (req->method == METHOD_POST && !http_post_unlocked(req)) {\n\t\tgroup_cfg_lock();\n\t\tdo_file(req);\n\t\tgroup_cfg_unlock();' in httpd_b, 'slow read-only POSTs only run without the lock'
 assert 'CMD_PAGE) && req->method' not in httpd_b and 'CGI_do_cmd(req);' not in c_function(diag, 'int\tcgiFileMiss(http_req *req)'), 'the legacy CMD page is gone'
 cgifunc = c_function(diag, 'char *cgiFunc(webpage_entry* fileptr, http_req *req)')
@@ -821,8 +866,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-dhcpc-lease-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/dhcpc_lease_test.c').read_text().replace('/* IMPLEMENTATION */', c_function(dhcpc_src, 'static void dhcpc_lease_times(unsigned int lease_s')))
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('dhcpc_lease', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('dhcpc_lease', [str(binary)], check=True)
 assert re.search(r'#define DHCPC_LEASE_MAX_S\s+\(0x7fffffffUL / 100\)', dhcpc_src) and 'if (tag > DHCPC_LEASE_MAX_S)' in dhcpc_src
 new_lease = c_function(dhcpc_src, 'static void new_lease(dhcpc_if *difp)')
 assert 'dhcpc_lease_times(lease->leased_time, t1s, t2s, &lease->t1, &lease->t2);' in new_lease and 'ntohl(tag) * 100' not in new_lease, 'T1/T2 only through the clamp'
@@ -959,8 +1004,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-health-peak-') as temp:
     peak_src = source_of('init/health.c')
     peak_impl = peak_src[peak_src.index('#define BUF_PEAK_MIN'):peak_src.index('/* Failed handshake events', peak_src.index('#define BUF_PEAK_MIN'))]
     cfile.write_text((repo / 'tools/health_peak_test.c').read_text().replace('/* IMPLEMENTATION */', peak_impl))
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('health_peak', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    run('health_peak', [str(binary)], check=True)
 assert 'lstate_full' in source_of('websrc/web/llms.txt')
 print('PASS: 3.6.12 DHCP manual timeout in ticks, WPS pin group GPIO, group commands locked, button reconnect vs Wi-Fi worker, entropy lock, fast NAT prototypes and NULL check, 32 login slots, state table pressure')
 
@@ -1346,8 +1391,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-health-brief-') as temp:
     ev_text_max = re.search(r'#define HEALTH_EVENT_TEXT_MAX	(\d+)', source_of('include/health.h')).group(1)
     ev_def = health_src[health_src.index('#define EV_MAX'):health_src.index('static int ev_next, ev_count;') + len('static int ev_next, ev_count;')]
     cfile.write_text((repo / 'tools/health_brief_test.c').read_text().replace('/* IMPLEMENTATION */', ev_def + chr(10) + c_function(health_src, 'static int health_event_amend(')))
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-DHEALTH_EVENT_TEXT_MAX={ev_text_max}', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('health_brief', ['gcc', '-std=gnu99', '-Wall', f'-DHEALTH_EVENT_TEXT_MAX={ev_text_max}', str(cfile), '-o', str(binary)], check=True)
+    run('health_brief', [str(binary)], check=True)
 # behaviour of health_wrong_psk and health_clients with stubbed kernel and driver calls (B2, B3, B10)
 with tempfile.TemporaryDirectory(prefix='tomada-health-flow-') as temp:
     cfile = Path(temp) / 'test.c'
@@ -1358,8 +1403,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-health-flow-') as temp:
         health_src[health_src.index('#define WPSK_QUIET_S'):health_src.index('static void health_resources(void)')],
     ])
     cfile.write_text((repo / 'tools/health_flow_test.c').read_text().replace('/* EVENTS */', ev_def + chr(10) + c_function(health_src, 'static int health_event_amend(')).replace('/* IMPLEMENTATION */', impl))
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-DHEALTH_EVENT_TEXT_MAX={ev_text_max}', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('health_flow', ['gcc', '-std=gnu99', '-Wall', f'-DHEALTH_EVENT_TEXT_MAX={ev_text_max}', str(cfile), '-o', str(binary)], check=True)
+    run('health_flow', [str(binary)], check=True)
 # Event text buffer (B47: 72 characters cut "dBm)" off events with a 32-character name) and rate limit of "Wi-Fi handshake failed" events (B40)
 ev_max = re.search(r'#define HEALTH_EVENT_TEXT_MAX	(\d+)', source_of('include/health.h'))
 assert ev_max and int(ev_max.group(1)) >= 80 and re.search(r'#define EV_TEXT_MAX	HEALTH_EVENT_TEXT_MAX\b', health_src) and 'char text[EV_TEXT_MAX];' in health_src, 'event text buffer holds the longest client event'
@@ -1373,8 +1418,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-health-event-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/health_event_test.c').read_text().replace('/* IMPLEMENTATION */', health_src[health_src.index('#define WPSK_QUIET_S'):health_src.index('/* failed Wi-Fi handshake reports queued')]))
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-DEV_TEXT_MAX={ev_max.group(1)}', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('health_event', ['gcc', '-std=gnu99', '-Wall', f'-DEV_TEXT_MAX={ev_max.group(1)}', str(cfile), '-o', str(binary)], check=True)
+    run('health_event', [str(binary)], check=True)
 wp = c_function(health_src, 'static void health_wrong_psk(void)')
 assert 'health_wpsk_allow(tab, WPSK_TAB, mac, uptime_s(), &more)' in wp and wp.index('health_wpsk_allow') < wp.index('health_event('), 'wrong password events go through the rate limit'
 assert wp.count('health_event("Wi-Fi handshake failed from') == 3 and 'Wrong Wi-Fi' not in wp, 'the event does not claim a wrong password'
@@ -1386,8 +1431,8 @@ assert re.search(r'#define WPSK_GLOBAL_MAX	3\b', health_src) and re.search(r'#de
 # Wi-Fi client events (B2, B3): hook ring, refusal limiter and list comparison (init/client_watch.c)
 with tempfile.TemporaryDirectory(prefix='tomada-clientwatch-tests-') as temp:
     binary = Path(temp) / 'client_watch_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-DCLIENT_WATCH_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/client_watch_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('client_watch', ['gcc', '-std=gnu99', '-Wall', '-DCLIENT_WATCH_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/client_watch_test.c')], check=True)
+    run('client_watch', [str(binary)], check=True)
 cw_src = source_of('init/client_watch.c')
 cw_hook = c_function(cw_src, 'static int cw_queue(')
 assert not re.search(r'malloc|diag_printf|health_event|cyg_semaphore_wait|cyg_thread_delay|wifi_ui_get_clients|cyg_mutex', cw_hook), 'the driver hook only queues'
@@ -1412,8 +1457,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-dhcps-send-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     cfile.write_text((repo / 'tools/dhcps_send_test.c').read_text().replace('/* IMPLEMENTATION */', send_block.group(1)))
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('dhcps_send', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    run('dhcps_send', [str(binary)], check=True)
 print('PASS: event text size, failed handshake rate limit, dhcps send failure test')
 
 # B9: the driver's "AP SETKEYS DONE" messages say which client and which key (pairwise / group)
@@ -1459,12 +1504,18 @@ assert 'grp_refresh2(buf, 0);' in pre and 'CFG_save' not in pre and 'grp_save' n
 api_src = source_of('websrc/cgi/cgi_v2/cgi_api.c')
 ccs = c_function(api_src, 'static int cfg_commit_save(void)')
 assert ccs.index('group_cfg_lock();') < ccs.index('group_cfg_precommit();') < ccs.index('CFG_commit(CFG_NO_EVENT)') < ccs.index('CFG_save_user()'), 'generation set under the lock before the commit'
+take = c_function((router / 'init/wpa_fail.c').read_text(), 'int wpa_fail_take(')
+assert take.index('WF_LOCK();') < take.index('cyg_current_time()'), 'the clock is read under the lock'
+assert 'diag_printf("group: %s sent to %s\\n", grp_cmd_name(cmd), who_log);' in grp_src and 'group_log_label(a.name, a.mac, who, sizeof who);' in grp_src, 'the log tells devices apart by MAC'
+assert 'if (cfg_user_unsaved && !wifi_ui_is_busy())' in grp_src and '"changes not saved, the group gets no updates"' in grp_src, 'the controller page says why nothing is published'
 worker = c_function(api_src, 'static void wifi_ui_worker(cyg_addrword_t arg)')
 # no package for a member while a Wi-Fi change is not saved: busy from before the POST releases the lock until after the save
 serve = c_function(grp_src, 'static void grp_serve(')
-assert serve.index('grp_refresh(buf);') < serve.index('if (wifi_ui_is_busy()) {') < serve.index('grp_cmd_find(') < serve.index('group_reply_seal('), 'unsaved generation not served'
+assert serve.index('grp_refresh(buf);') < serve.index('if (!group_publish_ok(wifi_ui_is_busy(), cfg_user_unsaved)) {') < serve.index('grp_cmd_find(') < serve.index('group_reply_seal('), 'unsaved generation not served'
 assert worker.index('CFG_save_user()') < worker.index('wifi_ui_busy = 0;'), 'busy until the settings are saved'
-assert '&& !(g_role == GROUP_ROLE_CONTROLLER && wifi_ui_is_busy())) {\n\t\t\tg_ann_now = 0;\n\t\t\tgrp_announce(us);' in grp_src, 'announcement put off, not lost, while a change is unsaved'
+assert '&& !(g_role == GROUP_ROLE_CONTROLLER && !group_publish_ok(wifi_ui_is_busy(), cfg_user_unsaved))) {\n\t\t\tg_ann_now = 0;\n\t\t\tgrp_announce(us);' in grp_src, 'announcement put off, not lost, while a change is unsaved'
+save_user = c_function(source_of('cfg/cfg_prof.c'), 'int CFG_save_user(void)\n{')
+assert save_user.index('rc=CFG_save(0);') < save_user.index('cfg_user_unsaved=rc!=0;') < save_user.index('cfg_save_unlock();'), 'a save that works clears the unsaved flag, a failed one sets it'
 assert worker.index('group_cfg_lock();') < worker.index('group_cfg_precommit();') < worker.index('CFG_save_user()')
 
 # 4. boot: wait for ra0 / apcli0 by polling (10 ticks, at most 200) instead of a fixed 2 s
@@ -1513,8 +1564,8 @@ assert boot_src.index('if (cfg_line_has_secret(shown))') < boot_src.index('CLI_e
 # 9. strict dotted quad (no leading zero) in the address parsers and the CGI validators
 with tempfile.TemporaryDirectory(prefix='tomada-ipv4-strict-') as temp:
     binary = Path(temp) / 'ipv4_strict_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/ipv4_strict_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('ipv4_strict', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/ipv4_strict_test.c')], check=True)
+    run('ipv4_strict', [str(binary)], check=True)
 for rel in ('init/fw_rules.c', 'init/port_fwd.c', 'init/static_rt.c', 'init/logbuf.c', 'init/net_extra.c'):
     text = source_of(rel)
     assert '#include <ipv4_strict.h>' in text and 'ipv4_aton_strict(' in text and 'inet_aton(' not in text, rel
@@ -1540,15 +1591,15 @@ def drv_src(rel):
 
 with tempfile.TemporaryDirectory(prefix='tomada-txd-diag-') as temp:
     binary = Path(temp) / 'txd_diag_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_TXD_HOST_TEST', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/txd_diag_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('txd_diag', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_TXD_HOST_TEST', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/txd_diag_test.c')], check=True)
+    run('txd_diag', [str(binary)], check=True)
 
 # 3.6.23: speed limit per client also for the Wi-Fi networks in NAT mode: host test of the shared token bucket and the decision
 rl_inc = repo / 'ra305x_ap_adv/ra305x_router/include'
 with tempfile.TemporaryDirectory(prefix='tomada-nat-rl-') as temp:
     binary = Path(temp) / 'nat_ratelimit_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_RL_HOST_TEST', f'-I{rl_inc}', '-o', str(binary), str(repo / 'tools/nat_ratelimit_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('nat_rl', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_RL_HOST_TEST', f'-I{rl_inc}', '-o', str(binary), str(repo / 'tools/nat_ratelimit_test.c')], check=True)
+    run('nat_rl', [str(binary)], check=True)
 rl_eth = (repo / 'ra305x_ap_adv/ra305x_router/tcpip/sys/net/if_ethersubr.c').read_bytes().decode('latin1')
 rl_bdg = (repo / 'ra305x_ap_adv/ra305x_router/tcpip/sys/net/bridge.c').read_bytes().decode('latin1')
 # both hooks only for interfaces that are not in the bridge; down in ether_output_frame, up before ip_fastpath
@@ -1562,8 +1613,8 @@ assert 'do_bridge && BDG_USED(ifp)' in rl_bdg[rl_bdg.index('lvwr_rl_nat_drop(str
 # 3.6.23: power save retrieve queue (apps_cr_q): host test of the pure helpers, and the places that use them
 with tempfile.TemporaryDirectory(prefix='tomada-ps-fifo-') as temp:
     binary = Path(temp) / 'ps_fifo_test'
-    subprocess.run(['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_PS_HOST_TEST', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/ps_fifo_test.c')], check=True)
-    subprocess.run([str(binary)], check=True)
+    run('ps_fifo', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_PS_HOST_TEST', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/ps_fifo_test.c')], check=True)
+    run('ps_fifo', [str(binary)], check=True)
 ps_data_path = drv_src('ap/ap_data.c')
 ps_igmp = drv_src('common/igmp_snoop.c')
 ps_mt_c = drv_src('common/mt_ps.c')
@@ -1731,3 +1782,8 @@ ecc = (repo / 'ra305x_ap_adv/ra305x_bsp/ra7628_bsp.ecc').read_text()
 assert re.search(r'cdl_component CYGDBG_IO_ETH_DRIVERS_DEBUG \{[^}]*?\n    user_value 0\n', ecc), 'ethernet driver debug off'
 assert re.search(r'cdl_option CYGNUM_KERNEL_SCHED_TIMESLICE_TICKS \{[^}]*?\n    user_value 5\n', ecc), 'timeslice 5 ticks'
 print('PASS: BSP configuration (ethernet driver debug off, timeslice 5 ticks)')
+
+assert reached == set(GROUPS), f'groups in GROUPS with no test: {sorted(set(GROUPS) - reached)}'
+if only is not None:
+    print(f'PARTIAL RUN, not a full verification: only {", ".join(sorted(only))}; {len(skipped)} of {len(GROUPS)} groups '
+          'skipped (the PASS lines above do not mean that their host programs ran)')

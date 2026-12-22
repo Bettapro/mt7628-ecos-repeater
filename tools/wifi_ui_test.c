@@ -31,7 +31,8 @@ static int slot(int id) { int k = id >= 9001 ? 200 + id - 9001 : id; assert(k < 
 static void CFG_get_str(int id,char *out) { strcpy(out,cfg[slot(id)]); }
 static int CFG_get_strn(int id,char *out,int sz) { snprintf(out,sz,"%s",cfg[slot(id)]); return 0; }
 static int CFG_set_str(int id,char *val) { sets++; if(sets==fail_at)return -1;strcpy(cfg[slot(id)],val);return 0; }
-static int CFG_commit(int flags) { assert(flags==CFG_NO_EVENT);return 1; }
+static int commit_rc=1; /* commit_rc 0: the request changed nothing */
+static int CFG_commit(int flags) { assert(flags==CFG_NO_EVENT);return commit_rc; }
 static void cyg_thread_delay(int n) {}
 static void cyg_semaphore_init(cyg_sem_t *s,int n) {}
 static void cyg_semaphore_wait(cyg_sem_t *s) {}
@@ -39,7 +40,9 @@ static void cyg_semaphore_post(cyg_sem_t *s) {}
 static void cyg_thread_create(int priority,void (*f)(cyg_addrword_t),cyg_addrword_t arg,const char *name,void *stack,size_t size,cyg_handle_t *handle,cyg_thread *thread) {}
 static void cyg_thread_resume(cyg_handle_t h) {}
 static int save_fail;
-static int CFG_save_user(void) { return save_fail ? -1 : 0; }
+volatile int cfg_user_unsaved;	/* as cfg/cfg_prof.c: set by a save that fails, cleared by one that works */
+static int saves;
+static int CFG_save_user(void) { saves++; cfg_user_unsaved = save_fail != 0; return save_fail ? -1 : 0; }
 void group_cfg_lock(void) {}
 void group_cfg_unlock(void) {}
 void group_cfg_precommit(void) {}
@@ -196,7 +199,7 @@ static void setup(const char *mode) {
  const char *v[]={mode,"Test AP","test-pass-123","6","Test uplink","uplink-pass-123","wpa2",NULL};
  for(i=0;i<12;i++){names[i]=i<8?n[i]:NULL;values[i]=i<8?v[i]:NULL;}
  for(i=0;i<256;i++)strcpy(cfg[i],"original");
- sets=0;fail_at=-1;output[0]=0;wifi_ui_busy=0;save_fail=0;HTTPD_reconf=0;reboots=0;applies=reloads=drv_n=0;req_net=0;memset(req_mac,0,6);
+ sets=0;fail_at=-1;output[0]=0;wifi_ui_busy=0;save_fail=0;cfg_user_unsaved=0;commit_rc=1;saves=0;HTTPD_reconf=0;reboots=0;applies=reloads=drv_n=0;req_net=0;memset(req_mac,0,6);
 }
 /* the request's items: name, value, name, value ... (a NULL value is an item without a value; query(NULL) = no items) */
 static void query_(const char *k, ...) {
@@ -221,7 +224,14 @@ int main(void) {
  setup("repeater");values[5]="short";rejected();
  setup("ap");CGI_wifi_apply(&get);assert(sets==0);assert(strstr(output,"POST required"));
  setup("ap");wifi_ui_busy=1;rejected();
- setup("ap");names[7]="SAVE";values[7]="invalid";rejected();
+ setup("ap");names[7]="SAVE";values[7]="invalid";rejected();assert(!cfg_user_unsaved);
+ /* a change is unsaved until a save works: SAVE=0, a queued save, a refused request */
+ setup("ap");names[7]="SAVE";values[7]="0";CGI_wifi_apply(&post);assert(cfg_user_unsaved==1);
+ setup("ap");CGI_wifi_apply(&post);assert(cfg_user_unsaved==1);assert(!CFG_save_user());assert(!cfg_user_unsaved);
+ setup("ap");fail_at=7;CGI_wifi_apply(&post);assert(!cfg_user_unsaved);
+ /* router mode saves before restarting: cleared when it works, kept when it fails */
+ setup("ap");strcpy(cfg[CFG_SYS_OPMODE],"1");CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!cfg_user_unsaved);
+ setup("ap");strcpy(cfg[CFG_SYS_OPMODE],"1");save_fail=1;CGI_wifi_apply(&post);assert(strstr(output,"ERROR: saving"));assert(cfg_user_unsaved==1);
  setup("ap");names[7]="SAVE";values[7]="1";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(wifi_ui_save_pending==1);
  setup("ap");names[7]="SAVE";values[7]="0";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(wifi_ui_save_pending==0);
  setup("ap");CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(wifi_ui_save_pending==1);assert(!strcmp(cfg[CFG_SYS_OPMODE],"3"));assert(!strcmp(cfg[CFG_LAN_IP_MODE],"0"));assert(!strcmp(cfg[CFG_LAN_DHCPD_EN],"0"));assert(!strcmp(cfg[CFG_WLN_AutoSSID],"1"));assert(!strcmp(cfg[CFG_WLN_ApCliEnable],"0"));assert(!strcmp(cfg[CFG_WLN_MACRepeaterEn],"0"));assert(!strcmp(cfg[CFG_WLN_AuthMode],"WPA2PSK;OPEN;OPEN;OPEN"));
@@ -256,6 +266,10 @@ int main(void) {
  ADMIN("admin","new-pass-1","new-pass-1","old-pass-1");strcpy(cfg[CFG_SYS_ADMPASS],"old-pass-1");CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_ADMPASS],"new-pass-1"));
  ADMIN("admin","","","old-pass-1");strcpy(cfg[CFG_SYS_ADMPASS],"old-pass-1");CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_ADMPASS],""));
  ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");save_fail=1;CGI_admin_apply(&post);assert(strstr(output,"saving"));
+ /* nothing changed: no flash write, unless the settings in RAM are still not saved */
+ ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(!cfg_user_unsaved);
+ ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");commit_rc=0;CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(saves==0);
+ ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");commit_rc=0;cfg_user_unsaved=1;CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(saves==1);assert(!cfg_user_unsaved);
  ADMIN("admin","new-pass-1","new-pass-1","");CGI_admin_apply(&get);assert(strstr(output,"POST required"));assert(sets==0);
  setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");uplink_up=0;CGI_wifi_state(&post);assert(strstr(output,"\"uplink_status\":\"disconnected\""));uplink_up=1;
  /* WireGuard */

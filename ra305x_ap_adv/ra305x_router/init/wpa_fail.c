@@ -8,7 +8,9 @@
  * - at most one report per client MAC per WF_MAC_HOLD seconds
  *   (small table, the oldest entry is replaced);
  * - at most one report per WF_GLOBAL_HOLD seconds overall (many MACs);
- * - at most WF_QUEUE reports wait for the sched thread.
+ * - at most WF_QUEUE reports wait for the sched thread;
+ * - a report waits WF_SETTLE seconds: if the same client completes the handshake
+ *   meanwhile (wpa_fail_forget), it was not a failed login and is dropped.
  */
 #include <string.h>
 
@@ -16,6 +18,7 @@
 #define WF_QUEUE	4
 #define WF_MAC_HOLD	60	/* seconds between two reports of the same client */
 #define WF_GLOBAL_HOLD	5	/* seconds between two reports of any client */
+#define WF_SETTLE	10	/* seconds a report waits for the client to get in */
 
 #ifdef WPA_FAIL_HOST_TEST
 #define WF_LOCK()	do { } while (0)
@@ -37,6 +40,7 @@ struct wf_mac {
 struct wf_report {
 	unsigned char mac[6];
 	unsigned char bss;	/* 0-based */
+	unsigned long at;	/* seconds */
 };
 
 static struct wf_mac wf_tab[WF_MACS];
@@ -82,6 +86,7 @@ int wpa_fail_note(const unsigned char *mac, int bss, unsigned long now)
 	i = (wf_head + wf_count) % WF_QUEUE;
 	memcpy(wf_queue[i].mac, mac, 6);
 	wf_queue[i].bss = (unsigned char)bss;
+	wf_queue[i].at = now;
 	wf_count++;
 	queued = 1;
 out:
@@ -89,13 +94,16 @@ out:
 	return queued;
 }
 
-/* next queued report (oldest first); returns 1 if there was one */
+/* next queued report (oldest first) at least WF_SETTLE seconds old; returns 1 if there was one */
 int wpa_fail_take(unsigned char *mac, int *bss)
 {
+	unsigned long now;
 	int got = 0;
 
 	WF_LOCK();
-	if (wf_count) {
+	/* read under the lock: never older than the time of a queued report */
+	now = (unsigned long)(cyg_current_time() / 100);
+	if (wf_count && now - wf_queue[wf_head].at >= WF_SETTLE) {
 		memcpy(mac, wf_queue[wf_head].mac, 6);
 		*bss = wf_queue[wf_head].bss;
 		wf_head = (wf_head + 1) % WF_QUEUE;
@@ -104,6 +112,28 @@ int wpa_fail_take(unsigned char *mac, int *bss)
 	}
 	WF_UNLOCK();
 	return got;
+}
+
+/* the client completed the handshake: its waiting reports are dropped, and a later failure
+ * of the same client is reported again without the WF_MAC_HOLD wait */
+void wpa_fail_forget(const unsigned char *mac)
+{
+	int i, n = 0, found = 0;
+
+	WF_LOCK();
+	for (i = 0; i < wf_count; i++) {
+		struct wf_report r = wf_queue[(wf_head + i) % WF_QUEUE];
+
+		if (!memcmp(r.mac, mac, 6))
+			found = 1;
+		else
+			wf_queue[(wf_head + n++) % WF_QUEUE] = r;
+	}
+	wf_count = n;
+	for (i = 0; found && i < WF_MACS; i++)
+		if (wf_tab[i].used && !memcmp(wf_tab[i].mac, mac, 6))
+			wf_tab[i].used = 0;
+	WF_UNLOCK();
 }
 
 /* called by the Wi-Fi driver (common/cmm_wpa.c, WPAMsgSanity) when the MIC of

@@ -2209,6 +2209,10 @@ err:
 // RETURN
 //
 //------------------------------------------------------------------------------
+/* the settings in RAM are not in the flash (a save failed, or a change was applied without one):
+ * until the next save that works, a group controller does not hand them out (init/group.c) */
+volatile int cfg_user_unsaved;
+
 /* Only this explicit operation opens the bounded configuration write window. */
 int CFG_save_user(void)
 {
@@ -2218,6 +2222,7 @@ int CFG_save_user(void)
     untimeout(CFG_save,0);
     flsh_config_window(1);
     rc=CFG_save(0);
+    cfg_user_unsaved=rc!=0;
     flsh_config_window(0);
     cfg_save_unlock();
     return rc;
