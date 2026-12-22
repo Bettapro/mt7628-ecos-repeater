@@ -85,6 +85,9 @@ async function fixture(state, opts = {}) {
     const w = model.where[id];
     els[id].closest = sel => !w ? null : sel === '.tab' ? els[w.tab] || null : /details/.test(sel) && w.pane >= 0 ? paneEls[w.pane] : null;
   });
+  /* the "Advanced" box around the BSSID field (not a pane) */
+  const uplinkAdv = element(''), bssidClosest = els['uplink-bssid'].closest;
+  els['uplink-bssid'].closest = sel => sel === 'details.adv' ? uplinkAdv : bssidClosest(sel);
   const reg = c => { if (c.id) els[c.id] = c; if (!c.closest) c.closest = els['net-list'].closest; (c.children || []).forEach(reg); return c; };
   els['net-list'].appendChild = reg;
   ['acl-nets', 'dv-list', 'dv-nets'].forEach(id => { els[id].appendChild = c => { els[id].children.push(c); return reg(c); }; });
@@ -262,6 +265,23 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   await submit(f); assert.strictEqual(f.posts().length, 1); assert.strictEqual(f.posts()[0].options.body.get('UPLINK_PASSWORD'), '');
   f = await fixture(Object.assign({}, wbase, {uplink_status: 'connected'}));
   assert.strictEqual(f.els['st-uplink'].className, 'ok');
+
+  /* Pinned access point: load -> save keeps it; emptying the field or another uplink name clears it */
+  const pin = '28:ee:52:37:d2:71', pbase = Object.assign({}, wbase, {uplink_bssid: pin});
+  const sentPin = async () => { await submit(f); assert.strictEqual(f.posts().length, 1); return f.posts()[0].options.body.get('UPLINK_BSSID'); };
+  const typeIn = (id, v) => { f.els[id].value = v; f.els[id].listeners.input(); };
+  const adv = x => x.els['uplink-bssid'].closest('details.adv');
+  f = await fixture(wbase); assert(!adv(f).open, 'no pin: Advanced stays closed');
+  f = await fixture(pbase); assert(adv(f).open, 'pinned: Advanced opened');
+  f = await fixture(pbase); assert.strictEqual(f.els['uplink-bssid'].value, pin); assert.strictEqual(await sentPin(), pin);
+  f = await fixture(pbase); typeIn('uplink-bssid', ''); assert.strictEqual(await sentPin(), '');
+  f = await fixture(pbase); f.els['uplink-password'].value = 'uplink-pass-1';
+  typeIn('uplink', 'Other'); assert.strictEqual(f.els['uplink-bssid'].value, '');
+  typeIn('uplink', 'Home'); assert.strictEqual(f.els['uplink-bssid'].value, pin, 'back to the saved name');
+  typeIn('uplink', 'Other'); assert.strictEqual(await sentPin(), '');
+  f = await fixture(pbase); f.els['uplink-password'].value = 'uplink-pass-1';
+  typeIn('uplink', 'Other'); typeIn('uplink-bssid', '00:11:22:33:44:55'); assert.strictEqual(await sentPin(), '00:11:22:33:44:55');
+  typeIn('uplink', 'Third'); assert.strictEqual(f.els['uplink-bssid'].value, '', 'typed for another name');
 
   /* Administration */
   f = await fixture(base); const admin = f.els['admin-form'].listeners.submit;

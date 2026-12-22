@@ -667,7 +667,7 @@ static int cfg_set(int id, void *val, int event)
 
     /* the list is shifted in place: under the lock, so that a thread reading it
      * (CFG_get*, also from the syslog, mDNS, sched and health threads) never sees
-     * it half moved. At most a 20 KB memmove (about 0.1-0.2 ms) */
+     * it half moved. At most a 26 KB memmove (about 0.2 ms) */
     CFG_LOCK();
     lastp = (cfgobj *)( (unsigned int) cfg_list.head +  cfg_list.len ) ;
     for (p=cfg_list.head,i=0; p <= lastp ;
@@ -675,6 +675,12 @@ static int cfg_set(int id, void *val, int event)
     {
         if ( p == lastp || (unsigned int)cid < (unsigned int)p->cid  )   // insert to the current point
         {
+            /* room for the object and for the end marker */
+            if (cfg_list.len + 2 * sizeof(*p) + newsz > CFG_OBJ_SIZE)
+            {
+                rc = CFG_ERANGE;
+                break;
+            }
             // move the current point data with 8+newsz bytes later
             // push the current item (p) to 8+newsz bytes later
             if ( p < lastp )
@@ -727,6 +733,11 @@ static int cfg_set(int id, void *val, int event)
             }
             else
             {
+                if (cfg_list.len + (newsz - p->len) + sizeof(*p) > CFG_OBJ_SIZE)
+                {
+                    rc = CFG_ERANGE;
+                    break;
+                }
                 // push the next item (p+8+p->len) to (newsz - p->len) bytes later
                 memmove((void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len );
                 memcpy((p+1), val, newsz);
@@ -736,6 +747,13 @@ static int cfg_set(int id, void *val, int event)
             rc = CFG_CHANGE;
             break;
         }
+    }
+
+    if (rc == CFG_ERANGE)
+    {
+        CFG_UNLOCK();
+        diag_printf("CFG_set: list full, cid:%08x refused\n", (int)cid);
+        goto out;
     }
 
     if (rc < 0)
@@ -1146,6 +1164,12 @@ static int cfg_parse(char *from, int len, struct cfgobj_list_t *cfg_lp)
             {
                 diag_printf("cfg_parse: cid %x - err len: %d\n", p->cid, tlen - sizeof(cfgobj) );
                 break;
+            }
+            /* no partial load: num and len are left as they were */
+            if (cfg_lp->len + wlen + tlen + sizeof(cfgobj) > CFG_OBJ_SIZE)
+            {
+                diag_printf("cfg_parse: list full at cid %x\n", p->cid);
+                return CFG_ERANGE;
             }
             num++;
             wlen+=tlen;

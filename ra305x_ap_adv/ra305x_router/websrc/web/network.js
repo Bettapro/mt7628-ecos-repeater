@@ -246,6 +246,16 @@ function netGuest(n) {
   /* the button just disabled itself: keep keyboard focus in the box instead of letting it fall to the body */
   $('net' + n + '-ssid').focus();
 }
+/* The access point pin belongs to one uplink name: the saved pin goes with the saved name,
+ * a typed one with the name it was typed for (with any name, if typed before the name). */
+var typedBssid = null;	/* {ssid, value} once the user has edited the BSSID field */
+function syncBssid() {
+  var ssid = $('uplink').value;
+  $('uplink-bssid').value = typedBssid && (!typedBssid.ssid || typedBssid.ssid === ssid) ? typedBssid.value
+    : ssid === state.uplink ? state.uplink_bssid || '' : '';
+}
+$('uplink').addEventListener('input', syncBssid);
+$('uplink-bssid').addEventListener('input', function () { typedBssid = {ssid: $('uplink').value, value: $('uplink-bssid').value}; });
 var netCount = 0;	/* "Active networks" at the last update(); 0 before the first one */
 
 function fillNetwork() {
@@ -254,6 +264,10 @@ function fillNetwork() {
   setupForm.querySelector('input[name=UPLINK][value=' + up + ']').checked = true;
   $('channel').value = String(state.channel >= 1 && state.channel <= channelLast() ? state.channel : 6);
   $('uplink').value = state.uplink && state.uplink !== 'ECOSAPClient' ? state.uplink : '';
+  typedBssid = null;
+  $('uplink-bssid').value = state.uplink_bssid || '';
+  /* a pinned access point is in sight: replacing that access point stops the uplink */
+  if (state.uplink_bssid) $('uplink-bssid').closest('details.adv').open = true;
   $('uplink-security').value = securityName(state.security);
   $('ethernet').value = /^(net[1-7]|internet)$/.test(state.ethernet || '') ? state.ethernet : 'net1';
   $('uplink-mat').value = state.uplink_mat ? '1' : '0';
@@ -367,6 +381,7 @@ function surveySecurity(s) {
 function choose(net) {
   var sec = surveySecurity(net.sec);
   $('uplink').value = net.ssid;
+  syncBssid();
   if (sec.value) $('uplink-security').value = sec.value;
   /* a channel outside the menu (the region does not allow it) leaves the menu as it is */
   for (var i = 0, oc = $('channel').children; i < oc.length; i++) if (oc[i].value === String(net.ch)) $('channel').value = String(net.ch);

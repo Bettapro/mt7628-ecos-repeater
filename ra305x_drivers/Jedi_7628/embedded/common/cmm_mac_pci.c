@@ -2311,18 +2311,22 @@ VOID PDMAResetAndRecovery(RTMP_ADAPTER *pAd)
 #ifdef CONFIG_AP_SUPPORT
 	if (pAd->OpMode == OPMODE_AP)
 	{
-        BSS_STRUCT *pMbss;
-		pMbss = &pAd->ApCfg.MBSSID[MAIN_MBSSID];
-        ASSERT(pMbss);
-		if (pMbss) 
+		BSS_STRUCT *pMbss;
+		INT apidx;
+
+		/* The cleanup of QID_BCN below drops the queued beacons of every BSS: no
+		 * completion would ever free a BSS left waiting, and it would stop beaconing. */
+		for (apidx = 0; apidx < pAd->ApCfg.BssidNum && apidx < HW_BEACON_MAX_NUM; apidx++)
 		{
-			pMbss->bcn_buf.bcn_state = BCN_TX_IDLE;
-		} 
-		else 
-		{
-			DBGPRINT(RT_DEBUG_ERROR, ("%s():func_dev is NULL!\n", __FUNCTION__));
-			RTMP_IRQ_UNLOCK(&pAd->BcnRingLock, IrqFlags);
-			return;
+			pMbss = &pAd->ApCfg.MBSSID[apidx];
+
+			if (apidx == MAIN_MBSSID ||
+				pMbss->bcn_buf.bcn_state == BCN_TX_WRITE_TO_DMA ||
+				pMbss->bcn_buf.bcn_state == BCN_TX_DMA_DONE)
+			{
+				pMbss->bcn_buf.bcn_state = BCN_TX_IDLE;
+				pMbss->bcn_not_idle_time = 0;
+			}
 		}
 	}
 #endif

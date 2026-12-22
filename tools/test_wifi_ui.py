@@ -24,9 +24,9 @@ GROUPS = (
     'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'dhcp', 'wg', 'mdns',
     'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
     'cmd_boot', 'telnet_auth', 'net_extra', 'fw_rules', 'port_fwd', 'static_rt', 'group', 'cfg_restore',
-    'cfg_state', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'httpd_pend', 'diag',
+    'cfg_state', 'cfg_list', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'httpd_pend', 'diag',
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'health_peak', 'health_brief', 'health_flow',
-    'health_event', 'client_watch', 'dhcps_send', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
+    'health_event', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
     'smoke', 'health_diag',
     'cfg_save', 'reboot_guard', 'cpuload',
 )
@@ -710,6 +710,29 @@ with tempfile.TemporaryDirectory(prefix='tomada-cfg-save-') as temp:
     run('cfg_save', ['gcc', '-m32', '-std=gnu99', '-O1', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
                      '-fno-sanitize-recover=all', '-I', temp, str(cfile), str(router / 'cfg/cfg_backup.c'), '-o', str(binary)], check=True)
     run('cfg_save', [str(binary)], check=True)
+
+# the settings list in RAM never passes the end of cfg_data
+list_limit_c = '\n'.join([cfg_define('include/cfg_id.h', n) for n in (
+    'CFG_ID_TYPE', 'CFG_ID_MOD', 'CFG_ID_', 'CFG_TYPE_INT', 'CFG_TYPE_STR', 'CFG_TYPE_MAC', 'CFG_ID_STS', 'CFG_ID_HW',
+    'CFG_ID_CHKSUM', 'CFG_MAX_OBJ_SZ', 'CFG_OBJ_SIZE', 'CFG_OK', 'CFG_ERANGE', 'CFG_INSERT', 'CFG_CHANGE',
+    'CFG_SYS_FMW_IDSTR', 'CFG_SYS_', 'CFG_SOC_', 'CFG_ID_SOC', 'CFG_ID_SYS')
+    ] + [cfg_define('cfg/cfg_prof.c', 'CFG_ID_END'), 'typedef unsigned int cfgid;'])
+cfgl_text = source_of('cfg/cfg_prof.c')
+with tempfile.TemporaryDirectory(prefix='tomada-cfg-list-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    harness_c = (repo / 'tools/cfg_list_test.c').read_text()
+    for mark, part in (('CONSTANTS', list_limit_c),
+                       ('TYPES', cfg_cut(cfgl_text, 'typedef struct cfgobj_t', 'extern char _binary_profile_txt_start')),
+                       ('LIST', c_function(cfgl_text, 'static int cfg_set(int id, void *val, int event)\n{')
+                                + c_function(cfgl_text, 'static int cfg_parse(char *from, int len, struct cfgobj_list_t *cfg_lp)\n{'))):
+        assert harness_c.count('/* %s */\n' % mark) == 1, mark
+        harness_c = harness_c.replace('/* %s */\n' % mark, part + '\n')
+    cfile.write_bytes(harness_c.encode('latin1'))
+    # no -Wall: the extracted SDK code casts between pointers and unsigned int
+    run('cfg_list', ['gcc', '-m32', '-std=gnu99', '-O1', '-w', '-Werror=implicit-function-declaration',
+                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('cfg_list', [str(binary)], check=True)
 
 with tempfile.TemporaryDirectory(prefix='tomada-reboot-guard-') as temp:
     cfile = Path(temp) / 'test.c'
@@ -1679,6 +1702,49 @@ with tempfile.TemporaryDirectory(prefix='tomada-dhcps-send-') as temp:
     run('dhcps_send', [str(binary)], check=True)
 print('PASS: event text size, failed handshake rate limit, dhcps send failure test')
 
+# DHCP servers: message type bounds, lease host name, address taken after expiry (tools/dhcpd_msg_test.c, dhcps_assign_test.c)
+dhcpd_c = source_of('dhcpd/src/dhcpd.c')
+leases_c = source_of('dhcpd/src/leases.c')
+dynamic_c = source_of('dhcpd/src/dynamic_leases.c')
+dhcps_c = source_of('dhcpd/src/dhcps_net.c')
+dhcpd_parts = [
+    re.search(r'^struct dhcpd\n\{.*?\n\};\n', source_of('dhcpd/include/dhcpd.h'), re.S | re.M).group(0),
+    'struct dhcpInfo { int rcv_ifp; struct dhcpd payload; };\n',
+    c_function(source_of('dhcpd/src/common_subr.c'), 'unsigned char *dhcpd_pickup_opt('),
+    c_function(leases_c, 'void DHCPD_FlushLeaseEntry('),
+    c_function(leases_c, 'struct dhcpOfferedAddr *DHCPD_AddLease('),
+    c_function(leases_c, 'int DHCPD_dumplease('),
+    # its int * list holds pointers: typed as such for a 64-bit host
+    c_function((repo / 'ra305x_ap_adv/ra305x_router/lib/lib_util.c').read_bytes().decode('latin1').replace('\r\n', '\n'),
+               'int str2arglist(char *buf, int *list, char c, int max)\n{').replace('int *list', 'char **list'),
+    c_function(dynamic_c, 'static void dleases2cfg('),
+    c_function(dynamic_c, 'void DHCPD_WriteDynLeases(').replace('(dleases2cfg, SHOW_DYNAMIC)', '(dleases2cfg, SHOW_DYNAMIC, NULL)'),  # no prototype there
+    c_function(dynamic_c, 'void DHCPD_LoadDynLeases('),
+    re.search(r'^static void \(\*dhcpd_message_handler_table\[.*?\n\};[ \t]*\n', dhcpd_c, re.S | re.M).group(0),
+    c_function(dhcpd_c, 'static int dhcpd_message_type('),
+    c_function(dhcpd_c, 'static void dhcpd_dispatch('),
+]
+dhcps_parts = [
+    re.search(r'^struct lease \{.*?\nstruct net \{.*?\n\};\n', dhcps_c, re.S | re.M).group(0).replace('\tstruct ifnet *ifp;\n', '\tvoid *ifp;\n').replace('\tstruct ifnet *ifp2;\n', '\tvoid *ifp2;\n'),
+    c_function(dhcps_c, 'static int in_pool('),
+    c_function(dhcps_c, 'static struct lease *by_mac('),
+    c_function(dhcps_c, 'static int ip_taken('),
+    c_function(dhcps_c, 'static struct lease *assign('),
+]
+for group, source in (
+        ('dhcpd_msg', (repo / 'tools/dhcpd_msg_test.c').read_text()
+            .replace('/* IMPLEMENTATION */', '\n'.join(dhcpd_parts))
+            .replace('/* SEND_ACK */', c_function(dhcpd_c, 'int send_ack(struct dhcpInfo *oldpacketinfo, struct in_addr yiaddr)\n{'))),
+        ('dhcps_assign', (repo / 'tools/dhcps_assign_test.c').read_text()
+            .replace('/* IMPLEMENTATION */', '\n'.join(dhcps_parts)))):
+    with tempfile.TemporaryDirectory(prefix='tomada-' + group + '-') as temp:
+        cfile = Path(temp) / 'test.c'
+        binary = Path(temp) / 'test'
+        cfile.write_text(source)
+        run(group, ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                    '-I', str(router / 'dhcpd/include'), str(cfile), '-o', str(binary)], check=True)
+        run(group, [str(binary)], check=True)
+
 # B9: the driver's "AP SETKEYS DONE" messages say which client and which key (pairwise / group)
 wpa_drv = (repo / 'ra305x_drivers/Jedi_7628/embedded/common/cmm_wpa.c').read_bytes().decode('latin1')
 setkeys_lines = re.findall(r'"AP SETKEYS DONE \((\w+)\) - [^"]*client %02x:%02x:%02x:%02x:%02x:%02x,', wpa_drv)
@@ -2023,6 +2089,13 @@ assert pse.count('PSEResetRunCount++;') == 1 and pse.index('VOID PSEResetAndReco
 getter = c_function((drv / 'os/ecos/ap_ioctl.c').read_text(encoding='latin1'), 'int wifi_ui_get_radio(void *dev, struct wifi_ui_radio *r)')
 assert 'printf' not in getter and 'bcn_recovery_num' in getter
 print('PASS: socket and radio diagnostics hooked (health round, status JSON, PSE reset counter, accept failure delay)')
+
+dma_reset = c_function(pse, 'VOID PDMAResetAndRecovery(')
+bcn_loop = dma_reset[dma_reset.index('for (apidx = 0; apidx < pAd->ApCfg.BssidNum && apidx < HW_BEACON_MAX_NUM; apidx++)'):dma_reset.index('RTMP_IRQ_UNLOCK(&pAd->BcnRingLock')]
+assert dma_reset.index('RTMP_IRQ_LOCK(&pAd->BcnRingLock') < dma_reset.index('for (apidx') < dma_reset.index('RTMPRingCleanUp(pAd, QID_BCN)')
+assert re.findall(r'bcn_state == (\w+)', bcn_loop) == ['BCN_TX_WRITE_TO_DMA', 'BCN_TX_DMA_DONE'], 'stopped and unused BSS stay as they are'
+assert 'apidx == MAIN_MBSSID ||' in bcn_loop and 'bcn_state = BCN_TX_IDLE;' in bcn_loop and 'bcn_not_idle_time = 0;' in bcn_loop
+print('PASS: a DMA reset frees the beacon of every BSS')
 
 # the device smoke script (_misc/tools/smoke.py) against a fake device
 run('smoke', [sys.executable, str(repo / 'tools/smoke_test.py')], check=True, timeout=120)

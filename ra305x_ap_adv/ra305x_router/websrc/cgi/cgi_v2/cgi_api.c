@@ -360,6 +360,8 @@ void CGI_wifi_state(http_req *req)
     CFG_get_str(CFG_WLN_SSID1, val); wifi_ui_json(req,val);
     WEB_printf(req, ",\"uplink\":");
     CFG_get_str(CFG_WLN_ApCliSsid, val); wifi_ui_json(req,val);
+    WEB_printf(req, ",\"uplink_bssid\":");
+    CFG_get_str(CFG_WLN_ApCliBssid, val); wifi_ui_json(req,val);
     CFG_get_str(CFG_WLN_Channel, val);
     WEB_printf(req, ",\"channel\":%d,\"security\":", atoi(val));
     CFG_get_str(CFG_WLN_ApCliAuthMode, val); wifi_ui_json(req,val);
@@ -658,6 +660,18 @@ static int wifi_uplink_mat(void)
     return !strcmp(v, "1");
 }
 
+/* The UPLINK_BSSID to save. The pin belongs to one uplink SSID: when the parameter is
+ * absent (sent == NULL) the saved one is kept only for the saved SSID. Empty clears it. */
+static char *wifi_uplink_bssid(char *sent, const char *ssid, char *buf, int size)
+{
+    char cur[64];
+    if (sent) return sent;
+    cur[0] = buf[0] = 0;
+    CFG_get_strn(CFG_WLN_ApCliSsid, cur, sizeof cur);
+    if (!strcmp(cur, ssid)) CFG_get_strn(CFG_WLN_ApCliBssid, buf, size);
+    return buf;
+}
+
 /* Gateway mode: opmode 1, Ethernet is the WAN, Wi-Fi the LAN behind NAT. */
 static int wifi_ui_is_gateway(void)
 {
@@ -682,7 +696,7 @@ void CGI_wifi_apply(http_req *req)
     struct wifi_change *changes;
     char *mode, *ssid, *key, *uplink, *upkey, *security, *channel, *end, *save, *dsec;
     char *lanaddr, *landhcp, *bssid;
-    char curkey[256], curup[256], curupkey[256], curauth[256];
+    char curkey[256], curup[256], curupkey[256], curauth[256], curbssid[64];
     char authl[256], encl[256], hidel[256], curl[256];
     char lanip[20], lanmask[20], dstart[20], dend[20];
     int repeater, router, gateway, routed, was_routed, open_ap, ch, count = 0, i;
@@ -743,6 +757,7 @@ void CGI_wifi_apply(http_req *req)
             if (!strcmp(curup,uplink)) upkey = curupkey;
         }
         if (strcmp(security,"open") && !wifi_ui_key(upkey)) goto invalid;
+        bssid = wifi_uplink_bssid(bssid, uplink, curbssid, sizeof curbssid);
     }
     curl[0] = 0; CFG_get_str(CFG_WLN_AuthMode, curl);
     wifi_ui_list_first(authl, sizeof authl, curl, open_ap ? "OPEN" : "WPA2PSK", "OPEN");
@@ -790,7 +805,7 @@ void CGI_wifi_apply(http_req *req)
     WIFI_CHANGE(CFG_WLN_MACRepeaterEn,repeater && !wifi_uplink_mat() ? "1" : "0");
     if (repeater || router) {
         WIFI_CHANGE(CFG_WLN_ApCliSsid,uplink);
-        WIFI_CHANGE(CFG_WLN_ApCliBssid,bssid ? bssid : "");
+        WIFI_CHANGE(CFG_WLN_ApCliBssid,bssid);
         WIFI_CHANGE(CFG_WLN_ApCliAuthMode,!strcmp(security,"open") ? "OPEN" :
                     (!strcmp(security,"mixed") ? "WPAPSKWPA2PSK" : "WPA2PSK"));
         WIFI_CHANGE(CFG_WLN_ApCliEncrypType,!strcmp(security,"open") ? "NONE" :
@@ -7606,7 +7621,7 @@ void CGI_setup_apply(http_req *req)
     char rlist[256], rglob[16], rtmp[ACL_NETS * 4 + 1];
     int rssi_any = 0;
     unsigned long ip[NET_MAX], mask[NET_MAX];
-    char auth[256], enc[256], nofw[256], tmp[256], cur[256], curup[64], curupkey[80], countstr[4];
+    char auth[256], enc[256], nofw[256], tmp[256], cur[256], curup[64], curupkey[80], curbssid[64], countstr[4];
     char lanip[20], lanmask[20], dstart[20], dend[20];
     int count, n, m, wifi, nat[NET_MAX], bridged = 0, ch, eth_net = 0;
     char eth_str[4];
@@ -7641,6 +7656,7 @@ void CGI_setup_apply(http_req *req)
         }
         if (strcmp(upsec,"open") && !wifi_ui_key(upkey)) { WEB_printf(req,"ERROR: UPLINK_PASSWORD must be 8-63 ASCII characters"); return; }
         if (bssid && *bssid && !wifi_ui_mac(bssid)) { WEB_printf(req,"ERROR: UPLINK_BSSID must be aa:bb:cc:dd:ee:ff or empty"); return; }
+        bssid = wifi_uplink_bssid(bssid, upssid, curbssid, sizeof curbssid);
         if (eth && strcmp(eth,"internet") && !(eth[0] == 'n' && eth[1] == 'e' && eth[2] == 't' && eth[3] >= '1' && eth[3] <= '0' + NET_MAX && !eth[4])) { WEB_printf(req,"ERROR: ETHERNET must be net1 ... net7 or internet"); return; }
         if (eth && !strcmp(eth,"internet")) bridged = 1;
     }
@@ -7770,7 +7786,7 @@ void CGI_setup_apply(http_req *req)
     SET(CFG_WLN_MACRepeaterEn, wifi && bridged && !wifi_uplink_mat() ? "1" : "0");
     if (wifi) {
         SET(CFG_WLN_ApCliSsid, upssid);
-        SET(CFG_WLN_ApCliBssid, bssid ? bssid : "");
+        SET(CFG_WLN_ApCliBssid, bssid);
         SET(CFG_WLN_ApCliAuthMode, !strcmp(upsec,"open") ? "OPEN" : !strcmp(upsec,"mixed") ? "WPAPSKWPA2PSK" : "WPA2PSK");
         SET(CFG_WLN_ApCliEncrypType, !strcmp(upsec,"open") ? "NONE" : !strcmp(upsec,"mixed") ? "TKIPAES" : "AES");
         SET(CFG_WLN_ApCliWPAPSK, !strcmp(upsec,"open") ? "" : upkey);

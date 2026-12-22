@@ -29,6 +29,7 @@
 #include <cfg_net.h>
 
 #include <leases.h>
+#include <lease_name.h>
 
 
 //------------------------------------------------------------------------------
@@ -69,7 +70,7 @@ void DHCPD_WriteDynLeases(void)
     char lease_str[100];
     int oldnum=0, newnum;
 
-    while (CFG_get(CFG_LAN_DHCPD_DLEASE+oldnum+1, lease_str) != -1)
+    while (CFG_get_strn(CFG_LAN_DHCPD_DLEASE+oldnum+1, lease_str, sizeof(lease_str)) != -1)
         oldnum++;
 
     newnum = DHCPD_dumplease(dleases2cfg, SHOW_DYNAMIC);
@@ -102,12 +103,14 @@ void DHCPD_LoadDynLeases(void)
     int i=0;
     char lease_str[100];
     char *arglists[5];
+    char *fields;
     struct in_addr sa;
     char mac[6];
 
-    while(++i && (CFG_get(CFG_LAN_DHCPD_DLEASE+i, lease_str) != -1))
+    while(++i && (CFG_get_strn(CFG_LAN_DHCPD_DLEASE+i, lease_str, sizeof(lease_str)) != -1))
     {
-        if (str2arglist(lease_str, arglists, ';', 5) != 5)
+        fields = dhcpd_lease_fields(lease_str);
+        if (fields == NULL || str2arglist(fields, arglists, ';', 5) != 5)
             continue;
 
         inet_aton(arglists[1], &sa);

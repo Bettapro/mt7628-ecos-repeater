@@ -165,6 +165,8 @@ static struct lease *assign(struct net *n, const unsigned char *mac, unsigned lo
 	}
 	/* an address reserved meanwhile for another device: pick a new one */
 	if (l && res_other(&res, l->ip, mac)) { l->ip = 0; l = 0; }
+	/* an expired lease whose address another device holds now: pick a new one */
+	if (l && l->expires <= now() && ip_taken(n, l->ip, mac)) { l->ip = 0; l = 0; }
 	if (l) return l;
 	for (i = 0; i < LEASES; i++)
 		if (!n->leases[i].ip || n->leases[i].expires <= now()) { slot = &n->leases[i]; break; }

@@ -322,6 +322,11 @@ int main(void) {
  assert(!strcmp(cfg[CFG_LAN_IP],"192.168.50.1"));assert(!strcmp(cfg[CFG_LAN_DHCPD_EN],"0"));assert(!strcmp(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71"));
  setup("router");names[8]="LAN_ADDRESS";values[8]="10.0.1.0/24";CGI_wifi_apply(&post);assert(strstr(output,"LAN_ADDRESS"));assert(sets==0);
  setup("router");names[8]="UPLINK_BSSID";values[8]="zz:ee:52:37:d2:71";CGI_wifi_apply(&post);assert(strstr(output,"UPLINK_BSSID"));assert(sets==0);
+ /* UPLINK_BSSID absent keeps the pin of the same uplink SSID only; empty clears it; the state reports it */
+ setup("router");strcpy(cfg[CFG_WLN_ApCliSsid],"Test uplink");strcpy(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71");CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71"));
+ setup("router");strcpy(cfg[CFG_WLN_ApCliSsid],"Other");strcpy(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71");CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliBssid],""));
+ setup("router");strcpy(cfg[CFG_WLN_ApCliSsid],"Test uplink");strcpy(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71");names[8]="UPLINK_BSSID";values[8]="";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliBssid],""));
+ setup("router");strcpy(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71");CGI_wifi_state(&post);assert(strstr(output,"\"uplink_bssid\":\"28:ee:52:37:d2:71\""));
  /* leaving router mode also restarts; the extra networks' entries are kept */
  setup("ap");strcpy(cfg[CFG_SYS_OPMODE],"2");strcpy(cfg[CFG_WLN_ApCliEnable],"1");strcpy(cfg[CFG_WLN_AuthMode],"OPEN;WPA2PSK;OPEN;OPEN");strcpy(cfg[CFG_WLN_BssidNum],"3");
  CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(reboots==1);assert(!strcmp(cfg[CFG_SYS_OPMODE],"3"));assert(!strcmp(cfg[CFG_WLN_AuthMode],"WPA2PSK;WPA2PSK;OPEN;OPEN"));assert(!strcmp(cfg[CFG_WLN_BssidNum],"3"));
@@ -360,6 +365,11 @@ int main(void) {
  values[2]="2";Q("SSID2","guest");Q("SECURITY2","open");Q("TYPE2","nat");Q("ADDRESS2","10.0.2.1/24");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));
  assert(!strcmp(cfg[CFG_SYS_OPMODE],"2"));assert(!strcmp(cfg[CFG_WLN_ApCliEnable],"1"));assert(!strcmp(cfg[CFG_WLN_MACRepeaterEn],"0"));assert(!strcmp(cfg[CFG_SYS_NET2_IP],"10.0.2.1/24"));assert(!strcmp(cfg[CFG_WLN_BssidNum],"2"));
  S1("wifi");Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","wpa2");Q("UPLINK_PASSWORD","uplink-pass-1");Q("TYPE1","bridge");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));
+ /* UPLINK_BSSID: absent keeps the pin of the same uplink SSID only, empty clears it */
+#define PIN(saved) do{S1("wifi");Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","wpa2");Q("UPLINK_PASSWORD","uplink-pass-1");Q("TYPE1","bridge");strcpy(cfg[CFG_WLN_ApCliSsid],saved);strcpy(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71");}while(0)
+ PIN("AP31");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71"));
+ PIN("Other");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliBssid],""));
+ PIN("AP31");Q("UPLINK_BSSID","");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliBssid],""));
  assert(!strcmp(cfg[CFG_SYS_OPMODE],"3"));assert(!strcmp(cfg[CFG_WLN_MACRepeaterEn],"1"));assert(!strcmp(cfg[CFG_LAN_IP_MODE],"0"));assert(!strcmp(cfg[CFG_LAN_DHCPD_EN],"0"));
  S1("cable");Q("TYPE1","nat");Q("ADDRESS1","10.0.9.1/24");values[2]="2";Q("SSID2","house");Q("SECURITY2","open");Q("TYPE2","bridge");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));
  assert(!strcmp(cfg[CFG_SYS_OPMODE],"3"));assert(!strcmp(cfg[CFG_SYS_NET1_IP],"10.0.9.1/24"));assert(!strcmp(cfg[CFG_SYS_NET2_IP],""));

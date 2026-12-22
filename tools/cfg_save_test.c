@@ -155,6 +155,8 @@ static void *boot_malloc(size_t n)
 /* ---- configuration state of cfg_prof.c ---- */
 static cfgobj_list cfg_list, cfg_list_boot;
 static unsigned int cfg_data[2048];
+#define CFG_OBJ_SIZE sizeof(cfg_data)
+#define CFG_ERANGE (-3)
 static struct cfg_flash_t cfg_flash;
 static const unsigned int flsh_cfg_off = TF_CFG_FIRST;
 static const unsigned int flsh_cfg_sz = TF_CFG_END - TF_CFG_FIRST;

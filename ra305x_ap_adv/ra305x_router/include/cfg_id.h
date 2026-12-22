@@ -882,7 +882,10 @@
 #define	CFG_DELAY_EVENT	2	// delay to send the event
 #define	CFG_COM_SAVE	4	// save immediately
 
-#define	CFG_OBJ_SIZE	16384
+/* array of the list in RAM. It holds more than flash accepts, so that a full list is
+ * refused by CFG_save too: flash window (0x5000), factory block (0x1000) and 0x800 for
+ * the version strings, the status items, the end marker and one largest object */
+#define	CFG_OBJ_SIZE	0x6800
 
 typedef unsigned int cfgid ;
 

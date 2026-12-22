@@ -430,7 +430,7 @@ int send_ack(struct dhcpInfo *oldpacketinfo, struct in_addr yiaddr)
     }
 
     // Save hostname to lease
-    dhcpd_pickup_opt(oldpacket, DHCP_HOST_NAME, sizeof(_hostname)-1, hostname);
+    dhcpd_pickup_opt(oldpacket, DHCP_HOST_NAME, sizeof(_hostname)-1, _hostname);
     DHCPD_AddLease(oldpacket->chaddr, yiaddr, lease_time, _hostname, 0);
 
     // Send ACK here
@@ -885,6 +885,24 @@ static void (*dhcpd_message_handler_table[9])(void*)=
 		inform// 8
 };
 
+/* option 53 of packet (0 when it is empty, no handler), -1 without the option */
+static int dhcpd_message_type(struct dhcpd *packet)
+{
+	unsigned char type = 0;
+
+	if (dhcpd_pickup_opt(packet, DHCP_MESSAGE_TYPE, sizeof(type), &type) == NULL)
+		return -1;
+	return type;
+}
+
+/* the type comes from the network: it may be past the end of the table */
+static void dhcpd_dispatch(int type, void *info)
+{
+	if (type >= 0 && type < (int)(sizeof(dhcpd_message_handler_table)/sizeof(dhcpd_message_handler_table[0]))
+		&& dhcpd_message_handler_table[type] != NULL)
+		(*dhcpd_message_handler_table[type])(info);
+}
+
 //------------------------------------------------------------------------------
 // FUNCTION
 //
@@ -905,7 +923,7 @@ void DHCPD_daemon(void)
     int bytes;
     struct dhcpInfo packetinfo;
     struct dhcpd *packet = &(packetinfo.payload);
-    unsigned char state;
+    int state;
     int server_socket=-1, listen_socket=0;
 
     leases = malloc(sizeof(struct dhcpOfferedAddr) * DHCPD_MAX_LEASES);
@@ -979,7 +997,7 @@ void DHCPD_daemon(void)
             continue;
         }
 
-        if (dhcpd_pickup_opt(packet, DHCP_MESSAGE_TYPE, sizeof(state), &state) == NULL)
+        if ((state = dhcpd_message_type(packet)) < 0)
         {
             DHCPD_DIAG("[DHCPD]: couldn't get option from packet, ignoring");
             LIB_rcvinfo_close(server_socket);
@@ -1013,8 +1031,7 @@ void DHCPD_daemon(void)
 			diag_printf("unknown message");
 		}*/
 		
-		if(dhcpd_message_handler_table[state]!=NULL)
-			(*dhcpd_message_handler_table[state])(&packetinfo);
+		dhcpd_dispatch(state, &packetinfo);
 		
         LIB_rcvinfo_close(server_socket);
     }

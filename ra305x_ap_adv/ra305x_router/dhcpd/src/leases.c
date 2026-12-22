@@ -30,6 +30,7 @@
 
 #include <dhcpd.h>
 #include <leases.h>
+#include <lease_name.h>
 #include <common_subr.h>
 
 extern struct server_config_t server_config;
@@ -149,11 +150,14 @@ struct dhcpOfferedAddr *DHCPD_AddLease(unsigned char *chaddr, struct in_addr yia
         if (_hostname)
         {
             // add hostname
-            len = strlen(_hostname);
+            char name[DHCPD_NAME_MAX+1];
+
+            dhcpd_copy_hostname(name, (const char *)_hostname);
+            len = strlen(name);
             oldest->_hostname = malloc(len+1);
 			if(oldest->_hostname == NULL)
 				return NULL;
-            memcpy(oldest->_hostname, _hostname, len);
+            memcpy(oldest->_hostname, name, len);
             oldest->_hostname[len] = '\0';
         }
 
