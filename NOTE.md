@@ -64,11 +64,11 @@ With the original firmware all GPIOs are inputs (`0x600/0x604` = 0) and `GPIO2_M
 
 ## Build (`_misc/tools/build.sh`)
 
-Builds a commit of this repository (branch `lv-wr01m` by default) in an `ubuntu:24.04` Docker container (named `ecosbuild`). The folder is not shared with Docker: the script exports the committed tree with `git archive` (uncommitted changes of the working tree are not built; the script warns about them), copies it with `docker cp`, runs itself in the container and copies the output back.
+Builds a commit of this repository (`HEAD` of the work branch `main` by default) in an `ubuntu:24.04` Docker container (named `ecosbuild`). The folder is not shared with Docker: the script exports the committed tree with `git archive` (uncommitted changes of the working tree are not built; the script warns about them), copies it with `docker cp`, runs itself in the container and copies the output back.
 
 ```bash
-_misc/tools/build.sh                # builds lv-wr01m (run from the repository root)
-_misc/tools/build.sh <ref>          # another branch, tag or commit (or SRC_REF=<ref>)
+_misc/tools/build.sh                # builds HEAD (run from the repository root)
+_misc/tools/build.sh <ref>          # another branch, tag or commit (or SRC_REF=<ref>); warns if it is not HEAD
 # env: CONTAINER (default ecosbuild), OUT_DIR (default _misc/build)
 ```
 
@@ -142,7 +142,7 @@ Moved to [`_misc/backlog/`](_misc/backlog/README.md): one file per item (`<ID>.m
 
 ## Folder structure
 
-The git repository is this folder (the former `src/`, branch `lv-wr01m`); `_misc/build/` and `_misc/release/` are inside it but ignored by git; the other local folders (backup, vendor, patches, logs, photos) are a local archive outside the repository and are not referenced by path.
+The git repository is this folder (the former `src/`; work branch `main`, `lv-wr01m` is an old ancestor, remote `github` is the owner's, `origin` is the archived upstream with push disabled); `_misc/build/` and `_misc/release/` are inside it but ignored by git; the other local folders (backup, vendor, patches, logs, photos) are a local archive outside the repository and are not referenced by path.
 
 | Folder | Contents |
 |---|---|

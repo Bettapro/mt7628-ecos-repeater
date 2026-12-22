@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds the firmware from the commits of the repository (branch lv-wr01m) in an Ubuntu 24.04 container.
+# Builds the firmware from the commits of the repository (work branch main) in an Ubuntu 24.04 container.
 #
-# Usage: _misc/tools/build.sh [ref]       (ref = branch, tag or commit of this repository; default $SRC_REF or lv-wr01m)
+# Usage: _misc/tools/build.sh [ref]       (ref = branch, tag or commit of this repository; default $SRC_REF or HEAD)
 #   Env: SRC_REF (same as the argument), CONTAINER (default ecosbuild), OUT_DIR (default <repo>/_misc/build, ignored by git)
 #
 # Run on the host, the script exports the committed tree of the ref (git archive: uncommitted changes of the working tree do
@@ -17,10 +17,14 @@ if [ ! -f /.dockerenv ]; then
     # ---- host side ----
     export MSYS_NO_PATHCONV=1
     ROOT=$(cd "$(dirname "$0")/../.." && { pwd -W 2>/dev/null || pwd; })
-    REF=${1:-${SRC_REF:-lv-wr01m}}
+    REF=${1:-${SRC_REF:-HEAD}}
     CONTAINER=${CONTAINER:-ecosbuild}
     OUT_DIR=${OUT_DIR:-$ROOT/_misc/build}
     HASH=$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")
+    HEAD_HASH=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
+    if [ "$HASH" != "$HEAD_HASH" ]; then
+        echo "WARNING: $REF ($HASH) is not the checked-out HEAD ($HEAD_HASH): building $REF"
+    fi
     if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
         echo "WARNING: the working tree has uncommitted changes: they are NOT in this build (only the commit $REF is built)"
     fi

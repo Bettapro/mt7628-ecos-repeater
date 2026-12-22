@@ -4,7 +4,7 @@ Alternative firmware for the **LV-WR01M-V1.1** Wi-Fi repeater: MT7628KN SoC with
 
 Origin: [eloirotava/mt7628-ecos-repeater](https://github.com/eloirotava/mt7628-ecos-repeater) at commit `3e0ff01e62e8d7c523c480586062c09d0e64c4fc`. Upstream is **archived**: no PRs or upstream proposals.
 
-This folder is the project's **only git repository** (branch `lv-wr01m`): firmware at the root, tools in `_misc/tools/`, history notes in `_misc/notes/`, backlog in `_misc/backlog/`. Work sessions are opened here. Inside the repo, ignored by git: `_misc/build/` and `_misc/release/`. Other local material (`patches/`, `backup/`, `log/`, `vendor/`, `photo/`) is a local archive outside the repository, not referenced by path.
+This folder is the project's **only git repository** (work branch `main`; `lv-wr01m` is an old ancestor): firmware at the root, tools in `_misc/tools/`, history notes in `_misc/notes/`, backlog in `_misc/backlog/`. Work sessions are opened here. Inside the repo, ignored by git: `_misc/build/` and `_misc/release/`. Other local material (`patches/`, `backup/`, `log/`, `vendor/`, `photo/`) is a local archive outside the repository, not referenced by path.
 
 History: upstream 3e0ff01 + the historical patches 0001..0044 = commits "Patch 0001..0044". The patches are archive only: do not regenerate them or add new ones.
 
@@ -41,7 +41,7 @@ There is only one device, and a flash error can make it unusable.
 - **Device passwords:** Claude does not type them, even if the user writes them in chat. The user enters them in a script started in the terminal (for example a local proxy that asks for the password with `getpass` and forwards HTTP and Telnet with authentication); Claude works on the already open session.
 
 ### Release and git
-- **Commits** (branch `lv-wr01m`; `main` stays at `3e0ff01`; `origin` = archived upstream, no personal remote; local identity = owner): made by the user. Claude suggests when to commit, only after tests pass and `git status` has been seen: one change per commit, message in English, files to add. Never `git add -A` / `git add .` blindly, no push. The history exists only locally: be careful not to lose it. Tags (`v3.5.16` etc.) and publishing only on explicit request.
+- **Commits** (work branch `main`; `lv-wr01m` is an old ancestor; remote `github` is the owner's, `origin` = archived upstream with push disabled; local identity = owner): made by the user. Claude suggests when to commit, only after tests pass and `git status` has been seen: one change per commit, message in English, files to add. Never `git add -A` / `git add .` blindly. Claude never pushes: the push to `github` is done by the user. The history must not be lost: keep the local repository and the `github` remote in step. Tags (`v3.5.16` etc.) and publishing only on explicit request.
 - **`_misc/release/`**: inside the repository but ignored (no LFS); holds images, `SHA256SUMS.txt`, screenshots. `.gitignore` also excludes `__pycache__/`, `*.grp`, `ramtest.log`, `.claude/settings.local.json`, `.claude/az-orchestrator/`.
 - **"Publishing a version"** means:
   1. copy the image to `_misc/release/`;
@@ -78,7 +78,7 @@ Update `SYS_INTERNEL_VER_STR` in `include/version.h`. The assertion in `tools/te
 ### 3. Test and build
 Docker container `ecosbuild` (Ubuntu 24.04, toolchain `mipsisa32-elf-gcc` 4.3.2). The folder is not shared with Docker: files are copied with `docker cp`. If Docker Desktop is paused, resume it.
 
-- **Clean build** (the check that matters before publishing): `_misc/tools/build.sh [ref]` (default `lv-wr01m`; git archive, container, tests, make, uImage check). It builds only committed code and warns about uncommitted changes; it deletes `webpages/webcomp_sin` before `make` (tar zeroes the dates: the same applies to a manual build).
+- **Clean build** (the check that matters before publishing): `_misc/tools/build.sh [ref]` (default `HEAD`; warns if the ref is not HEAD; git archive, container, tests, make, uImage check). It builds only committed code and warns about uncommitted changes; it deletes `webpages/webcomp_sin` before `make` (tar zeroes the dates: the same applies to a manual build).
 - **Iterating on tests:** copy the changed files to `/work` (`docker cp`) and rerun `python3 tools/test_wifi_ui.py`.
 - `test_wifi_ui.py` contains all the tests: C host tests (`tools/*_test.c`, `-D..._HOST_TEST`), CGI harness (`tools/wifi_ui_test.c`, compiles part of `cgi_api.c`), page tests in Node (`tools/wifi_ui_test.js`, `tools/firewall_ui_test.js`), source assertions.
 - A failed test stops the build. Every new function has its tests.
