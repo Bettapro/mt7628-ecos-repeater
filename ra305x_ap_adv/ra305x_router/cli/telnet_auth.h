@@ -1,5 +1,6 @@
-/* Telnet login helpers for cli/cmd_proc.c: attempt limit and discard of the
- * input queued while a wrong password was being refused.
+/* Telnet login helpers for cli/cmd_proc.c: attempt limit, discard of the
+ * input queued while a wrong password was being refused, option negotiation
+ * parser, input accepted before login, bounded output and idle limit.
  * Pure functions, so tools/telnet_auth_test.c can build them on the host. */
 #ifndef TELNET_AUTH_H
 #define TELNET_AUTH_H
@@ -41,6 +42,124 @@ static inline int telnet_drain_input(void *ctx, int (*avail)(void *),
 		total += n;
 	}
 	return total;
+}
+
+/* idle time after which a client that has not logged in is closed (100 ticks/s) */
+#define TELNET_LOGIN_IDLE_TICKS	(60 * 100)
+
+/* 1 when a connected client that has not logged in has been silent too long */
+static inline int telnet_login_idle(int logged_in, unsigned long long now,
+				    unsigned long long last_rx)
+{
+	return !logged_in && now - last_rx >= TELNET_LOGIN_IDLE_TICKS;
+}
+
+/* logged in client with a full send buffer: waits of 100 ms, 3 s in total */
+#define TELNET_SEND_WAIT_TICKS	10
+#define TELNET_SEND_WAITS	30
+
+#define TELNET_SEND_OK		0
+#define TELNET_SEND_FULL	1	/* not all accepted within the allowed waits */
+#define TELNET_SEND_ERROR	2
+
+/* Send len bytes through wr(), which never blocks and returns the bytes it
+ * accepted, 0 when it would block or <0 on error. waits bounds the calls to
+ * wait() for the whole message. */
+static inline int telnet_send_all(void *ctx, int (*wr)(void *, const char *, int),
+				  void (*wait)(void *), const char *msg, int len, int waits)
+{
+	int n;
+
+	while (len > 0) {
+		n = wr(ctx, msg, len);
+		if (n < 0)
+			return TELNET_SEND_ERROR;
+		msg += n;
+		len -= n;
+		if (len > 0) {
+			if (waits-- <= 0)
+				return TELNET_SEND_FULL;
+			wait(ctx);
+		}
+	}
+	return TELNET_SEND_OK;
+}
+
+#define TELNET_IAC	255
+#define TELNET_DONT	254
+#define TELNET_DO	253
+#define TELNET_WONT	252
+#define TELNET_WILL	251
+#define TELNET_SB	250
+#define TELNET_SE	240
+
+/* results of telnet_iac_feed() */
+#define TELNET_IAC_DATA		0	/* the byte is user input */
+#define TELNET_IAC_NONE		1	/* the byte belongs to a command */
+#define TELNET_IAC_OPTION	2	/* the byte is the option of s->cmd (WILL..DONT) */
+
+#define TELNET_ST_DATA		0
+#define TELNET_ST_IAC		1
+#define TELNET_ST_OPT		2
+#define TELNET_ST_SB		3
+#define TELNET_ST_SB_IAC	4
+
+struct telnet_iac {
+	unsigned char state;
+	unsigned char cmd;	/* WILL, WONT, DO or DONT waiting for its option */
+};
+
+static inline void telnet_iac_reset(struct telnet_iac *s)
+{
+	s->state = TELNET_ST_DATA;
+	s->cmd = 0;
+}
+
+/* Feed one received byte. IAC IAC is the data byte 255; a subnegotiation
+ * (IAC SB ... IAC SE) of any length is discarded. */
+static inline int telnet_iac_feed(struct telnet_iac *s, unsigned char c)
+{
+	switch (s->state) {
+	case TELNET_ST_IAC:
+		s->state = TELNET_ST_DATA;
+		if (c == TELNET_IAC)
+			return TELNET_IAC_DATA;
+		if (c == TELNET_SB)
+			s->state = TELNET_ST_SB;
+		else if (c >= TELNET_WILL) {
+			s->cmd = c;
+			s->state = TELNET_ST_OPT;
+		}
+		return TELNET_IAC_NONE;
+	case TELNET_ST_OPT:
+		s->state = TELNET_ST_DATA;
+		return TELNET_IAC_OPTION;
+	case TELNET_ST_SB:
+		if (c == TELNET_IAC)
+			s->state = TELNET_ST_SB_IAC;
+		return TELNET_IAC_NONE;
+	case TELNET_ST_SB_IAC:
+		s->state = c == TELNET_SE ? TELNET_ST_DATA : TELNET_ST_SB;
+		return TELNET_IAC_NONE;
+	default:
+		if (c != TELNET_IAC)
+			return TELNET_IAC_DATA;
+		s->state = TELNET_ST_IAC;
+		return TELNET_IAC_NONE;
+	}
+}
+
+/* One byte of user name or password: text is appended (up to cap - 1),
+ * backspace and DEL erase, any other control byte is ignored. Enter and
+ * Ctrl+C are handled by the caller. */
+static inline void telnet_login_input(unsigned char c, char *buf, int *len, int cap)
+{
+	if (c == 0x8 || c == 0x7f) {
+		if (*len > 0)
+			(*len)--;
+	} else if (c >= 0x20 && *len < cap - 1) {
+		buf[(*len)++] = c;
+	}
 }
 
 #endif

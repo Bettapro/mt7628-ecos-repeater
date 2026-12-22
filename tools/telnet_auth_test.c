@@ -1,4 +1,6 @@
-/* Host test for cli/telnet_auth.h: attempt limit and discard of queued input.
+/* Host test for cli/telnet_auth.h: attempt limit, discard of queued input,
+ * option negotiation parser, input accepted before login, bounded output and
+ * idle limit.
  * Built by tools/test_wifi_ui.py with -DCMD_PROC_AUTH_HOST_TEST and -I cli. */
 #include <assert.h>
 #include <stdio.h>
@@ -31,6 +33,178 @@ static int f_rd(void *c, unsigned char *b, int len)
 	n = f->queued < len ? f->queued : len;
 	f->queued -= n;
 	return n;
+}
+
+/* feed a byte string, collecting what would reach the login text */
+static void feed(struct telnet_iac *s, const char *in, int n, char *text, int *len, int cap, int *options)
+{
+	int i;
+
+	for (i = 0; i < n; i++) {
+		unsigned char c = in[i];
+		int r = telnet_iac_feed(s, c);
+
+		if (r == TELNET_IAC_DATA)
+			telnet_login_input(c, text, len, cap);
+		else if (r == TELNET_IAC_OPTION)
+			(*options)++;
+	}
+}
+
+#define FEED(str) feed(&s, str, sizeof(str) - 1, text, &len, sizeof(text), &options)
+#define TEXT_IS(str) (len == sizeof(str) - 1 && !memcmp(text, str, len))
+
+static void test_iac_and_login_input(void)
+{
+	struct telnet_iac s;
+	char text[16];
+	int len = 0, options = 0, i;
+
+	telnet_iac_reset(&s);
+
+	/* ';' is plain login text, also inside a password */
+	FEED("reboot;");
+	assert(TEXT_IS("reboot;"));
+	len = 0;
+	FEED("pa;ss");
+	assert(TEXT_IS("pa;ss"));
+
+	/* control bytes are ignored, so ESC sequences never become history keys */
+	len = 0;
+	FEED("a\x1b\x07\tb");
+	assert(TEXT_IS("ab"));
+	len = 0;
+	FEED("\x1b[A;");
+	assert(TEXT_IS("[A;"));
+
+	/* backspace and DEL, also on empty text */
+	len = 0;
+	FEED("\b\x7f" "abc\b\x7f");
+	assert(TEXT_IS("a"));
+
+	/* text longer than the buffer is cut, leaving room for the NUL */
+	len = 0;
+	FEED("0123456789012345678901234567890");
+	assert(len == sizeof(text) - 1);
+
+	/* IAC alone: consumed, waits for the next read */
+	len = options = 0;
+	FEED("\xff");
+	assert(s.state == TELNET_ST_IAC && len == 0);
+
+	/* IAC SB x with nothing after it (then the peer closes) */
+	telnet_iac_reset(&s);
+	FEED("\xff\xfa\x18");
+	assert(s.state == TELNET_ST_SB && len == 0 && options == 0);
+
+	/* a new connection starts from a clean state */
+	telnet_iac_reset(&s);
+	assert(s.state == TELNET_ST_DATA && s.cmd == 0);
+	FEED("ok");
+	assert(TEXT_IS("ok"));
+
+	/* option split between reads */
+	len = 0;
+	FEED("\xff");
+	FEED("\xfd");
+	assert(options == 0 && s.cmd == TELNET_DO);
+	assert(telnet_iac_feed(&s, 1) == TELNET_IAC_OPTION && s.cmd == TELNET_DO);
+	assert(s.state == TELNET_ST_DATA);
+
+	/* WILL, WONT, DO, DONT; option bytes are never text */
+	options = 0;
+	FEED("\xff\xfb;\xff\xfc;\xff\xfd;\xff\xfe;");
+	assert(options == 4 && len == 0);
+
+	/* two byte commands */
+	FEED("\xff\xf1" "a\xff\xf0" "b");
+	assert(TEXT_IS("ab"));
+
+	/* IAC IAC is one data byte 255 */
+	len = 0;
+	FEED("\xff\xff");
+	assert(len == 1 && (unsigned char)text[0] == 255 && s.state == TELNET_ST_DATA);
+
+	/* long subnegotiation with an escaped 255 inside: all discarded */
+	len = options = 0;
+	FEED("\xff\xfa");
+	for (i = 0; i < 100000; i++)
+		assert(telnet_iac_feed(&s, ';') == TELNET_IAC_NONE);
+	FEED("\xff\xff;\xff\xf0z");
+	assert(TEXT_IS("z") && options == 0);
+}
+
+struct sink {
+	int room;	/* bytes accepted before the buffer is full */
+	int drain;	/* room freed by each wait */
+	int chunk;	/* most bytes accepted by one call (0 = all) */
+	int error;
+	int sent, waits;
+};
+
+static int s_wr(void *c, const char *msg, int len)
+{
+	struct sink *k = c;
+	int n = len < k->room ? len : k->room;
+
+	(void)msg;
+	if (k->error)
+		return -1;
+	if (k->chunk && n > k->chunk)
+		n = k->chunk;
+	k->room -= n;
+	k->sent += n;
+	return n;
+}
+
+static void s_wait(void *c)
+{
+	struct sink *k = c;
+
+	k->waits++;
+	k->room += k->drain;
+}
+
+static int send_to(struct sink *k, int len, int waits)
+{
+	static const char msg[4096];
+
+	return telnet_send_all(k, s_wr, s_wait, msg, len, waits);
+}
+
+static void test_send_and_idle(void)
+{
+	/* complete write, no wait */
+	struct sink k = { .room = 100 };
+	assert(send_to(&k, 100, 0) == TELNET_SEND_OK && k.sent == 100 && k.waits == 0);
+
+	/* before login: a client that does not read, or takes only a part */
+	k = (struct sink){ .room = 0 };
+	assert(send_to(&k, 3, 0) == TELNET_SEND_FULL && k.waits == 0);
+	k = (struct sink){ .room = 2 };
+	assert(send_to(&k, 3, 0) == TELNET_SEND_FULL && k.sent == 2 && k.waits == 0);
+
+	/* error */
+	k = (struct sink){ .error = 1 };
+	assert(send_to(&k, 3, TELNET_SEND_WAITS) == TELNET_SEND_ERROR && k.waits == 0);
+
+	/* logged in: a client that reads gets the whole text */
+	k = (struct sink){ .room = 512, .drain = 512 };
+	assert(send_to(&k, 4096, TELNET_SEND_WAITS) == TELNET_SEND_OK && k.sent == 4096);
+
+	/* logged in: a stopped or dribbling client is given up after the limit */
+	k = (struct sink){ .room = 0 };
+	assert(send_to(&k, 3, TELNET_SEND_WAITS) == TELNET_SEND_FULL && k.waits == TELNET_SEND_WAITS);
+	k = (struct sink){ .room = 1, .drain = 1, .chunk = 1 };
+	assert(send_to(&k, 4096, TELNET_SEND_WAITS) == TELNET_SEND_FULL && k.waits == TELNET_SEND_WAITS);
+	assert(TELNET_SEND_WAITS * TELNET_SEND_WAIT_TICKS <= 500);
+
+	/* 60 s without input: only a client that has not logged in (the serial
+	 * line is not a client and has no limit) */
+	assert(TELNET_LOGIN_IDLE_TICKS == 6000);
+	assert(!telnet_login_idle(0, 1000 + 5999, 1000));
+	assert(telnet_login_idle(0, 1000 + 6000, 1000));
+	assert(!telnet_login_idle(1, 1000000, 1000));
 }
 
 int main(void)
@@ -82,6 +256,9 @@ int main(void)
 	memset(&f, 0, sizeof(f));
 	f.closed = 1;
 	assert(telnet_drain_input(&f, f_avail, f_rd) == -1 && f.reads == 1);
+
+	test_iac_and_login_input();
+	test_send_and_idle();
 
 	printf("PASS\n");
 	return 0;

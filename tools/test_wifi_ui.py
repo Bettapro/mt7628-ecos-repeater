@@ -427,10 +427,22 @@ with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     close_fn = close_fn[:close_fn.index('\n}\n')]
     for part in ('close(fd_client);', 'telnet_conn_fails = 0;', 'tn_cr = 0;', 'FD_CLR(fd_client, &fd_rd);', 'FD_SET(fd_telnet, &fd_rd);'):
         assert part in close_fn, 'closing the telnet client: ' + part
-    fail_branch = cp[cp.index('int action = telnet_auth_register_fail'):cp.index('write(fd_client, passwordError')]
+    fail_branch = cp[cp.index('int action = telnet_auth_register_fail'):cp.index('telnet_write(passwordError')]
     assert fail_branch.count('telnet_close_client();') == 2 and 'if (action == TELNET_AUTH_CLOSE)' in fail_branch, 'both the closed-peer and the limit branches close the client'
     accept = cp[cp.index('fd_client = accept('):cp.index('FD_SET(fd_client, &fd_rd);')]
     assert 'telnet_conn_fails = 0;' in accept and 'tn_cr = 0;' in accept and 'telnet_fails = 0;' not in accept, 'per-connection counter reset on accept, the delay counter is kept'
+    gate = cp[cp.index('/* input before login is only login text'):]
+    gate = gate[:gate.index('switch (c) {')]
+    assert 'if (haveAuth != TELNET_PASS_AUTH)' in gate and 'telnet_login_input(c, telnet_login' in gate and 'continue;' in gate, 'no telnet byte reaches the command switch before login'
+    assert 'int may_wait = console && cyg_scheduler_read_lock() == 0;' in cp and 'waits = may_wait && ' in cp and 'TELNET_SEND_FULL && may_wait' in cp, 'telnet output never sleeps with the scheduler locked'
+    assert 'telnet_iac_feed(&telnet_iac, c)' in cp and cp.count('read(fd_client,') == 1, 'one telnet read per select round'
+    # one bounded output path: a client that does not read cannot stop the console
+    assert not re.search(r'(?<![\w])(write|send)\(fd_client,(?! msg, len, MSG_DONTWAIT)', cp) and cp.count('send(fd_client, msg, len, MSG_DONTWAIT)') == 1, 'a single function writes to the telnet client'
+    assert 'telnet_send_all(' in cp and 'ioctl(fd_client, FIONBIO, &nonblock)' in cp, 'the client socket never blocks'
+    printf_fn = cp[cp.index('void telnet_printf(char *message, int messagelen)\n{'):]
+    printf_fn = printf_fn[:printf_fn.index('\n}\n')]
+    assert 'telnet_write(message, messagelen);' in printf_fn and 'FD_' not in printf_fn and 'close(' not in printf_fn, 'telnet_printf leaves the close to get_cmd'
+    assert 'telnet_lost || telnet_login_idle(' in cp, 'get_cmd closes lost and idle clients'
     print('PASS: source assertions, telnet closes after 3 wrong passwords')
 
 # Routed networks and isolation rules (init/net_extra.c)

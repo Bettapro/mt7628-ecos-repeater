@@ -39,6 +39,8 @@
 #include <arpa/inet.h>
 #include <cfg_def.h>
 #include "telnet_auth.h"
+/* sys/ioctl.h hides the prototype from _KERNEL builds */
+int ioctl(int, unsigned long, ...);
 #ifdef CONFIG_USBHOST
 #include "../../drivers/usbhost/include/mu_hfi_if.h"
 #include "../../drivers/usbhost/include/musb_if.h"
@@ -60,13 +62,6 @@ static int  ser0;
 fd_set      fd_rd;
 
 #ifdef MODULE_TELNET
-#define TELNET_IAC          255
-#define TELNET_DONT         254
-#define TELNET_DO           253
-#define TELNET_WONT         252
-#define TELNET_WILL         251
-#define TELNET_SB           250
-#define TELNET_SE           240
 #define TELNET_ECHO         1
 #define TELNET_SUPGOAHEAD   3
         
@@ -123,21 +118,61 @@ char* get_sys_adm_pass(void)
 }
 
 #ifdef MODULE_TELNET
+/* set when a write to the client cannot complete: get_cmd() closes it */
+static volatile int telnet_lost;
+/* connection number, so a late failure does not drop the next client */
+static volatile unsigned telnet_conn;
+/* thread of get_cmd(), the only one allowed to wait for the client */
+static cyg_handle_t telnet_console;
+static int telnet_console_writing;
+
+/* never sleeps: SS_NBIO covers a full buffer, MSG_DONTWAIT a busy one */
+static int telnet_send_once(void *ctx, const char *msg, int len)
+{
+	int n = send(fd_client, msg, len, MSG_DONTWAIT);
+
+	if (n >= 0)
+		return n;
+	return errno == EWOULDBLOCK ? 0 : -1;
+}
+
+static void telnet_send_wait(void *ctx)
+{
+	cyg_thread_delay(TELNET_SEND_WAIT_TICKS);
+}
+
+/* The only path that writes to the telnet client. It never closes the socket,
+ * since any thread may be here: it marks the connection lost instead. */
+static void telnet_write(const void *message, int messagelen)
+{
+	unsigned conn = telnet_conn;
+	int console = cyg_thread_self() == telnet_console;
+	/* some commands print with the scheduler locked: sleeping there never returns */
+	int may_wait = console && cyg_scheduler_read_lock() == 0;
+	int waits, result;
+
+	/* a diag_printf from inside send() on the console thread is dropped */
+	if (fd_client < 0 || telnet_lost || (console && telnet_console_writing))
+		return;
+	waits = may_wait && haveAuth == TELNET_PASS_AUTH ? TELNET_SEND_WAITS : 0;
+	if (console)
+		telnet_console_writing = 1;
+	result = telnet_send_all(NULL, telnet_send_once, telnet_send_wait, message, messagelen, waits);
+	if (console)
+		telnet_console_writing = 0;
+	/* text that cannot wait for a full buffer is dropped, the client stays */
+	if ((result == TELNET_SEND_ERROR || (result == TELNET_SEND_FULL && may_wait))
+	    && conn == telnet_conn)
+		telnet_lost = 1;
+}
+
 void telnet_printf(char *message, int messagelen)
 {
     if ((haveAuth == TELNET_PASS_AUTH) 
         && (message != NULL)
         && (messagelen > 0))
     {
-	    int err = 0;
-		err = write(fd_client, message, messagelen);
-        if (err < 0)
-        {
-            haveAuth = TELNET_WITHOUT_AUTH;
-            select_timeout.tv_sec = DEFAULT_TIMEOUT_VALUE;
-            FD_CLR(fd_client, &fd_rd);
-            FD_SET(fd_telnet, &fd_rd);
-        }        
+		telnet_write(message, messagelen);
     }    
 }
 #else
@@ -199,6 +234,13 @@ void my_memset(void * dst, int v, int len)
 static int telnet_fails;
 /* wrong passwords on the current connection: the third one closes it */
 static int telnet_conn_fails;
+/* text typed before login: kept apart from the command buffer shared with serial */
+static char telnet_login[CLI_MAX_CMD_LEN];
+static int telnet_login_len;
+/* Telnet option negotiation of the current connection */
+static struct telnet_iac telnet_iac;
+/* last byte received from the client, for the idle timeout before login */
+static cyg_tick_count_t telnet_last_rx;
 
 /* Close the telnet client and go back to accepting connections */
 static void telnet_close_client(void)
@@ -206,10 +248,15 @@ static void telnet_close_client(void)
 	close(fd_client);
 	telnet_conn_fails = 0;
 	tn_cr = 0;
+	telnet_login_len = 0;
+	telnet_iac_reset(&telnet_iac);
 	select_timeout.tv_sec = DEFAULT_TIMEOUT_VALUE;
 	haveAuth = TELNET_WITHOUT_AUTH;
 	FD_CLR(fd_client, &fd_rd);
 	FD_SET(fd_telnet, &fd_rd);
+	fd_client = -1;
+	telnet_conn++;
+	telnet_lost = 0;
 }
 
 /* fd_set based callbacks for telnet_drain_input() */
@@ -242,6 +289,9 @@ static void get_cmd(char *buf, char *promt)
     int readlen;
     int drain_fd;
 
+#ifdef MODULE_TELNET
+	telnet_console = cyg_thread_self();
+#endif
 	while(1)
     {
         int maxfd;
@@ -254,6 +304,19 @@ static void get_cmd(char *buf, char *promt)
             return;
         }
 
+#ifdef MODULE_TELNET
+        /* drop a client that stopped reading, or a silent one that has not logged
+         * in (select wakes up every 2 s) */
+        if (fd_client >= 0
+            && (telnet_lost || telnet_login_idle(haveAuth == TELNET_PASS_AUTH,
+                                                 cyg_current_time(), telnet_last_rx)))
+        {
+            /* a command half typed by the client is not left to the serial port */
+            if (haveAuth == TELNET_PASS_AUTH)
+                size = 0;
+            telnet_close_client();
+        }
+#endif
         struct timeval wait_timeout = select_timeout;
         fd_set rd_res = fd_rd;
         maxfd = ser0;
@@ -304,9 +367,20 @@ static void get_cmd(char *buf, char *promt)
                 continue;
             }
 
-            write(fd_client, userName, strlen(userName));
+            {
+                int nonblock = 1;
+
+                telnet_conn++;
+                /* a blocking socket would let the client stop the console */
+                telnet_lost = ioctl(fd_client, FIONBIO, &nonblock) < 0;
+            }
+
+            telnet_write(userName, strlen(userName));
             telnet_conn_fails = 0;
             tn_cr = 0;
+            telnet_login_len = 0;
+            telnet_iac_reset(&telnet_iac);
+            telnet_last_rx = cyg_current_time();
             select_timeout.tv_sec = 2;
             haveAuth = TELNET_WITHOUT_AUTH;
             isEACOMode = FALSE;
@@ -317,56 +391,30 @@ static void get_cmd(char *buf, char *promt)
         
         if(fd_client >= 0 && FD_ISSET(fd_client, &rd_res ))
         {
+            int iac;
+
             readlen = read(fd_client, &c, 1);
             if (readlen < 1)
             {
-                close(fd_client);
-                select_timeout.tv_sec = DEFAULT_TIMEOUT_VALUE;
-                haveAuth = TELNET_WITHOUT_AUTH;
-                FD_CLR(fd_client, &fd_rd);
-                FD_SET(fd_telnet, &fd_rd);
+                telnet_close_client();
                 continue;
             }
+            telnet_last_rx = cyg_current_time();
 
             if (c != 0xd && c != 0xa && c != 0)
                 tn_cr = 0;
 
-            if ((isEACOMode == TRUE)
-                && (c != TELNET_IAC) 
-                && (c != 0xd))
+            /* one byte per select() round, so a partial IAC sequence never blocks */
+            iac = telnet_iac_feed(&telnet_iac, c);
+            if (iac == TELNET_IAC_NONE)
+                continue;
+            if (iac == TELNET_IAC_OPTION)
             {
-                if (c == 0xa)
-                    write(fd_client, telnet_CR_LF, 2);
-                else if (haveAuth == TELNET_WITHOUT_AUTH)
-                    write(fd_client, &c, 1);
-                else if (haveAuth == TELNET_IN_AUTH)
-                    write(fd_client, "*", 1);
-                else {
-                    write(fd_client, &c, 1);
-                    write(ser0, &c, 1);
-                }
-            }
-
-            if (c == TELNET_IAC)
-            {   
                 unsigned char ResponseOption[3];
-                unsigned char c2;
-                unsigned char c3;
-                unsigned char c4;
-                
-                read(fd_client, &c2, 1);
-                read(fd_client, &c3, 1);
+
                 ResponseOption[0] = TELNET_IAC;
-                switch (c2)
+                switch (telnet_iac.cmd)
                 {
-                    case TELNET_SB:
-                        while (c3 != TELNET_IAC)
-                        {
-                            read(fd_client, &c3, 1);
-                        }
-                        read(fd_client, &c3, 1);
-                        goto goto_continue;
-                        break;
                     case TELNET_DONT:
                         ResponseOption[1] = TELNET_WONT;
                         break;
@@ -376,24 +424,37 @@ static void get_cmd(char *buf, char *promt)
                     case TELNET_WONT:
                         ResponseOption[1] = TELNET_DONT;
                         break;
-                    case TELNET_WILL:
+                    default:    /* TELNET_WILL */
                         ResponseOption[1] = TELNET_DO;
                         break;
-                    default:
-                        goto goto_continue;
                 }
-                if (c3 == TELNET_ECHO)
+                if (c == TELNET_ECHO)
                 {                
-                    if ((c2 == TELNET_WILL) && (ResponseOption[1] == TELNET_DO) 
-                        || (c2 == TELNET_DO) && (ResponseOption[1] == TELNET_WILL))
+                    if ((telnet_iac.cmd == TELNET_WILL) || (telnet_iac.cmd == TELNET_DO))
                         isEACOMode = TRUE;                    
                 }
-                ResponseOption[2] = c3;
-                write(fd_client, ResponseOption, 3);
-goto_continue:
+                ResponseOption[2] = c;
+                telnet_write(ResponseOption, 3);
                 continue;
-            } 
-            else if (c == 0 || (c == 0xa && tn_cr))
+            }
+
+            if ((isEACOMode == TRUE)
+                && (c != TELNET_IAC) 
+                && (c != 0xd))
+            {
+                if (c == 0xa)
+                    telnet_write(telnet_CR_LF, 2);
+                else if (haveAuth == TELNET_WITHOUT_AUTH)
+                    telnet_write(&c, 1);
+                else if (haveAuth == TELNET_IN_AUTH)
+                    telnet_write("*", 1);
+                else {
+                    telnet_write(&c, 1);
+                    write(ser0, &c, 1);
+                }
+            }
+
+            if (c == 0 || (c == 0xa && tn_cr))
             {
                 /* NUL, ou LF logo apos CR: o CR ja fechou a linha */
                 tn_cr = 0;
@@ -403,36 +464,37 @@ goto_continue:
             {
                 /* Enter de cliente telnet: CR, CR+LF ou CR+NUL */
                 tn_cr = (c == 0xd);
-                buf[size] = '\0';            
+                telnet_login[telnet_login_len] = '\0';
                 switch(haveAuth)
                 {
                     case TELNET_WITHOUT_AUTH:
                         /* check the input username is correct or not*/
     					if (!CFG_telnet_allowed())
     					{
-    						write(fd_client, telnetDisabled, strlen(telnetDisabled));
-    						write(fd_client, userName, strlen(userName));
+    						telnet_write(telnetDisabled, strlen(telnetDisabled));
+    						telnet_write(userName, strlen(userName));
     					}
-    					else if (!strcmp(buf, get_sys_adm_name()))  
+    					else if (!strcmp(telnet_login, get_sys_adm_name()))  
     					{
-    						write(fd_client, password, strlen(password));
+    						telnet_write(password, strlen(password));
     						haveAuth = TELNET_IN_AUTH;
     					}
     					else
     					{
-    						write(fd_client, userNameError, strlen(userNameError));
-    						write(fd_client, userName, strlen(userName));
+    						telnet_write(userNameError, strlen(userNameError));
+    						telnet_write(userName, strlen(userName));
     					}     
-                        size = 0;
+                        telnet_login_len = 0;
                         continue; 
                         break;
                     case TELNET_IN_AUTH:
                         /* check the input password is correct or not*/
-    					if (CFG_telnet_allowed() && !strcmp(buf, get_sys_adm_pass())) 
+    					if (CFG_telnet_allowed() && !strcmp(telnet_login, get_sys_adm_pass())) 
     					{
     						haveAuth = TELNET_PASS_AUTH;                            
     						telnet_fails = 0;
 						telnet_conn_fails = 0;
+    						telnet_login_len = 0;
     						buf[0] = '\0';
     						return;
     					}
@@ -452,31 +514,26 @@ goto_continue:
 						{
 							/* the client went away during the delay */
 							telnet_close_client();
-							size = 0;
 							continue;
 						}
 						if (action == TELNET_AUTH_CLOSE)
 						{
 							diag_printf("telnet: too many wrong passwords, connection closed\n");
 							telnet_close_client();
-							size = 0;
 							continue;
 						}
-    						write(fd_client, passwordError, strlen(passwordError));
-    						write(fd_client, password, strlen(password));
-    						size = 0;
+    						telnet_write(passwordError, strlen(passwordError));
+    						telnet_write(password, strlen(password));
+    						telnet_login_len = 0;
     						continue;
     					}                    
                         break;
                     case TELNET_PASS_AUTH:
                         /* close the telnet connection if typing the command "exit" or "logout" from telnet clients */
+    					buf[size] = '\0';
     					if ((!strcmp(buf, "logout")) || (!strcmp(buf, "exit"))) 
     					{
-    						close(fd_client);
-                            select_timeout.tv_sec = DEFAULT_TIMEOUT_VALUE;
-                            haveAuth = TELNET_WITHOUT_AUTH;
-    						FD_CLR(fd_client, &fd_rd);
-                            FD_SET(fd_telnet, &fd_rd);
+    						telnet_close_client();
                             size = 0;
                             continue; 
     					}	
@@ -486,12 +543,16 @@ goto_continue:
             } 
             else if (c == 0x3) // Ctrl + c
             {
-                close(fd_client);
-                select_timeout.tv_sec = DEFAULT_TIMEOUT_VALUE;
-                haveAuth = TELNET_WITHOUT_AUTH;
-                FD_CLR(fd_client, &fd_rd);
-                FD_SET(fd_telnet, &fd_rd);
-                size = 0;
+                if (haveAuth == TELNET_PASS_AUTH)
+                    size = 0;
+                telnet_close_client();
+                continue;
+            }
+
+            /* input before login is only login text: it never reaches the command switch */
+            if (haveAuth != TELNET_PASS_AUTH)
+            {
+                telnet_login_input(c, telnet_login, &telnet_login_len, sizeof(telnet_login));
                 continue;
             }
         }
