@@ -28,6 +28,12 @@ jobs:
           sed -i "s/^#define[[:space:]]*BOARD_LV_WR01M[[:space:]]*[01]/#define\tBOARD_LV_WR01M\t${{ matrix.lv }}/" ra305x_ap_adv/ra305x_router/include/board_profile.h
           grep -n "define.*BOARD_LV_WR01M" ra305x_ap_adv/ra305x_router/include/board_profile.h
 
+      # test_wifi_ui.py builds one host test with -m32
+      - name: 32-bit headers and libraries for the host tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib
+
       - name: Wi-Fi UI and flash policy tests
         run: python3 tools/test_wifi_ui.py
 
