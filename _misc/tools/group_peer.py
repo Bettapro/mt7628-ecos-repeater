@@ -287,14 +287,14 @@ def fetch(key, gid, ip, mac, port=PORT):
     return r
 
 
-def fetch_announced(s, group, mac, name, ip, port=PORT, tries=3, wait=5, settle=0.5):
+def fetch_announced(s, group, mac, name, ip, port=PORT, tries=3, wait=5, settle=0.5, udp_port=PORT):
     # The controller serves a device that announced itself (sealed, in the last 35 s), so the
     # announcement goes first, to that controller. A transfer closed anyway (the announcement
     # not yet heard, or a request less than 2 s after another from this address) is asked
     # again after `wait` seconds, as a member does.
     salt, key, gid = group
     for n in range(tries):
-        s.sendto(announce(key, gid, salt, 2, 0, b"\0" * 16, mac, name), (ip, PORT))
+        s.sendto(announce(key, gid, salt, 2, 0, b"\0" * 16, mac, name), (ip, udp_port))
         time.sleep(settle)
         try:
             return fetch(key, gid, ip, mac, port)
@@ -524,15 +524,18 @@ def cmd_selftest():
     assert request(gid, nm, b"\x02" * 6)[:4] == b"LVG3"
     # a member announces before it asks, and asks again when the transfer is closed
     import threading
+    # every port is given by the system, so that two runs do not collide; every wait is bounded
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(4)
+    srv.settimeout(10)
     port = srv.getsockname()[1]
     served = []
 
     def serve():
         for n in range(2):
             c, _ = srv.accept()
+            c.settimeout(10)
             if n == 0:
                 c.close()                      # refused: not announced yet
             else:
@@ -541,13 +544,14 @@ def cmd_selftest():
                 c.close()
             served.append(n)
 
-    t = threading.Thread(target=serve)
+    t = threading.Thread(target=serve, daemon=True)
     t.start()
     us = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     ann = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    ann.bind(("127.0.0.1", PORT))
-    got = fetch_announced(us, (V3_SALT, k, gid), b"\x02" * 6, "t", "127.0.0.1", port=port, wait=0.1, settle=0.05)
-    t.join()
+    ann.bind(("127.0.0.1", 0))
+    got = fetch_announced(us, (V3_SALT, k, gid), b"\x02" * 6, "t", "127.0.0.1", port=port, wait=0.1, settle=0.05,
+                          udp_port=ann.getsockname()[1])
+    t.join(20)
     assert got == (5, 0, b"#GROUP_SET=fw\n") and served == [0, 1], (got, served)
     ann.settimeout(1)
     pkt, _ = ann.recvfrom(512)

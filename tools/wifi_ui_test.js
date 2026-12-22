@@ -328,7 +328,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(fbase, {hash: '#maintenance'}); assert(!f.els['tab-maint'].hidden && f.els['tab-system'].hidden);
   f = await fixture(fbase, {hash: '#uplink'}); assert(!f.els['tab-status'].hidden, 'an id that is not a pane selects nothing else');
   for (const [hash, tab, h] of [['#admin', 'tab-system', 'h-admin'], ['#networks', 'tab-network', 'h-networks'], ['#firewall', 'tab-network', 'h-fwr-rules'],
-    ['#startup', 'tab-system', 'h-startup'], ['#wireguard', 'tab-vpn', 'h-wg'], ['#radio', 'tab-network', 'h-radio'], ['#clients', 'tab-network', 'h-clacc'], ['#settings', 'tab-maint', 'h-backup'], ['#autorestart', 'tab-maint', 'h-reboot-at'], ['#restart', 'tab-maint', 'h-system'],
+    ['#startup', 'tab-system', 'h-startup'], ['#wireguard', 'tab-vpn', 'h-wg'], ['#radio', 'tab-network', 'h-radio'], ['#clients', 'tab-network', 'h-devices'], ['#devices', 'tab-network', 'h-devices'], ['#settings', 'tab-maint', 'h-backup'], ['#autorestart', 'tab-maint', 'h-reboot-at'], ['#restart', 'tab-maint', 'h-system'],
     ['#portfwd', 'tab-network', 'h-pfwd'], ['#routes', 'tab-network', 'h-routes'], ['#leds', 'tab-system', 'h-led'], ['#buttons', 'tab-system', 'h-btn'], ['#group-role', 'tab-group', 'h-group'], ['#group-devices', 'tab-group', 'h-grp-peers']]) {
     f = await fixture(fbase, {hash});
     assert(!f.els[tab].hidden && f.els['tab-status'].hidden && f.pane(h).open, hash);
@@ -340,7 +340,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const order = [...page.matchAll(/<div class="tab" id="([^"]+)"|<h2 id="([^"]+)"/g)].reduce((o, m) => { if (m[1]) o.push([m[1]]); else o[o.length - 1].push(m[2]); return o; }, []);
     assert.deepStrictEqual(order, [
       ['tab-status', 'h-status', 'h-uplink', 'h-device', 'h-clients', 'h-events'],
-      ['tab-network', 'h-internet', 'h-networks', 'h-radio', 'h-address', 'h-devices', 'h-fwr-rules', 'h-pfwd', 'h-routes', 'h-clacc'],
+      ['tab-network', 'h-internet', 'h-networks', 'h-radio', 'h-address', 'h-devices', 'h-fwr-rules', 'h-pfwd', 'h-routes'],
       ['tab-vpn', 'h-wg'], ['tab-group', 'h-group', 'h-grp-share', 'h-grp-state', 'h-grp-peers'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
     /* every card is a pane whose summary holds its h2; only Overview and the connection to the
      * main router start open, and they close like the others */
@@ -353,10 +353,12 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(form.includes('id="h-internet"') && form.includes('id="h-networks"') && form.includes('id="net-list"'));
     assert.strictEqual(form.match(/type="submit"/g).length, 1); assert(form.indexOf('type="submit"') > form.indexOf('id="net-list"'));
     assert(!page.includes('form="setup-form"') && !page.includes('wifi-form') && !page.includes('apply-internet'));
-    /* minimum signal in each network, speed limits and who may connect in Client access, the device list in Devices */
+    /* minimum signal and speed limit per client in Wi-Fi networks; who may connect and the device list in one card, Devices */
     const inPane = id => model.panes[model.where[id].pane].h2;
-    assert.strictEqual(inPane('net-list'), 'h-networks'); assert(!ids.includes('cl-rssi-list') && !ids.includes('rssi-save') && !ids.includes('h-rssi'), 'no list of menus in the radio card'); assert.strictEqual(inPane('cl-down'), 'h-clacc');
-    ['acl-nets', 'acl-save'].forEach(id => assert.strictEqual(inPane(id), 'h-clacc', id));
+    assert.strictEqual(inPane('net-list'), 'h-networks'); assert(!ids.includes('cl-rssi-list') && !ids.includes('rssi-save') && !ids.includes('h-rssi'), 'no list of menus in the radio card'); ['cl-down', 'cl-up', 'climits-save', 'climits-msg', 'grp-m-clients'].forEach(id => assert.strictEqual(inPane(id), 'h-networks', id));
+    ['acl-nets', 'acl-save', 'acl-msg', 'grp-m-devices'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
+    assert(page.indexOf('id="acl-nets"') < page.indexOf('id="dv-table"'), 'who may connect above the table');
+    assert(!ids.includes('h-clacc') && !ids.includes('clients'), 'one card for the devices');
     ['dv-list', 'dv-mac', 'dv-name', 'dv-ip', 'dv-access', 'dv-nets', 'dv-add', 'dv-save', 'dv-msg'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
     ['allowed-list', 'blocked-list', 'acl-mac', 'acl-allow', 'res-list', 'res-save', 'h-dhcpres'].forEach(id => assert(!ids.includes(id), 'removed: ' + id));
     assert.strictEqual(inPane('fwr-edit'), 'h-fwr-rules');
@@ -405,8 +407,23 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert(f.pane('h-internet').open && f.els.uplink.focused && f.els['setup-msg'].textContent.startsWith('Uplink:'));
   f = await fixture(fbase); f.pane('h-networks').open = false; f.els['net1-address'].value = 'x';
   await submit(f); assert(f.pane('h-networks').open && f.els['net1-address'].focused && f.els['setup-msg'].className.includes('bad'));
-  f = await fixture(fbase); f.pane('h-clacc').open = false; f.els['cl-up'].value = '500';
-  await f.els['climits-save'].listeners.click(); assert(f.posts().length === 0 && f.pane('h-clacc').open && f.els['cl-up'].focused);
+  f = await fixture(fbase); f.pane('h-networks').open = false; f.els['cl-up'].value = '500';
+  await f.els['climits-save'].listeners.click(); assert(f.posts().length === 0 && f.pane('h-networks').open && f.els['cl-up'].focused);
+  /* the speed limit is inside the networks form: Enter saves the limit, not the networks */
+  {
+    let stopped = 0, clicked = 0;
+    f.els['climits-save'].click = () => { clicked++; };
+    for (const id of ['cl-down', 'cl-up']) f.els[id].listeners.keydown({key: 'Enter', preventDefault() { stopped++; }});
+    f.els['cl-up'].listeners.keydown({key: '5', preventDefault() { stopped++; }});
+    assert.deepStrictEqual([stopped, clicked], [2, 2]);
+  }
+  /* the saved state of the former Client access card goes to Devices */
+  for (const [saved, open] of [[{'h-clacc': 1}, true], [{'h-clacc': 1, 'h-devices': 0}, true], [{'h-clacc': 0, 'h-devices': 1}, true], [{'h-clacc': 0}, false]]) {
+    const st = storage({panes: JSON.stringify(saved)});
+    f = await fixture(fbase, {storage: st});
+    assert.strictEqual(f.pane('h-devices').open, open, JSON.stringify(saved));
+    assert(!('h-clacc' in JSON.parse(st.data.panes)));
+  }
 
   /* Minimum signal: a menu in the editor of each network, saved with the networks (RSSI<n>); the speed-limit save
    * sends the list as read, so no network loses its value */
@@ -1304,7 +1321,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const css = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.css'), 'utf8');
     assert(css.includes('.net-hd input.net-tog{position:absolute;right:46px;'), 'switch selector as specific as input.fwr-switch');
     const pr = css.slice(css.indexOf('@media print'));
-    assert(pr.includes('footer,.side-foot,button:not(.net-head),') && !/[,{]button[,{]/.test(pr), 'print: the network headers stay');
+    assert(pr.includes('.refresh-bar,#session-banner,button:not(.net-head),') && !/[,{]button[,{]/.test(pr), 'print: the network headers stay');
   }
   {
     /* traceroute times: the firmware counts 10 ms ticks, so 0 is shown as under 10 ms */
@@ -1416,6 +1433,22 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     d.interfaces[0].rx = 3; d.interfaces[0].tx = 4;
     await f.els['counters-reset'].listeners.click(); await tick();
     assert.deepStrictEqual(rates(), [['–', '–']], 'after Reset counters: no rate');
+  }
+
+  /* radio recoveries: one line in the Device card, only when the device sends them */
+  {
+    const d = {uptime: 100, interfaces: []};
+    f = await fixture(fbase, {json: {'/device_state.html': () => JSON.parse(JSON.stringify(d))}});
+    const line = async () => { await f.els['refresh-now'].listeners.click(); await tick(); return f.els['dev-radio'].hidden ? null : f.els['dev-radio'].textContent; };
+    assert.strictEqual(await line(), null, 'nothing to report: hidden');
+    d.radio = {bcn: [0, 3, 0, 1, 0, 0, 0, 0], pse: 0, pse_fail: 0, dma: 0, dma_fail: 0};
+    assert.strictEqual(await line(), 'Wi-Fi radio recoveries since start: beacon queue flushes N2 3, N4 1');
+    d.radio = {bcn: [0, 0, 0, 0, 0, 0, 0, 0], pse: 2, pse_fail: 1, dma: 0, dma_fail: 1};
+    assert.strictEqual(await line(), 'Wi-Fi radio recoveries since start: engine resets 2 (1 failed) \u00b7 DMA resets 0 (1 failed)');
+    delete d.radio;
+    assert.strictEqual(await line(), null);
+    const s = await fixture(Object.assign({}, fbase, {last_restart: 'sockets'}));
+    assert.strictEqual(s.els['st-lastrestart'].textContent, 'No free network socket for too long');
   }
 
   /* interfaces: a short code and a name (SSID) in the table, "Network N" in the history;
@@ -1588,7 +1621,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(f.posts().length === 1, 'telnet is not managed here: saved without asking');
     f = await fixture(Object.assign({}, base, {group_role: 'member', group_managed: 'time;clients;maint', admin_password_set: 1}));
     assert(['time', 'leds', 'buttons', 'clients', 'devices', 'restart', 'log', 'telnet'].every(k => !f.els['grp-m-' + k].hidden), 'member: time, LEDs, buttons, devices and maintenance banners');
-    assert(/devices \(names, fixed addresses, access\)/.test(f.els['grp-m-devices'].textContent) && /minimum signal/.test(f.els['grp-m-clients'].textContent));
+    assert(/devices \(names, fixed addresses, access\) and who may connect/.test(f.els['grp-m-devices'].textContent) && /minimum signal/.test(f.els['grp-m-clients'].textContent));
     assert(/restarts a few minutes after/.test(f.els['grp-m-restart'].textContent));
     let guardQ = '';
     f.ctx.window.confirm = q => { guardQ = q; return false; };
@@ -1601,6 +1634,78 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.posts().pop().options.body.get('ACTION'), 'telnet', 'confirmed: saved');
     f = await fixture(Object.assign({}, base, {group_role: 'controller', group_managed: ''}));
     assert(['networks', 'firewall', 'clients', 'devices', 'time', 'leds', 'buttons', 'admin', 'restart', 'log', 'telnet'].every(k => f.els['grp-m-' + k].hidden), 'no banners outside a member');
+    /* a member: what the group manages is locked until "Edit anyway" */
+    {
+      const panes = ['networks', 'clients', 'devices', 'firewall', 'time', 'leds', 'buttons', 'admin', 'restart', 'log', 'telnet'];
+      const locked = g => panes.filter(k => k !== 'networks' && g.els['grp-f-' + k].disabled);
+      const net1Locks = ['guest', 'ssid', 'security', 'password', 'isolate'];
+      const netLocks = g => {
+        const one = net1Locks.filter(k => g.els['net1-lock-' + k].disabled).length;
+        assert(!g.els['net1-body'].disabled && (one === 0 || one === net1Locks.length), 'network 1: the shared fields together, never the box');
+        return [1, 2, 3].filter(n => n === 1 ? one : g.els['net' + n + '-body'].disabled);
+      };
+      panes.forEach(k => {
+        assert(page.includes('id="grp-e-' + k + '" aria-describedby="grp-m-' + k + '" hidden>Edit anyway</button>'), k);
+        if (k !== 'networks') assert(page.includes('<fieldset class="lock" id="grp-f-' + k + '">'), k);
+      });
+      /* actions that are not settings stay outside the locks */
+      const inLock = id => [...page.matchAll(/<fieldset class="lock"[\s\S]*?<\/fieldset>/g)].some(m => m[0].includes('id="' + id + '"'));
+      ['reboot-save', 'uplink-wd-save', 'telnet-save', 'log-save', 'tz-save', 'acl-save', 'dv-save', 'climits-save'].forEach(id => assert(inLock(id), id));
+      ['log-refresh', 'log-download', 'logging-save', 'mdns-save', 'region-save', 'apply', 'scan', 'diag-run'].forEach(id => assert(!inLock(id), id));
+      const member = {group_role: 'member', group_managed: 'wifi:1,3;clients;fw;time;admin;maint', admin_password_set: 1};
+      /* the settings as the device reports them, read again by the periodic refresh */
+      let live = Object.assign({}, base, member);
+      f = await fixture(live, {json: {'/wifi_state.html': () => live}});
+      const reread = async managed => {
+        live = Object.assign({}, live, managed === undefined ? {} : {group_managed: managed});
+        await f.els['refresh-now'].listeners.click(); await tick(); await tick();
+      };
+      assert.deepStrictEqual(locked(f), panes.slice(1));
+      assert.deepStrictEqual(netLocks(f), [1, 3], 'only the shared networks');
+      assert(f.els['net1-on'].disabled && !f.els['net2-on'].disabled && f.els['net2-rssi-lock'].disabled);
+      assert(!f.els['net1-head'].disabled, 'the box still opens');
+      /* network 1: each shared field inside a lock, the address settings outside all of them */
+      const inNet1 = id => net1Locks.some(k => f.els['net1-lock-' + k].contains(f.els[id]));
+      ['net1-guest', 'net1-ssid', 'net1-security', 'net1-password', 'net1-isolate'].forEach(id => assert(inNet1(id), id));
+      ['net1-type', 'net1-address', 'net1-dhcp', 'net1-inet', 'net1-reach'].forEach(id => assert(f.els[id] && !inNet1(id), id));
+      assert(/and the address settings of network 1 stay/.test(f.els['grp-m-networks'].textContent));
+      assert(panes.every(k => !f.els['grp-e-' + k].hidden));
+      /* a new reading of the status keeps the locks */
+      await reread();
+      assert.deepStrictEqual([locked(f), netLocks(f)], [panes.slice(1), [1, 3]]);
+      f.els['grp-e-devices'].listeners.click();
+      assert(!f.els['grp-f-devices'].disabled && f.els['grp-e-devices'].hidden && !f.els['grp-m-devices'].hidden, 'unlocked, the banner stays');
+      assert(f.els['dv-mac'].focused && f.els['grp-f-clients'].disabled);
+      f.els['grp-e-networks'].listeners.click();
+      assert.deepStrictEqual(netLocks(f), []); assert(!f.els['net1-on'].disabled && f.els['net1-head'].focused);
+      assert([1, 2, 3].every(n => !f.els['net' + n + '-rssi-lock'].disabled) && f.els['grp-f-clients'].disabled, 'the minimum signal opens with the networks, the speed limit does not');
+      f.els['grp-e-clients'].listeners.click();
+      assert(!f.els['net1-rssi-lock'].disabled && !f.els['grp-f-clients'].disabled);
+      await reread();
+      assert(!f.els['grp-f-devices'].disabled && netLocks(f).length === 0, 'unlocked for this visit');
+      /* the save-time question stays */
+      let asked = 0; f.ctx.window.confirm = () => { asked++; return false; };
+      await f.els['dv-save'].listeners.click();
+      assert(asked === 1 && !f.posts().length);
+      /* the group manages something else: locked again */
+      await reread('wifi:2;clients');
+      assert.deepStrictEqual([locked(f), netLocks(f)], [['clients', 'devices'], [2]]);
+      assert(!f.els['net1-on'].disabled && f.els['net2-on'].disabled);
+      assert(f.els['net1-rssi-lock'].disabled && !/address settings of network 1/.test(f.els['grp-m-networks'].textContent));
+      /* only the client settings: the button under the speed limit unlocks the minimum signal */
+      await reread('clients');
+      assert(f.els['net1-rssi-lock'].disabled && f.els['grp-e-networks'].hidden);
+      f.els['grp-e-clients'].listeners.click();
+      assert(!f.els['net1-rssi-lock'].disabled);
+      await reread('wifi:2;clients');
+      /* out of the group, the controller: nothing locked */
+      await reread('');
+      assert.deepStrictEqual([locked(f), netLocks(f), f.els['net2-on'].disabled], [[], [], false]);
+      assert(panes.every(k => f.els['grp-e-' + k].hidden));
+      f = await fixture(Object.assign({}, base, {group_role: 'controller', group_managed: ''}));
+      assert.deepStrictEqual([locked(f), netLocks(f)], [[], []]);
+      assert(panes.every(k => f.els['grp-e-' + k].hidden));
+    }
     const gs = {role: 'controller', key: true, port: 4388, state: 'controller', set: 'wifi:1;clients', managed: '', gen: 4, hash: 'aabbccdd', gap: 0, last: '',
       accept: 'wifi:1,2,3,4,5,6,7;clients;fw;time',
       peers: [{mac: '00:11:22:33:44:55', ip: '192.168.1.20', name: 'kitchen', fw: '3.6.7', role: 'member', uplink: 'wifi', gen: 4, hash: 'aabbccdd', age: 3, sync: true,

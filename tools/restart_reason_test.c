@@ -111,6 +111,7 @@ int main(void)
 	assert(!strcmp(restart_reason_text(RR_GROUP), "group"));
 	assert(!strcmp(restart_reason_text(RR_INSTALL), "install"));
 	assert(!strcmp(restart_reason_text(RR_UPLINK), "uplink"));
+	assert(!strcmp(restart_reason_text(RR_SOCKETS), "sockets"));
 	assert(!strcmp(restart_reason_text(RR_UNANNOUNCED), "unannounced"));
 	assert(!strcmp(restart_reason_text(RR_POWER_ON), "power_on"));
 	assert(!strcmp(restart_reason_text(0), "power_on") && !strcmp(restart_reason_text(77), "power_on"));

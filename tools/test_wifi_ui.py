@@ -3,10 +3,17 @@
 
 --only NAME (repeatable, or comma separated) builds and runs only the host programs of the named groups,
 for quick iterations. The assertions on the sources always run. Without --only everything runs.
+
+The groups run in parallel, one process per group (--jobs, at most 8 and no more than the cores);
+--jobs 1 runs everything in this process, one group after the other. A parallel run prints the lines
+of the source assertions once, then the output of each group, and stops at the first failed group.
 """
 from pathlib import Path
 from html.parser import HTMLParser
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -17,18 +24,93 @@ GROUPS = (
     'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'dhcp', 'wg', 'mdns',
     'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
     'cmd_boot', 'telnet_auth', 'net_extra', 'fw_rules', 'port_fwd', 'static_rt', 'group', 'cfg_restore',
-    'cfg_state', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'diag',
+    'cfg_state', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'httpd_pend', 'diag',
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'client_watch', 'dhcps_send', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
+    'smoke', 'health_diag',
+    'cfg_save', 'reboot_guard',
 )
+MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 args.add_argument('--only', action='append', metavar='NAME', help='run only these groups: ' + ', '.join(GROUPS))
-only = args.parse_args().only
+args.add_argument('--jobs', '-j', type=int, default=MAX_JOBS, metavar='N',
+                  help='groups run at once (at most %d and the number of cores); 1: sequential' % MAX_JOBS)
+# worker of a parallel run: the source assertions alone, without any host program
+args.add_argument('--no-host', action='store_true', help=argparse.SUPPRESS)
+options = args.parse_args()
+if options.jobs < 1:
+    args.error('--jobs must be at least 1')
+only = options.only
 if only is not None:
     only = {name for value in only for name in value.split(',')}
     if only - set(GROUPS):
         sys.exit('unknown group: ' + ', '.join(sorted(repr(n) for n in only - set(GROUPS)))
                  + '\nvalid groups: ' + ', '.join(GROUPS))
+
+
+def partial_run(names, skipped_count):
+    return (f'PARTIAL RUN, not a full verification: only {", ".join(sorted(names))}; {skipped_count} of {len(GROUPS)} groups '
+            'skipped (the PASS lines above do not mean that their host programs ran)')
+
+
+def worker(worker_args):
+    """This script run again, sequentially, with its whole output captured in order."""
+    return subprocess.run([sys.executable, str(Path(__file__).resolve()), '--jobs', '1'] + worker_args,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONUNBUFFERED='1'))
+
+
+def fail(what, result):
+    sys.stdout.buffer.write(result.stdout)
+    sys.stdout.flush()
+    sys.exit(f'FAIL: {what} (exit code {result.returncode}), output above')
+
+
+def lines_of(result):
+    """The output lines of a worker, without those that only say what it was told to skip."""
+    return [line for line in result.stdout.splitlines(keepends=True)
+            if not line.startswith(b'PARTIAL RUN') and not (line.startswith(b'SKIP: ') and b'(group not selected)' in line)]
+
+
+def run_parallel(names, jobs):
+    # first, alone: a failed source assertion would otherwise be reported as the failure of some group
+    base = worker(['--no-host'])
+    if base.returncode:
+        fail('source assertions', base)
+    common = lines_of(base)
+    results = {}
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {pool.submit(worker, ['--only', name]): name for name in names}
+        for future in as_completed(futures):
+            result = future.result()
+            if result.returncode:
+                pool.shutdown(cancel_futures=True)
+                fail(f'group {futures[future]}', result)
+            results[futures[future]] = result
+    sys.stdout.buffer.write(b''.join(common))
+    for name in names:
+        # every worker repeats the lines of the source assertions: keep what the group added
+        repeated = Counter(common)
+        own = []
+        for line in lines_of(results[name]):
+            if repeated[line]:
+                repeated[line] -= 1
+            else:
+                own.append(line)
+        if own:
+            sys.stdout.buffer.write(f'== {name}\n'.encode() + b''.join(own))
+    sys.stdout.flush()
+
+
+cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1
+jobs = min(options.jobs, cores, MAX_JOBS)
+names = [group for group in GROUPS if only is None or group in only]
+if options.no_host:
+    only = set()
+elif jobs > 1 and len(names) > 1:
+    run_parallel(names, jobs)
+    if only is not None:
+        print(partial_run(only, len(GROUPS) - len(names)))
+    sys.exit(0)
 reached = set()
 skipped = set()
 
@@ -167,7 +249,7 @@ js_ids = {i for i in re.findall(r"\$\('([^']+)'\)", script) if not i.endswith('-
 assert js_ids <= parser.ids, js_ids - parser.ids
 assert parser.modes == {'cable', 'wifi'}
 assert 'lang="en"' in page and not re.search('[\u3400-\u9fff]', page)
-assert 'href="/llms.txt"' in page and (web / 'llms.txt').is_file() and not (web / 'agent_api.txt').exists()
+assert '<link rel="alternate" type="text/plain" href="/llms.txt"' in page.split('</head>')[0] and (web / 'llms.txt').is_file() and not (web / 'agent_api.txt').exists()
 assert '<title>MT7628KN Wi-Fi Extender</title>' in page and 'Smart Plug' not in page
 assert 'agent_api' not in page, 'the page announces only /llms.txt'
 prof = (repo / 'ra305x_ap_adv/ra305x_router/cfg/cfg_prof.c').read_bytes().decode('latin1')
@@ -495,7 +577,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-') as temp:
         key = gp.derive_key('interop test passphrase', salt)
         gid = gp.group_id(key)
         assert key.hex() == out['key'] and gid.hex() == out['gid'], 'same key and group id from the same passphrase and salt (PBKDF2-HMAC-SHA256 in C and in Python)'
-        run('group', ['python3', str(peer), 'selftest'], check=True, stdout=subprocess.PIPE)
+        run('group', ['python3', str(peer), 'selftest'], check=True, stdout=subprocess.PIPE, timeout=120)
         blob = b'#GROUP_SET=fw;time\nSYS_TZ_OFFSET=60\n'
         mac, nm = bytes.fromhex('021122334455'), b'\x22' * 16
         fields = dict(fw='3.6.7', uplink=2, uptime=3600, accept=(0x09, 0x05), flags=8, rssi=-61, rate=144, clients=3, channel=6, cpu=12, mem_kb=1234)
@@ -568,6 +650,79 @@ def c_function(text, signature):
 
 def source_of(rel):
     return (router / rel).read_bytes().decode('latin1').replace('\r\n', '\n')
+
+# ES063: the settings save against a flash that fails or loses power at every erase and program
+def cfg_cut(text, begin, end):
+    start = text.index(begin)
+    return text[start:text.index(end, start)]
+
+def cfg_define(rel, name):
+    return re.search(r'^#define[ \t]+%s(?=[\s(]).*$' % re.escape(name), (router / rel).read_bytes().decode('latin1'), re.M).group(0).rstrip()
+
+drv_text = (router / 'drivers/flshdrv.c').read_bytes().decode('latin1')
+constants_c = '\n'.join([cfg_define('include/cfg_id.h', n) for n in (
+    'CFG_ID_', 'CFG_TYPE_INT', 'CFG_ID_STS', 'CFG_ID_HEADER', 'CFG_ID_CHKSUM', 'CFG_HEADER_MAGIC', 'CFG_MAX_OBJ_SZ', 'CFG_ETYPE')]
+    + [cfg_define('cfg/cfg_prof.c', 'CFG_ID_END'), '#define CFG_EIDSTR -3', 'typedef unsigned int cfgid;'])
+window_c = cfg_cut(drv_text, 'static volatile int flsh_config_window_open;', 'int flsh_config_is_open(void)')
+window_c += cfg_cut(drv_text, 'int flsh_config_is_open(void)', '\n') + '\n'
+driver_c = window_c + cfg_cut(drv_text, 'static int flsh_blank(', 'int flsh_block_start(')
+list_c = cfg_cut(cfgp_text, 'static unsigned int chk_sum(', 'static unsigned int unalign_chk_sum(')
+list_c += c_function(cfgp_text, 'cfgobj * cfg_find( char * from')
+list_c += cfg_cut(cfgp_text, 'static cyg_mutex_t cfg_save_mx;', '/* Before a restart only the internal state')
+load_c = c_function(cfgp_text, 'static int cfg_parse(char *from, int len, struct cfgobj_list_t *cfg_lp)\n{')
+load_c += c_function(cfgp_text, 'int CFG_load(int id)\n{')
+# what CFG_start does right after CFG_load, up to the factory defaults
+assert re.search(r'err=CFG_load\(0\);\s*if \(!err && cfg_from_backup == 1\) \{', cfgp_text), 'the window is repaired right after the load'
+repair_c = cfg_cut(cfgp_text, 'if (!err && cfg_from_backup == 1) {', 'if (err)')
+FAKE_HEADERS = {
+    'cyg/kernel/kapi.h': '',
+    'cyg/infra/diag.h': 'int diag_printf(const char *format, ...);\n',
+    'cyg/io/flash.h': '''typedef unsigned int cyg_flashaddr_t;
+#define CYG_FLASH_ERR_OK 0
+#define CYG_FLASH_ERR_PROGRAM 3
+int cyg_flash_erase(cyg_flashaddr_t addr, unsigned int len, cyg_flashaddr_t *error);
+int cyg_flash_program(cyg_flashaddr_t addr, const void *source, unsigned int len, cyg_flashaddr_t *error);
+int cyg_flash_read(cyg_flashaddr_t addr, void *dest, unsigned int len, cyg_flashaddr_t *error);
+''',
+}
+with tempfile.TemporaryDirectory(prefix='tomada-cfg-save-') as temp:
+    for name, content in FAKE_HEADERS.items():
+        (Path(temp) / name).parent.mkdir(parents=True, exist_ok=True)
+        (Path(temp) / name).write_text(content)
+    (Path(temp) / 'flash_policy.h').write_text((router / 'include/flash_policy.h').read_text())
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    harness_c = (repo / 'tools/cfg_save_test.c').read_text()
+    for mark, part in (('CONSTANTS', constants_c), ('TYPES', cfg_cut(cfgp_text, 'typedef struct cfgobj_t', 'extern char _binary_profile_txt_start')),
+                       ('FLASH_DRIVER', driver_c), ('LIST_AND_SAVE', list_c), ('LOAD', load_c),
+                       ('REPAIR', repair_c)):
+        assert harness_c.count('/* %s */\n' % mark) == 1, mark
+        harness_c = harness_c.replace('/* %s */\n' % mark, part.replace('\r\n', '\n') + '\n')
+    cfile.write_bytes(harness_c.encode('latin1'))
+    # no -Wall: the extracted SDK code casts between pointers and unsigned int
+    run('cfg_save', ['gcc', '-m32', '-std=gnu99', '-O1', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
+                     '-fno-sanitize-recover=all', '-I', temp, str(cfile), str(router / 'cfg/cfg_backup.c'), '-o', str(binary)], check=True)
+    run('cfg_save', [str(binary)], check=True)
+
+with tempfile.TemporaryDirectory(prefix='tomada-reboot-guard-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    guard_c = (router / 'init/mon_task.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+    start = guard_c.index('static int mon_reboot_allowed(void)\n{')
+    guard_c = guard_c[start:guard_c.index('\n}\n', start) + 3]
+    cfile.write_bytes((repo / 'tools/reboot_guard_test.c').read_text().replace('/* IMPLEMENTATION */', guard_c).encode('latin1'))
+    run('reboot_guard', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('reboot_guard', [str(binary)], check=True)
+
+# Pending connections of the web server (httpd/src/httpd.c): silent ones never reach the worker
+with tempfile.TemporaryDirectory(prefix='tomada-httpd-pend-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    pend_c = (router / 'httpd/src/httpd.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+    pend_c = pend_c[pend_c.index('#define HTTPD_PEND_MAX'):pend_c.index('void HTTPD_daemon(cyg_addrword_t data)\n{')]
+    cfile.write_bytes((repo / 'tools/httpd_pend_test.c').read_text().replace('/* IMPLEMENTATION */', pend_c).encode('latin1'))
+    run('httpd_pend', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('httpd_pend', [str(binary)], check=True)
 
 # SNTP clock helpers (wg/wg_time.h): NTP to UNIX around 2036, 2038 and 2106, reply validation
 with tempfile.TemporaryDirectory(prefix='tomada-wg-time-tests-') as temp:
@@ -1214,7 +1369,7 @@ assert '\\"last_restart\\":\\"%s\\"' in c_function(api_rr, 'void CGI_wifi_state(
 # the page shows every reason the firmware can give
 reasons = re.findall(r'return "(\w+)";', rr_src)
 shown = set(re.findall(r"(\w+): '", re.search(r'var RESTART_TEXT = \{(.*?)\};', parts['index.js'], re.S).group(1)))
-assert len(reasons) == 10 and set(shown) == set(reasons), 'Last restart: text for each reason (8 announced, unannounced, power_on)'
+assert len(reasons) == 11 and set(shown) == set(reasons), 'Last restart: text for each reason (9 announced, unannounced, power_on)'
 assert '<dt>Last restart</dt><dd id="st-lastrestart">' in page and "$('st-lastrestart').textContent = state.last_restart" in parts['index.js'], 'Overview: Last restart row'
 
 # cgi_api.c: rollback when a write fails, bounded read, tables of the old CGI removed
@@ -1814,7 +1969,29 @@ assert re.search(r'cdl_component CYGDBG_IO_ETH_DRIVERS_DEBUG \{[^}]*?\n    user_
 assert re.search(r'cdl_option CYGNUM_KERNEL_SCHED_TIMESLICE_TICKS \{[^}]*?\n    user_value 5\n', ecc), 'timeslice 5 ticks'
 print('PASS: BSP configuration (ethernet driver debug off, timeslice 5 ticks)')
 
+# sockets and radio resets (init/health.c): supervision logic on the host, then where it is hooked
+diag_src = source_of('init/health.c')
+with tempfile.TemporaryDirectory(prefix='tomada-health-diag-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    impl = diag_src[diag_src.index('#define GROW_QUIET'):diag_src.index('/* time for log lines')]
+    cfile.write_text((repo / 'tools/health_diag_test.c').read_text().replace('/* IMPLEMENTATION */', impl))
+    run('health_diag', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/include', str(cfile), '-o', str(binary)], check=True)
+    run('health_diag', [str(binary)], check=True)
+tick = c_function(diag_src, 'void health_tick(void)')
+assert 'health_sockets(up);' in tick and 'health_radio();' in tick
+assert 'health_radio_json(radio, sizeof(radio));' in source_of('websrc/cgi/cgi_v2/cgi_api.c')
+assert 'cyg_thread_delay(5);' in source_of('httpd/src/httpd.c').split('if (conn_fd  == -1) {')[1][:250], 'a failing accept does not spin'
+drv = repo / 'ra305x_drivers/Jedi_7628/embedded'
+pse = (drv / 'common/cmm_mac_pci.c').read_text(encoding='latin1')
+assert pse.count('PSEResetRunCount++;') == 1 and pse.index('VOID PSEResetAndRecovery(') < pse.index('PSEResetRunCount++;'), 'every PSE reset is counted'
+getter = c_function((drv / 'os/ecos/ap_ioctl.c').read_text(encoding='latin1'), 'int wifi_ui_get_radio(void *dev, struct wifi_ui_radio *r)')
+assert 'printf' not in getter and 'bcn_recovery_num' in getter
+print('PASS: socket and radio diagnostics hooked (health round, status JSON, PSE reset counter, accept failure delay)')
+
+# the device smoke script (_misc/tools/smoke.py) against a fake device
+run('smoke', [sys.executable, str(repo / 'tools/smoke_test.py')], check=True, timeout=120)
+
 assert reached == set(GROUPS), f'groups in GROUPS with no test: {sorted(set(GROUPS) - reached)}'
 if only is not None:
-    print(f'PARTIAL RUN, not a full verification: only {", ".join(sorted(only))}; {len(skipped)} of {len(GROUPS)} groups '
-          'skipped (the PASS lines above do not mean that their host programs ran)')
+    print(partial_run(only, len(skipped)))
