@@ -349,14 +349,17 @@ void http_config(void)
 //
 //
 //------------------------------------------------------------------------------
-/* Connections accepted but not readable yet. They go to HTTPD_process (the only worker)
- * when the request arrives (or the client closes), not at accept: a spare connection a
- * browser opens in advance at every refresh used to hold the worker up to 5 s in
- * httpd_read, longer than the 4 s the page gives a refresh. A connection silent for
- * HTTPD_PEND_TICKS is closed here; with the table full the oldest one goes to the
- * worker as before (it waits there for its request with the read timeout). */
-#define HTTPD_PEND_MAX		8
+/* Connections accepted but not readable yet. HTTPD_process (the only worker) gets a
+ * connection only when there is something to read (the request, or the client closing),
+ * not at accept: a browser opens spare connections in advance at every refresh, and each
+ * would hold the worker until the read timeout, longer than the 4 s the page gives a
+ * refresh. A connection silent for HTTPD_PEND_TICKS is dropped. With the table full one
+ * silent connection is dropped to make room: the oldest one of the client with the most
+ * entries, so a client opening many does not push out the one another client just opened. */
+#define HTTPD_PEND_MAX		16
 #define HTTPD_PEND_TICKS	1000	/* 10 s */
+#define HTTPD_ACCEPT_MAX	8	/* accepts per listener in one round of the daemon */
+#define HTTPD_DROP_LOG_TICKS	1000	/* at most one "queue full" line in 10 s */
 #define HTTPD_RETRY_TICKS	500	/* 5 s between attempts to open the missing LAN listener */
 
 static struct httpd_pend {
@@ -366,7 +369,61 @@ static struct httpd_pend {
 	cyg_tick_count_t since;	/* accept time */
 } httpd_pend[HTTPD_PEND_MAX];
 
-/* hands a pending connection to HTTPD_process (or closes it) and frees the slot */
+static unsigned int httpd_drops;		/* refused by the worker queue, not logged yet */
+static cyg_tick_count_t httpd_drop_logged;	/* time of the last "queue full" line, 0: none */
+
+/* closes with a reset: the client of a connection given up here may never close its side,
+ * and the socket would stay in FIN_WAIT_2 for 5 minutes (256 sockets in all) */
+static void httpd_drop(int fd)
+{
+	struct linger lg;
+
+	lg.l_onoff = 1;
+	lg.l_linger = 0;
+	setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+	close(fd);
+}
+
+/* 1 if a read (on a listener: an accept) would not block now */
+static int httpd_fd_ready(int fd)
+{
+	fd_set fds;
+	struct timeval tv;
+
+	FD_ZERO(&fds);
+	FD_SET(fd, &fds);
+	tv.tv_sec = 0;
+	tv.tv_usec = 0;
+
+	return select(fd + 1, &fds, (fd_set *)NULL, (fd_set *)NULL, &tv) > 0;
+}
+
+/* slot for a new connection: a free one, otherwise the one to give up: the oldest entry
+ * among the clients with the most entries */
+static int httpd_pend_slot(const struct httpd_pend *tab, int size)
+{
+	int i, k, count, most = 0, slot = 0;
+
+	for (k = 0; k < size; k++) {
+		if (tab[k].fd < 0)
+			return k;
+
+		count = 0;
+
+		for (i = 0; i < size; i++)
+			if (tab[i].fd >= 0 && tab[i].ip == tab[k].ip)
+				count++;
+
+		if (count > most || (count == most && tab[k].since < tab[slot].since)) {
+			slot = k;
+			most = count;
+		}
+	}
+
+	return slot;
+}
+
+/* hands a pending connection to HTTPD_process (or drops it) and frees the slot */
 static void httpd_pend_hand(struct httpd_pend *p)
 {
 	struct httpmsg *msg;
@@ -375,7 +432,7 @@ static void httpd_pend_hand(struct httpd_pend *p)
 
 	if (msg == 0) {
 		diag_printf("No memory of httpmsg\n");
-		close(p->fd);
+		httpd_drop(p->fd);
 		p->fd = -1;
 		return;
 	}
@@ -388,20 +445,139 @@ static void httpd_pend_hand(struct httpd_pend *p)
 
 	if (!cyg_mbox_tryput(httpd_conn_mbox_hdl, (void *)msg)) {
 		/* fail to put message */
-		diag_printf("[HTTPD]: cyg_mbox_tryput error!!\n");
-		close(p->fd);
+		httpd_drops++;
+		httpd_drop(p->fd);
 		free(msg);
 	}
 
 	p->fd = -1;
 }
 
-void HTTPD_daemon(cyg_addrword_t data)
+/* puts an accepted connection in the table */
+static void httpd_pend_add(int fd, unsigned int ip, int lif)
+{
+	struct httpd_pend *p = &httpd_pend[httpd_pend_slot(httpd_pend, HTTPD_PEND_MAX)];
+
+	if (p->fd >= 0) {
+		/* its request may have arrived since the last select: to the worker then */
+		if (httpd_fd_ready(p->fd)) {
+			httpd_pend_hand(p);
+		}
+		else {
+			httpd_drop(p->fd);
+			p->fd = -1;
+		}
+	}
+
+	p->fd = fd;
+	p->ip = ip;
+	p->lif = lif;
+	p->since = cyg_current_time();
+}
+
+/* drops the connections silent for too long (an unused spare connection, or a client that
+ * never sends) and adds the others to the set of select */
+static void httpd_pend_watch(cyg_tick_count_t now, fd_set *fds, int *maxfd)
+{
+	int k;
+
+	for (k = 0; k < HTTPD_PEND_MAX; k++) {
+		if (httpd_pend[k].fd < 0)
+			continue;
+
+		if (now - httpd_pend[k].since >= HTTPD_PEND_TICKS) {
+			httpd_drop(httpd_pend[k].fd);
+			httpd_pend[k].fd = -1;
+			continue;
+		}
+
+		FD_SET(httpd_pend[k].fd, fds);
+
+		if (httpd_pend[k].fd > *maxfd)
+			*maxfd = httpd_pend[k].fd;
+	}
+}
+
+/* readable connections (request data, or EOF/error: the worker closes it) to the worker,
+ * in accept order */
+static void httpd_pend_dispatch(fd_set *fds)
+{
+	int k, slot;
+
+	for (;;) {
+		slot = -1;
+
+		for (k = 0; k < HTTPD_PEND_MAX; k++)
+			if (httpd_pend[k].fd >= 0 && FD_ISSET(httpd_pend[k].fd, fds)
+			    && (slot < 0 || httpd_pend[k].since < httpd_pend[slot].since))
+				slot = k;
+
+		if (slot < 0)
+			break;
+
+		httpd_pend_hand(&httpd_pend[slot]);
+	}
+}
+
+/* accepts the connections queued on a listener. The listener is a blocking socket: each
+ * further accept waits for select to report another connection. */
+static void httpd_accept(int i)
 {
 	struct sockaddr_in client_address;
-	int conn_fd, maxfd;
-	int sz;
-	int i, n, k, slot;
+	int conn_fd, sz, n;
+
+	for (n = 0; n < HTTPD_ACCEPT_MAX; n++) {
+		if (n > 0 && !httpd_fd_ready(listener[i].s))
+			break;
+
+		sz = sizeof(client_address);
+		conn_fd = accept( listener[i].s, (struct sockaddr *)&client_address, &sz );
+
+		if (conn_fd  == -1) {
+			/* out of sockets or files the connection stays queued and select
+			 * returns at once: wait a moment instead of spinning */
+			cyg_thread_delay(5);
+			break;
+		}
+
+		LEA_DBG("New connection from %s:%u\n",
+			inet_ntoa(((struct sockaddr_in *)&client_address)->sin_addr),
+			((struct sockaddr_in *)&client_address)->sin_port);
+
+		if (listener[i].access
+		    && (listener[i].access != ((struct sockaddr_in *)
+					       &client_address)->sin_addr.s_addr)) {
+			httpd_drop(conn_fd);
+			continue;
+		}
+
+		if (http_access_check
+		    && (*http_access_check)((struct sockaddr *)&client_address) != 0) {
+			httpd_drop(conn_fd);
+			continue;
+		}
+
+		httpd_pend_add(conn_fd,
+			       ntohl(((struct sockaddr_in *)&client_address)->sin_addr.s_addr), i);
+	}
+}
+
+/* one line for the connections the worker queue refused, at most every 10 s */
+static void httpd_drop_report(cyg_tick_count_t now)
+{
+	if (httpd_drops == 0
+	    || (httpd_drop_logged != 0 && now - httpd_drop_logged < HTTPD_DROP_LOG_TICKS))
+		return;
+
+	diag_printf("[HTTPD]: worker queue full, %u connections dropped\n", httpd_drops);
+	httpd_drops = 0;
+	httpd_drop_logged = now;
+}
+
+void HTTPD_daemon(cyg_addrword_t data)
+{
+	int maxfd;
+	int i, n, k;
 	fd_set  fds;
 	struct  timeval tv;
 	cyg_tick_count_t now, last_retry = 0;
@@ -412,6 +588,7 @@ void HTTPD_daemon(cyg_addrword_t data)
 	while(1) {
 		now = cyg_current_time();
 		httpd_daemon_beat = (unsigned long)now;	/* HTTPD_process feeds the watchdog */
+		httpd_drop_report(now);
 		/* Retry every ~5 s while the LAN listener is missing (by time: the loop
 		 * now also wakes up for the pending connections) */
 		if (listener[0].s < 0 && now - last_retry >= HTTPD_RETRY_TICKS) {
@@ -435,22 +612,7 @@ void HTTPD_daemon(cyg_addrword_t data)
 				maxfd = listener[i].s;
 		}
 
-		for (k = 0; k < HTTPD_PEND_MAX; k++) {
-			if (httpd_pend[k].fd < 0)
-				continue;
-
-			/* nothing in 10 s: an unused spare connection (or a client that never sends) */
-			if (now - httpd_pend[k].since >= HTTPD_PEND_TICKS) {
-				close(httpd_pend[k].fd);
-				httpd_pend[k].fd = -1;
-				continue;
-			}
-
-			FD_SET(httpd_pend[k].fd, &fds);
-
-			if (httpd_pend[k].fd > maxfd)
-				maxfd = httpd_pend[k].fd;
-		}
+		httpd_pend_watch(now, &fds, &maxfd);
 
 		/* set every round: select may leave the remaining time in it */
 		tv.tv_sec = 1;
@@ -459,69 +621,14 @@ void HTTPD_daemon(cyg_addrword_t data)
 		n = select(maxfd + 1, &fds, (fd_set *)NULL, (fd_set *)NULL, &tv);
 
 		if( n > 0 ) {
-			/* readable (request data, or EOF/error: the worker closes it): to the
-			 * worker in accept order */
-			for (;;) {
-				slot = -1;
-
-				for (k = 0; k < HTTPD_PEND_MAX; k++)
-					if (httpd_pend[k].fd >= 0 && FD_ISSET(httpd_pend[k].fd, &fds)
-					    && (slot < 0 || httpd_pend[k].since < httpd_pend[slot].since))
-						slot = k;
-
-				if (slot < 0)
-					break;
-
-				httpd_pend_hand(&httpd_pend[slot]);
-			}
+			/* first the readable ones: they free their slots for the new ones */
+			httpd_pend_dispatch(&fds);
 
 			for(i = 0; i < LISTEN_SOCK_MAX; i++) {
 				if (listener[i].s == -1 || !FD_ISSET(listener[i].s, &fds))
 					continue;
 
-				sz = sizeof(client_address);
-				conn_fd = accept( listener[i].s, (struct sockaddr *)&client_address, &sz );
-
-				if (conn_fd  == -1)
-					continue;
-
-				LEA_DBG("New connection from %s:%u\n",
-					inet_ntoa(((struct sockaddr_in *)&client_address)->sin_addr),
-					((struct sockaddr_in *)&client_address)->sin_port);
-
-				if (listener[i].access
-				    && (listener[i].access != ((struct sockaddr_in *)
-							       &client_address)->sin_addr.s_addr)) {
-					close(conn_fd);
-					continue;
-				}
-
-				if (http_access_check
-				    && (*http_access_check)((struct sockaddr *)&client_address) != 0) {
-					close(conn_fd);
-					continue;
-				}
-
-				/* a free slot, or the oldest pending connection goes to the worker now */
-				slot = -1;
-
-				for (k = 0; k < HTTPD_PEND_MAX; k++) {
-					if (httpd_pend[k].fd < 0) {
-						slot = k;
-						break;
-					}
-
-					if (slot < 0 || httpd_pend[k].since < httpd_pend[slot].since)
-						slot = k;
-				}
-
-				if (httpd_pend[slot].fd >= 0)
-					httpd_pend_hand(&httpd_pend[slot]);
-
-				httpd_pend[slot].fd = conn_fd;
-				httpd_pend[slot].ip = ntohl(((struct sockaddr_in *)&client_address)->sin_addr.s_addr);
-				httpd_pend[slot].lif = i;
-				httpd_pend[slot].since = cyg_current_time();
+				httpd_accept(i);
 			}
 		}
 	}
