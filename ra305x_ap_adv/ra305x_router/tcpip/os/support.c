@@ -585,6 +585,20 @@ void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *
     *cl_used = cl > clf ? (cl - clf) * MCLBYTES : 0;
 }
 
+/*
+ * LV-WR01M: clusters in use and in the pool, read by the Wi-Fi driver for every packet queued
+ * to a sleeping client (lvwr_ps_diag.h). No splimp (a mutex, it can block) and no pool call:
+ * aligned word reads of the stack counters only. The two reads are not one snapshot: total is 0
+ * (unknown) when they do not add up, and before the stack is initialised.
+ */
+void net_cl_usage(unsigned int *used, unsigned int *total)
+{
+    unsigned long cl = mbstat.m_clusters, clf = mbstat.m_clfree;
+
+    *used = cl > clf ? cl - clf : 0;
+    *total = cl >= clf ? nmbclusters : 0;
+}
+
 extern unsigned long tcp_listen_drops(void);	/* netinet/tcp_input.c */
 
 /*

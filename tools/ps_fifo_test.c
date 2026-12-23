@@ -1,6 +1,8 @@
 /* Host test for the pure helpers of ra305x_drivers/Jedi_7628/embedded/include/os/lvwr_ps_diag.h
- * (power save retrieve FIFO: head with holes, pop, rotation, removal; wait timeout; ps_queue limit).
- * Built with -DLVWR_PS_HOST_TEST; the helpers use no driver types. */
+ * (power save retrieve FIFO: head with holes, pop, rotation, removal; wait timeout; ps_queue limit, also from the network cluster pool;
+ * drop of the oldest packet at that limit, with lvwr_ps_replace_oldest() of ap/ap_data.c).
+ * Built with -DLVWR_PS_HOST_TEST; the helpers of the header use no driver types. ps_oldest_gen.h is
+ * written by tools/test_wifi_ui.py with the driver function, compiled here against small stand-ins. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -225,6 +227,257 @@ static void test_cap(void)
 	CHECK(lvwr_ps_cap_hit(47, 48) == 0 && lvwr_ps_cap_hit(48, 48) == 1, "tx_queue sum limit 48 (LVWR_PS_QUEUE_MAX)");
 }
 
+/* the device: 600 clusters, about 219 in use at rest; limits of rtmp_def.h */
+#define POOL	600
+#define REST	219
+#define LOW		48
+#define HIGH	128
+#define CAP(used)	lvwr_ps_queue_cap(used, POOL, LOW, HIGH)
+
+static void test_pool_cap(void)
+{
+	CHECK(CAP(0) == HIGH, "empty pool");
+	CHECK(CAP(REST) == HIGH, "pool at rest");
+	CHECK(CAP(359) == HIGH, "just below 60%");
+	CHECK(CAP(360) == LOW, "at 60%");
+	CHECK(CAP(POOL) == LOW && CAP(POOL + 1) == LOW, "pool full");
+	CHECK(lvwr_ps_queue_cap(0, 0, LOW, HIGH) == LOW, "pool size unknown");
+	CHECK(lvwr_ps_queue_cap(REST, 0, LOW, HIGH) == LOW, "failed reading");
+}
+
+/* the pool gets scarce while a queue is already longer than the small limit */
+static void test_pool_cap_shrinks(void)
+{
+	unsigned int q = 0, used = REST;
+
+	while (!lvwr_ps_cap_hit(q, CAP(used))) {
+		q++;
+		used++;
+	}
+	CHECK(q == HIGH, "one sleeping client with a free pool gets 128");
+	q = 100;
+	CHECK(lvwr_ps_cap_hit(q, CAP(400)), "longer than 48 when the pool gets scarce: drop");
+	CHECK(lvwr_ps_cap_hit(LOW, CAP(400)) && !lvwr_ps_cap_hit(LOW - 1, CAP(400)), "scarce pool: limit 48");
+	CHECK(!lvwr_ps_cap_hit(q, CAP(300)), "pool free again: the queue grows again");
+}
+
+/* n sleeping clients flooded until every packet is refused, one cluster per packet, one client
+ * after the other or in turns; returns the clusters in use at the end */
+static unsigned int flood(unsigned int n, int turns, unsigned int *q)
+{
+	unsigned int used = REST, i, more = 1;
+
+	memset(q, 0, n * sizeof *q);
+	while (more) {
+		more = 0;
+		for (i = 0; i < n; i++)
+			while (!lvwr_ps_cap_hit(q[i], CAP(used))) {
+				q[i]++;
+				used++;
+				more = 1;
+				if (turns)
+					break;
+			}
+	}
+	return used;
+}
+
+static void test_pool_cap_many_clients(void)
+{
+	unsigned int q[16], n, i, used;
+	int turns;
+
+	for (turns = 0; turns <= 1; turns++)
+		for (n = 1; n <= 16; n++) {
+			used = flood(n, turns, q);
+			for (i = 0; i < n; i++)
+				CHECK(q[i] >= LOW && q[i] <= HIGH, "every client gets at least 48, at most 128");
+			/* what the variable limit adds to a fixed 48 is at most one long queue */
+			CHECK(used <= REST + n * LOW + (HIGH - LOW), "at most 80 clusters more than with 48");
+			if (n <= 6)
+				CHECK(used < POOL, "six sleeping clients do not fill the pool");
+		}
+	CHECK(flood(1, 0, q) == REST + HIGH, "one client: 128");
+	CHECK(flood(6, 0, q) == REST + HIGH + 5 * LOW, "the first client got 128, the others 48");
+	flood(2, 1, q);
+	CHECK(q[0] == 71 && q[1] == 70, "two clients in turns share the room below 60%");
+}
+
+/* stand-ins for what lvwr_ps_replace_oldest() uses; the queue macros have the shape of the driver's */
+typedef int BOOLEAN;
+typedef unsigned char UCHAR;
+typedef unsigned long ULONG;
+#define TRUE	1
+#define FALSE	0
+#define NDIS_STATUS_FAILURE	1
+
+typedef struct _QUEUE_ENTRY { struct _QUEUE_ENTRY *Next; } QUEUE_ENTRY, *PQUEUE_ENTRY;
+typedef struct { PQUEUE_ENTRY Head, Tail; unsigned int Number; } QUEUE_HEADER, *PQUEUE_HEADER;
+struct pkt { QUEUE_ENTRY link; int seq, mgmt, eapol, dhcp, wai, freed; };
+typedef struct pkt *PNDIS_PACKET;
+typedef struct { int irq_lock; } RTMP_ADAPTER;
+typedef struct { QUEUE_HEADER tx_queue[4]; BOOLEAN enq_cap; unsigned int enqCount, token, drops; } STA_TR_ENTRY;
+
+static int depth, locks;
+#define RTMP_IRQ_LOCK(l, f)		{ (void)(l); (f) = 0; depth++; locks++; }
+#define RTMP_IRQ_UNLOCK(l, f)	{ (void)(l); (void)(f); depth--; }
+#define QUEUE_ENTRY_TO_PACKET(e)	((PNDIS_PACKET)(e))
+#define PACKET_TO_QUEUE_ENTRY(p)	(&(p)->link)
+#define RemoveHeadQueue(q)	(q)->Head; \
+{ \
+	if ((q)->Head) { \
+		PQUEUE_ENTRY n = (q)->Head->Next; \
+		(q)->Head->Next = NULL; \
+		(q)->Head = n; \
+		if (!n) \
+			(q)->Tail = NULL; \
+		(q)->Number--; \
+	} \
+}
+#define InsertTailQueueAc(ad, tr, q, e)	{ \
+	(void)(ad); (void)(tr); \
+	(e)->Next = NULL; \
+	if ((q)->Tail) \
+		(q)->Tail->Next = (e); \
+	else \
+		(q)->Head = (e); \
+	(q)->Tail = (e); \
+	(q)->Number++; \
+}
+#define RTMP_GET_PACKET_MGMT_PKT(p)	((p)->mgmt)
+#define RTMP_GET_PACKET_EAPOL(p)	((p)->eapol)
+#define RTMP_GET_PACKET_DHCP(p)		((p)->dhcp)
+#define RTMP_GET_PACKET_WAI(p)		((p)->wai)
+#define RELEASE_NDIS_PACKET(ad, p, s)	{ (void)(ad); (void)(s); CHECK(depth == 0, "released outside the lock"); (p)->freed++; }
+
+#include "ps_oldest_gen.h"
+
+#define BURST	1000
+static struct pkt pkts[BURST];
+
+/* what APSendPacket does for a sleeping client: at the limit replace the oldest or drop the new
+ * one, otherwise queue it (rtmp_enq_req: tail of tx_queue, one tx_swq slot, enqCount) */
+static void sim_send(RTMP_ADAPTER *ad, STA_TR_ENTRY *tr, unsigned char *swq, unsigned int *enq,
+	unsigned int ac, struct pkt *p, unsigned int cap)
+{
+	unsigned int i, sum = 0;
+
+	for (i = 0; i < 4; i++)
+		sum += tr->tx_queue[i].Number;
+	if (lvwr_ps_cap_hit(sum, cap)) {
+		tr->drops++;
+		if (!lvwr_ps_replace_oldest(ad, tr, (UCHAR)ac, p, FALSE))
+			p->freed++;
+		return;
+	}
+	if (!push(swq, enq, 1)) {
+		p->freed++;
+		return;
+	}
+	InsertTailQueueAc(ad, tr, &tr->tx_queue[ac], &p->link);
+	tr->enqCount++;
+}
+
+static unsigned int slots(const unsigned char *swq)
+{
+	unsigned int i, n = 0;
+
+	for (i = 0; i < LEN; i++)
+		n += swq[i] != 0;
+	return n;
+}
+
+/* a long burst, with the dequeue taking one slot (to a token) per packet, as for a client in power
+ * save, or never taking any */
+static void burst(unsigned int cap, int consume)
+{
+	RTMP_ADAPTER ad = { 0 };
+	STA_TR_ENTRY tr;
+	unsigned char swq[LEN];
+	unsigned int deq = 0, enq = 0, i, freed = 0;
+	PQUEUE_ENTRY e;
+
+	memset(&tr, 0, sizeof tr);
+	memset(swq, 0, sizeof swq);
+	memset(pkts, 0, sizeof pkts);
+	tr.enq_cap = TRUE;
+	for (i = 0; i < BURST; i++) {
+		pkts[i].seq = (int)i;
+		sim_send(&ad, &tr, swq, &enq, 0, &pkts[i], cap);
+		if (consume && swq[deq]) {
+			lvwr_ps_fifo_pop(swq, LEN, &deq);
+			tr.token++;
+		}
+		CHECK(tr.tx_queue[0].Number <= cap, "never above the limit");
+		CHECK(slots(swq) + tr.token == tr.tx_queue[0].Number, "one slot or token per queued packet");
+	}
+	CHECK(tr.tx_queue[0].Number == cap && tr.enqCount == cap, "counters after the burst");
+	CHECK(tr.drops == BURST - cap, "one drop counted for each packet lost");
+	for (e = tr.tx_queue[0].Head, i = BURST - cap; e; e = e->Next, i++) {
+		CHECK(QUEUE_ENTRY_TO_PACKET(e)->seq == (int)i && !QUEUE_ENTRY_TO_PACKET(e)->freed, "the newest are kept, in order");
+		if (!e->Next)
+			CHECK(tr.tx_queue[0].Tail == e, "tail of the queue");
+	}
+	CHECK(i == BURST, "exactly the last packets of the burst");
+	for (i = 0; i < BURST; i++) {
+		CHECK(pkts[i].freed == (i < BURST - cap), "the oldest are released once");
+		freed += pkts[i].freed;
+	}
+	CHECK(freed == BURST - cap && depth == 0, "released packets and lock balance");
+}
+
+static void test_drop_oldest_burst(void)
+{
+	burst(48, 1);
+	burst(128, 1);
+	burst(48, 0);
+	burst(1, 1);
+}
+
+static void test_drop_oldest_refused(void)
+{
+	RTMP_ADAPTER ad = { 0 };
+	STA_TR_ENTRY tr;
+	struct pkt a, b, c, d;
+	int *flag[4] = { &a.mgmt, &a.eapol, &a.dhcp, &a.wai };
+	unsigned int i;
+
+	memset(&tr, 0, sizeof tr);
+	memset(&a, 0, sizeof a);
+	b = c = d = a;
+	tr.enq_cap = TRUE;
+	CHECK(!lvwr_ps_replace_oldest(&ad, &tr, 0, &c, FALSE) && !tr.tx_queue[0].Head, "empty AC: the new one is dropped");
+	InsertTailQueueAc(&ad, &tr, &tr.tx_queue[0], &a.link);
+	InsertTailQueueAc(&ad, &tr, &tr.tx_queue[0], &b.link);
+	CHECK(!lvwr_ps_replace_oldest(&ad, &tr, 1, &c, FALSE), "another AC is never touched");
+	for (i = 0; i < 4; i++) {
+		*flag[i] = 1;
+		CHECK(!lvwr_ps_replace_oldest(&ad, &tr, 0, &c, FALSE), "management, EAPOL, DHCP and WAI are kept");
+		*flag[i] = 0;
+	}
+	CHECK(!lvwr_ps_replace_oldest(&ad, &tr, 0, &c, TRUE), "U-APSD: as before");
+	tr.enq_cap = FALSE;
+	CHECK(!lvwr_ps_replace_oldest(&ad, &tr, 0, &c, FALSE), "client that cannot enqueue");
+	tr.enq_cap = TRUE;
+	CHECK(tr.tx_queue[0].Head == &a.link && tr.tx_queue[0].Tail == &b.link && tr.tx_queue[0].Number == 2, "queue unchanged");
+	CHECK(!a.freed && !b.freed && !c.freed && depth == 0, "nothing released, lock balanced");
+
+	/* only the head is looked at: a protected frame behind it does not stop the drop */
+	b.eapol = 1;
+	c.dhcp = 1;
+	CHECK(lvwr_ps_replace_oldest(&ad, &tr, 0, &c, FALSE) && a.freed == 1, "plain head dropped");
+	CHECK(tr.tx_queue[0].Head == &b.link && tr.tx_queue[0].Tail == &c.link && tr.tx_queue[0].Number == 2, "new one at the tail");
+	CHECK(!lvwr_ps_replace_oldest(&ad, &tr, 0, &d, FALSE) && !b.freed, "protected frame now at the head");
+}
+
+static void test_droppable(void)
+{
+	CHECK(lvwr_ps_droppable(0, 0, 0, 0, 0), "plain data");
+	CHECK(!lvwr_ps_droppable(1, 0, 0, 0, 0), "U-APSD");
+	CHECK(!lvwr_ps_droppable(0, 1, 0, 0, 0) && !lvwr_ps_droppable(0, 0, 0x04, 0, 0)
+		&& !lvwr_ps_droppable(0, 0, 0, 0x02, 0) && !lvwr_ps_droppable(0, 0, 0, 0, 0x08), "flag bits");
+}
+
 int main(void)
 {
 	test_head_pop();
@@ -235,6 +488,12 @@ int main(void)
 	test_holes();
 	test_timeout();
 	test_cap();
+	test_pool_cap();
+	test_pool_cap_shrinks();
+	test_pool_cap_many_clients();
+	test_droppable();
+	test_drop_oldest_refused();
+	test_drop_oldest_burst();
 	test_timeout_action();
 	test_timeout_remove();
 	test_disassoc();

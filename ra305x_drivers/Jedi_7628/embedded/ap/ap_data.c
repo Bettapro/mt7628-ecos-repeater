@@ -115,6 +115,40 @@ struct reason_id_str{
 
 
 /*
+	LV-WR01M: the PS queue of a sleeping client is at its limit. Drops the oldest packet of the
+	AC of the new one and queues the new one in its place, both under the same lock.
+	The new packet takes over the tx_swq slot (or token) of the oldest: no slot is added, so
+	Number, enqCount, TokenCount and the tx_swq ring stay as they are, and the ring cannot fill
+	however long the burst is. FALSE: nothing done, the caller drops the new packet.
+*/
+BOOLEAN lvwr_ps_replace_oldest(RTMP_ADAPTER *pAd, STA_TR_ENTRY *tr_entry, UCHAR QueIdx, PNDIS_PACKET pPacket, BOOLEAN uapsd)
+{
+	PQUEUE_HEADER pQueue = &tr_entry->tx_queue[QueIdx];
+	PQUEUE_ENTRY pEntry = NULL;
+	PNDIS_PACKET pOld;
+	ULONG IrqFlags = 0;
+
+	RTMP_IRQ_LOCK(&pAd->irq_lock, IrqFlags);
+	if ((pQueue->Head != NULL) && tr_entry->enq_cap)
+	{
+		pOld = QUEUE_ENTRY_TO_PACKET(pQueue->Head);
+		if (lvwr_ps_droppable(uapsd, RTMP_GET_PACKET_MGMT_PKT(pOld), RTMP_GET_PACKET_EAPOL(pOld),
+				RTMP_GET_PACKET_DHCP(pOld), RTMP_GET_PACKET_WAI(pOld)))
+		{
+			pEntry = RemoveHeadQueue(pQueue);
+			InsertTailQueueAc(pAd, tr_entry, pQueue, PACKET_TO_QUEUE_ENTRY(pPacket));
+		}
+	}
+	RTMP_IRQ_UNLOCK(&pAd->irq_lock, IrqFlags);
+
+	if (pEntry == NULL)
+		return FALSE;
+	RELEASE_NDIS_PACKET(pAd, QUEUE_ENTRY_TO_PACKET(pEntry), NDIS_STATUS_FAILURE);
+	return TRUE;
+}
+
+
+/*
 	========================================================================
 	Routine Description:
 		This routine is used to do packet parsing and classification for Tx packet 
@@ -159,6 +193,7 @@ INT APSendPacket(RTMP_ADAPTER *pAd, PNDIS_PACKET pPacket)
 	struct wifi_dev *wdev;
 	enum pkt_tx_status drop_reason = 0;	
 	INT ret=0;
+	BOOLEAN ps_queued = FALSE;	/* LV-WR01M: already in tx_queue, in place of the oldest one */
 	
 
 	RTMP_QueryPacketInfo(pPacket, &PacketInfo, &pSrcBufVA, &SrcBufLen);
@@ -372,16 +407,30 @@ INT APSendPacket(RTMP_ADAPTER *pAd, PNDIS_PACKET pPacket)
 					goto drop_pkt;
 				}
 			} else if ((tr_entry->EntryType != ENTRY_CAT_MCAST) && (tr_entry->PsMode == PWR_SAVE)) {
-				if (lvwr_ps_cap_hit(tr_entry->tx_queue[QID_AC_BE].Number+tr_entry->tx_queue[QID_AC_BK].Number+tr_entry->tx_queue[QID_AC_VI].Number+tr_entry->tx_queue[QID_AC_VO].Number, LVWR_PS_QUEUE_MAX)) {
+				if (lvwr_ps_cap_hit(tr_entry->tx_queue[QID_AC_BE].Number+tr_entry->tx_queue[QID_AC_BK].Number+tr_entry->tx_queue[QID_AC_VI].Number+tr_entry->tx_queue[QID_AC_VO].Number, lvwr_ps_queue_limit())) {
+					BOOLEAN uapsd = FALSE;
+
 					tr_entry->ps_drop_cnt++;
-					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_INFO, ("%s(%d): STA tx_queue full\n", __FUNCTION__, __LINE__));
-					drop_reason = DROP_TXQ_ENQ_FAIL;
-					goto drop_pkt;
+#ifdef UAPSD_SUPPORT
+					uapsd = IS_ENTRY_CLIENT(tr_entry) && UAPSD_MR_IS_UAPSD_AC(&pAd->MacTab.Content[wcid], QueIdx);
+#endif /* UAPSD_SUPPORT */
+					ps_queued = lvwr_ps_replace_oldest(pAd, tr_entry, QueIdx, pPacket, uapsd);
+					if (!ps_queued)
+					{
+						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_INFO, ("%s(%d): STA tx_queue full\n", __FUNCTION__, __LINE__));
+						drop_reason = DROP_TXQ_ENQ_FAIL;
+						goto drop_pkt;
+					}
 				}
 			}
 		}
 #endif /* MT_MAC */
 		
+		if (ps_queued)
+		{
+			/* LV-WR01M: lvwr_ps_replace_oldest() has queued it */
+		}
+		else
 #ifdef UAPSD_SUPPORT
 		if (IS_ENTRY_CLIENT(tr_entry) 
 			&& (tr_entry->PsMode == PWR_SAVE)

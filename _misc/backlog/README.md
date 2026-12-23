@@ -90,6 +90,5 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [IW084](IW084.md) | Beacon queue recovery (`BcnPkt not idle`, `flush result`)... | Wi-Fi behaviour | P3 | to test |
 | [IW085](IW085.md) | "ICV Error" bursts about every 2 h at hh:16 (main router... | Wi-Fi behaviour | P4 | observe |
 | [IS089](IS089.md) | Periodic SNTP step ("clock corrected by 3 s" every few... | Observation | P4 | observe |
-| [IS091](IS091.md) | `CFG_commit: 1 update!` about 1 h after boot (low priority... | Observation | P4 | observe |
 | [IW092](IW092.md) | Guest network minimum signal about -80 dBm: one client... | Settings to apply on the units (not firmware) | P3 | to do |
 | [IW093](IW093.md) | .252 uplink -70/-74 dBm: position or antenna | Settings to apply on the units (not firmware) | P3 | to do |

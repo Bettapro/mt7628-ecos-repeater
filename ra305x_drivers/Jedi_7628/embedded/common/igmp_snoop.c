@@ -1079,6 +1079,8 @@ NDIS_STATUS IgmpPktClone(
 			if ((pSkbClone)
 			)
 			{
+				BOOLEAN ps_queued = FALSE;	/* LV-WR01M: already in tx_queue, in place of the oldest one */
+
 				RTMP_SET_PACKET_WCID(pSkbClone, (UCHAR)pMacEntry->Aid);
 
 //copy APSendPacket() unicast check portion.
@@ -1087,12 +1089,18 @@ NDIS_STATUS IgmpPktClone(
 				{
 						if ((tr_entry->EntryType != ENTRY_CAT_MCAST) && (tr_entry->PsMode == PWR_SAVE))
 						{
-							if (lvwr_ps_cap_hit(tr_entry->tx_queue[QID_AC_BE].Number+tr_entry->tx_queue[QID_AC_BK].Number+tr_entry->tx_queue[QID_AC_VI].Number+tr_entry->tx_queue[QID_AC_VO].Number, LVWR_PS_QUEUE_MAX))
+							if (lvwr_ps_cap_hit(tr_entry->tx_queue[QID_AC_BE].Number+tr_entry->tx_queue[QID_AC_BK].Number+tr_entry->tx_queue[QID_AC_VI].Number+tr_entry->tx_queue[QID_AC_VO].Number, lvwr_ps_queue_limit()))
 							{
 								tr_entry->ps_drop_cnt++;
-								MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(%d): (wcid=%u)STA tx_queue full\n", __FUNCTION__, __LINE__,pMacEntry->wcid));
-								RELEASE_NDIS_PACKET(pAd, pSkbClone, NDIS_STATUS_FAILURE);
-								return NDIS_STATUS_FAILURE;
+								RTMP_SET_PACKET_UP(pSkbClone, UserPriority);
+								/* this path never uses the U-APSD queues */
+								ps_queued = lvwr_ps_replace_oldest(pAd, tr_entry, QueIdx, pSkbClone, FALSE);
+								if (!ps_queued)
+								{
+									MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(%d): (wcid=%u)STA tx_queue full\n", __FUNCTION__, __LINE__,pMacEntry->wcid));
+									RELEASE_NDIS_PACKET(pAd, pSkbClone, NDIS_STATUS_FAILURE);
+									return NDIS_STATUS_FAILURE;
+								}
 							}
 						}
 
@@ -1106,7 +1114,7 @@ NDIS_STATUS IgmpPktClone(
 						RTMP_SET_PACKET_UP(pSkbClone, UserPriority);
 
 
-						if (rtmp_enq_req(pAd, pSkbClone, QueIdx, tr_entry, FALSE, NULL) == FALSE)
+						if (!ps_queued && rtmp_enq_req(pAd, pSkbClone, QueIdx, tr_entry, FALSE, NULL) == FALSE)
 						{
 							MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(%d): (wcid=%u)STA rtmp_enq_req() fail!\n", __FUNCTION__, __LINE__,pMacEntry->wcid));
 							RELEASE_NDIS_PACKET(pAd, pSkbClone, NDIS_STATUS_FAILURE);
