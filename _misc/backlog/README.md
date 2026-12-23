@@ -4,7 +4,7 @@ Updated 23/12/2026, after development on a branch: changes not released and not 
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 133. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 134. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
@@ -86,6 +86,7 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [EN116](EN116.md) | Two configuration lookups per packet check in fil.c | Performance (measure first) | P4 | to test |
 | [EW123](EW123.md) | TX diagnostics cost 10 KB of RAM and reads on every frame | Performance (measure first) | P4 | to do |
 | [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing | Wi-Fi behaviour | P1 | to do |
+| [BW134](BW134.md) | "One MAC per client" mode: first access after a pause fails for about 15 s | Wi-Fi behaviour | P3 | to do |
 | [EW081](EW081.md) | After an uplink drop all AP clients are disassociated and... | Wi-Fi behaviour | P2 | to test |
 | [IW084](IW084.md) | Beacon queue recovery (`BcnPkt not idle`, `flush result`)... | Wi-Fi behaviour | P3 | to test |
 | [IW085](IW085.md) | "ICV Error" bursts about every 2 h at hh:16 (main router... | Wi-Fi behaviour | P4 | observe |
