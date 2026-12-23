@@ -15,6 +15,7 @@
 
 	LV-WR01M 3.6.21: the diagnostics have a runtime log level (lvwr_txd_log), set with
 	"iwpriv ra0 set TxdLog=N" (0 off, 1 error, 2 info, 3 trace; default 2 at every boot, not saved).
+	The command and the messages exist only when LVWR_TXD_DIAG is 1.
 	What each level costs and prints is in the LVWR_LOG_NEED_* table below.
 */
 #ifndef __LVWR_TXD_DIAG_H__
@@ -27,9 +28,10 @@
 #endif
 
 /* D1-D5: self-test of the cache operations, stale line probe, TXD guard, poison check
- * and counters; messages start with "lvwr:", are rate limited and follow the runtime log level */
+ * and counters; messages start with "lvwr:", are rate limited and follow the runtime log level.
+ * Off by default: they cost 10 KB of RAM and reads on every frame (_misc/tools/build.sh --diag) */
 #ifndef LVWR_TXD_DIAG
-#define LVWR_TXD_DIAG 1
+#define LVWR_TXD_DIAG 0
 #endif
 
 /* D6: test injector, leaves a dirty line of JSON-like text in every management cluster

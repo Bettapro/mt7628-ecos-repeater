@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds the firmware from the commits of the repository (work branch main) in an Ubuntu 24.04 container.
 #
-# Usage: _misc/tools/build.sh [ref]       (ref = branch, tag or commit of this repository; default $SRC_REF or HEAD)
+# Usage: _misc/tools/build.sh [--diag] [ref]   (ref = branch, tag or commit of this repository; default $SRC_REF or HEAD)
+#   --diag: diagnostic build with the Wi-Fi TX diagnostics (LVWR_TXD_DIAG 1); output files end in _diag
 #   Env: SRC_REF (same as the argument), CONTAINER (default ecosbuild), OUT_DIR (default <repo>/_misc/build, ignored by git)
 #
 # Run on the host, the script exports the committed tree of the ref (git archive: uncommitted changes of the working tree do
@@ -12,12 +13,22 @@ set -e -o pipefail
 UPSTREAM_COMMIT=3e0ff01e62e8d7c523c480586062c09d0e64c4fc
 SRC_TAR=/router/src.tar
 RUN_OUT=/router/build-out-run
+DIAG=
+SUFFIX=
+REF_ARG=
+for a in "$@"; do
+    case "$a" in
+        --diag) DIAG=--diag; SUFFIX=_diag ;;
+        -*) echo "unknown option $a"; exit 1 ;;
+        *) REF_ARG=$a ;;
+    esac
+done
 
 if [ ! -f /.dockerenv ]; then
     # ---- host side ----
     export MSYS_NO_PATHCONV=1
     ROOT=$(cd "$(dirname "$0")/../.." && { pwd -W 2>/dev/null || pwd; })
-    REF=${1:-${SRC_REF:-HEAD}}
+    REF=${REF_ARG:-${SRC_REF:-HEAD}}
     CONTAINER=${CONTAINER:-ecosbuild}
     OUT_DIR=${OUT_DIR:-$ROOT/_misc/build}
     HASH=$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")
@@ -38,7 +49,7 @@ if [ ! -f /.dockerenv ]; then
     docker exec "$CONTAINER" mkdir -p /router/tools
     docker cp "$TMPW/src.tar" "$CONTAINER:$SRC_TAR"
     docker cp "$ROOT/_misc/tools/build.sh" "$CONTAINER:/router/tools/build.sh"
-    docker exec -w /tmp "$CONTAINER" bash /router/tools/build.sh
+    docker exec -w /tmp "$CONTAINER" bash /router/tools/build.sh $DIAG
     mkdir -p "$OUT_DIR"
     docker cp "$CONTAINER:$RUN_OUT/." "$OUT_DIR/"
     echo "output copied to $OUT_DIR"
@@ -73,6 +84,13 @@ echo "building commit $HASH (this repository is based on upstream ${UPSTREAM_COM
 python3 tools/test_wifi_ui.py > test.log 2>&1 || { tail -40 test.log; echo "TESTS FAILED"; exit 1; }
 tail -3 test.log
 echo "PASS count: $(grep -c PASS test.log)"
+# the tests above check the committed default (off): the switch is turned on afterwards
+if [ -n "$DIAG" ]; then
+    TXD_H=ra305x_drivers/Jedi_7628/embedded/include/os/lvwr_txd_diag.h
+    sed -i 's/^#define LVWR_TXD_DIAG 0$/#define LVWR_TXD_DIAG 1/' "$TXD_H"
+    grep -q '^#define LVWR_TXD_DIAG 1$' "$TXD_H" || { echo "cannot turn LVWR_TXD_DIAG on"; exit 1; }
+    echo "diagnostic build: LVWR_TXD_DIAG 1"
+fi
 sh ra305x_ap_adv/ra305x_router/scripts/mkautoconf.sh
 # the web server refuses (500) pages larger than the limit: better to stop the build
 MAXPG=$(sed -n 's/^#define[[:space:]]*LVWR_ZWEB_PAGE_MAX[[:space:]]*\([0-9]*\).*/\1/p' ra305x_ap_adv/ra305x_router/init/config_options.c)
@@ -97,13 +115,22 @@ m = re.search(r"#define\s+RB_MAX_PAYLOAD\s+\((\d+)U\s*\*\s*(\d+)U\)",
 limit = int(m.group(1)) * int(m.group(2)) + 64   # largest payload that ramboot accepts, plus the uImage header
 if len(d) > limit:
     print("IMAGE TOO LARGE: %d bytes > %d" % (len(d), limit))
-sys.exit(0 if all(ok) and len(d) <= limit else 1)
+# the firmware takes an image for a RAM trial when its header is more than 600 s newer than the time compiled
+# into it (init/health.c): such a release would restart by itself once installed
+built = int(re.search(r"#define\s+SYS_BUILD_TIME\s+(\d+)",
+                      open("ra305x_ap_adv/ra305x_router/include/build_time.h").read()).group(1))
+gap = struct.unpack('>I', d[8:12])[0] - built
+late = not 0 <= gap <= 300
+if late:
+    print("BUILD TIME MISMATCH: image header %d s after SYS_BUILD_TIME (0..300 allowed): "
+          "paused container or clock step during the build, run it again" % gap)
+sys.exit(0 if all(ok) and len(d) <= limit and not late else 1)
 PYEOF
 # output named with the commit hash: image, logs and the xrouter ELF
 rm -rf "$RUN_OUT"
 mkdir -p "$RUN_OUT"
-for f in *.img *.log; do cp -v "$f" "$RUN_OUT/${f%.*}_$SHORT.${f##*.}"; done
-for f in *.bin; do if [ -f "$f" ]; then cp -v "$f" "$RUN_OUT/${f%.*}_$SHORT.${f##*.}"; fi; done
+for f in *.img *.log; do cp -v "$f" "$RUN_OUT/${f%.*}_$SHORT$SUFFIX.${f##*.}"; done
+for f in *.bin; do if [ -f "$f" ]; then cp -v "$f" "$RUN_OUT/${f%.*}_$SHORT$SUFFIX.${f##*.}"; fi; done
 # symbol map (ELF with symbols), needed to decode crashes
-cp -v ra305x_ap_adv/ra305x_router/xrouter "$RUN_OUT/xrouter_$SHORT.elf"
+cp -v ra305x_ap_adv/ra305x_router/xrouter "$RUN_OUT/xrouter_$SHORT$SUFFIX.elf"
 echo "built commit $HASH"
