@@ -53,6 +53,7 @@ long x_bind(int fd, const struct sockaddr_in *a);
 long x_close(int fd);
 long x_open(const char *path);   /* so leitura */
 long x_getrandom(void *b, size_t n);
+int  x_dns_server(int i, uint8_t ip[4]); /* i-th DNS server: 0, or -1 when there is none */
 long x_now(void);                /* segundos, relogio monotonico */
 void x_sleep(unsigned s);
 void x_log(const char *m);       /* stderr + \n */

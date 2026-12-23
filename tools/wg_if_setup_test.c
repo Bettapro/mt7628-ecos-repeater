@@ -1,5 +1,6 @@
 /* wg0 start-up (wg/wg_ecos.c): a failed address setup is retried without attaching the interface again */
 #include <assert.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,17 @@ typedef int cyg_sem_t;
 static cyg_mutex_t lock;
 static cyg_sem_t tx_wake;
 static int attaches, mutex_inits, sem_inits, addr_calls, addr_fails, errors;
+static long now, wd_ok;
+static int delays, delay_limit;
+static jmp_buf gave_up; /* the only way out of a retry that never succeeds */
+
+static long uptime(void) { return now; }
+static void cyg_thread_delay(int ticks)
+{
+	assert(ticks >= 500); /* at least 5 s between two attempts: no busy loop */
+	now += ticks / 100;
+	if (++delays == delay_limit) longjmp(gave_up, 1);
+}
 
 static void cyg_mutex_init(cyg_mutex_t *m) { (void)m; mutex_inits++; }
 static void cyg_semaphore_init(cyg_sem_t *s, int n) { (void)s; (void)n; sem_inits++; }
@@ -37,9 +49,11 @@ static void start(int fails)
 	struct ip_set addr = { 1 };
 	attaches = mutex_inits = sem_inits = addr_calls = errors = 0;
 	addr_fails = fails;
+	now = wd_ok = delays = 0;
+	delay_limit = 100;
 	RESET;
 	early_interface();
-	boot_interface(addr);
+	if (!setjmp(gave_up)) boot_interface(addr);
 }
 
 int main(void)
@@ -53,10 +67,18 @@ int main(void)
 	assert(attaches == 1);
 	assert(mutex_inits == 1 && sem_inits == 1);
 	assert(addr_calls == 2 && if_ready && !errors);
-	/* it keeps failing: still one attach, and the error is reported */
-	start(2);
+	/* it fails several times: retried at intervals until it works; the watchdog time starts then */
+	start(10);
 	assert(attaches == 1 && mutex_inits == 1 && sem_inits == 1);
-	assert(addr_calls == 2 && !if_ready && errors == 1);
+	assert(addr_calls == 11 && if_ready && errors == 1);
+	assert(delays == 9 && wd_ok == now && now == 6 * 5 + 3 * 30);
+	/* it keeps failing: still retrying, one attach, one error message */
+	start(1000);
+	assert(attaches == 1 && mutex_inits == 1 && sem_inits == 1);
+	assert(delays == delay_limit && addr_calls == delay_limit + 1);
+	assert(!if_ready && errors == 1);
+	/* every try prints an error: after ten tries they are 5 minutes apart */
+	assert(now == 6 * 5 + 3 * 30 + (delay_limit - 9) * 300);
 	puts("PASS wg0 attached once, address retried");
 	return 0;
 }

@@ -13,7 +13,7 @@ int      random_bytes(uint8_t *b, size_t n);   /* getrandom ou /dev/urandom */
 int      write_all(int fd, const uint8_t *b, size_t n);
 int      read_all(int fd, uint8_t *b, size_t n, long deadline);
 void     set_timeout(int fd, int opt, long sec);
-/* registro A (ou IP literal), perguntando ao 1o nameserver do resolv.conf */
+/* registro A (ou IP literal), asking the DNS servers in turn */
 int      dns_resolve(const char *host, uint8_t ip[4]);
 /* TCP com prazo de leitura/escrita/connect e keepalive (~1 min); fd ou -1 */
 int      tcp_open(const struct sockaddr_in *a, long timeout_s);

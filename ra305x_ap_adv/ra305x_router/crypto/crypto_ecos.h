@@ -5,7 +5,6 @@
 
 #include <stddef.h>
 
-#define CRYPTO_VFD_BASE 0x4000 /* virtual file descriptors, above any socket */
 
 /* Entropy pool (sys_ecos.c). collect() blocks ~5 s: call from a worker
  * thread at boot; x_getrandom() returns -EAGAIN until it has run. */

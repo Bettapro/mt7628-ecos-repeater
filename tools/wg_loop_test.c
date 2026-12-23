@@ -1,6 +1,6 @@
 /* Host test of the WireGuard rx thread (wg/wg_ecos.c): the watchdog is reached while the
- * WSS endpoint does not resolve, and the UDP endpoint name is looked up again without a
- * session. watchdog_tick, peer_refresh and rx_thread are cut from the source by
+ * WSS endpoint does not resolve, the UDP endpoint name is looked up again without a
+ * session, and the WSS / UDP turns. watchdog_tick, peer_refresh and rx_thread are cut from the source by
  * tools/test_wifi_ui.py and pasted at IMPLEMENTATION; the clock is a variable. */
 #include <arpa/inet.h>
 #include <assert.h>
@@ -11,11 +11,14 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <unistd.h>
+#include "wg_transport.h"
 
-#define WSS_GIVE_UP	180
 #define REKEY_AFTER	120
 #define REJECT_AFTER	180
 #define REKEY_TIMEOUT	5
+#define SILENCE_REKEY	15
+#define SILENCE_RETRY	90
 #define RR_WG		10
 #define MON_CMD_REBOOT	1
 enum { WG_HANDSHAKE, WG_CONNECTED };
@@ -33,7 +36,8 @@ static void cyg_mutex_lock(cyg_mutex_t *m) { (void)m; locked++; }
 static void cyg_mutex_unlock(cyg_mutex_t *m) { (void)m; locked--; }
 static unsigned long long cyg_current_time(void) { return (unsigned long long)clock_s * 100; }
 static long uptime(void) { return clock_s; }
-static void advance(long s) { clock_s += s; if (clock_s > end_s) longjmp(out, 1); }
+static void (*script)(void);	/* what happens to the network as the clock runs */
+static void advance(long s) { clock_s += s; if (script) script(); if (clock_s > end_s) longjmp(out, 1); }
 static void cyg_thread_delay(int t) { advance(t / 100); }
 static void diag_printf(const char *fmt, ...) { (void)fmt; }
 static void restart_reason_set(int r, int d) { reason = r; detail = d; }
@@ -48,7 +52,7 @@ static int dns_resolve(const char *host, uint8_t ip[4])
 }
 
 static int state = WG_HANDSHAKE, wss, wss_fd = -1, wss_fails, sock = -1;
-static long wss_since, wss_up, wd_ok, sess_time = -1, init_time = -1, last_tx;
+static long wss_up, wd_ok, sess_time = -1, init_time = -1, last_tx, unanswered = -1;
 static int wd_minutes, wd_fired;
 static unsigned keepalive;
 static struct sockaddr_in peer_addr;
@@ -58,17 +62,47 @@ static struct { unsigned char rx_buf[64], rx_plain[64], tx_plain[64], tx_buf[64]
 static const char *wss_why = "";
 
 static void set_status(int s, const char *m) { state = s; (void)m; }
-static int wss_to_udp(void) { return -1; }	/* needs the name too */
-static int wss_connect(void) { return -1; }
-static void wss_drop(void) { wss_fd = -1; }
-static long wss_recv(uint8_t *d, size_t cap) { (void)d; (void)cap; advance(1); return 0; }
-static long stub_recv(int s, void *d, size_t n, int f) { (void)s; (void)d; (void)n; (void)f; advance(1); return 0; }
+/* the network as the transports see it */
+static int uplink, tcp_blocked, udp_blocked, tcp_dead, reset_on_down;
+static char ws_buf, *ws;
+static int to_udp, to_wss, connects, drops;
+static long to_udp_at, to_wss_at;
+static int wss_to_udp(void)
+{
+	if (!uplink) return -1;
+	wss = 0; wss_fd = -1; init_time = -1;
+	to_udp++; to_udp_at = clock_s;
+	return 0;
+}
+static void udp_to_wss(void) { wss = 1; init_time = -1; to_wss++; to_wss_at = clock_s; }
+static int wss_connect(void)
+{
+	connects++;
+	if (!uplink) return -2;
+	if (tcp_blocked) return -1;
+	wss_fd = 3; tcp_dead = 0;
+	return 0;
+}
+static void wss_drop(void) { wss_fd = -1; drops++; }
+static int path_up(void) { return uplink && (wss ? !tcp_dead && !tcp_blocked : !udp_blocked); }
+static int pending; /* a handshake waits for its answer */
+static long wss_recv(uint8_t *d, size_t cap) { (void)d; (void)cap; advance(1); if (reset_on_down && !uplink) return -1; if (pending && path_up()) { pending = 0; return 1; } return 0; }
+static long stub_recv(int s, void *d, size_t n, int f) { (void)s; (void)d; (void)n; (void)f; advance(1); if (pending && path_up()) { pending = 0; return 1; } return 0; }
 #define recv stub_recv
 static int session_usable(void) { return usable; }
-static void send_initiation(void) { init_time = clock_s; }
+static int inits;
+static long init_first, init_last;
+static void send_initiation(void)
+{
+	assert(!inits || clock_s - init_last >= REKEY_TIMEOUT);
+	if (!inits++) init_first = clock_s;
+	init_last = init_time = clock_s;
+	pending = 1;
+}
 static void send_raw(const unsigned char *b, size_t n) { (void)b; (void)n; }
-static int wg_msg_type(const unsigned char *b, size_t n) { (void)b; (void)n; return 0; }
-static int wg_consume_response(void *w, const unsigned char *b, size_t n) { (void)w; (void)b; (void)n; return -1; }
+static int wg_msg_type(const unsigned char *b, size_t n) { (void)b; (void)n; return 2; }
+/* the reply of a peer: a new session */
+static int wg_consume_response(void *w, const unsigned char *b, size_t n) { (void)b; (void)n; *(int *)w = 1; return 0; }
 static size_t wg_encrypt(void *w, const unsigned char *p, size_t n, unsigned char *o) { (void)w; (void)p; (void)o; return n; }
 static long wg_decrypt(void *w, const unsigned char *b, size_t n, unsigned char *p) { (void)w; (void)b; (void)n; (void)p; return 0; }
 static void wg_if_input(const unsigned char *p, int n) { (void)p; (void)n; }
@@ -83,49 +117,138 @@ static void run_until(long t)
 
 static void reset(int use_wss, int minutes)
 {
-	clock_s = 1000; wss = use_wss; wd_minutes = minutes; wd_fired = 0; wd_ok = clock_s;
+	clock_s = 10000; wss = use_wss; wd_minutes = minutes; wd_fired = 0; wd_ok = clock_s;
 	reboots = reason = detail = lookups = dns_fails = locked = usable = 0;
-	peer_ok = peer_tried = 0; init_time = -1; state = WG_HANDSHAKE;
+	peer_ok = peer_tried = 0; init_time = -1; unanswered = -1; sess_time = -1; wg.have_session = 0; inits = 0; state = WG_HANDSHAKE;
 	peer_addr.sin_addr.s_addr = inet_addr("198.51.100.1");
 	memcpy(dns_ip, &peer_addr.sin_addr, 4);
+	ws = use_wss ? &ws_buf : 0; wss_fd = -1; wss_fails = 0;
+	uplink = tcp_blocked = udp_blocked = tcp_dead = reset_on_down = pending = 0;
+	to_udp = to_wss = connects = drops = 0;
+	script = 0;
+}
+
+/* the uplink is away from 10100 to 10400 */
+static void outage(void) { uplink = clock_s < 10100 || clock_s >= 10400; }
+/* away from the start */
+static void late_uplink(void) { uplink = clock_s >= 10300; }
+/* the NAT state on the way is lost once: no error, nothing gets through */
+static void silent_death(void)
+{
+	static int done;
+	if (clock_s < 10100) done = 0;
+	else if (!done) done = tcp_dead = 1;
+}
+
+static void transports(void)
+{
+	/* WSS: an uplink away for 5 minutes, then back: WSS again, UDP never tried */
+	reset(1, 0);
+	uplink = reset_on_down = 1; script = outage;
+	run_until(10000 + 600);
+	assert(!to_udp && wss && state == WG_CONNECTED && connects > 2);
+	reset(1, 0);
+	script = late_uplink;
+	run_until(10000 + 500);
+	assert(!to_udp && wss && state == WG_CONNECTED);
+
+	/* a TCP connection dead without a word: closed when the session expires, WSS first */
+	reset(1, 0);
+	uplink = 1; script = silent_death;
+	run_until(10000 + 600);
+	assert(drops == 1 && connects == 2 && !to_udp && wss && state == WG_CONNECTED);
+
+	/* HTTPS and UDP both blocked: the two take turns, about 3 minutes each */
+	reset(1, 0);
+	uplink = tcp_blocked = udp_blocked = 1;
+	run_until(10000 + 900);
+	assert(to_udp >= 2 && to_wss >= 2 && to_udp - to_wss <= 1);
+	assert(connects < 40);	/* growing waits, no busy loop */
+	reset(1, 0);
+	uplink = tcp_blocked = udp_blocked = 1;
+	run_until(10000 + 400);
+	assert(to_udp == 1 && to_wss == 1 && to_udp_at >= 10180 && to_udp_at <= 10245);
+	assert(to_wss_at - to_udp_at >= 180 && to_wss_at - to_udp_at <= 182);
+
+	/* HTTPS blocked, UDP fine: the UDP session stays */
+	reset(1, 0);
+	uplink = tcp_blocked = 1;
+	run_until(10000 + 3000);
+	assert(to_udp == 1 && !to_wss && !wss && state == WG_CONNECTED);
+
+	/* UDP chosen in the settings: never changed */
+	reset(0, 0);
+	uplink = udp_blocked = 1;
+	run_until(10000 + 2000);
+	assert(!to_udp && !to_wss && !wss);
 }
 
 int main(void)
 {
 	/* WSS, nothing resolves: the watchdog still restarts, with its own reason */
 	reset(1, 5);
-	run_until(1000 + 1000);
+	run_until(10000 + 1000);
 	assert(reboots == 1 && reason == RR_WG && detail == 5);
-	assert(reboot_at >= 1000 + 300 && reboot_at <= 1000 + 370);
+	assert(reboot_at >= 10000 + 300 && reboot_at <= 10000 + 370);
 	assert(!lookups);
 	/* watchdog off: no restart */
 	reset(1, 0);
-	run_until(1000 + 1000);
+	run_until(10000 + 1000);
 	assert(!reboots && !reason);
+
+	/* never in the first hour after start: the tunnel keeps retrying, the restart comes after it */
+	reset(1, 5);
+	clock_s = wd_ok = 100;
+	run_until(3599);
+	assert(!reboots);
+	run_until(3700);
+	assert(reboots == 1 && reason == RR_WG && reboot_at >= 3600 && reboot_at <= 3670);
 
 	/* UDP: nothing before 60 s, then one lookup a minute */
 	reset(0, 0);
-	run_until(1000 + 59);
+	run_until(10000 + 59);
 	assert(!lookups);
 	reset(0, 0);
-	run_until(1000 + 300);
+	run_until(10000 + 300);
 	assert(lookups >= 4 && lookups <= 5);
 	/* a new address replaces the old one and the handshake starts at once */
 	reset(0, 0);
 	dns_ip[3] = 2;
-	run_until(1000 + 61);
+	run_until(10000 + 61);
 	assert(peer_addr.sin_addr.s_addr == inet_addr("198.51.100.2") && !locked);
 	/* a failed lookup keeps the address in use */
 	reset(0, 0);
 	dns_ip[3] = 2; dns_fails = 1;
-	run_until(1000 + 200);
+	run_until(10000 + 200);
 	assert(lookups >= 2 && peer_addr.sin_addr.s_addr == inet_addr("198.51.100.1"));
 	/* with a session: never */
 	reset(0, 0);
 	usable = 1;
-	run_until(1000 + 600);
+	run_until(10000 + 600);
 	assert(!lookups);
 
-	puts("PASS: WireGuard watchdog while DNS fails, UDP endpoint looked up again");
+	/* a session and no traffic: no handshake before the rekey time */
+	reset(0, 0);
+	wg.have_session = usable = 1; sess_time = clock_s;
+	run_until(10000 + 100);
+	assert(!inits);
+	/* data sent and nothing back: a handshake after 15 s, one every 5 s at most */
+	reset(0, 0);
+	wg.have_session = usable = 1; sess_time = clock_s; unanswered = clock_s;
+	run_until(10000 + 14);
+	assert(!inits);
+	reset(0, 0);
+	wg.have_session = usable = 1; sess_time = clock_s; unanswered = clock_s;
+	run_until(10000 + 110);
+	assert(init_first == 10000 + 15 && inits >= 17 && inits <= 18 && init_last < 10000 + SILENCE_REKEY + SILENCE_RETRY);
+	/* and no longer: the rekey time takes over */
+	reset(0, 0);
+	wg.have_session = usable = 1; sess_time = clock_s + 1000; unanswered = clock_s - 200;
+	run_until(10000 + 100);
+	assert(!inits);
+
+	transports();
+
+	puts("PASS: WireGuard watchdog while DNS fails, UDP endpoint looked up again, WSS and UDP in turns");
 	return 0;
 }

@@ -105,42 +105,55 @@ void set_timeout(int fd, int opt, long sec)
 }
 
 
+/* A server that does not answer costs DNS_TRY_S seconds, then the next one is asked. The
+ * whole lookup (DNS_TRIES waits) stays within the time budget of one SNTP attempt
+ * (wg/wg_sntp_budget.h). */
+#define DNS_SERVERS	4
+#define DNS_TRIES	3
+#define DNS_TRY_S	2
+
+/* one query to one server: 0 address in ip, 1 answered without an address, -1 no usable reply */
+static int dns_ask(int fd, const uint8_t ns[4], const uint8_t *q, size_t qn, uint8_t ip[4])
+{
+	struct sockaddr_in to;
+	addr4(&to, ns, 53);
+	if (x_sendto(fd, q, qn, &to) < 0) return -1;
+	uint8_t r[512];
+	long n = x_recv(fd, r, sizeof r, 0);
+	if (n < 12 || r[0] != q[0] || r[1] != q[1] || (r[3] & 0x0f)) return -1;
+	unsigned an = (unsigned)r[6] << 8 | r[7];
+	size_t i = qn; /* skip the question, the same as ours */
+	for (unsigned k = 0; k < an && i + 12 <= (size_t)n; k++) {
+		if ((r[i] & 0xc0) == 0xc0) i += 2;
+		else {
+			while (i < (size_t)n && r[i]) i += (size_t)r[i] + 1;
+			i++;
+		}
+		if (i + 10 > (size_t)n) break;
+		unsigned typ = (unsigned)r[i] << 8 | r[i + 1];
+		unsigned len = (unsigned)r[i + 8] << 8 | r[i + 9];
+		i += 10;
+		if (i + len > (size_t)n) break;
+		if (typ == 1 && len == 4) {
+			for (int j = 0; j < 4; j++) ip[j] = r[i + j];
+			return 0;
+		}
+		i += len;
+	}
+	return 1;
+}
+
+/* No static buffers: the WireGuard and sched threads both look names up. */
 int dns_resolve(const char *host, uint8_t ip[4])
 {
 	if (parse_ip4(ip, host) == 0) return 0;
 
-	uint8_t ns[4] = { 127, 0, 0, 1 };
-	long f = x_open("/etc/resolv.conf");
-	if (f >= 0) {
-		static char rc[1024];
-		long n = x_read((int)f, rc, sizeof rc - 1);
-		x_close((int)f);
-		rc[n > 0 ? n : 0] = 0;
-		for (char *l = rc; *l;) {
-			char *e = l;
-			while (*e && *e != '\n') e++;
-			char c = *e;
-			*e = 0;
-			char *p = l;
-			while (*p == ' ' || *p == '\t') p++;
-			const char *kw = "nameserver";
-			int k = 0;
-			while (kw[k] && p[k] == kw[k]) k++;
-			if (!kw[k]) {
-				p += k;
-				while (*p == ' ' || *p == '\t') p++;
-				char *q = p;
-				while (*q && *q != ' ' && *q != '\t' && *q != '\r') q++;
-				*q = 0;
-				if (parse_ip4(ns, p) == 0) break;
-				ns[0] = 127, ns[1] = 0, ns[2] = 0, ns[3] = 1;
-			}
-			*e = c;
-			l = c ? e + 1 : e;
-		}
-	}
+	uint8_t ns[DNS_SERVERS][4] = { { 127, 0, 0, 1 } };
+	int count = 0;
+	while (count < DNS_SERVERS && !x_dns_server(count, ns[count])) count++;
+	if (!count) count = 1;
 
-	/* consulta: cabecalho + nome + A IN */
+	/* query: header + name + A IN */
 	uint8_t q[300];
 	size_t qn = 12;
 	if (random_bytes(q, 2)) return -1;
@@ -160,39 +173,12 @@ int dns_resolve(const char *host, uint8_t ip[4])
 
 	long fd = x_socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (fd < 0) return -1;
-	set_timeout((int)fd, SO_RCVTIMEO, 3);
-	struct sockaddr_in to;
-	addr4(&to, ns, 53);
-	int ok = -1;
-	for (int tries = 0; tries < 3 && ok < 0; tries++) {
-		if (x_sendto((int)fd, q, qn, &to) < 0) continue;
-		uint8_t r[512];
-		long n = x_recv((int)fd, r, sizeof r, 0);
-		if (n < 12 || r[0] != q[0] || r[1] != q[1] || (r[3] & 0x0f)) continue;
-		unsigned an = (unsigned)r[6] << 8 | r[7];
-		size_t i = qn; /* pula a pergunta (igual a nossa) */
-		for (unsigned k = 0; k < an && i + 12 <= (size_t)n; k++) {
-			if ((r[i] & 0xc0) == 0xc0) i += 2;
-			else {
-				while (i < (size_t)n && r[i]) i += (size_t)r[i] + 1;
-				i++;
-			}
-			if (i + 10 > (size_t)n) break;
-			unsigned typ = (unsigned)r[i] << 8 | r[i + 1];
-			unsigned len = (unsigned)r[i + 8] << 8 | r[i + 9];
-			i += 10;
-			if (i + len > (size_t)n) break;
-			if (typ == 1 && len == 4) {
-				for (int j = 0; j < 4; j++) ip[j] = r[i + j];
-				ok = 0;
-				break;
-			}
-			i += len;
-		}
-		if (ok < 0) break; /* respondeu sem registro A */
-	}
+	set_timeout((int)fd, SO_RCVTIMEO, DNS_TRY_S);
+	int res = -1;
+	for (int t = 0; t < DNS_TRIES && res < 0; t++)
+		res = dns_ask((int)fd, ns[t % count], q, qn, ip);
 	x_close((int)fd);
-	return ok;
+	return res ? -1 : 0;
 }
 
 int tcp_open(const struct sockaddr_in *a, long timeout_s)

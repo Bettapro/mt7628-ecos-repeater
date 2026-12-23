@@ -19,6 +19,8 @@
 #include "wg_ecos.h"
 #include "wg_time.h"
 #include "wg_sntp_budget.h"
+#include "wg_transport.h"
+#include <time_server.h>
 #include <health.h>	/* wd_alive */
 #include <restart_reason.h>
 #include "c25519.h"
@@ -40,6 +42,8 @@ extern void CFG_get_mac(int id, char *dp);
 #define REKEY_AFTER     120  /* s: start a new handshake */
 #define REJECT_AFTER    180  /* s: stop using a session */
 #define REKEY_TIMEOUT   5    /* s: retry an unanswered initiation */
+#define SILENCE_REKEY   15  /* s: data sent and nothing back: start a new handshake */
+#define SILENCE_RETRY   90  /* s: retried this long, then only the timers above */
 
 static volatile int state = WG_OFF;
 static char status[128] = "Disabled";
@@ -53,6 +57,8 @@ static int sock = -1;
 static struct sockaddr_in peer_addr;
 static unsigned keepalive;
 static long sess_time = -1, init_time = -1, last_tx;
+/* uptime of the first data sent since the peer was last heard; -1 = nothing waiting */
+static long unanswered = -1;
 static uint64_t last_tai_ns;
 static unsigned long clock_base_unix;
 static long clock_base_up; /* unix = base_unix + (uptime - base_up), modulo 2^32 */
@@ -80,7 +86,9 @@ const char *wg_ecos_wss_error(void) { return wss_error; }
 /* Watchdog: with SYS_WG_WATCHDOG minutes > 0, restart the device when the
  * tunnel has had no session for that long (counted from start-up or from the
  * last connected moment). A restart retries everything from scratch (uplink,
- * DHCP, DNS, WSS) and needs nobody on site. */
+ * DHCP, DNS, WSS) and needs nobody on site. Never in the first hour after
+ * start, like the other watchdogs: a server that stays unreachable must not
+ * restart the unit, and cut its clients, every few minutes. */
 static long wd_ok;          /* uptime of the last moment with a session */
 static int wd_minutes, wd_fired;
 static void watchdog_tick(void)
@@ -88,7 +96,7 @@ static void watchdog_tick(void)
 	long now = (long)(cyg_current_time() / 100);
 	if (!wd_minutes || wd_fired) return;
 	if (state == WG_CONNECTED) { wd_ok = now; return; }
-	if (now - wd_ok >= (long)wd_minutes * 60) {
+	if (now - wd_ok >= (long)wd_minutes * 60 && now >= 3600) {
 		wd_fired = 1;
 		diag_printf("wg: no session for %d minutes, restarting (watchdog)\n", wd_minutes);
 		restart_reason_set(RR_WG, wd_minutes);
@@ -167,7 +175,7 @@ static int sntp_ask(const char *server, const char **why, cyg_tick_count_t start
 
 	*why = "name not resolved (DNS)";
 	if (dns_resolve(server, ip)) return -1;
-	/* dns_resolve (crypto/util.c) has its own timeout, up to 3 x 3 s: it cannot be cut here,
+	/* dns_resolve (crypto/util.c) has its own timeout, up to 3 x 2 s: it cannot be cut here,
 	 * so the budget is checked again afterwards */
 	if (!wg_sntp_rcv_timeout(wg_sntp_left((unsigned long)start, (unsigned long)cyg_current_time(), WG_SNTP_BUDGET_TICKS), &sec, &usec)) {
 		*why = "time budget used up";
@@ -215,6 +223,7 @@ static int sntp_sync(int feed_wd)
 	static const char *const servers[] = { "pool.ntp.org", "time.google.com", "time.cloudflare.com" };
 	static int failures;
 	const char *why = "";
+	char own[TIME_SERVER_MAX + 1] = "";
 	unsigned int i;
 
 	/* The whole attempt is limited to WG_SNTP_BUDGET_TICKS (a server in progress may overrun
@@ -222,6 +231,18 @@ static int sntp_sync(int feed_wd)
 	 * wg_ecos_unix_time, init/sched.c): that thread feeds WD_SCHED after every server. The
 	 * WireGuard thread passes 0: it must not feed the watchdog of a sched thread that may be stuck. */
 	cyg_tick_count_t start = cyg_current_time();
+
+	/* the server of the settings first. The built-in ones then get the whole budget again:
+	 * a dead server or name in the settings must not leave the device without the time */
+	CFG_get_strn(CFG_SYS_NTPSRV, own, sizeof own);
+	if (own[0]) {
+		int r = sntp_ask(own, &why, start);
+		if (feed_wd)
+			wd_alive(WD_SCHED);
+		if (r == 0)
+			return 0;
+		start = cyg_current_time();
+	}
 
 	for (i = 0; i < sizeof(servers) / sizeof(servers[0]); i++) {
 		int r;
@@ -236,7 +257,7 @@ static int sntp_sync(int feed_wd)
 			return 0;
 	}
 	if (failures++ < 5)
-		diag_printf("time: SNTP failed (%s from %s and the others)\n", why, servers[0]);
+		diag_printf("time: SNTP failed (%s from %s and the others)\n", why, own[0] ? own : servers[0]);
 	return -1;
 }
 
@@ -292,15 +313,13 @@ static void timestamp(uint8_t out[12])
  * Writers hold `lock`; the rx thread reads without it. A KeyUpdate answered
  * inside tls_read could race a write, but the server (rustls) never asks. */
 static int wss, wss_fd = -1, wss_fails;
-static long wss_since;      /* start of the current attempt to get a session over WSS */
-#define WSS_GIVE_UP 180     /* seconds without a session before falling back to UDP */
 static char wss_host[80], wss_name[80], wss_path[96];
 static char peer_host[80];  /* endpoint name, looked up again in UDP mode */
 static uint8_t wss_key[32];
 static unsigned wss_port;
 /* TLS connection and WebSocket buffers: allocated by the boot thread only
- * for the wss transport, freed by the rx thread after a fallback to UDP
- * (from then on nobody uses them: writers check wss under the lock) */
+ * for the wss transport and kept while UDP stands in for it (writers check
+ * wss under the lock), as WSS is tried again later */
 struct wss_io {
 	tls_conn conn;
 	uint8_t rx[4096], out[TX_BUF_LEN + 14];
@@ -322,7 +341,8 @@ static void send_raw(const unsigned char *b, size_t n)
 	last_tx = uptime();
 }
 
-/* TCP + TLS + WebSocket upgrade; 0 or -1 (status says why) */
+/* TCP + TLS + WebSocket upgrade; 0, -1 (status says why) or -2 when the
+ * server could not even be tried (name not resolved, no route) */
 static int wss_connect(void)
 {
 	char *req = ws->req;
@@ -336,14 +356,14 @@ static int wss_connect(void)
 	const char *why = "failed";
 	char first[17];
 
-	if (dns_resolve(wss_host, ip)) { set_status(WG_HANDSHAKE, "WSS: endpoint name not resolved"); return -1; }
+	if (dns_resolve(wss_host, ip)) { set_status(WG_HANDSHAKE, "WSS: endpoint name not resolved"); return -2; }
 	addr4(&a, ip, 443);
 	a.sin_len = sizeof a;
 	fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0) {
 		snprintf(m, sizeof m, "WSS: no free socket (errno %d)", errno);
 		set_status(WG_HANDSHAKE, m);
-		return -1;
+		return -2;
 	}
 	{
 		struct timeval tv = { 15, 0 };
@@ -352,10 +372,12 @@ static int wss_connect(void)
 		setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one);
 	}
 	if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+		/* no route: the uplink is down, which says nothing about WSS */
+		int no_route = errno == ENETUNREACH || errno == EHOSTUNREACH || errno == ENETDOWN || errno == EADDRNOTAVAIL;
 		snprintf(m, sizeof m, "WSS: TCP connection to %s:443 failed (errno %d)", inet_ntoa(a.sin_addr), errno);
 		set_status(WG_HANDSHAKE, m);
 		close(fd);
-		return -1;
+		return no_route ? -2 : -1;
 	}
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 	err = tls_handshake(&ws->conn, fd, wss_name, 0, 0, wss_key, x_now() + 30);
@@ -406,8 +428,8 @@ fail:
 	return -1;
 }
 
-/* WSS did not give a session in time: carry on over UDP until the next
- * restart, so the device stays reachable through the tunnel. */
+/* WSS did not give a session in time: try UDP, so the device stays
+ * reachable through the tunnel. */
 static int wss_to_udp(void)
 {
 	struct timeval tv = { 1, 0 };
@@ -429,13 +451,23 @@ static int wss_to_udp(void)
 	wss = 0;
 	init_time = -1;
 	cyg_mutex_unlock(&lock);
-	/* wss is 0 for every writer now: give the TLS memory back (keys wiped) */
+	/* wss is 0 for every writer now: wipe the TLS keys */
 	memset(&ws->conn, 0, sizeof ws->conn);
-	free(ws);
-	ws = 0;
-	set_status(WG_HANDSHAKE, "WSS did not connect in 3 minutes; using UDP until the next restart");
+	set_status(WG_HANDSHAKE, "No session over WSS in 3 minutes; trying UDP");
 	diag_printf("wg: WSS gave up, falling back to UDP\n");
 	return 0;
+}
+
+/* No session over UDP either: back to WSS, which the settings ask for. */
+static void udp_to_wss(void)
+{
+	cyg_mutex_lock(&lock);
+	if (sock >= 0) close(sock);
+	sock = -1;
+	wss = 1;
+	init_time = -1;
+	cyg_mutex_unlock(&lock);
+	set_status(WG_HANDSHAKE, "No session over UDP in 3 minutes; trying WSS");
 }
 
 static void wss_drop(void)
@@ -516,6 +548,7 @@ static void tx_thread(cyg_addrword_t arg)
 			if (session_usable()) {
 				m = wg_encrypt(&wg, io->tx_plain, (size_t)n, io->tx_buf);
 				send_raw(io->tx_buf, m);
+				if (unanswered < 0) unanswered = uptime();
 			}
 			cyg_mutex_unlock(&lock);
 		}
@@ -545,21 +578,35 @@ static void peer_refresh(long now)
 static void rx_thread(cyg_addrword_t arg)
 {
 	struct timeval tv = { 1, 0 };
-	long n, p, now;
+	long n, p, now, silent;
+	wg_transport tr;
+	int reach = 0, expired, r;
 	char m[128];
 	(void)arg;
 
 	if (!wss) setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-	wss_since = peer_ok = uptime();
+	peer_ok = uptime();
+	wg_transport_start(&tr, uptime());
 	for (;;) {
 		/* first: the WSS branch below skips the rest of the loop while DNS or the server fail */
 		watchdog_tick();
+		/* ws: the settings ask for WSS, UDP only stands in and the two take turns */
+		if (ws) {
+			switch (wg_transport_step(&tr, uptime(), wss, state == WG_CONNECTED, reach)) {
+			case WG_T_TO_UDP:
+				wss_to_udp();
+				break;
+			case WG_T_TO_WSS:
+				udp_to_wss();
+				reach = wss_fails = 0;
+				break;
+			}
+		}
 		if (wss) {
-			/* no WireGuard session over WSS for 3 minutes: fall back to UDP */
-			if (state != WG_CONNECTED && uptime() - wss_since > WSS_GIVE_UP && !wss_to_udp())
-				continue;
 			if (wss_fd < 0) {
-				if (wss_connect()) {
+				r = wss_connect();
+				reach = r != -2;
+				if (r) {
 					/* 5 s, 10 s, 20 s ... up to 60 s between attempts */
 					int d = 500 << (wss_fails < 4 ? wss_fails : 4);
 					wss_fails++;
@@ -576,7 +623,7 @@ static void rx_thread(cyg_addrword_t arg)
 				snprintf(why, sizeof why, "WSS: connection lost (%s, errno %d, %ld s after opening); reconnecting",
 				         wss_why, errno, uptime() - wss_up);
 				wss_drop();
-				if (state == WG_CONNECTED) wss_since = uptime(); /* a working path gets 3 more minutes */
+				reach = 0; /* until the next attempt shows otherwise */
 				set_status(WG_HANDSHAKE, why);
 				continue;
 			}
@@ -591,6 +638,7 @@ static void rx_thread(cyg_addrword_t arg)
 				if (!wg_consume_response(&wg, io->rx_buf, (size_t)n)) {
 					sess_time = now;
 					init_time = -1;
+					unanswered = -1;
 					snprintf(m, sizeof m, wss ? "Connected to %s:%u (WSS)" : "Connected to %s:%u", inet_ntoa(peer_addr.sin_addr), ntohs(peer_addr.sin_port));
 					set_status(WG_CONNECTED, m);
 					/* confirm the session to the responder right away */
@@ -599,6 +647,7 @@ static void rx_thread(cyg_addrword_t arg)
 				break;
 			case 4:
 				p = wg_decrypt(&wg, io->rx_buf, (size_t)n, io->rx_plain);
+				if (p >= 0) unanswered = -1; /* a keepalive counts too */
 				if (p > 0) {
 					cyg_mutex_unlock(&lock);
 					wg_if_input(io->rx_plain, (int)p);
@@ -610,14 +659,25 @@ static void rx_thread(cyg_addrword_t arg)
 			}
 		}
 		/* timers */
-		if (!wg.have_session || now - sess_time >= REKEY_AFTER) {
+		/* a restarted peer has lost the session and drops our data without a word; its
+		 * answer to data is at the latest a keepalive after 10 s */
+		silent = unanswered < 0 ? 0 : now - unanswered;
+		if (!wg.have_session || now - sess_time >= REKEY_AFTER || (silent >= SILENCE_REKEY && silent < SILENCE_REKEY + SILENCE_RETRY)) {
 			if (init_time < 0 || now - init_time >= REKEY_TIMEOUT) send_initiation();
 		}
-		if (wg.have_session && sess_time >= 0 && now - sess_time >= REJECT_AFTER && state == WG_CONNECTED)
+		expired = 0;
+		if (wg.have_session && sess_time >= 0 && now - sess_time >= REJECT_AFTER && state == WG_CONNECTED) {
 			set_status(WG_HANDSHAKE, "Session expired; peer not answering handshakes");
+			expired = wss;
+		}
 		if (keepalive && session_usable() && now - last_tx >= (long)keepalive)
 			send_raw(io->tx_buf, wg_encrypt(&wg, io->tx_plain, 0, io->tx_buf));
 		cyg_mutex_unlock(&lock);
+		if (expired) {
+			/* the TCP path may have died without a word: a new connection before anything else */
+			wss_drop();
+			reach = wss_fails = 0;
+		}
 		peer_refresh(now);
 	}
 }
@@ -756,7 +816,6 @@ static void boot(void)
 	CFG_get_str(CFG_SYS_WG_WATCHDOG, val);
 	wd_minutes = atoi(val);
 	if (wd_minutes < 0 || wd_minutes > 1440) wd_minutes = 0;
-	wd_ok = uptime();
 	CFG_get_str(CFG_SYS_WG_KEEPALIVE, val);
 	keepalive = (unsigned)atoi(val);
 	if (keepalive > 3600) keepalive = 25;
@@ -765,8 +824,15 @@ static void boot(void)
 	memset(key, 0, sizeof key);
 	memset(psk, 0, sizeof psk);
 
-	/* interface first, so the address and route exist even before the peer answers */
-	if (!if_setup(&addr)) { set_status(WG_ERROR, "Could not configure wg0"); return; }
+	/* interface first, so the address and route exist even before the peer answers.
+	 * A failed address setup is retried without limit: the tunnel watchdog only runs
+	 * after it, so a permanent failure cannot restart the device over and over. Every try
+	 * prints an error, so a lasting failure is tried rarely to keep the log readable */
+	for (tries = 0; !if_setup(&addr); tries++) {
+		if (!tries) set_status(WG_ERROR, "Could not configure wg0, retrying");
+		cyg_thread_delay(tries < 6 ? 500 : tries < 9 ? 3000 : 30000);
+	}
+	wd_ok = uptime(); /* the watchdog time does not include the retries above */
 
 	set_status(WG_CLOCK, "Waiting for network time (SNTP) and the endpoint address");
 	for (tries = 0; ; tries++) {

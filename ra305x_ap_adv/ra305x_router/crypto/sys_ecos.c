@@ -1,5 +1,5 @@
 /* sys.h on eCos (MT7628KN extender firmware): BSD sockets, poll() over
- * select(), a virtual resolv.conf with the DHCP DNS server, and an entropy
+ * select(), the DNS servers of the uplink, and an entropy
  * pool for x_getrandom. Returns >= 0 on success, -errno on error. */
 #include <cyg/kernel/kapi.h>
 #include <network.h>
@@ -12,8 +12,6 @@
 #include "sys.h"
 #include "blake2s.h"
 #include "crypto_ecos.h"
-
-static long vfile_read(void *b, size_t n);
 
 /* The call is evaluated exactly once: as a macro that used its argument
  * twice, every socket(), connect() and write() ran twice (two sockets per
@@ -77,7 +75,6 @@ long x_poll(struct pollfd *fds, unsigned n, int ms)
 
 long x_read(int fd, void *b, size_t n)
 {
-	if (fd >= CRYPTO_VFD_BASE) return vfile_read(b, n);
 	return RET(read(fd, b, n));
 }
 
@@ -113,34 +110,24 @@ long x_bind(int fd, const struct sockaddr_in *a)
 
 long x_close(int fd)
 {
-	if (fd >= CRYPTO_VFD_BASE) return 0;
 	return RET(close(fd));
 }
 
-/* Only /etc/resolv.conf exists: the DNS server from the upstream DHCP,
- * re-read on every lookup. One reader at a time (dns_resolve). */
-static char resolv[40];
-static size_t resolv_off;
-
+/* No files: random_bytes (util.c) has only /dev/urandom to fall back on, and there is none. */
 long x_open(const char *path)
 {
-	struct in_addr a;
-	if (strcmp(path, "/etc/resolv.conf")) return -ENOENT;
-	a.s_addr = DNS_group_get(0);
-	if (!a.s_addr) return -ENOENT;
-	snprintf(resolv, sizeof resolv, "nameserver %s\n", inet_ntoa(a));
-	resolv_off = 0;
-	return CRYPTO_VFD_BASE;
+	(void)path;
+	return -ENOENT;
 }
 
-static long vfile_read(void *b, size_t n)
+/* The DNS servers from the upstream DHCP or the settings, read on every lookup. */
+int x_dns_server(int i, uint8_t ip[4])
 {
-	size_t len = strlen(resolv);
-	if (resolv_off >= len) return 0;
-	if (n > len - resolv_off) n = len - resolv_off;
-	memcpy(b, resolv + resolv_off, n);
-	resolv_off += n;
-	return (long)n;
+	struct in_addr a;
+	a.s_addr = DNS_group_get(i);
+	if (!a.s_addr) return -1;
+	memcpy(ip, &a.s_addr, 4);
+	return 0;
 }
 
 long x_now(void)
