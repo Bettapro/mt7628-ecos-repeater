@@ -42,7 +42,7 @@ static void diag_printf(const char *fmt, ...) { if (strstr(fmt, "declined")) log
 /* IMPLEMENTATION_TYPES */
 
 /* no reservations */
-static void res_load(struct res_tab *t) { t->n = 0; }
+static void res_load(struct res_tab *t, int net, unsigned long ip, unsigned long mask) { t->n = 0; }
 
 static void reply(struct net *n, const struct dhcpd *req, int type, unsigned long yiaddr, struct ifnet *out)
 {

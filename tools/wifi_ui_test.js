@@ -94,7 +94,7 @@ async function fixture(state, opts = {}) {
   els['uplink-bssid'].closest = sel => sel === 'details.adv' ? uplinkAdv : bssidClosest(sel);
   const reg = c => { if (c.id) els[c.id] = c; if (!c.closest) c.closest = els['net-list'].closest; (c.children || []).forEach(reg); return c; };
   els['net-list'].appendChild = reg;
-  ['acl-nets', 'dv-list', 'dv-nets'].forEach(id => { els[id].appendChild = c => { els[id].children.push(c); return reg(c); }; });
+  ['acl-nets', 'dv-list'].forEach(id => { els[id].appendChild = c => { els[id].children.push(c); return reg(c); }; });
   els['scan-table'].tBodies = [element('tbody')];
   const calls = [], loc = {hash: opts.hash || '', hostname: opts.hostname || '', reloads: 0, reload() { loc.reloads++; }}, copied = [], scripts = [];
   /* scripts index.js appends to the body: group.js and the tab modules, run in the page's context.
@@ -249,6 +249,17 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   rows[1].listeners.click(); assert(f.els['scan-msg'].className.includes('bad'), 'WPA3 is unsupported');
   rows[2].listeners.click(); assert.strictEqual(f.els['uplink-security'].value, 'open'); assert(f.els['uplink-password'].disabled);
 
+  /* a router offering only WPA1 or only TKIP cannot be joined: listed as such, security left alone */
+  for (const sec of ['WPA1PSK/TKIP', 'WPAPSK/TKIP', 'WPAPSK/AES', 'WPA2PSK/TKIP']) {
+    const f1 = await fixture(fbase, {survey: [survey.split('\n')[0], '6   OldRouter                                                        b0:fc:88:fd:c9:2b   ' + sec.padEnd(23) + '76       11b/g   NONE   In  NO     '].join('\n')});
+    await f1.els.scan.listeners.click.call(f1.els.scan);
+    const old = f1.els['scan-table'].tBodies[0].children[0], was = f1.els['uplink-security'].value;
+    assert.strictEqual(old.children[3].textContent, sec);
+    old.listeners.click();
+    assert(f1.els['scan-msg'].className.includes('bad') && f1.els['scan-msg'].textContent.includes('unsupported'), sec);
+    assert.strictEqual(f1.els['uplink-security'].value, was, sec);
+  }
+
   /* Wi-Fi uplink apply: new uplink needs its password; network 2 as bridge */
   rows[0].listeners.click();
   await submit(f); assert.strictEqual(f.posts().length, 0); assert(f.els['setup-msg'].textContent.includes('uplink password'));
@@ -271,6 +282,8 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   await submit(f); assert.strictEqual(f.posts().length, 1); assert.strictEqual(f.posts()[0].options.body.get('UPLINK_PASSWORD'), '');
   f = await fixture(Object.assign({}, wbase, {uplink_status: 'connected'}));
   assert.strictEqual(f.els['st-uplink'].className, 'ok');
+  f = await fixture(Object.assign({}, wbase, {uplink_status: 'authenticating'}));
+  assert(f.els['st-uplink'].className === 'bad' && f.els['st-uplink'].textContent === 'Home — associated, not authenticated: wrong password?');
 
   /* Pinned access point: load -> save keeps it; emptying the field or another uplink name clears it */
   const pin = '28:ee:52:37:d2:71', pbase = Object.assign({}, wbase, {uplink_bssid: pin});
@@ -411,7 +424,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     ['acl-nets', 'acl-save', 'acl-msg', 'grp-m-devices'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
     assert(page.indexOf('id="acl-nets"') < page.indexOf('id="dv-table"'), 'who may connect above the table');
     assert(!ids.includes('h-clacc') && !ids.includes('clients'), 'one card for the devices');
-    ['dv-list', 'dv-mac', 'dv-name', 'dv-ip', 'dv-access', 'dv-nets', 'dv-add', 'dv-save', 'dv-msg'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
+    ['dv-list', 'dv-mac', 'dv-name', 'dv-ip', 'dv-access', 'dv-use', 'dv-add', 'dv-save', 'dv-msg'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
     ['allowed-list', 'blocked-list', 'acl-mac', 'acl-allow', 'res-list', 'res-save', 'h-dhcpres'].forEach(id => assert(!ids.includes(id), 'removed: ' + id));
     assert.strictEqual(inPane('fwr-edit'), 'h-fwr-rules');
     /* every pane closed in the markup except the first two of Status (checked above) */
@@ -537,6 +550,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(Object.assign({}, wbase, {networks: nets}));
   assert.strictEqual(f.els['net-count'].value, '2'); assert(!f.els['net2-box'].hidden && f.els['net3-box'].hidden);
   assert.strictEqual(f.els['net2-ssid'].value, 'guest'); assert(f.els['net2-type'].value === 'nat' && f.els['net2-isolate'].checked);
+  assert(!f.els['net2-hidden'].checked && f.els['net2-hidden'].attrs['aria-describedby'] === 'net2-hidden-hint');
+  {
+    const h = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'home', security: 'wpa2', type: 'nat', hidden: 1}]}));
+    assert(h.els['net1-hidden'].checked, 'a hidden name shows as such');
+  }
   assert(f.els['net2-reach-net1'] && !f.els['net2-reach-net1'].checked);
   assert(f.els['st-nets'].textContent.includes('guest (NAT 10.0.2.1/24)'));
   f.els['net-count'].value = '3'; f.els['setup-form'].listeners.change(); assert(!f.els['net3-box'].hidden);
@@ -547,7 +565,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f.els['net2-inet'].value = 'wg';
   await submit(f);
   const b = f.posts()[0].options.body;
-  assert.strictEqual(b.get('COUNT'), '3'); assert.strictEqual(b.get('SSID2'), 'guest'); assert.strictEqual(b.get('ADDRESS2'), '10.0.2.1/24'); assert.strictEqual(b.get('ISOLATE2'), '1');
+  assert.strictEqual(b.get('COUNT'), '3'); assert.strictEqual(b.get('SSID2'), 'guest'); assert.strictEqual(b.get('ADDRESS2'), '10.0.2.1/24'); assert.strictEqual(b.get('ISOLATE2'), '1'); assert.strictEqual(b.get('HIDDEN2'), '0');
   assert.strictEqual(b.get('SECURITY3'), 'wpa2'); assert.strictEqual(b.get('PASSWORD3'), 'iot-pass-123'); assert.strictEqual(b.get('ADDRESS3'), '10.0.3.1/24');
   assert.strictEqual(b.get('REACH3'), 'net1,net2'); assert.strictEqual(b.get('INTERNET3'), '0'); assert(!b.has('SSID4'));
   assert.strictEqual(b.get('VIA2'), 'wg'); assert.strictEqual(b.get('VIA3'), 'wan'); assert.strictEqual(b.get('ETHERNET'), 'net1');
@@ -912,9 +930,9 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       'addr-hint': ['addr-ip'], 'rescue-addr-hint': ['rescue-addr'], 'rescue-wait-hint': ['rescue-wait'], 'dv-ip-hint': ['dv-ip'], 'fwr-name-hint': ['fwr-name'],
       'fwr-action-hint': ['fwr-action'], 'fwr-src-note': ['fwr-src'], 'fwr-port-hint': ['fwr-src-port', 'fwr-dest-port'], 'fwr-time-hint': ['fwr-from', 'fwr-to'],
       'pf-ip-hint': ['pf-ip'], 'rt-gw-hint': ['rt-gw'], 'wg-address-hint': ['wg-address'], 'wg-timers-hint': ['wg-keepalive', 'wg-watchdog'], 'wg-psk-hint': ['wg-psk'],
-      'wg-wss-hint': ['wg-wss'], 'wg-wss-key-hint': ['wg-wss-key'], 'grp-key-hint': ['grp-key'], 'reboot-hint': ['reboot-mode', 'reboot-time'], 'uplink-wd-hint': ['uplink-wd'],
+      'wg-wss-hint': ['wg-wss'], 'wg-wss-key-hint': ['wg-wss-key'], 'grp-key-hint': ['grp-key'], 'grp-restart-hint': ['grp-restart-when'], 'reboot-hint': ['reboot-mode', 'reboot-time'], 'uplink-wd-hint': ['uplink-wd'],
       'diag-hint': ['diag-host'], 'serial-quiet-hint': ['serial-quiet'], 'log-server-hint': ['log-server'], 'admin-password-hint': ['admin-password', 'admin-confirm'],
-      'tz-hint': ['tz-offset'], 'mdns-hint': ['device-name'], 'led-time-hint': ['led-from', 'led-to'], 'btn-rst-hint': ['btn-rst']};
+      'tz-hint': ['tz-offset'], 'mdns-hint': ['device-name'], 'led-time-hint': ['led-from', 'led-to'], 'time-server-hint': ['time-server'], 'btn-rst-hint': ['btn-rst']};
     for (const [hint, controls] of Object.entries(help)) {
       assert(tagOf(hint), 'help text ' + hint);
       controls.forEach(c => assert.strictEqual(attrOf(c, 'aria-describedby'), hint, c));
@@ -1049,6 +1067,20 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.els['reboot-time'].value, '04:30'); assert(!f.els['reboot-time-box'].hidden); assert.strictEqual(f.els['uplink-wd'].value, '20');
     assert.strictEqual(f.els['device-name'].value, 'nodo');
 
+    /* time server: shown, checked, sent with the time zone */
+    f = await lz({}, {ntp_server: 'ntp.lan', tz_setting: 'EU:60'});
+    await f.tab('system');
+    assert.strictEqual(f.els['time-server'].value, 'ntp.lan');
+    for (const bad of ['a b', '10.0.0', '010.0.0.1', '256.1.1.1', 'a..b', '-a', 'host:123']) {
+      const n = f.posts().length; f.els['time-server'].value = bad; await f.els['tz-save'].listeners.click();
+      assert.strictEqual(f.posts().length, n, bad); assert(f.els['mdns-msg'].className.includes('bad') && f.els['mdns-msg'].textContent.startsWith('Time server'), bad);
+    }
+    for (const good of ['', '10.0.0.1', ' time-1.example.org ']) {
+      f.els['time-server'].value = good; await f.els['tz-save'].listeners.click(); await settle();
+      const sent = new URLSearchParams(f.posts()[f.posts().length - 1].options.body.toString());
+      assert.deepStrictEqual([sent.get('ACTION'), sent.get('TZ'), sent.get('NTP')], ['time', 'EU:60', good.trim()], good);
+    }
+
     /* a load error is not shown on the tabs that need no module (the message belongs to the tab that failed) */
     f = await lz({loadFail: {'/maint.js': 2}}); await f.tab('maintenance');
     assert(/Could not load/.test(f.els['mod-msg'].textContent)); await f.tab('status');
@@ -1099,7 +1131,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     {
       const anets = [{id: 1, enabled: 1, ssid: 'Home'}];
       const c1 = {mac: 'aa:bb:cc:dd:ee:01', name: 'learned-tv', ip: '10.0.1.5', network: 1, ssid: 'home', rssi: -50, rate: 866, rx_rate: 600, connected: 100, tx: 1000, rx: 2000, idle: 0};
-      const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'allow', nets: []}];
+      const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', acc: 'AAAAAAA', ip: {}, off: {}}];
       const o = {lazy: true, json: {'/clients.html': () => ({clients: [c1]})}, promptReply: 'Kitchen TV', prompts: []};
       f = await fixture(Object.assign({}, fbase, {networks: anets, devices: devs, devices_max: DEVICES_MAX}), o);
       await f.els['refresh-now'].listeners.click(); await settle();
@@ -1313,51 +1345,67 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f.els['led1-pin'].value = '39'; f.els['led1-func'].value = 'on'; await f.els['led-save'].listeners.click();
   assert.strictEqual(f.posts()[0].options.body.get('LED1'), '39;high;on'); assert(f.els['led-msg'].className.includes('bad'));
 
-  /* Devices (Network tab): one list with name, fixed address, access and networks; who may connect stays in Client access */
+  /* Devices (Network tab): one list; a compact row per device (access and address for every network), one line per network on request */
   {
     const anets = [{id: 1, enabled: 1, ssid: 'Home'}, {id: 2, enabled: 1, ssid: 'Guests'}, {id: 3, enabled: 0, ssid: 'Off'}];
-    const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '10.0.1.50', access: 'allow', nets: [1]}, {mac: 'aa:bb:cc:dd:ee:02', name: '', ip: '', access: 'block', nets: []},
-      {mac: 'aa:bb:cc:dd:ee:03', name: 'NAS', ip: '192.168.11.9', access: 'default', nets: [3]}];
-    const acl = {networks: anets, devices: devs, devices_max: DEVICES_MAX, allow_nets: [2, 3]};
+    const addr = [{n: 1, subnet: '192.168.11.0/24'}, {n: 2, subnet: '10.0.0.0/16'}];
+    const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', acc: 'AAAAAAA', ip: {'2': '10.0.1.50'}, off: {}},
+      {mac: 'aa:bb:cc:dd:ee:02', name: '', acc: 'BBBBBBB', ip: {}, off: {}},
+      {mac: 'aa:bb:cc:dd:ee:03', name: 'NAS', acc: 'DABDDDD', ip: {'1': '192.168.11.9', '2': '10.0.0.9'}, off: {'3': 'nonat'}}];
+    const acl = {networks: anets, devices: devs, addr_nets: addr, devices_max: DEVICES_MAX, devices_full: 48, devices_space: 7, allow_nets: [2, 3]};
     const rowsOf = f => f.els['dv-list'].children;
     const list = f => f.posts().pop().options.body.get('LIST');
     f = await fixture(Object.assign({}, base, acl));
     assert.strictEqual(rowsOf(f).length, 3);
-    assert.deepStrictEqual([0, 1, 2].map(i => [f.els['dv-r' + i + '-name'].value, f.els['dv-r' + i + '-ip'].value, f.els['dv-r' + i + '-access'].value]),
-      [['TV', '10.0.1.50', 'allow'], ['', '', 'block'], ['NAS', '192.168.11.9', 'default']]);
-    assert(f.els['dv-r0-net1'].checked && !f.els['dv-r0-net2'].checked && !f.els['dv-r1-net1'].checked && !f.els['dv-r0-net3'], 'tick boxes only for the active networks');
+    assert.strictEqual(f.els['dv-use'].textContent, '3 of at most ' + DEVICES_MAX + ' devices, 7% of the settings space used by the saved list (48 devices always fit).');
+    assert.deepStrictEqual([0, 1].map(i => [f.els['dv-r' + i + '-name'].value, f.els['dv-r' + i + '-ip'].value, f.els['dv-r' + i + '-access'].value]),
+      [['TV', '10.0.1.50', 'allow'], ['', '', 'block']]);
+    assert.strictEqual(f.els['dv-r2-access'].value, 'mixed');
+    assert(f.els['dv-r2-ip'] === undefined, 'two addresses: edited per network');
+    const texts = c => c.textContent + c.children.map(texts).join(' ');
+    assert(texts(rowsOf(f)[2].children[2]).includes('2 addresses') && texts(rowsOf(f)[2].children[2]).includes('Network 3: stored address not in use'));
+    assert(texts(rowsOf(f)[2].children[4]).includes('allow 2 · block 3 · 192.168.11.9, 10.0.0.9'));
     assert.strictEqual(rowsOf(f)[1].children[1].children[0].textContent, 'aa:bb:cc:dd:ee:02');
-    /* Save sends the whole list as it is (the network of a device that is not active is kept) */
+    /* Save sends the whole list as it is; a stored address not in use is kept */
     await f.els['dv-save'].listeners.click();
     let b = f.posts()[0].options.body;
     assert.strictEqual(f.posts()[0].url, '/system_apply.html');
-    assert.deepStrictEqual([b.get('ACTION'), b.get('LIST')], ['devices', 'aa:bb:cc:dd:ee:01|TV|10.0.1.50|allow|1;aa:bb:cc:dd:ee:02|||block|;aa:bb:cc:dd:ee:03|NAS|192.168.11.9|default|3']);
+    const nas = 'aa:bb:cc:dd:ee:03|NAS|DABDDDD|1=192.168.11.9,2=10.0.0.9,3=*';
+    assert.deepStrictEqual([b.get('ACTION'), b.get('LIST')], ['devices', 'aa:bb:cc:dd:ee:01|TV|allow|2=10.0.1.50;aa:bb:cc:dd:ee:02||block|;' + nas]);
     assert.strictEqual([...b.keys()].length, 2); assert(f.els['dv-msg'].className.includes('good') && f.els['dv-msg'].textContent.startsWith('Saved: 3 devices'));
-    /* edit: name, address, access, networks (ticking adds to what is kept) */
+    /* edit in the compact row: name, address (its network follows), access for every network */
     f.els['dv-r1-name'].value = ' Phone '; f.els['dv-r1-name'].listeners.input();
-    f.els['dv-r1-ip'].value = '10.0.1.60'; f.els['dv-r1-ip'].listeners.input();
+    f.els['dv-r1-ip'].value = '192.168.11.60'; f.els['dv-r1-ip'].listeners.input();
     f.els['dv-r0-access'].value = 'default'; f.els['dv-r0-access'].listeners.change();
-    f.els['dv-r0-net2'].checked = true; f.els['dv-r0-net2'].listeners.change();
-    f.els['dv-r2-net1'].checked = true; f.els['dv-r2-net1'].listeners.change();
     await f.els['dv-save'].listeners.click();
-    assert.strictEqual(list(f), 'aa:bb:cc:dd:ee:01|TV|10.0.1.50|default|1,2;aa:bb:cc:dd:ee:02|Phone|10.0.1.60|block|;aa:bb:cc:dd:ee:03|NAS|192.168.11.9|default|1,3');
+    assert.strictEqual(list(f), 'aa:bb:cc:dd:ee:01|TV|default|2=10.0.1.50;aa:bb:cc:dd:ee:02|Phone|block|1=192.168.11.60;' + nas);
+    /* per network: one line for each active network and each with a setting */
+    f = await fixture(Object.assign({}, base, acl));
+    f.els['dv-r2-more'].listeners.click();
+    assert.strictEqual(f.els['dv-r2-detail'].children[0].children.length, 3, 'networks 1, 2 and the stored 3');
+    assert.deepStrictEqual([1, 2, 3].map(n => f.els['dv-r2-access' + n].value), ['default', 'allow', 'block']);
+    assert.deepStrictEqual([f.els['dv-r2-ip1'].value, f.els['dv-r2-ip2'].value], ['192.168.11.9', '10.0.0.9']);
+    assert(f.els['dv-r2-ip3'] === undefined, 'no address field where the main router hands them out');
+    f.els['dv-r2-access1'].value = 'block'; f.els['dv-r2-access1'].listeners.change();
+    f.els['dv-r2-ip2'].value = ''; f.els['dv-r2-ip2'].listeners.input();
+    f.els['dv-r2-drop3'].listeners.click();
+    await f.els['dv-save'].listeners.click();
+    assert.strictEqual(list(f).split(';')[2], 'aa:bb:cc:dd:ee:03|NAS|BABDDDD|1=192.168.11.9');
     /* remove */
     f.els['dv-r1-rm'].listeners.click();
-    assert.strictEqual(rowsOf(f).length, 2); assert(f.els['dv-msg'].textContent.includes('press Save'));
+    assert.strictEqual(f.els['dv-msg'].textContent.includes('press Save'), true);
     await f.els['dv-save'].listeners.click(); assert.strictEqual(list(f).split(';').length, 2);
-    /* add: MAC in any case and with dashes, optional fields, networks */
+    /* add: MAC in any case and with dashes, optional fields */
     f = await fixture(Object.assign({}, base, acl));
     f.els['dv-mac'].value = 'AA-BB-CC-DD-EE-04'; f.els['dv-name'].value = 'Cam'; f.els['dv-ip'].value = '10.0.1.61'; f.els['dv-access'].value = 'block';
-    f.els['dv-n2'].checked = true; f.els['dv-n2'].listeners.change();
     f.els['dv-add'].listeners.click();
     assert.strictEqual(rowsOf(f).length, 4); assert.deepStrictEqual(['dv-mac', 'dv-name', 'dv-ip'].map(i => f.els[i].value), ['', '', '']); assert.strictEqual(f.els['dv-access'].value, 'default');
-    assert(!f.els['dv-n2'].checked, 'the add form starts again');
-    f.els['dv-mac'].value = 'aa:bb:cc:dd:ee:05'; f.els['dv-access'].value = 'allow'; f.els['dv-add'].listeners.click();
     await f.els['dv-save'].listeners.click();
-    assert.strictEqual(list(f).split(';').slice(3).join(';'), 'aa:bb:cc:dd:ee:04|Cam|10.0.1.61|block|2;aa:bb:cc:dd:ee:05|||allow|');
-    /* one active network: no network boxes, the entry is for all */
-    f = await fixture(Object.assign({}, base, acl, {networks: [anets[0]]}));
-    assert.strictEqual(rowsOf(f)[0].children[4].textContent, 'All'); assert(!f.els['dv-r0-net1']);
+    assert.strictEqual(list(f).split(';')[3], 'aa:bb:cc:dd:ee:04|Cam|block|2=10.0.1.61');
+    /* an old entry whose address is in no network: said on the row, and it does not stop a save */
+    f = await fixture(Object.assign({}, base, acl, {devices: [{mac: 'aa:bb:cc:dd:ee:07', name: '', acc: 'DDDDDDD', ip: {}, off: {}, lost: '172.16.0.9'}]}));
+    assert(texts(rowsOf(f)[0].children[2]).includes('172.16.0.9 is in no network'));
+    await f.els['dv-save'].listeners.click(); assert.strictEqual(list(f), 'aa:bb:cc:dd:ee:07||default|');
     /* add: refusals, with the message and the focus on the field */
     f = await fixture(Object.assign({}, base, acl));
     const tryAdd = (mac, name, ip, access) => { f.els['dv-mac'].value = mac; f.els['dv-name'].value = name; f.els['dv-ip'].value = ip; f.els['dv-access'].value = access || 'default'; f.els['dv-add'].listeners.click(); };
@@ -1369,6 +1417,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     tryAdd('aa:bb:cc:dd:ee:09', 'a|b', ''); refused('without ; | =', 'dv-name');
     tryAdd('aa:bb:cc:dd:ee:09', 'é'.repeat(9), ''); refused('16 bytes', 'dv-name');
     tryAdd('aa:bb:cc:dd:ee:09', 'ok', '300.1.1.1'); refused('four numbers', 'dv-ip');
+    tryAdd('aa:bb:cc:dd:ee:09', 'ok', '172.16.0.1'); refused('in no network', 'dv-ip');
     tryAdd('aa:bb:cc:dd:ee:09', 'ok', '10.0.1.50'); refused('already the fixed address', 'dv-ip');
     tryAdd('aa:bb:cc:dd:ee:09', '', '', 'default'); refused('give it a name', 'dv-name');
     assert.strictEqual(f.posts().length, 0);
@@ -1378,7 +1427,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     /* no devices_max from the server: the page sets no limit of its own (the server refuses with "at most N") */
     f = await fixture(Object.assign({}, base, acl, {devices_max: 0}));
     tryAdd('aa:bb:cc:dd:ee:09', 'ok', ''); assert(!f.els['dv-msg'].textContent.includes('At most'), 'no invented limit');
-    assert(!/\|\|\s*[1-9]/.test(allCode.slice(allCode.indexOf('function dvMax'), allCode.indexOf('function dvMax') + 200)), 'dvMax has no number of its own');
+    assert(!/\|\|\s*[1-9]/.test(allCode.slice(allCode.indexOf('function dvMax'), allCode.indexOf('function dvMax') + 200)), 'dvMax has no number of its own');
     f = await fixture(Object.assign({}, base, acl, {devices_max: 2}));
     await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().length, 0); assert(f.els['dv-msg'].textContent.includes('At most 2 devices'));
     /* Save: the same checks on the whole list, the bad row gets the focus */
@@ -1388,12 +1437,12 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       assert.strictEqual(f.posts().length, 0, text); assert(f.els['dv-msg'].className.includes('bad') && f.els['dv-msg'].textContent.includes(text), f.els['dv-msg'].textContent); assert(f.els[field].focused, field);
     };
     const set = (id, v) => { f.els[id].value = v; f.els[id].listeners.input(); };
-    await bad(() => set('dv-r0-ip', '192.168.11.9'), 'already the fixed address', 'dv-r2-ip');
+    await bad(() => set('dv-r1-ip', '10.0.1.50'), 'already the fixed address', 'dv-r1-ip');
     await bad(() => set('dv-r0-ip', '10.0.1'), 'four numbers', 'dv-r0-ip');
     await bad(() => set('dv-r1-name', 'x=y'), 'without ; | =', 'dv-r1-name');
     await bad(() => { f.els['dv-r1-access'].value = 'default'; f.els['dv-r1-access'].listeners.change(); }, 'give it a name', 'dv-r1-name');
-    await bad(() => set('dv-r2-name', 'a'.repeat(17)), '16 bytes', 'dv-r2-name');
-    f = await fixture(Object.assign({}, base, acl, {devices: [devs[0], Object.assign({}, devs[0], {ip: ''})]}));
+    await bad(() => { f.els['dv-r2-more'].listeners.click(); set('dv-r2-ip2', '192.168.11.9'); }, 'is not in network 2', 'dv-r2-ip2');
+    f = await fixture(Object.assign({}, base, acl, {devices: [devs[0], Object.assign({}, devs[0], {ip: {}})]}));
     await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().length, 0); assert(f.els['dv-msg'].textContent.includes('already in the list'));
     /* the firmware refuses: its text is shown and the list stays */
     f = await fixture(Object.assign({}, base, acl), {reply: 'ERROR: aa:bb:cc:dd:ee:02: not allowed'});
@@ -1403,6 +1452,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f = await fixture(Object.assign({}, base, acl, {devices: []}));
     assert.strictEqual(rowsOf(f).length, 1); assert.strictEqual(rowsOf(f)[0].children[0].textContent, 'No devices.');
     await f.els['dv-save'].listeners.click(); assert.strictEqual(list(f), ''); assert.strictEqual(f.els['dv-msg'].textContent, 'Saved: no devices.');
+
     /* who may connect: the active networks, the saved choice of a network that is not active is kept */
     f = await fixture(Object.assign({}, base, acl));
     assert.deepStrictEqual(f.els['acl-nets'].children.map(d => d.children[0].textContent), ['Network 1 (Home)', 'Network 2 (Guests)'], 'only the active networks');
@@ -1433,10 +1483,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const c1 = {mac: 'aa:bb:cc:dd:ee:01', name: 'learned-tv', ip: '10.0.1.5', network: 1, ssid: 'home', rssi: -50, rate: 866, rx_rate: 600, connected: 100, tx: 1000, rx: 2000, idle: 0};
     const c2 = Object.assign({}, c1, {mac: 'aa:bb:cc:dd:ee:02', name: 'Learned Phone', ip: '10.0.1.6'});
     const c3 = Object.assign({}, c1, {mac: 'aa:bb:cc:dd:ee:03', name: '', ip: '10.0.1.7'});
-    const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'allow', nets: []}, {mac: 'aa:bb:cc:dd:ee:09', name: 'NAS', ip: '10.0.1.9', access: 'default', nets: []}];
+    const devs = [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', acc: 'AAAAAAA', ip: {}, off: {}}, {mac: 'aa:bb:cc:dd:ee:09', name: 'NAS', acc: 'DDDDDDD', ip: {'1': '10.0.1.9'}, off: {}}];
+    const addr = [{n: 1, subnet: '10.0.1.0/24'}];
     const cl = {clients: [c1, c2, c3]};
     const prompts = [], confirms = [], o = {json: {'/clients.html': () => cl}, prompts, confirms};
-    f = await fixture(Object.assign({}, fbase, {networks: anets, devices: devs, devices_max: DEVICES_MAX}), o);
+    f = await fixture(Object.assign({}, fbase, {networks: anets, devices: devs, addr_nets: addr, devices_max: DEVICES_MAX}), o);
     const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
     await refreshNow();
     const rows = () => f.els['cl-list'].children, acts = i => rows()[i].children[rows()[i].children.length - 1].children[0];
@@ -1467,34 +1518,69 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     o.promptReply = null; await click(1, 'Name'); assert.strictEqual(f.posts().length, n0, 'prompt cancelled');
     /* Fix IP: prompt prefilled with the current address */
     o.promptReply = '10.0.1.77'; await click(1, 'Fix IP');
-    assert.deepStrictEqual(prompts.pop()[1], '10.0.1.6'); assert.strictEqual(last(), 'ACTION=client&OP=fixip&MAC=aa:bb:cc:dd:ee:02&IP=10.0.1.77');
+    assert.deepStrictEqual(prompts.pop()[1], '10.0.1.6'); assert.strictEqual(last(), 'ACTION=client&OP=fixip&MAC=aa:bb:cc:dd:ee:02&IP=10.0.1.77&NET=1');
     o.promptReply = '10.0.1.9'; n0 = f.posts().length; await click(1, 'Fix IP'); assert.strictEqual(f.posts().length, n0); assert(f.els['cl-msg'].textContent.includes('already'));
     o.promptReply = 'x.y'; await click(1, 'Fix IP'); assert.strictEqual(f.posts().length, n0);
-    o.promptReply = ''; await click(1, 'Fix IP'); assert.strictEqual(last(), 'ACTION=client&OP=fixip&MAC=aa:bb:cc:dd:ee:02&IP=');
+    o.promptReply = '172.16.0.5'; await click(1, 'Fix IP'); assert.strictEqual(f.posts().length, n0); assert(f.els['cl-msg'].textContent.includes('main router'));
+    o.promptReply = ''; await click(1, 'Fix IP'); assert.strictEqual(last(), 'ACTION=client&OP=fixip&MAC=aa:bb:cc:dd:ee:02&IP=&NET=1');
+    /* emptied on a network without an address: nothing is sent, the other addresses stay */
+    n0 = f.posts().length; await click(0, 'Fix IP'); assert.strictEqual(f.posts().length, n0); assert(f.els['cl-msg'].textContent.includes('no fixed address on this network'));
     /* Allow: the learned name is saved when there is no saved one; Block asks first */
-    await click(2, 'Allow'); assert.strictEqual(last(), 'ACTION=client&OP=allow&MAC=aa:bb:cc:dd:ee:03');
-    await click(1, 'Allow'); assert.strictEqual(last(), 'ACTION=client&OP=allow&MAC=aa:bb:cc:dd:ee:02', 'a saved name is not sent again');
-    await click(1, 'Block'); assert(confirms.pop().startsWith('Block ')); assert.strictEqual(last(), 'ACTION=client&OP=block&MAC=aa:bb:cc:dd:ee:02');
+    await click(2, 'Allow'); assert.strictEqual(last(), 'ACTION=client&OP=allow&MAC=aa:bb:cc:dd:ee:03&NET=1');
+    await click(1, 'Allow'); assert.strictEqual(last(), 'ACTION=client&OP=allow&MAC=aa:bb:cc:dd:ee:02&NET=1', 'a saved name is not sent again');
+    await click(1, 'Block'); assert(confirms.pop().startsWith('Block ')); assert.strictEqual(last(), 'ACTION=client&OP=block&MAC=aa:bb:cc:dd:ee:02&NET=1');
     o.confirm = false; n0 = f.posts().length; await click(2, 'Block'); assert.strictEqual(f.posts().length, n0, 'refused: nothing sent'); o.confirm = true;
     await click(0, 'Disconnect'); assert.strictEqual(last(), 'ACTION=client&OP=disconnect&MAC=aa:bb:cc:dd:ee:01');
     /* the unnamed client: Allow carries its learned name */
     f = await fixture(Object.assign({}, fbase, {networks: anets, devices: [], devices_max: DEVICES_MAX}), o);
-    await refreshNow(); await click(0, 'Allow'); assert.strictEqual(last(), 'ACTION=client&OP=allow&MAC=aa:bb:cc:dd:ee:01&NAME=learned-tv');
+    await refreshNow(); await click(0, 'Allow'); assert.strictEqual(last(), 'ACTION=client&OP=allow&MAC=aa:bb:cc:dd:ee:01&NAME=learned-tv&NET=1');
     assert.strictEqual(f.els['dv-r0-name'].value, 'learned-tv'); assert.strictEqual(f.els['dv-r0-access'].value, 'allow');
     /* a device removed in the Devices card (not saved) is not brought back by a Status action; the saved list gets it; Default / Unblock */
-    f = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'default', nets: []}, devs[1]], devices_max: DEVICES_MAX}), o);
+    f = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', acc: 'DDDDDDD', ip: {}, off: {}}, devs[1]], addr_nets: addr, devices_max: DEVICES_MAX}), o);
     await refreshNow();
     f.els['dv-r0-rm'].listeners.click(); assert.strictEqual(f.els['dv-list'].children.length, 1);
     o.promptReply = 'Telly'; await click(0, 'Name');
     assert.strictEqual(f.els['dv-list'].children.length, 1, 'not re-created in the list being edited');
-    await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().pop().options.body.get('LIST'), 'aa:bb:cc:dd:ee:09|NAS|10.0.1.9|default|', 'the removal is what is saved');
-    f = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', ip: '', access: 'block', nets: []}], devices_max: DEVICES_MAX}), o);
+    await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().pop().options.body.get('LIST'), 'aa:bb:cc:dd:ee:09|NAS|default|1=10.0.1.9', 'the removal is what is saved');
+    f = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', acc: 'BBBBBBB', ip: {}, off: {}}], devices_max: DEVICES_MAX}), o);
     await refreshNow(); assert.deepStrictEqual(btns(0), ['Disconnect', 'Allow', 'Unblock', 'Name', 'Fix IP']);
-    await click(0, 'Unblock'); assert.strictEqual(last(), 'ACTION=client&OP=default&MAC=aa:bb:cc:dd:ee:01'); assert.strictEqual(f.els['dv-r0-access'].value, 'default');
-    assert(f.els['dv-r0-net1'] === undefined, 'one network: no tick boxes');
+    await click(0, 'Unblock'); assert.strictEqual(last(), 'ACTION=client&OP=default&MAC=aa:bb:cc:dd:ee:01&NET=1'); assert.strictEqual(f.els['dv-r0-access'].value, 'default');
+    assert(f.els['dv-r0-access1'] === undefined, 'the lines per network are closed');
     f = await fixture(Object.assign({}, base, {networks: [{id: 1, enabled: 1, ssid: 'Home'}, {id: 2, enabled: 1, ssid: 'G'}], devices: [devs[1]], devices_max: DEVICES_MAX}));
-    assert.strictEqual(f.els['dv-r0-net2'].attrs['aria-label'], 'Network 2 for NAS'); assert.strictEqual(f.els['dv-n1'].attrs['aria-label'], 'Network 1 for the new device');
-    assert(page.includes('id="dv-nets" class="checks" role="group" aria-labelledby="dv-nets-lab"'));
+    assert.strictEqual(f.els['dv-r0-more'].attrs['aria-expanded'], 'false');
+    f.els['dv-r0-more'].listeners.click(); assert.strictEqual(f.els['dv-r0-more'].attrs['aria-expanded'], 'true');
+    assert.strictEqual(f.els['dv-r0-access2'].attrs['aria-label'], 'Access of NAS on network 2'); assert.strictEqual(f.els['dv-r0-more'].attrs['aria-label'], 'Settings per network of NAS');
+    assert(page.includes('<small id="dv-use"></small>'));
+    /* Block and Allow with the client's network: all networks only when alike on all, else that one */
+    const js = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.js'), 'utf8');
+    const cut = name => { const at = js.indexOf('function ' + name + '('); return new Function('return ' + js.slice(at, js.indexOf('\n}', at) + 2))(); };
+    const after = cut('dvAccessAfter');
+    assert.strictEqual(after('DADDDDD', 'block', 1), 'BADDDDD'); assert.strictEqual(after('DBDDDDD', 'allow', 1), 'ABDDDDD');
+    assert.strictEqual(after('BBBBBBB', 'allow', 4), 'AAAAAAA'); assert.strictEqual(after('DDDDDDD', 'block', 3), 'BBBBBBB');
+    assert.strictEqual(after('DADDDDD', 'block', 0), 'DBDDDDD'); assert.strictEqual(after('DABDDDD', 'block', 0), 'DABDDDD');
+    const kept = {ip: {'2': '10.0.2.5'}, off: {}, lost: '10.9.9.9'};
+    cut('dvFix')(kept, '', 1); assert.deepStrictEqual([Object.keys(kept.ip), kept.lost], [['2'], '10.9.9.9']);
+    /* an address typed per network reaches the compact field, which replaces every address */
+    f = await fixture(Object.assign({}, base, {networks: [{id: 1, enabled: 1, ssid: 'Home'}, {id: 2, enabled: 1, ssid: 'G'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'NAS', acc: 'DDDDDDD', ip: {'1': '10.0.1.9'}, off: {}}],
+      addr_nets: [{n: 1, subnet: '10.0.1.0/24'}, {n: 2, subnet: '10.0.2.0/24'}], devices_max: DEVICES_MAX}));
+    f.els['dv-r0-more'].listeners.click();
+    const compact = () => f.els['dv-list'].children[0].children[2].children[0];
+    assert.strictEqual(compact().value, '10.0.1.9');
+    const per = f.els['dv-r0-ip2']; per.value = '10.0.2.9'; per.listeners.input(); per.listeners.change();
+    assert.strictEqual(compact().textContent, '2 addresses', 'no compact field left to drop the second address');
+    await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().pop().options.body.get('LIST'), 'aa:bb:cc:dd:ee:01|NAS|default|1=10.0.1.9,2=10.0.2.9');
+    /* a mistyped address next to one typed per network keeps a field where it can be fixed */
+    f = await fixture(Object.assign({}, base, {networks: [{id: 1, enabled: 1, ssid: 'Home'}, {id: 2, enabled: 1, ssid: 'G'}], devices: [{mac: 'aa:bb:cc:dd:ee:01', name: 'NAS', acc: 'DDDDDDD', ip: {}, off: {}}],
+      addr_nets: [{n: 1, subnet: '10.0.1.0/24'}, {n: 2, subnet: '10.0.2.0/24'}], devices_max: DEVICES_MAX}));
+    f.els['dv-r0-more'].listeners.click();
+    f.els['dv-r0-ip'].value = '10.9.9.9'; f.els['dv-r0-ip'].listeners.input();
+    const other = f.els['dv-r0-ip2']; other.value = '10.0.2.9'; other.listeners.input(); other.listeners.change();
+    let lost = f.els['dv-list'].children[0].children[2].children.find(c => c.id === 'dv-r0-ip?');
+    assert.strictEqual(lost.value, '10.9.9.9');
+    delete f.els['dv-r0-ip'];	/* the fake page keeps replaced elements by id */
+    await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().length, 0); assert(f.els['dv-r0-ip?'].focused, 'the refusal leads to the field');
+    lost = f.els['dv-r0-ip?']; lost.value = '10.0.1.7'; lost.listeners.change();
+    await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().pop().options.body.get('LIST'), 'aa:bb:cc:dd:ee:01|NAS|default|1=10.0.1.7,2=10.0.2.9');
     /* CSS: the header switch rule wins over input.fwr-switch; the print rules keep the network headers */
     const css = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.css'), 'utf8');
     assert(css.includes('.net-hd input.net-tog{position:absolute;right:46px;'), 'switch selector as specific as input.fwr-switch');
@@ -1616,48 +1702,58 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
         for (const c of f ? f.posts() : []) {
           const b = c.options.body, op = b.get('OP'), name = b.get('NAME');
           if (b.get('LIST') !== null && b.get('LIST') !== undefined) {
-            list = b.get('LIST').split(';').filter(x => x).map(x => { const p = x.split('|'); return {mac: p[0], name: p[1], ip: p[2], access: p[3], nets: []}; });
+            list = b.get('LIST').split(';').filter(x => x).map(x => { const p = x.split('|'); return {mac: p[0], name: p[1], acc: 'DDDDDDD', ip: {}, off: {}}; });
             continue;
           }
           if (!op || op === 'disconnect') continue;
           let d = list.find(x => x.mac === b.get('MAC'));
           if (op === 'remove') { list = list.filter(x => x !== d); continue; }
-          if (!d) list.push(d = {mac: b.get('MAC'), name: '', ip: '', access: 'default', nets: []});
-          if (op === 'name') d.name = name; else { d.access = op; if (name && !d.name) d.name = name; }
-          if (!d.name && !d.ip && d.access === 'default') list = list.filter(x => x !== d);
+          if (!d) list.push(d = {mac: b.get('MAC'), name: '', acc: 'DDDDDDD', ip: {}, off: {}});
+          if (op === 'name') d.name = name;
+          else {
+            const alike = /^(A{7}|B{7}|D{7})$/.test(d.acc), to = op.charAt(0).toUpperCase(), net = +b.get('NET');
+            /* as the device: all networks only when alike on all of them, else the client's one */
+            d.acc = op === 'access' ? b.get('ACC') : d.acc.split('').map((x, i) => (net ? alike || i === net - 1 : alike || x !== 'D') ? to : x).join('');
+            if (name && !d.name) d.name = name;
+          }
+          if (!d.name && !Object.keys(d.ip).length && d.acc === 'DDDDDDD') list = list.filter(x => x !== d);
         }
         return list;
       };
       const o = {json: {'/clients.html': () => ({clients: [cli]}), '/wifi_state.html': () => {
         if (o.unread) throw new Error('timeout');
-        return Object.assign({}, st, {devices: o.over || held()});
-      }}, manualTimers: true};
-      f = await fixture(st, o);
+        return Object.assign({addr_nets: [{n: 1, subnet: '10.0.1.0/24'}]}, st, {devices: o.over || held()});
+      }}, manualTimers: true, confirms: []};
+      f = await fixture(Object.assign({addr_nets: [{n: 1, subnet: '10.0.1.0/24'}]}, st), o);
       await f.els['refresh-now'].listeners.click(); f.fire(); await flush();
       const click = async label => {
         const rows = f.els['cl-list'].children, cells = rows[0].children;
         cells[cells.length - 1].children[0].children.find(x => x.textContent === label).listeners.click(); await flush();
       };
       const sent = () => f.posts().map(c => [...c.options.body.entries()].filter(([k]) => k !== 'ACTION' && k !== 'MAC').map(([k, v]) => k + '=' + v).join('&'));
-      return {f, o, click, sent, toast: f.els['undo-toast'], text: f.els['undo-text'], btn: f.els['undo-btn']};
+      return {f, o, click, sent, confirms: o.confirms, toast: f.els['undo-toast'], text: f.els['undo-text'], btn: f.els['undo-btn']};
     };
-    const dev = over => Object.assign({mac: cli.mac, name: 'TV', ip: '', access: 'default', nets: []}, over);
+    const dev = over => Object.assign({mac: cli.mac, name: 'TV', acc: 'DDDDDDD', ip: {}, off: {}}, over);
     for (const [devs, label, want, what] of [
       [[], 'Block', ['OP=remove'], 'no entry'],
       [[], 'Allow', ['OP=remove'], 'no entry'],
-      [[dev({access: 'allow'})], 'Block', ['OP=allow'], 'allowed before'],
-      [[dev({access: 'block'})], 'Allow', ['OP=block'], 'blocked before'],
-      [[dev({name: '', ip: '10.0.1.5'})], 'Allow', ['OP=default', 'OP=name&NAME='], 'the learned name is removed']
+      [[dev({acc: 'AAAAAAA'})], 'Block', ['OP=access&ACC=AAAAAAA'], 'allowed before'],
+      [[dev({acc: 'BBBBBBB'})], 'Allow', ['OP=access&ACC=BBBBBBB'], 'blocked before'],
+      [[dev({acc: 'DABDDDD'})], 'Block', ['OP=access&ACC=DABDDDD'], 'different per network before'],
+      [[dev({name: '', ip: {'1': '10.0.1.5'}})], 'Allow', ['OP=access&ACC=DDDDDDD', 'OP=name&NAME='], 'the learned name is removed']
     ]) {
       const t = await setup(devs.map(d => Object.assign({}, d)));
       await t.click(label);
-      assert(!t.toast.hidden && !t.btn.hidden && t.text.textContent.endsWith(label === 'Block' ? ' blocked.' : ' allowed.'), what + ': offered');
+      const only = what === 'different per network before' ? ' on network 1 only' : '';
+      assert(!t.toast.hidden && !t.btn.hidden && t.text.textContent.endsWith((label === 'Block' ? ' blocked' : ' allowed') + only + '.'), what + ': offered');
+      assert.strictEqual(t.f.els['cl-msg'].textContent.includes(' only (see Network → Devices).'), !!only, what + ': result');
       assert(t.f.delays().includes(10000), 'stays some seconds');
+      if (label === 'Block') assert(t.confirms[0].endsWith(only ? ' refused on network 1 only (see Network → Devices).' : ' refused on the networks open to everyone.'), what + ': confirm ' + t.confirms[0]);
       await press(t.f, 'undo-btn'); await press(t.f, 'undo-btn');
       assert.deepStrictEqual(t.sent().slice(1), want, label + ', ' + what);
       assert(t.toast.hidden && t.f.els['cl-msg'].textContent.endsWith('undone.'), what + ': done');
       await t.f.els['dv-save'].listeners.click(); await flush();
-      assert.strictEqual(t.f.posts().pop().options.body.get('LIST'), devs.map(d => [d.mac, d.name, d.ip, d.access, ''].join('|')).join(';'), what + ': the list as before');
+      assert.strictEqual(t.f.posts().pop().options.body.get('LIST'), devs.map(d => [d.mac, d.name, ({DDDDDDD: 'default', AAAAAAA: 'allow', BBBBBBB: 'block'})[d.acc] || d.acc, Object.keys(d.ip).map(n => n + '=' + d.ip[n]).join(',')].join('|')).join(';'), what + ': the list as before');
     }
     let t = await setup([]);
     await t.click('Block'); t.o.reply = 'ERROR: saving to flash failed'; await press(t.f, 'undo-btn');
@@ -1683,16 +1779,16 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     t.toast.hidden = true; t.o.reply = 'ERROR: no'; await t.click('Block');
     assert(t.toast.hidden, 'refused Block: no undo');
     /* saved elsewhere after the page's last reading: Undo puts that back */
-    const saved = [dev({name: 'NAS', ip: '10.0.1.9'})];
+    const saved = [dev({name: 'NAS', ip: {'1': '10.0.1.9'}})];
     t = await setup([]);
-    t.o.over = saved; await t.click('Block'); t.o.over = [dev({name: 'NAS', ip: '10.0.1.9', access: 'block'})]; await press(t.f, 'undo-btn');
-    assert.strictEqual(t.sent()[1], 'OP=default', 'the previous state is read before Block');
+    t.o.over = saved; await t.click('Block'); t.o.over = [dev({name: 'NAS', ip: {'1': '10.0.1.9'}, acc: 'BBBBBBB'})]; await press(t.f, 'undo-btn');
+    assert.strictEqual(t.sent()[1], 'OP=access&ACC=DDDDDDD', 'the previous state is read before Block');
     t = await setup([]);
     t.o.unread = true; t.toast.hidden = true; await t.click('Block');
     assert(t.f.posts().length === 1 && t.toast.hidden, 'state not read: Block sent, no undo');
     /* changed elsewhere after Block */
     t = await setup([]);
-    await t.click('Block'); t.o.over = [dev({name: 'NAS', access: 'block'})]; await press(t.f, 'undo-btn');
+    await t.click('Block'); t.o.over = [dev({name: 'NAS', acc: 'BBBBBBB'})]; await press(t.f, 'undo-btn');
     assert(t.f.posts().length === 1 && t.text.textContent.includes('has changed since'), 'changed elsewhere: not overwritten');
     t = await setup([]);
     await t.click('Block'); t.o.unread = true; await press(t.f, 'undo-btn');
@@ -1727,7 +1823,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     /* while the state is being read no other action overtakes Block */
     t = await setup([]);
     const first = t.click('Block'); await t.click('Disconnect'); await first; await flush();
-    assert.deepStrictEqual(t.sent(), ['OP=block&NAME=Phone'], 'no other action while reading');
+    assert.deepStrictEqual(t.sent(), ['OP=block&NAME=Phone&NET=1'], 'no other action while reading');
     {
       const [f, trigger] = await actions[0][4](), d = dialog(f), p = trigger();
       f.els['risk-ok'].listeners.click({detail: 2}); await flush();
@@ -1806,6 +1902,12 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f.els['net1-address'].value = '10.0.5.1/24'; await submit(f);
   assert(f.els['setup-msg'].textContent.includes('http://10.0.5.1/') && f.loc.reloads === 0 && devCalls(f) === 1);
   f = await fixture(fbase, {json: dev([5000, 'down', 7])}); await submit(f); assert.strictEqual(f.loc.reloads, 1, 'same address: reload');
+  /* a group controller holds the restart back for its members: said on the page, and a lost answer is not taken for "not restarted" */
+  const held = () => { let i = 0; return {'/device_state.html': () => { const k = i++; if (k === 0) return {uptime: 5000}; if (k <= 14) return {uptime: 5000 + k, group_wait: 30 - k}; if (k === 15) throw new TypeError('Failed to fetch'); return {uptime: 7}; }}; };
+  f = await fixture(fbase, {json: held(), postFail: netFail}); await submit(f); assert.strictEqual(f.loc.reloads, 1, 'waited for the members, then restarted');
+  f = await fixture(Object.assign({}, fbase, {group_role: 'controller'}), {json: held()});
+  f.els['net1-address'].value = '10.0.5.1/24'; await submit(f);
+  assert(f.els['setup-msg'].textContent.includes('Waiting for the group members') && f.els['setup-msg'].textContent.includes('(up to 29 s)') && f.els['setup-msg'].textContent.includes('http://10.0.5.1/'), f.els['setup-msg'].textContent);
   f = await fixture(fbase, {json: dev([5000]), postFail: netFail});
   f.els['net1-security'].value = 'wpa2'; f.els['setup-form'].listeners.change(); f.els['net1-password'].value = '12345678';
   await submit(f);
@@ -1837,7 +1939,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const d = {uptime: 100, interfaces: [{name: 'eth0', up: 1, rx: 1000, tx: 2000}]}, wait = ms => new Promise(r => setTimeout(r, ms));
     f = await fixture(fbase, {json: {'/device_state.html': () => JSON.parse(JSON.stringify(d))}});
     const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
-    const rates = () => f.els['dev-ifs'].children.map(tr => [tr.children[2].textContent, tr.children[3].textContent]);
+    const rates = () => f.els['dev-ifs'].children.map(tr => [tr.children[1].textContent, tr.children[2].textContent]);
     await refreshNow(); assert.deepStrictEqual(rates(), [['–', '–']], 'first reading: no rate');
     await wait(30); d.interfaces[0].rx = 1100; d.interfaces[0].tx = 2100; await refreshNow();
     assert(/\/s$/.test(rates()[0][0]) && /\/s$/.test(rates()[0][1]), 'normal reading: a rate');
@@ -1856,7 +1958,10 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const line = async () => { await f.els['refresh-now'].listeners.click(); await tick(); return f.els['dev-radio'].hidden ? null : f.els['dev-radio'].textContent; };
     assert.strictEqual(await line(), null, 'nothing to report: hidden');
     d.radio = {bcn: [0, 3, 0, 1, 0, 0, 0, 0], pse: 0, pse_fail: 0, dma: 0, dma_fail: 0};
-    assert.strictEqual(await line(), 'Wi-Fi radio recoveries since start: beacon queue flushes N2 3, N4 1');
+    assert.strictEqual(await line(), 'Wi-Fi radio recoveries since start: beacon queue flushes Network 2 \u00d73, Network 4 \u00d71');
+    d.interfaces = [{name: 'ra1', net: 2, ssid: 'guest', up: 1, rx: 1, tx: 1}, {name: 'ra3', net: 4, ssid: 'guest', up: 1, rx: 1, tx: 1}];
+    assert.strictEqual(await line(), 'Wi-Fi radio recoveries since start: beacon queue flushes guest (network 2) \u00d73, guest (network 4) \u00d71');
+    d.interfaces = [];
     d.radio = {bcn: [0, 0, 0, 0, 0, 0, 0, 0], pse: 2, pse_fail: 1, dma: 0, dma_fail: 1};
     assert.strictEqual(await line(), 'Wi-Fi radio recoveries since start: engine resets 2 (1 failed) \u00b7 DMA resets 0 (1 failed)');
     delete d.radio;
@@ -1865,33 +1970,47 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(s.els['st-lastrestart'].textContent, 'No free network socket for too long');
   }
 
-  /* interfaces: a short code and a name (SSID) in the table, "Network N" in the history;
-   * SSID, type and state in the tooltip */
+  /* interfaces: one name, the same in the table and in the history; network, type and state in
+   * the tooltip */
   {
     const net = (name, n, ssid, nat, off) => ({name, label: 'Wi-Fi access point', up: off ? 0 : 1, rx: 1000, tx: 2000, net: n, nat, off, ssid});
     const d = {uptime: 100, interfaces: [{name: 'eth0', up: 0, rx: 1, tx: 1}, net('ra0', 1, 'home', 0, 0), net('ra1', 2, 'gu<est', 1, 0), net('ra2', 3, 'iot', 0, 1),
       {name: 'apcli0', up: 1, rx: 1, tx: 1}]}, wait = ms => new Promise(r => setTimeout(r, ms));
     f = await fixture(fbase, {json: {'/device_state.html': () => JSON.parse(JSON.stringify(d))}});
     const refreshNow = async () => { await f.els['refresh-now'].listeners.click(); await tick(); };
-    const names = () => f.els['dev-ifs'].children.map(tr => [tr.children[0].textContent, tr.children[1].children[0].textContent, tr.children[1].title]);
+    const names = () => f.els['dev-ifs'].children.map(tr => [tr.children[0].children[0].textContent, tr.children[0].title]);
     f.els['th-if-box'].open = true;
     await refreshNow();
-    assert.deepStrictEqual(names(), [['ETH', 'Ethernet (down)', 'Ethernet (down)'], ['N1', 'home', 'home · bridge'], ['N2', 'gu<est', 'gu<est · NAT'],
-      ['N3', 'iot', 'iot · bridge · switched off'], ['UL', 'Uplink', 'Uplink']]);
+    assert.deepStrictEqual(names(), [['Ethernet (down)', 'Ethernet (down)'], ['home', 'home \u00b7 network 1 \u00b7 bridge'], ['gu<est', 'gu<est \u00b7 network 2 \u00b7 NAT'],
+      ['iot', 'iot \u00b7 network 3 \u00b7 bridge \u00b7 switched off'], ['Uplink', 'Uplink']]);
+    assert(f.els['dev-ifs'].children.every(tr => tr.children.length === 5 && tr.children[0].scope === 'row'), 'the name is the row header');
     /* a network switched off: greyed row with an "off" badge, the others unchanged */
-    const offRows = () => f.els['dev-ifs'].children.map(tr => [tr.className || '', tr.children[1].children.slice(1).map(c => c.className + ':' + c.textContent).join()]);
+    const offRows = () => f.els['dev-ifs'].children.map(tr => [tr.className || '', tr.children[0].children.slice(1).map(c => c.className + ':' + c.textContent).join()]);
     assert.deepStrictEqual(offRows(), [['', ''], ['', ''], ['', ''], ['if-off', 'fwr-badge:off'], ['', '']]);
     await wait(30); await refreshNow();
     const chips = () => f.els['th-if-items'].children.slice(1).map(b => [b.children[1].textContent, b.title]);
-    assert.deepStrictEqual(chips(), [['Uplink', undefined], ['Network 1', 'home · bridge'], ['Network 2', 'gu<est · NAT'], ['Network 3', 'iot · bridge · switched off'], ['Ethernet', undefined]]);
+    assert.deepStrictEqual(chips(), [['Uplink', undefined], ['home', 'network 1 \u00b7 bridge'], ['gu<est', 'network 2 \u00b7 NAT'], ['iot', 'network 3 \u00b7 bridge \u00b7 switched off'], ['Ethernet', undefined]]);
     /* a network removed from the settings leaves the table */
     d.interfaces.splice(2, 1); await wait(30); await refreshNow();
-    assert.deepStrictEqual(names().map(x => x[0]), ['ETH', 'N1', 'N3', 'UL']);
+    assert.deepStrictEqual(names().map(x => x[0]), ['Ethernet (down)', 'home', 'iot', 'Uplink']);
     /* SSID: inserted as text (no markup); empty or absent: "Network N"; N is the network number, not the row */
     d.interfaces = [net('ra4', 5, '<img src=x onerror=a()>&amp;', 0, 0), net('ra5', 6, '', 0, 0), net('ra6', 7, undefined, 1, 0)];
     await wait(30); await refreshNow();
-    assert.deepStrictEqual(names().map(x => x.slice(0, 2)), [['N5', '<img src=x onerror=a()>&amp;'], ['N6', 'Network 6'], ['N7', 'Network 7']]);
-    assert.strictEqual(f.els['dev-ifs'].children[0].children[1].children[0].children.length, 0);
+    assert.deepStrictEqual(names().map(x => x[0]), ['<img src=x onerror=a()>&amp;', 'Network 6', 'Network 7']);
+    assert.strictEqual(f.els['dev-ifs'].children[0].children[0].children[0].children.length, 0);
+    /* the same SSID twice, or one that reads as another interface: the network number tells them apart */
+    d.interfaces = [net('ra0', 1, 'home', 0, 0), net('ra1', 2, 'home', 0, 0), net('ra2', 3, 'Uplink', 0, 0), net('ra3', 4, 'Ethernet', 0, 0),
+      net('ra4', 5, 'Network 6', 0, 0), net('ra5', 6, '', 0, 0), {name: 'apcli0', up: 1, rx: 1, tx: 1}];
+    const want = ['home (network 1)', 'home (network 2)', 'Uplink (network 3)', 'Ethernet (network 4)', 'Network 6 (network 5)', 'Network 6', 'Uplink'];
+    /* the fake page has no SVG: with the box open a drawing stops the reading after its chips, so
+     * sample with it closed and open it for the last reading */
+    f.els['th-if-box'].open = false;
+    await wait(30); await refreshNow(); await wait(30); await refreshNow();
+    assert.deepStrictEqual(names().map(x => x[0]), want);
+    f.els['th-if-box'].open = true;
+    await wait(30); await refreshNow();
+    const shown = chips().map(c => c[0]);
+    want.forEach(n => assert(shown.includes(n), 'in the history: ' + n));
   }
 
   /* client table: the periodic refresh waits while the pointer is over it or the focus or a selection is
@@ -2203,6 +2322,44 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(!ids.includes('grp-c-dhcp') && !ids.includes('grp-a-dhcp') && !/DHCP reservations/.test(page), 'no DHCP reservations category');
     assert(page.includes('id="grp-c-clients"> Devices (names, fixed addresses, access) and client limits</label>'));
     assert.deepStrictEqual(ids.filter(i => /^grp-c-/.test(i)), ['grp-c-wifi', 'grp-c-clients', 'grp-c-fw', 'grp-c-time', 'grp-c-admin', 'grp-c-maint']);
+    /* a member chooses when it restarts for Wi-Fi changes; a pending restart is shown */
+    {
+      const ms = Object.assign({}, gs, {role: 'member', state: 'in sync', managed: 'wifi:1', restart_when: 1, restart_pending: true});
+      const asked = [], mo = {json: {'/group_state.html': ms}, hash: '#group', confirms: asked};
+      let m = await fixture(Object.assign({}, base, {group_role: 'member', group_managed: 'wifi:1', admin_password_set: 1, reboot_at: ''}), mo);
+      await tick(); await tick();
+      assert(!m.els['grp-restart-cfg'].hidden && m.els['grp-restart-when'].value === '1');
+      assert(!m.els['grp-restart-noat'].hidden, 'scheduled, but no daily restart is set');
+      assert(!m.els['grp-pending'].hidden && /old Wi-Fi names and passwords/.test(page));
+      m.els['grp-restart-when'].value = '2'; m.els['grp-restart-when'].listeners.change();
+      assert(m.els['grp-restart-noat'].hidden);
+      await m.els['grp-share-save'].listeners.click();
+      assert.strictEqual(m.posts().pop().options.body.get('RESTART'), '2');
+      m.ctx.window.confirm = () => false;
+      const n = m.posts().length;
+      m.els['grp-restart-now'].listeners.click();
+      assert.strictEqual(m.posts().length, n, 'Restart now asks first');
+      m.ctx.window.confirm = q => { asked.push(q); return true; };
+      m.els['grp-restart-now'].listeners.click();
+      await tick();
+      const rp = m.posts().pop();
+      assert(rp.url === '/system_apply.html' && rp.options.body.get('ACTION') === 'reboot' && asked.pop() === 'Restart the device now?');
+      /* with a daily restart set: no warning; nothing pending: no notice */
+      mo.json['/group_state.html'] = Object.assign({}, ms, {restart_pending: false});
+      m = await fixture(Object.assign({}, base, {group_role: 'member', group_managed: 'wifi:1', admin_password_set: 1, reboot_at: '04:00'}), mo);
+      await tick(); await tick();
+      assert(m.els['grp-restart-noat'].hidden && m.els['grp-pending'].hidden);
+      /* Status: a short notice with the way to the Group tab */
+      m = await fixture(Object.assign({}, base, {group_role: 'member', group_restart_pending: 1}), {});
+      assert(!m.els['st-grp-restart'].hidden && /id="st-grp-restart"[^>]*>[^\n]*href="#group-role"/.test(page));
+      m = await fixture(Object.assign({}, base, {group_restart_pending: 0}), {});
+      assert(m.els['st-grp-restart'].hidden);
+      /* a controller has no such choice */
+      mo.json['/group_state.html'] = gs;
+      m = await fixture(Object.assign({}, base, {admin_password_set: 1}), mo);
+      await tick(); await tick();
+      assert(m.els['grp-restart-cfg'].hidden && m.els['grp-pending'].hidden);
+    }
     /* a new member: passphrase required and checked, generated, shown and hidden */
     o.json['/group_state.html'] = Object.assign({}, gs, {role: 'off', key: false, peers: [], state: 'off'});
     f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);

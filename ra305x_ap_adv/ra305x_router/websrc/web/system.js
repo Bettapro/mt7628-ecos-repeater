@@ -101,13 +101,22 @@ function tzSelect(v) {
   }
   sel.value = v;
 }
+/* the same rule as the device (time_server.h) */
+function timeServerOK(s) {
+  if (!s) return true;
+  if (s.length > 63 || !/^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(s)) return false;
+  return /[A-Za-z-]/.test(s) || /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.|$)){4}$/.test(s) && s.split('.').length === 4;
+}
 $('tz-save').addEventListener('click', function () {
   var out = $('mdns-msg'), tz = $('tz-offset').value, body = new URLSearchParams();
+  var ntp = $('time-server').value.trim();
+  unbad(out);
   if (!/^(EU:(0|60|120)|-?\d{1,3})$/.test(tz)) return badField(out, $('tz-offset'), 'Choose a time zone.');
-  body.set('ACTION', 'time'); body.set('TZ', tz);
+  if (!timeServerOK(ntp)) return badField(out, $('time-server'), 'Time server: a host name or an IPv4 address, or empty.');
+  body.set('ACTION', 'time'); body.set('TZ', tz); body.set('NTP', ntp);
   return postOK('/system_apply.html', body).then(function () {
     msg(out, 'Saved.', 'good');
-  }).then(null, function (err) { msg(out, err.message || 'Could not save the offset.', 'bad'); });
+  }).then(null, function (err) { msg(out, err.message || 'Could not save the time settings.', 'bad'); });
 });
 $('mdns-save').addEventListener('click', function () {
   var out = $('mdns-msg'), name = $('device-name').value.trim(), body = new URLSearchParams();
@@ -279,6 +288,7 @@ function fillSystem() {
   $('admin-user').value = state.admin_user || 'admin';
   $('device-name').value = state.device_name || '';
   tzSelect(state.tz_setting || String(state.tz_offset != null ? state.tz_offset : 0));
+  $('time-server').value = state.ntp_server || '';
   $('telnet-mode').value = state.telnet_off ? 'off' : 'on';
   ledFill();
   btnFill();

@@ -197,6 +197,11 @@ static void test_set(void)
 	assert(group_accept_parse("wifi:1,2,3,4,5,6,7;clients;fw;time;admin;maint", &g) == 0 && g.cats == GROUP_C_ALL);
 	assert(group_accept_parse("none", &g) == 0 && g.cats == 0);
 	assert(group_accept_parse("bogus", &g) == -1);
+	/* when a member restarts for Wi-Fi changes: at once unless the setting says otherwise */
+	assert(group_restart_when("") == GROUP_RESTART_NOW && group_restart_when("0") == GROUP_RESTART_NOW);
+	assert(group_restart_when("1") == GROUP_RESTART_SCHEDULED && group_restart_when("2") == GROUP_RESTART_MANUAL);
+	assert(group_restart_when("3") == GROUP_RESTART_NOW && group_restart_when("12") == GROUP_RESTART_NOW);
+	assert(group_restart_when("x") == GROUP_RESTART_NOW && group_restart_when(0) == GROUP_RESTART_NOW);
 	printf("set ok\n");
 }
 
@@ -257,16 +262,16 @@ static void test_build(void)
 	{
 		char want[2048];
 		int k, w;
-		w = sprintf(want, "#GROUP_SET=clients;maint\nSYS_DEV1=aabbccddeeff|tv|10.0.0.9|B|\n");
+		w = sprintf(want, "#GROUP_SET=clients;maint\nSYS_DEVN1=aabbccddeeff|tv|10.0.0.9|B|\n");
 		for (k = 2; k <= DEV_KEYS; k++)
-			w += sprintf(want + w, "SYS_DEV%d=\n", k);
+			w += sprintf(want + w, "SYS_DEVN%d=\n", k);
 		strcat(want, "SYS_WIFI_ALLOWNET=\nSYS_RSSI_MIN=-80\nSYS_RSSI_NET=-75;0;-80;0;0;0;0\nSYS_RATE_DOWN=\nSYS_RATE_UP=\n"
 			     "SYS_LOG_SERVER=10.0.0.2\nSYS_UPLINK_WD=\nSYS_TELNET_OFF=\nSYS_REBOOT_AT=04:00\n");
 		assert(!strcmp(blob, want));
 	}
 	/* every device key full (DEV_MAX full entries): all keys travel, and the package keeps its room */
 	{
-		char full[ACL_KEY_LEN + 1], nm[16], line[16];
+		char full[ACL_KEY_LEN + 1], nm[16], line[20];
 		int k;
 		memset(full, 'x', ACL_KEY_LEN);
 		full[ACL_KEY_LEN] = 0;
@@ -278,7 +283,7 @@ static void test_build(void)
 		assert(n > 0 && n < GROUP_BLOB_MAX);
 		blob[n] = 0;
 		for (k = 1; k <= DEV_KEYS; k++) {
-			sprintf(line, "\nSYS_DEV%d=x", k);
+			sprintf(line, "\nSYS_DEVN%d=x", k);
 			assert(strstr(blob, line));
 		}
 		assert(n < GROUP_BLOB_MAX / 3 + 200);	/* the devices are most of this package: under a third of the maximum */
@@ -303,6 +308,48 @@ static void test_build(void)
 	printf("build ok\n");
 }
 
+/* the devices list across firmware versions: new names on the wire, the old ones still accepted */
+static void test_dev_names(void)
+{
+	static struct store c, m;
+	static char blob[GROUP_BLOB_MAX];
+	struct group_apply_result r;
+	char old[1024], nm[16];
+	int n, k, w;
+
+	/* new controller: no line a 3.6.24 member knows, so it keeps its own list */
+	controller(&c);
+	st_put(&c, "SYS_DEV13", "001122334455|cam|B2");
+	n = build(&c, "clients", blob);
+	blob[n] = 0;
+	for (k = 1; k <= DEV_KEYS; k++) {
+		sprintf(nm, "\nSYS_DEV%d=", k);
+		assert(!strstr(blob, nm));
+	}
+	/* new member: the names map to its keys */
+	memset(&m, 0, sizeof m);
+	st_put(&m, "SYS_DEV2", "ffeeddccbbaa|old|A0");
+	apply(&m, blob, n, &r);
+	assert(!strcmp(st_get(&m, "SYS_DEV1"), "aabbccddeeff|tv|10.0.0.9|B|"));
+	assert(!strcmp(st_get(&m, "SYS_DEV2"), "") && !strcmp(st_get(&m, "SYS_DEV13"), "001122334455|cam|B2"));
+	assert((r.changed & GROUP_C_CLIENTS) && !r.ignored);
+	/* old controller (12 keys under their names): its list is the whole list */
+	w = sprintf(old, "#GROUP_SET=clients\nSYS_DEV1=aabbccddeeff|tv||B|\n");
+	for (k = 2; k <= 12; k++)
+		w += sprintf(old + w, "SYS_DEV%d=\n", k);
+	st_put(&m, "SYS_DEV16", "aabbccddeeff|tv|A0");
+	apply(&m, old, w, &r);
+	assert(!strcmp(st_get(&m, "SYS_DEV1"), "aabbccddeeff|tv||B|") && (r.changed & GROUP_C_CLIENTS));
+	for (k = 2; k <= DEV_KEYS; k++) {
+		sprintf(nm, "SYS_DEV%d", k);
+		assert(!strcmp(st_get(&m, nm), ""));
+	}
+	/* a member that does not take the devices keeps every key */
+	st_put(&m, "SYS_DEV13", "001122334455|cam|B2");
+	apply_acc(&m, "time", old, w, &r);
+	assert(!strcmp(st_get(&m, "SYS_DEV13"), "001122334455|cam|B2"));
+}
+
 static void test_apply(void)
 {
 	static struct store c, m;
@@ -315,7 +362,7 @@ static void test_apply(void)
 	member(&m);
 	n = build(&c, "wifi:1,3;fw", blob);
 	apply(&m, blob, n, &r);
-	assert(r.changed == (GROUP_C_WIFI | GROUP_C_FW) && r.ignored == 0 && r.gap == 0);
+	assert((r.changed & ~GROUP_C_NOWAIT) == (GROUP_C_WIFI | GROUP_C_FW) && r.ignored == 0 && r.gap == 0);
 	assert(r.got.cats == (GROUP_C_WIFI | GROUP_C_FW) && r.got.nets == 5);
 	/* shared network 1 and 3 copied, the member's own network 2 kept */
 	assert(!strcmp(st_get(&m, "WLN_SSID1"), "Home") && !strcmp(st_get(&m, "WLN_WPAPSK1"), "homepassword"));
@@ -338,7 +385,7 @@ static void test_apply(void)
 	assert(k == n && !memcmp(h1, h2, 16));
 	m.writes = 0;
 	apply(&m, blob, n, &r);
-	assert(r.changed == 0 && m.writes == 0);
+	assert((r.changed & ~GROUP_C_NOWAIT) == 0 && m.writes == 0);
 	/* a list item that is already right does not rewrite the list (4 items stay 4) */
 	member(&m);
 	st_put(&m, "WLN_AuthMode", "WPA2PSK;OPEN;OPEN;OPEN");
@@ -355,7 +402,7 @@ static void test_apply(void)
 	n = build(&c, "time", blob);
 	apply(&m, blob, n, &r);
 	assert(r.got.cats == GROUP_C_TIME && !strcmp(st_get(&m, "SYS_FWRULE1"), "on;web;tcp;net3;;;wan;;80;reject;;"));
-	assert(!strcmp(st_get(&m, "SYS_TZ_OFFSET"), "EU:60") && r.changed == GROUP_C_TIME);
+	assert(!strcmp(st_get(&m, "SYS_TZ_OFFSET"), "EU:60") && (r.changed & ~GROUP_C_NOWAIT) == GROUP_C_TIME);
 	/* "none": nothing to apply */
 	member(&m);
 	n = build(&c, "none", blob);
@@ -374,7 +421,7 @@ static void test_outside_manifest(void)
 
 	member(&m);
 	apply(&m, evil, (int)strlen(evil), &r);
-	assert(r.ignored == 6 && r.changed == GROUP_C_FW);
+	assert(r.ignored == 6 && (r.changed & ~GROUP_C_NOWAIT) == GROUP_C_FW);
 	assert(!strcmp(st_get(&m, "SYS_ADMPASS"), "memberpw") && !strcmp(st_get(&m, "WLN_SSID1"), "OldHome"));
 	assert(!strcmp(st_get(&m, "WLN_AuthMode"), "OPEN;WPA2PSK;OPEN;OPEN"));
 	/* malformed packages */
@@ -614,7 +661,7 @@ static void test_accept(void)
 	group_hash(mine, k, h1);
 	m.writes = 0;
 	apply_acc(&m, "wifi:3;time;admin", blob, n, &r);
-	assert(r.changed == 0 && m.writes == 0);
+	assert((r.changed & ~GROUP_C_NOWAIT) == 0 && m.writes == 0);
 	k = group_build(&r.used, get_cb, mine, sizeof mine);
 	group_hash(mine, k, h2);
 	assert(!memcmp(h1, h2, 16));
@@ -631,7 +678,7 @@ static void test_accept(void)
 	member(&m);
 	m.writes = 0;
 	apply_acc(&m, "none", blob, n, &r);
-	assert(r.used.cats == 0 && m.writes == 0 && r.changed == 0);
+	assert(r.used.cats == 0 && m.writes == 0 && (r.changed & ~GROUP_C_NOWAIT) == 0);
 	/* no choice takes everything of this manifest (no admin or maint in it) */
 	member(&m);
 	apply_acc(&m, "", blob, n, &r);
@@ -674,6 +721,32 @@ static void test_uplink_follow(void)
 	apply(&m, blob, n, &r);
 	assert(!(r.changed & GROUP_C_UPLINK));
 	apcli_ok = 0;
+	/* the main router has the name of network 1 and another password: only network 2 changes
+	 * here, and the uplink stays (set_cb refuses ApCli) */
+	controller(&c);
+	member(&m);
+	st_put(&m, "WLN_ApCliEnable", "1");
+	st_put(&m, "WLN_ApCliSsid", "OldHome");
+	st_put(&m, "WLN_ApCliWPAPSK", "routerpassword");
+	n = build(&c, "wifi:1,2", blob);
+	apply(&m, blob, n, &r);
+	assert((r.changed & GROUP_C_WIFI) && !(r.changed & GROUP_C_UPLINK));
+	assert(!strcmp(st_get(&m, "WLN_ApCliWPAPSK"), "routerpassword"));
+	/* an open shared network has no password, whatever key is still stored for it */
+	controller(&c);
+	member(&m);
+	st_put(&m, "WLN_AuthMode", "OPEN;OPEN;OPEN;OPEN");
+	st_put(&m, "WLN_ApCliEnable", "1");
+	st_put(&m, "WLN_ApCliSsid", "OldHome");
+	st_put(&m, "WLN_ApCliWPAPSK", "");
+	st_put(&m, "WLN_ApCliAuthMode", "OPEN");
+	n = build(&c, "wifi:1", blob);
+	apcli_ok = 1;
+	apply(&m, blob, n, &r);
+	assert(r.changed & GROUP_C_UPLINK);
+	apcli_ok = 0;
+	controller(&c);
+	n = build(&c, "wifi:1", blob);
 	/* the uplink repeats the main router (another name): untouched (set_cb refuses ApCli) */
 	member(&m);
 	st_put(&m, "WLN_ApCliEnable", "1");
@@ -1505,6 +1578,65 @@ static void test_peer_saturated(void)
 	}
 }
 
+/* what a member's restart can be left waiting for (GROUP_C_NOWAIT not set): a new name,
+ * password or security of a network that is on and has no schedule */
+static unsigned waits(struct store *c, struct store *m, const char *key, const char *val)
+{
+	static char blob[GROUP_BLOB_MAX];
+	struct group_apply_result r;
+
+	st_put(c, key, val);
+	apply(m, blob, build(c, "wifi:1,2,3", blob), &r);
+	assert(r.changed & (GROUP_C_WIFI | GROUP_C_NETOFF));
+	return !(r.changed & GROUP_C_NOWAIT);
+}
+
+/* controller and member with the same three networks, all on, no schedule */
+static void in_step(struct store *c, struct store *m)
+{
+	static char blob[GROUP_BLOB_MAX];
+	struct group_apply_result r;
+
+	controller(c);
+	st_put(c, "SYS_NET3_SCHED", "");
+	member(m);
+	st_put(m, "WLN_BssidNum", "1");
+	st_put(m, "WLN_ApCliSsid", "");
+	apply(m, blob, build(c, "wifi:1,2,3", blob), &r);
+	assert(!strcmp(st_get(m, "WLN_BssidNum"), "3"));
+}
+
+static void test_restart_wait(void)
+{
+	static struct store c, m;
+
+	/* password, name, security alone: can wait, also one generation after the other */
+	in_step(&c, &m);
+	assert(waits(&c, &m, "WLN_WPAPSK2", "newpassword"));
+	assert(waits(&c, &m, "WLN_SSID3", "Visitors"));
+	assert(waits(&c, &m, "WLN_AuthMode", "WPA2PSK;WPA2PSK;WPA2PSK;OPEN"));
+	/* a later generation that removes a network or changes an address cannot */
+	assert(!waits(&c, &m, "WLN_BssidNum", "2"));
+	in_step(&c, &m);
+	assert(!waits(&c, &m, "SYS_NET3_IP", "10.0.33.1/24"));
+	in_step(&c, &m);
+	assert(!waits(&c, &m, "SYS_NET3_SCHED", "08:00-20:00"));
+	/* a scheduled network comes up by itself: not with the old password */
+	assert(!waits(&c, &m, "WLN_WPAPSK3", "newpassword"));
+	in_step(&c, &m);
+	assert(!waits(&c, &m, "WLN_HideSSID", "0;1;0;0"));
+	/* a network that is off with a new password, then switched on */
+	in_step(&c, &m);
+	assert(waits(&c, &m, "WLN_WPAPSK1", "another-password"));
+	st_put(&c, "SYS_NET_OFF", "3");
+	st_put(&c, "WLN_WPAPSK3", "newpassword");
+	assert(!waits(&c, &m, "SYS_NET_OFF", "3"));
+	assert(!waits(&c, &m, "WLN_WPAPSK3", "newer-password"));
+	st_put(&c, "WLN_WPAPSK3", "newest-password");
+	assert(!waits(&c, &m, "SYS_NET_OFF", ""));
+	printf("restart wait ok\n");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "seal"))
@@ -1514,9 +1646,11 @@ int main(int argc, char **argv)
 	test_set();
 	test_set_and();
 	test_build();
+	test_dev_names();
 	test_apply();
 	test_outside_manifest();
 	test_networks_on_off();
+	test_restart_wait();
 	test_messages();
 	test_v3_keys();
 	test_v3_announce();

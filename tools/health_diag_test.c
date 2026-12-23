@@ -48,7 +48,7 @@ static void net_sock_stats(unsigned int *total, unsigned int *free_now, unsigned
 
 void restart_reason_set(int reason, int detail)
 {
-	assert(reason == RR_SOCKETS && detail == 0);
+	assert((reason == RR_SOCKETS && detail == 0) || (reason == RR_RADIO && detail > 0));
 	strcat(calls, "R");
 }
 
@@ -70,6 +70,24 @@ int wifi_ui_get_radio(void *dev, struct wifi_ui_radio *r)
 	assert(dev == &radio);
 	*r = radio;
 	return 1;
+}
+
+#define CFG_STR_MAX_SZ		256
+#define CFG_WLN_BssidNum	1
+
+static unsigned long nat_inuse = 7, nat_maxuse = 9, nat_refused;
+
+static void nat_usage(unsigned long *inuse, unsigned long *maxuse, unsigned long *refused)
+{
+	*inuse = nat_inuse;
+	*maxuse = nat_maxuse;
+	*refused = nat_refused;
+}
+
+static void CFG_get_str(int id, char *val)
+{
+	assert(id == CFG_WLN_BssidNum);
+	strcpy(val, "2");
 }
 
 /* IMPLEMENTATION */
@@ -165,24 +183,48 @@ int main(void)
 		int i;
 
 		events = 0;
-		health_radio();
+		health_radio(0);
 		health_radio_json(out, sizeof(out));
 		assert(!events && !out[0]);
 		radio.bcn_recovery[1] = 3;
-		health_radio();
+		health_radio(0);
 		health_radio_json(out, sizeof(out));
 		assert(!events);			/* beacon flushes alone are no reset */
 		assert(!strcmp(out, ",\"radio\":{\"bcn\":[0,3,0,0,0,0,0,0],\"pse\":0,\"pse_fail\":0,\"dma\":0,\"dma_fail\":0}"));
 		radio.pse_resets = 1;
-		health_radio();
+		health_radio(0);
 		assert(events == 1 && !strcmp(last_event, "Wi-Fi radio reset: PSE 1 (0 failed), DMA 0 (0 failed), beacon flushes 3"));
-		health_radio();
+		health_radio(0);
 		assert(events == 1);
 		radio_dev = 0;
-		health_radio();
+		health_radio(0);
 		health_radio_json(out, sizeof(out));
 		assert(events == 1 && !out[0]);
 		radio_dev = 1;
+
+		/* beacon flushes: a log line with every configured network and any other one that
+		 * flushed, at most one every 5 minutes */
+		logs = 0;
+		radio.bcn_recovery[4] = 2;
+		for (i = 0; i < GROW_QUIET; i++)
+			health_radio(0);
+		assert(logs == 1 && events == 1);
+		assert(!strcmp(last_log, "health: beacon flushes +2 (net1 0, net2 3, net5 2, total 5)\n"));
+
+		/* NAT: an hourly line, an event when refusals grow, rate limited */
+		logs = events = 0;
+		for (i = 0; i < BUF_LOG_ROUNDS; i++)
+			health_nat();
+		assert(logs == 1 && !events && !strcmp(last_log, "health: NAT sessions 7 in use, 9 max, 0 refused\n"));
+		nat_refused = 4;
+		health_nat();
+		assert(events == 1 && !strcmp(last_event, "NAT sessions refused: 4 (4 since start), 7 in use"));
+		nat_refused = 6;
+		for (i = 0; i < GROW_QUIET - 1; i++)
+			health_nat();
+		assert(events == 1);
+		health_nat();
+		assert(events == 2 && !strcmp(last_event, "NAT sessions refused: 2 (6 since start), 7 in use"));
 
 		/* the longest member fits the buffer of the CGI; a short buffer gives nothing */
 		for (i = 0; i < WIFI_UI_RADIO_BSS; i++)
@@ -190,6 +232,30 @@ int main(void)
 		radio.pse_resets = radio.pse_fails = radio.dma_resets = radio.dma_fails = 4294967295u;
 		health_radio_json(out, sizeof(out));
 		assert(out[0] && out[strlen(out) - 1] == '}' && strlen(out) < 199);
+		/* a reset that fails at 4 checks in a row restarts, never in the first hour */
+		reboots = 0; calls[0] = 0;
+		radio_dev = 1;
+		health_radio(7200);
+		for (i = 0; i < 20; i++) {
+			radio.pse_fails++;
+			health_radio(3599);
+		}
+		assert(!reboots);
+		health_radio(7200);		/* one check without a new failure */
+		for (i = 0; i < RADIO_FAIL_ROUNDS - 1; i++) {
+			i & 1 ? radio.pse_fails++ : radio.dma_fails++;
+			health_radio(7200);
+		}
+		health_radio(7200);		/* recovered: the count starts over */
+		for (i = 0; i < RADIO_FAIL_ROUNDS - 1; i++) {
+			radio.pse_fails++;
+			health_radio(7200);
+		}
+		assert(!reboots);
+		radio.pse_fails++;
+		health_radio(7200);
+		assert(reboots == 1 && !strcmp(calls, "RM"));
+		assert(!strncmp(last_event, "Restarting: the Wi-Fi radio reset keeps failing", 47));
 		health_radio_json(out, 40);
 		assert(!out[0]);
 	}

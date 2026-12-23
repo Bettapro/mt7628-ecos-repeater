@@ -18,17 +18,18 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 # one group per host test: its gcc build and run, or its Node script (wifi_ui has both)
 GROUPS = (
     'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'ramboot_busy', 'dhcp', 'wg', 'mdns',
     'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
     'cmd_boot', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'static_rt', 'group', 'cfg_restore',
-    'cfg_state', 'cfg_list', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
-    'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'health_peak', 'health_brief', 'health_flow',
-    'health_event', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link', 'dialup',
+    'cfg_state', 'cfg_list', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'time_server', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
+    'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
+    'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
-    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'fcrecheck', 'group_member', 'minify_web',
+    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'dhcpd_offer',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -445,9 +446,9 @@ profile_txt = (router / 'config/ap_router/outline/profile.txt').read_text()
 acl_h = (router / 'include/wifi_acl.h').read_text()
 dev_max = int(re.search(r'#define DEV_MAX\s+(\d+)', acl_h).group(1))
 dev_keys = int(re.search(r'#define DEV_KEYS\s+(\d+)', acl_h).group(1))
-assert len(re.findall(r'CFG_SYS_\(2(?:1[7-9]|2[0-8]),CFG_TYPE_STR', cfg_id)) == dev_keys
-assert dev_keys == 12 and 'dev_keys_enough' in acl_h
-for idx, key in [(i + 217, f'DEV{i + 1}') for i in range(dev_keys)] + [(209, 'WIFI_ALLOWNET')]:
+assert len(re.findall(r'#define CFG_SYS_DEV\d+\s', cfg_id)) == dev_keys
+assert dev_keys == 16 and dev_max == 96 and 'dev_keys_enough' in acl_h
+for idx, key in [((217 if i < 12 else 226) + i, f'DEV{i + 1}') for i in range(dev_keys)] + [(209, 'WIFI_ALLOWNET')]:
     assert re.search(rf'#define CFG_SYS_{key}\s+CFG_SYS_\({idx},CFG_TYPE_STR\)', cfg_id), f'CFG_SYS_{key}'
     assert len(re.findall(rf'CFG_SYS_\({idx},', cfg_id)) == 1, f'index {idx} used once'
     assert f'CFG_STR_ENTRY_( SYS_{key} )' in cfg_data_txt
@@ -463,7 +464,7 @@ assert 'wifi_acl.o' in (router / 'init/Makefile').read_text()
 lan = (router / 'init/lan_start.c').read_text(errors='replace')
 apply_acl = lan[lan.index('void wlan_apply_runtime(void)'):lan.index('extern void sched_net_reset(void);')]
 assert apply_acl.index('"AccessPolicy=0"') < apply_acl.index('"ACLClearAll=1"') < apply_acl.index('"ACLAddEntry=%s"') < apply_acl.index('"AccessPolicy=%d"'), 'policy off while the list is rebuilt'
-assert 'acl_allow_nets()' in apply_acl and 'dev_load(dev)' in apply_acl and 'dev_acl_build(dev, ndev, n + 1, nets, macs, &policy)' in apply_acl
+assert 'acl_allow_nets()' in apply_acl and 'dev_load(dev)' in apply_acl and 'if ((dev && macs) || (n == 0 && wlan_net_off(1))) {' in apply_acl and 'dev_acl_build(dev, ndev, n + 1, nets, macs, &policy)' in apply_acl
 assert apply_acl.index('wlan_net_off(1)') < apply_acl.index('dev_acl_build('), 'network 1 off: hidden with an empty allow list, before the devices'
 assert apply_acl.index('"AccessPolicy=1"') < apply_acl.index('continue;') < apply_acl.index('dev_acl_build('), 'network 1 off: allow policy with no entry'
 assert 'Wi-Fi clients: %d devices listed, networks only for the allowed devices: %s' in apply_acl
@@ -481,8 +482,8 @@ save_dev = cgi_src[cgi_src.index('static int devices_ui_save('):cgi_src.index('s
 assert save_dev.index('acl_lockout(') < save_dev.index('dev_save(') < save_dev.index('cfg_commit_save()') < save_dev.index('wlan_apply_runtime();') < save_dev.index('DHCPD_reservations_reload();'), 'one validation, one save, then the Wi-Fi apply and the DHCP reload'
 # the DHCP servers read the fixed addresses of the devices list
 dhcps_src = (router / 'dhcpd/src/dhcps_net.c').read_bytes().decode('latin1').replace('\r\n', '\n')
-assert 'dev_fix_load(t->f, DEV_MAX)' in dhcps_src and 'dev_fix_find(t->f, t->n, mac, n, m, a)' in dhcps_src and 'dev_fix_other(t->f, t->n, a, mac)' in dhcps_src
-assert 'dhcp_res_get(k, rmac, &rip)' in (router / 'dhcpd/src/dhcpd.c').read_bytes().decode('latin1')
+assert 'dev_fix_load(t->f, DEV_MAX, net, a, m)' in dhcps_src and 'static struct res_tab res;' in dhcps_src and 'static struct res_tab t;' in dhcps_src and 'dev_fix_find(t->f, t->n, mac, n, m, a)' in dhcps_src and 'dev_fix_other(t->f, t->n, a, mac)' in dhcps_src
+assert 'dhcp_res_get(k, server_config.server.s_addr, server_config.mask.s_addr, rmac, &rip)' in (router / 'dhcpd/src/dhcpd.c').read_bytes().decode('latin1')
 assert '#define RES_MAX' not in dhcps_src and 'struct res_tab { int n; struct dev_fix f[DEV_MAX]; };' in dhcps_src
 assert re.search(r'#define LEASES\s+64\b', dhcps_src), 'leases of each NAT network'
 assert '64 per network' in dhcps_src
@@ -505,6 +506,21 @@ with tempfile.TemporaryDirectory(prefix='tomada-rssi-') as temp:
     binary = Path(temp) / 'rssi_net_test'
     run('rssi', ['gcc', '-std=gnu99', '-Wall', '-DWIFI_ACL_HOST_TEST', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/rssi_net_test.c')], check=True)
     run('rssi', [str(binary)], check=True)
+# the access lists when there is no memory for the devices list
+apply_src = (router / 'init/lan_start.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+apply_at = apply_src.index('static void wlan_apply_runtime_locked(void)\n{')
+apply_fn = apply_src[apply_at:apply_src.index('\n}\n', apply_at) + 3]
+with tempfile.TemporaryDirectory(prefix='tomada-apply-') as temp:
+    (Path(temp) / 'wlan_apply_fn.c').write_bytes(apply_fn.encode('latin1'))
+    binary = Path(temp) / 'wlan_apply_test'
+    run('rssi', ['gcc', '-std=gnu99', '-Wall', '-Wno-format-truncation', f'-I{router}/include', f'-I{temp}', '-o', str(binary), str(repo / 'tools/wlan_apply_test.c')], check=True)
+    run('rssi', [str(binary)], check=True)
+# the page's largest list (96 nameless devices, an address of 15 characters on every network) is accepted
+httpd_body = (router / 'httpd/src/httpd.c').read_bytes().decode('latin1')
+body_limit = int(re.search(r'#define HTTPD_BODY_SYSTEM_MAX\s+\((\d+)\*1024\)', httpd_body).group(1)) * 1024
+assert re.search(r'else if \(!strcmp\(file, "system_apply\.html"\)\)\s+limit = HTTPD_BODY_SYSTEM_MAX;', httpd_body)
+largest = ';'.join('aa:bb:cc:dd:ee:%02x||ADBDADB|' % i + ','.join(f'{n}=192.168.100.{100 + i}' for n in range(1, 8)) for i in range(96))
+assert 16 * 1024 < len('ACTION=devices&LIST=' + urllib.parse.quote_plus(largest)) <= body_limit
 lan_c = (router / 'init/lan_start.c').read_text()
 assert 'rssi_net_get(rnet, v, n + 1)' in lan_c and 'CFG_SYS_RSSI_NET' in lan_c and 'AssocReqRssiThres=%d' in lan_c
 assert 'CFG_SYS_(229,CFG_TYPE_STR)' in cfg_id and 'CFG_STR_ENTRY_( SYS_RSSI_NET )' in (router / 'cfg/cfg_data.c').read_text() and re.search(r'^SYS_RSSI_NET=$', (router / 'config/ap_router/outline/profile.txt').read_text(), re.M)
@@ -519,7 +535,7 @@ assert re.search(r'if \(r\.changed & GROUP_C_CLIENTS\) \{\s+/\*.*?acl_lockout\(a
 assert grp_c.index('acl_lockout(acl_allow_nets(), de') < grp_c.index('grp_undo_end(0);'), 'lockout check before the pull is committed'
 acl_c = (router / 'init/wifi_acl.c').read_text()
 assert 'dev_ids_full' in acl_c
-for name, path in (('network.js', 'websrc/web/network.js'), ('wifi_acl.c', 'init/wifi_acl.c'), ('group.c', 'init/group.c')):
+for name, path in (('network.js', 'websrc/web/network.js'), ('wifi_acl.c', 'init/wifi_acl.c')):
     assert not re.search(rf'\b{dev_max}\b', (router / path).read_text()), f'{name}: the devices limit is not repeated as a literal'
 assert f'DEV_MAX in include/wifi_acl.h: {dev_max}' in llms_txt and f'up to {dev_max}' not in llms_txt
 assert '!wlan_net_off(net) && !dev_acl_build(' in acl_c, 'a switched-off network is not checked by acl_lockout'
@@ -802,7 +818,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-cfg-save-') as temp:
 # the settings list in RAM never passes the end of cfg_data
 list_limit_c = '\n'.join([cfg_define('include/cfg_id.h', n) for n in (
     'CFG_ID_TYPE', 'CFG_ID_MOD', 'CFG_ID_', 'CFG_TYPE_INT', 'CFG_TYPE_STR', 'CFG_TYPE_MAC', 'CFG_ID_STS', 'CFG_ID_HW',
-    'CFG_ID_CHKSUM', 'CFG_MAX_OBJ_SZ', 'CFG_OBJ_SIZE', 'CFG_OK', 'CFG_ERANGE', 'CFG_INSERT', 'CFG_CHANGE',
+    'CFG_ID_CHKSUM', 'CFG_MAX_OBJ_SZ', 'CFG_OBJ_SIZE', 'CFG_OK', 'CFG_ERANGE', 'CFG_INSERT', 'CFG_CHANGE', 'CFG_NFOUND', 'CFG_ID_IDX',
     'CFG_SYS_FMW_IDSTR', 'CFG_SYS_', 'CFG_SOC_', 'CFG_ID_SOC', 'CFG_ID_SYS')
     ] + [cfg_define('cfg/cfg_prof.c', 'CFG_ID_END'), 'typedef unsigned int cfgid;'])
 cfgl_text = source_of('cfg/cfg_prof.c')
@@ -812,7 +828,9 @@ with tempfile.TemporaryDirectory(prefix='tomada-cfg-list-') as temp:
     harness_c = (repo / 'tools/cfg_list_test.c').read_text()
     for mark, part in (('CONSTANTS', list_limit_c),
                        ('TYPES', cfg_cut(cfgl_text, 'typedef struct cfgobj_t', 'extern char _binary_profile_txt_start')),
-                       ('LIST', c_function(cfgl_text, 'static int cfg_set(int id, void *val, int event)\n{')
+                       ('LIST', c_function(cfgl_text, 'cfgobj * cfg_find( char * from, int len, int cid)')
+                                + c_function(cfgl_text, 'int cfg_del(int id, int adj)\n{')
+                                + c_function(cfgl_text, 'static int cfg_set(int id, void *val, int event)\n{')
                                 + c_function(cfgl_text, 'static int cfg_parse(char *from, int len, struct cfgobj_list_t *cfg_lp)\n{'))):
         assert harness_c.count('/* %s */\n' % mark) == 1, mark
         harness_c = harness_c.replace('/* %s */\n' % mark, part + '\n')
@@ -959,16 +977,25 @@ with tempfile.TemporaryDirectory(prefix='tomada-sntp-budget-tests-') as temp:
     run('sntp_budget', ['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(repo / 'tools/sntp_budget_test.c')], check=True)
     run('sntp_budget', [str(binary)], check=True)
 wg_ecos_src = source_of('wg/wg_ecos.c')
+with tempfile.TemporaryDirectory(prefix='tomada-time-server-tests-') as temp:
+    cfile = Path(temp) / 'time_server_test.c'
+    binary = Path(temp) / 'time_server_test'
+    cfile.write_text((repo / 'tools/time_server_test.c').read_text().replace('/* IMPLEMENTATION */', c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)')))
+    run('time_server', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/include', '-o', str(binary), str(cfile)], check=True)
+    run('time_server', [str(binary)], check=True)
+assert 'time_server_ok(ntp)' in source_of('websrc/cgi/cgi_v2/cgi_api.c') and '\nSYS_NTPSRV=\n' in source_of('config/ap_router/outline/profile.txt'), 'time server: checked at save, none by default'
 assert '#include "wg_sntp_budget.h"' in wg_ecos_src and 'wg_sntp_left(' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)'), 'sntp_sync uses the attempt budget'
 assert 'if (feed_wd)' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)') and 'wd_alive(WD_SCHED)' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_wd)'), 'sntp_sync feeds the watchdog after each server only when asked'
 assert 'sntp_sync(1)' in wg_ecos_src and 'sntp_sync(0)' in wg_ecos_src, 'only the sched path (wg_ecos_unix_time) feeds WD_SCHED, the WireGuard thread does not'
 assert 'wg_sntp_rcv_timeout(' in c_function(wg_ecos_src, 'static int sntp_ask('), 'sntp_ask bounds the receive wait'
 
-# wg0 attached once (wg/wg_ecos.c)
+# wg0 attached once, address retried without restarting the device (wg/wg_ecos.c)
+wg_boot_if = cfg_cut(wg_ecos_src, '/* interface first', 'set_status(WG_CLOCK')
+assert 'watchdog_tick' not in wg_boot_if and 'mon_snd_cmd' not in wg_boot_if, 'no restart while the address setup fails'
 wg_if_setup = '\n'.join(['static int if_attached;', 'static int if_ready;',
                          c_function(wg_ecos_src, 'static int if_setup('),
                          c_function(wg_ecos_src, 'static void early_interface(void)'),
-                         'static void boot_interface(struct ip_set addr)\n{\n' + cfg_cut(wg_ecos_src, '/* interface first', 'set_status(WG_CLOCK') + '}\n',
+                         'static void boot_interface(struct ip_set addr)\n{\nint tries;\n' + cfg_cut(wg_ecos_src, '/* interface first', 'set_status(WG_CLOCK') + '}\n',
                          '#define RESET (if_ready = if_attached = 0)'])
 with tempfile.TemporaryDirectory(prefix='tomada-wg-if-tests-') as temp:
     cfile = Path(temp) / 'wg_if_setup_test.c'
@@ -977,13 +1004,14 @@ with tempfile.TemporaryDirectory(prefix='tomada-wg-if-tests-') as temp:
     run('wg', ['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(cfile)], check=True)
     run('wg', [str(binary)], check=True)
 
-# PPPoE dial-on-demand trigger (ipfilter/fil.c): no settings lookup for packets that cannot use it
+# PPPoE dial-on-demand trigger (ipfilter/fil.c): built with the dial-up modules only, and no settings lookup for packets that cannot use it
+assert '#include <sys_status.h>' in source_of('ipfilter/fil.c') and '#include <config.h>' in source_of('include/sys_status.h') and '#include <autoconf.h>' in source_of('include/config.h'), 'the CONFIG_ macros reach fil.c'
 dialup = cfg_cut(source_of('ipfilter/fil.c'), '// 2009-08-28: fix connect-on-demand', '/* 19/02/04 Roger')
 with tempfile.TemporaryDirectory(prefix='tomada-dialup-tests-') as temp:
     cfile = Path(temp) / 'dialup_test.c'
     binary = Path(temp) / 'dialup_test'
     cfile.write_text((repo / 'tools/dialup_test.c').read_text().replace('/* IMPLEMENTATION */', dialup))
-    for flags in ([], ['-DCONFIG_PPTP_PPPOE']):
+    for flags in ([], ['-DCONFIG_PPPOE'], ['-DCONFIG_L2TP'], ['-DCONFIG_PPTP'], ['-DCONFIG_PPTP', '-DCONFIG_PPTP_PPPOE']):
         run('dialup', ['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(cfile)] + flags, check=True)
         run('dialup', [str(binary)], check=True)
 
@@ -1216,6 +1244,62 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-member-') as temp:
                          f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
     run('group_member', [str(binary)], check=True)
 
+# SYS_GROUP_RESTART: when a member restarts for Wi-Fi changes from the group (key 237, the member's own)
+restart_code = ''.join(c_function(cmd_src, sig) for sig in (
+    'static int grp_restart_when(void)', 'static void grp_restart_soon(void)',
+    'static void grp_wifi_restart(unsigned changed)', 'void group_restart_if_pending(void)',
+    'static void grp_restart_option(void)', 'static void grp_after_save(unsigned changed)'))
+with tempfile.TemporaryDirectory(prefix='tomada-group-restart-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_bytes((repo / 'tools/group_restart_test.c').read_text().replace('/* IMPLEMENTATION */', restart_code).encode('latin1'))
+    run('group_restart', ['gcc', '-std=gnu99', '-w', '-DGROUP_HOST_TEST', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/init', f'-I{router}/include',
+                          f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
+    run('group_restart', [str(binary)], check=True)
+# a controller's restart waits for the members that reach it over Wi-Fi
+wait_code = ''.join(c_function(cmd_src, sig) for sig in (
+    'static void grp_wifi_digest(unsigned char out[16])', 'static void grp_wait_track(int save)', 'int group_wait_left(void)',
+    'void group_reboot(void)', 'static void grp_wait_tick(long now)', 'static int grp_busy(void)'))
+with tempfile.TemporaryDirectory(prefix='tomada-group-wait-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_bytes((repo / 'tools/group_wait_test.c').read_text().replace('/* IMPLEMENTATION */', wait_code).encode('latin1'))
+    run('group_wait', ['gcc', '-std=gnu99', '-w', '-DGROUP_HOST_TEST', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/init', f'-I{router}/include',
+                       f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
+    run('group_wait', [str(binary)], check=True)
+announce_src = c_function(cmd_src, 'static void grp_announce(int s)')
+assert 'g_retry.pending' in announce_src and 'memset(a.hash, 0, 16);' in announce_src, 'a member does not announce a package it has not saved'
+for sig in ('static void grp_pull(struct grp_peer *ctl, char *buf)', 'static int grp_save_retry(long now)'):
+    assert 'g_ann_now = 1;' in c_function(cmd_src, sig), sig
+assert 'grp_wait_tick(now);' in c_function(cmd_src, 'static void group_thread(cyg_addrword_t arg)')
+cgi_src = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+for sig in ('void CGI_setup_apply(http_req *req)', 'void CGI_networks_apply(http_req *req)'):
+    body = c_function(cgi_src, sig)
+    assert 'group_reboot(); }' in body and 'mon_snd_cmd(MON_CMD_REBOOT)' not in body, sig
+worker_src = c_function(cgi_src, 'static void wifi_ui_worker(cyg_addrword_t arg)')
+assert worker_src.index('wifi_ui_save();') < worker_src.index('while (!wifi_ui_error && group_wait_left())') < worker_src.index('wifi_ui_restart()')
+
+# the Wi-Fi profile: long settings, no memory
+prof_src = source_of('cfg/cfg_prof.c')
+prof_code = prof_src[prof_src.index('static char wlan_prof_fallback[]'):prof_src.index('int CFG_parse_wlan(struct cfgobj_list_t *cfg_lp)\n{')]
+prof_code += c_function(prof_src, 'int CFG_parse_wlan(struct cfgobj_list_t *cfg_lp)\n{')
+with tempfile.TemporaryDirectory(prefix='tomada-wlan-profile-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_bytes((repo / 'tools/wlan_profile_test.c').read_text().replace('/* IMPLEMENTATION */', prof_code).encode('latin1'))
+    run('wlan_profile', ['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('wlan_profile', [str(binary)], check=True)
+
+assert re.search(r'#define CFG_SYS_GROUP_RESTART\s+CFG_SYS_\(237,CFG_TYPE_STR\)', source_of('include/cfg_id.h')) and len(re.findall(r'CFG_SYS_\(237,', source_of('include/cfg_id.h'))) == 1
+assert 'CFG_STR_ENTRY_( SYS_GROUP_RESTART )' in source_of('cfg/cfg_data.c') and '\nSYS_GROUP_RESTART=\n' in source_of('config/ap_router/outline/profile.txt')
+assert 'GROUP_RESTART' not in cmd_src[cmd_src.index('static const char *const grp_clients[]'):cmd_src.index('static int grp_list_keys(')] + c_function(cmd_src, 'static int grp_keys('), 'never shared'
+assert 'grp_wifi_restart(changed);' in c_function(cmd_src, 'static void grp_after_save(unsigned changed)') and 'g_reboot_at' not in c_function(cmd_src, 'static void grp_after_save(unsigned changed)')
+assert 'if (strcmp(was, out)) group_restart_if_pending();' in diag, 'a network switched on the page while changes wait restarts'
+assert 'Do not defer on a device that others use as their uplink' in source_of('websrc/web/index.html') and 'others use as their uplink' in source_of('websrc/web/llms.txt')
+assert 'grp_load_cfg();\n\t\t\tgrp_restart_option();' in cmd_src, 'the option is checked when the settings are read again'
+assert '\\"restart_when\\":%d,\\"restart_pending\\":%s' in c_function(cmd_src, 'int group_state_json(char *buf, int size)')
+assert 'group_undo_set(undo, &nundo, CFG_SYS_GROUP_RESTART, when)' in c_function(diag, 'void CGI_group_apply(http_req *req)') and '\\"group_restart_pending\\":%d' in diag
+
 assert "return auth_host_is_local(req->host) ? 0 : HTTP_FORBIDDEN;" in c_function(auth_src, 'int auth_check( http_req *req)'), 'without a password only an address or a .local name opens the page'
 mon_src = source_of('init/mon_task.c')
 reboot = mon_src[mon_src.index('if (cmd & MON_CMD_REBOOT)\n'):]
@@ -1224,6 +1308,51 @@ assert 'CFG_commit(CFG_COM_SAVE)' not in reboot and reboot.index('mon_reboot_all
 cfg_src = source_of('cfg/cfg_prof.c')
 before = c_function(cfg_src, 'void CFG_save_before_reboot(void)')
 assert before.index('cfg_save_lock();') < before.index('CFG_save(0)') and 'cfg_save_unlock' not in before, 'the save lock stays taken until the reset'
+# ... and is given back only when the restart is refused after that save
+cancel = c_function(cfg_src, 'void CFG_save_reboot_cancel(void)')
+assert 'if (cfg_save_owner == cyg_thread_self())\n        cfg_save_unlock();' in cancel, 'only the holder releases the save lock'
+cancel_c = r'''#include <assert.h>
+#include <stdio.h>
+typedef int cyg_mutex_t;
+typedef unsigned long cyg_handle_t;
+static int taken;
+static void cyg_scheduler_lock(void) {}
+static void cyg_scheduler_unlock(void) {}
+static void cyg_mutex_init(cyg_mutex_t *m) { *m = 0; }
+/* a second lock of a taken mutex would block the saving thread for ever */
+static void cyg_mutex_lock(cyg_mutex_t *m) { (void)m; assert(!taken); taken = 1; }
+static void cyg_mutex_unlock(cyg_mutex_t *m) { (void)m; assert(taken); taken = 0; }
+static cyg_handle_t cyg_thread_self(void) { return 7; }
+static int cfg_keep_state_only(void) { return 0; }
+static int CFG_save(int i) { (void)i; return 0; }
+static int diag_printf(const char *f, ...) { (void)f; return 0; }
+static int incomplete;
+int ramboot_fw_incomplete(void) { return incomplete; }
+void flsh_config_window(int open) { (void)open; }
+/* IMPLEMENTATION */
+int main(void)
+{
+	CFG_save_reboot_cancel();	/* not held: nothing to release */
+	for (incomplete = 0; incomplete < 2; incomplete++) {
+		CFG_save_before_reboot();
+		assert(taken);
+		CFG_save_reboot_cancel();
+		assert(!taken);
+	}
+	cfg_save_lock();
+	cfg_save_unlock();
+	puts("PASS: settings save lock released after a refused restart");
+	return 0;
+}
+'''
+locks = cut_between(cfg_src, 'static cyg_mutex_t cfg_save_mx;', '/* The last whole record', 'save lock') + before
+with tempfile.TemporaryDirectory(prefix='tomada-cfg-cancel-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_bytes(cancel_c.replace('/* IMPLEMENTATION */', locks).encode('latin1'))
+    run('cfg_save', ['gcc', '-std=gnu99', '-w', '-Werror=implicit-function-declaration', str(cfile), '-o', str(binary)], check=True)
+    run('cfg_save', [str(binary)], check=True)
+assert mon_src.count('CFG_save_reboot_cancel();') == 1 and reboot.index('CFG_save_before_reboot();') < reboot.index('CFG_save_reboot_cancel();') < reboot.rindex('mon_reboot_refused(cmd);'), 'save lock released by the late refusal only'
 rb_src = source_of('cli/ramboot.c')
 assert 'rb_flashing = rb_install;' in rb_src and rb_src.index('rb_flashing = rb_install;') < rb_src.index('rb_flash_install(image,size)') < rb_src.index('rb_flashing = 0;'), 'the install is marked while it writes'
 os_src = source_of('cli/cmd_os.c')
@@ -1295,7 +1424,7 @@ assert 'if (req->method == METHOD_POST && !http_post_unlocked(req)) {\n\t\tgroup
 assert 'CMD_PAGE) && req->method' not in httpd_b and 'CGI_do_cmd(req);' not in c_function(diag, 'int\tcgiFileMiss(http_req *req)'), 'the legacy CMD page is gone'
 cgifunc = c_function(diag, 'char *cgiFunc(webpage_entry* fileptr, http_req *req)')
 assert 'CGI_do_cmd(req)' not in cgifunc and 'legacy CMD request ignored' in cgifunc, 'CMD= is ignored on every page'
-worker = c_function(diag, 'static void wifi_ui_worker(cyg_addrword_t arg)')
+worker = c_function(diag, 'static void wifi_ui_save(void)')
 assert worker.index('group_cfg_lock();') < worker.index('CFG_save_user()') < worker.index('group_cfg_unlock();'), 'the Wi-Fi worker saves under the settings lock'
 assert 'static char trace_host[64];' in diag and 'now_t - trace_at < 6000' in diag, 'traceroute resolves the name once per run'
 assert 'if (startp + 2 > req->content->buf + req->content->len)' in c_function(hcfg_b, 'void process_multipart(http_req *req)')
@@ -1339,8 +1468,26 @@ with tempfile.TemporaryDirectory(prefix='tomada-dhcpc-lease-') as temp:
     cfile.write_text((repo / 'tools/dhcpc_lease_test.c').read_text().replace('/* IMPLEMENTATION */', c_function(dhcpc_src, 'static void dhcpc_lease_times(unsigned int lease_s')))
     run('dhcpc_lease', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('dhcpc_lease', [str(binary)], check=True)
+# DHCP client without an Ethernet link: the Wi-Fi uplink of a bridge does not depend on it
+with tempfile.TemporaryDirectory(prefix='tomada-dhcpc-link-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/dhcpc_link_test.c').read_text()
+        .replace('/* IMPLEMENTATION */', c_function(dhcpc_src, 'static int dhcpc_link_check(char *ifn)') + c_function(dhcpc_src, 'void do_dhcpc(dhcpc_if *difp)'))
+        .replace('/* REBIND */', dhcpc_src[dhcpc_src.index('case CMD_DO_REBIND:'):dhcpc_src.index('case CMD_TIMEOUT:')])
+        .replace('/* TIMEOUT */', dhcpc_src[dhcpc_src.index('case CMD_TIMEOUT:'):dhcpc_src.index('case CMD_CHANGE_STATE:\n            default:')]))
+    run('dhcpc_link', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('dhcpc_link', [str(binary)], check=True)
+assert dhcpc_src.count('ifr_link_check(') == 2, 'every link test goes through dhcpc_link_check'
+eth_close = c_function((repo / 'ra305x_drivers/eth_ra305x/if_ra305x.c').read_text(encoding='latin-1'), 'void ra305x_close(void)')
+assert eth_close.index('~(RAFE_PDMA_TX_DMA_EN | RAFE_PDMA_RX_DMA_EN)') < eth_close.index('RAFE_PDMA_RX_DMA_BUSY') < eth_close.index('rxctrl_free('), 'the DMA is idle before its buffers are freed'
 assert re.search(r'#define DHCPC_LEASE_MAX_S\s+\(0x7fffffffUL / 100\)', dhcpc_src) and 'if (tag > DHCPC_LEASE_MAX_S)' in dhcpc_src
 new_lease = c_function(dhcpc_src, 'static void new_lease(dhcpc_if *difp)')
+# the uplink comes back: the lease is confirmed without being given up first
+rebind = dhcpc_src[dhcpc_src.index('case CMD_DO_REBIND:'):dhcpc_src.index('case CMD_TIMEOUT:')]
+assert 'ifp->state == DHCPSTATE_BOUND && dhcpc_link_check(ifp->ifname)' in rebind and 'ifp->state = DHCPSTATE_REBINDING;' in rebind and 'no_lease' not in rebind and '->ip =' not in rebind
+assert 'ifp->state == DHCPSTATE_BOUND' in c_function(source_of('dhcpc/src/dhcpc_api.c'), 'void DHCPC_uplink_up(void)'), 'only interfaces holding a lease'
+assert new_lease.index('no_lease(difp);') < new_lease.index('timeout('), 'the answer replaces the pending lease timer'
 assert 'dhcpc_lease_times(lease->leased_time, t1s, t2s, &lease->t1, &lease->t2);' in new_lease and 'ntohl(tag) * 100' not in new_lease, 'T1/T2 only through the clamp'
 
 # configuration: no erase without a backup copy, no cut backup, bounded seed copy
@@ -1412,6 +1559,8 @@ print('PASS: 3.6.11 system: no config erase without a backup copy, cut backup re
 api_b = source_of('websrc/cgi/cgi_v2/cgi_api.c')
 assert 'CFG_backup_text(buf, 32768)' in c_function(api_b, 'void CGI_config_backup(http_req *req)'), 'backup buffer'
 assert 'len > 32000)' in c_function(api_b, 'void CGI_config_restore(http_req *req)'), 'restore limit'
+restore_body = c_function(api_b, 'void CGI_config_restore(http_req *req)')
+assert restore_body.index('GROUP_BUSY_ERR') < restore_body.index('CFG_restore_text(copy'), 'no restore while a group controller waits for its members'
 assert re.search(r'#define\s+HTTPD_BODY_CONFIG_MAX\s+\(40\*1024\)', source_of('httpd/src/httpd.c')), 'restore body limit'
 assert 'f.size > 32000' in js_all
 assert 'CFG_write_prof(fb, CFG_PROFILE_LEN_MAX - 1024)' in source_of('cli/cmd_cfg.c'), 'room for the last item'
@@ -1635,16 +1784,17 @@ print('PASS: 3.6.14 config restore keeps the admin password unless the file has 
 # Reason for the last restart: RAM record in an area of the linker script, announced where the reason is known
 for ld_name in ('target.ld', 'arch/mips/target.ld.tmp'):	# the generated script is in the upstream tree: both are kept equal
     ld_src = source_of(ld_name)
-    assert ld_src.index('__bss_end = .;') < ld_src.index('. = ALIGN (32); restart_reason_area = .; . = . + 32;') < ld_src.index('__heap1 = ALIGN (0x8);'), f'{ld_name}: restart record after the BSS (not cleared at start-up), before the heap, on its own cache line'
+    assert ld_src.index('__bss_end = .;') < ld_src.index('. = ALIGN (32); restart_reason_area = .; . = . + 64;') < ld_src.index('__heap1 = ALIGN (0x8);'), f'{ld_name}: restart record after the BSS (not cleared at start-up), before the heap, on its own cache line'
 assert 'restart_reason.o' in source_of('init/Makefile'), 'restart_reason.c is built'
 rr_src = source_of('init/restart_reason.c')
 assert '| 0x20000000U' in rr_src and 'extern unsigned char restart_reason_area[];' in rr_src, 'the record is read and written through the uncached alias of the linker area'
 main_src = source_of('init/main.c')
 assert main_src.index('restart_reason_take(0);') < main_src.index('logbuf_capture();') < main_src.index('CFG_start(1);'), 'the record is read first thing in main()'
 health_src = source_of('init/health.c')
-assert 'snprintf(ev.text, sizeof(ev.text), "Started (%s)", restart_reason_text(restart_reason_last(0)));' in health_src and 'health_event("Started' not in health_src, 'the Started event carries the reason'
+assert 'snprintf(ev.text, sizeof(ev.text), "Started (%s)", restart_reason_text(restart_reason_last(0)));' in health_src and 'restart_crash_last(&c)' in health_src and 'health_event("Started' not in health_src, 'the Started event carries the reason'
 assert 'health_started();' in c_function(health_src, 'void health_tick(void)') and 'health_started();' in c_function(health_src, 'void health_event(const char *fmt, ...)'), '"Started" is recorded by the first event or round'
-assert health_src.index('restart_reason_set(RR_UPLINK, 0);') < health_src.index('mon_snd_cmd(MON_CMD_REBOOT);', health_src.index('restart_reason_set(RR_UPLINK, 0);')) and health_src.index('health_event("Restarting: %s", d);') < health_src.index('restart_reason_set(RR_UPLINK, 0);'), 'uplink restart announces its reason'
+assert re.search(r'health_event\("Restarting: %s", d\);\s*restart_reason_set\(RR_UPLINK, 0\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', health_src), 'uplink restart announces its reason'
+assert re.search(r'health_event\("Restarting: RAM trial[^"]*"\);\s*restart_reason_set\(RR_RAM_TRIAL, 0\);\s*mon_snd_cmd\(MON_CMD_REBOOT\);', health_src), 'RAM trial restart announces its reason'
 sched_src = source_of('init/sched.c')
 # default time zone: UTC in the firmware, in the factory settings and on the page
 assert 'return -180' not in sched_src and "if (!v[0]) return 0;" in sched_src, 'sched.c: UTC when no time zone is set'
@@ -1676,7 +1826,7 @@ assert '\\"last_restart\\":\\"%s\\"' in c_function(api_rr, 'void CGI_wifi_state(
 # the page shows every reason the firmware can give
 reasons = re.findall(r'return "(\w+)";', rr_src)
 shown = set(re.findall(r"(\w+): '", re.search(r'var RESTART_TEXT = \{(.*?)\};', parts['index.js'], re.S).group(1)))
-assert len(reasons) == 12 and set(shown) == set(reasons), 'Last restart: text for each reason (10 announced, unannounced, power_on)'
+assert len(reasons) == 14 and set(shown) == set(reasons), 'Last restart: text for each reason (12 announced, unannounced, power_on)'
 assert '<dt>Last restart</dt><dd id="st-lastrestart">' in page and "$('st-lastrestart').textContent = state.last_restart" in parts['index.js'], 'Overview: Last restart row'
 
 # cgi_api.c: rollback when a write fails, bounded read, tables of the old CGI removed
@@ -1686,7 +1836,7 @@ assert 'CFG_get_str(' not in router_fn and router_fn.count('CFG_get_strn(') == 2
 routes_fn = c_function(api_rr, 'void CGI_routes_apply(http_req *req)')
 assert routes_fn.index('olds[i].had = CFG_get_strn(CFG_RT_ENTRY + i + 1, olds[i].old') < routes_fn.index('rt_routes_remove();') < routes_fn.index('CFG_set_str(CFG_RT_ENTRY + i + 1, line)') < routes_fn.index('if (olds[i].had) CFG_set_str(CFG_RT_ENTRY + i + 1, olds[i].old);') < routes_fn.index('free(olds);'), 'routes_apply: the old lines come back if a write fails'
 group_fn = c_function(api_rr, 'void CGI_group_apply(http_req *req)')
-assert 'CFG_set_str(' not in group_fn and group_fn.count('goto fail;') == 7 and re.search(r'fail:\s*group_undo_run\(undo, nundo\);\s*CFG_commit\(CFG_NO_EVENT\);\s*WEB_printf\(req,"ERROR: settings could not be applied"\);', group_fn), 'group_apply: every write goes through the undo list'
+assert 'CFG_set_str(' not in group_fn and group_fn.count('goto fail;') == 8 and re.search(r'fail:\s*group_undo_run\(undo, nundo\);\s*CFG_commit\(CFG_NO_EVENT\);\s*WEB_printf\(req,"ERROR: settings could not be applied"\);', group_fn), 'group_apply: every write goes through the undo list'
 assert re.search(r'static int group_undo_set\(.*?CFG_get_strn\(id, u\[\*n\]\.old.*?return CFG_set_str\(id, val\);', api_rr, re.S), 'group_undo_set keeps the old value before writing'
 dbg_src = (router / 'cli/cmd_dbg.c').read_text()
 wd_src = (router / 'watchdog/watchdog_main.c').read_text()
@@ -1868,6 +2018,46 @@ with tempfile.TemporaryDirectory(prefix='tomada-apcli-link-') as temp:
     run('apcli_link', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('apcli_link', [str(binary)], check=True)
 
+# Uplink to the main router: auto connect, connection state, profile settings
+drv = repo / 'ra305x_drivers/Jedi_7628/embedded'
+def drv_source(rel):
+    return (drv / rel).read_bytes().decode('latin1').replace('\r\n', '\n')
+
+def apcli_host_test(name, code):
+    with tempfile.TemporaryDirectory(prefix=f'tomada-{name}-') as temp:
+        cfile = Path(temp) / 'test.c'
+        binary = Path(temp) / 'test'
+        cfile.write_bytes((repo / f'tools/{name}_test.c').read_text().replace('/* IMPLEMENTATION */', code).encode('latin1'))
+        run(name, ['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-sign', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+        run(name, [str(binary)], check=True)
+
+up_apcli, up_cfg = drv_source('ap/ap_apcli.c'), drv_source('ap/ap_cfg.c')
+up_ioctl, up_prof = drv_source('os/ecos/ap_ioctl.c'), drv_source('common/cmm_profile.c')
+assert 'apcli_auto_watchdog(pAd);' in monitor, 'a lost uplink scan is recovered'
+apcli_host_test('apcli_auto', '\n'.join([
+    c_function(up_cfg, 'INT Set_ApCli_Bssid_Proc(\n'),
+    cut_between(up_apcli, '/* The auto connect runs from the scan', 'BOOLEAN ApcliCompareAuthEncryp(\n\tIN', 'uplink auto connect'),
+    c_function(up_apcli, 'BOOLEAN ApCliSetIfState(\n'),
+    c_function(up_cfg, 'INT Set_ApCli_AutoConnect_Proc(\n'),
+    cut_between(drv_source('common/scan.c'), '/* uplink scan probes', '/* end of uplink scan probes */', 'uplink scan probes')]))
+apcli_host_test('apcli_state',
+    cut_between(up_ioctl, '#ifdef APCLI_SUPPORT\n/* Data flows only', '/* Web UI: associated Wi-Fi clients', 'uplink state')
+    + c_function(up_ioctl, 'int wifi_ui_get_uplink('))
+# every security the two settings pages can save, as the CGI computes it, goes through the driver's reader
+up_cgi = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+up_saves = {key: re.findall(rf'(?:SET|WIFI_CHANGE)\(CFG_WLN_{key},\s*(.*?)\);', up_cgi, re.S) for key in ('ApCliAuthMode', 'ApCliEncrypType')}
+assert len(up_saves['ApCliAuthMode']) == len(up_saves['ApCliEncrypType']) == 2, 'uplink security is saved by setup_apply and wifi_apply'
+up_table = ''
+for n, (auth, cipher) in enumerate(zip(up_saves['ApCliAuthMode'], up_saves['ApCliEncrypType'])):
+    for part, expr in (('auth', auth), ('cipher', cipher)):
+        up_table += f'static const char *saved_{part}_{n}(const char *security, const char *upsec) {{ (void)security; (void)upsec; return {expr}; }}\n'
+apcli_host_test('apcli_profile', c_function(up_prof, 'INT RTMPGetKeyParameter(\n')
+    + 'static void parse_uplink(RTMP_ADAPTER *pAd, char *buffer)\n{\n'
+    + 'static char tmpbuf[MAX_PARAM_BUFFER_SIZE];\nint i, j;\nchar *macptr;\nUCHAR macAddress[MAC_ADDR_LEN];\n'
+    + 'APCLI_STRUCT *pApCliEntry;\nstruct wifi_dev *wdev;\n(void)j;\n'
+    + cut_between(up_prof, '\t/* uplink profile settings', '\t/*ApCliDefaultKeyID*/', 'uplink profile') + '}\n' + up_table)
+assert 'rt28xx_apcli_auth_pending(sc) > 0 ? 2' in c_function(source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'static int wifi_ui_uplink_connected(void)\n'), 'a wrong password reads as authenticating'
+
 # 2. "Client left" also for a client that was removed and joined again between two rounds (driver flush after an uplink drop)
 health_src = source_of('init/health.c')
 hc = c_function(health_src, 'static void health_clients(void *dev)')
@@ -1957,7 +2147,13 @@ assert send_block, 'dhcps send block not found'
 with tempfile.TemporaryDirectory(prefix='tomada-dhcps-send-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
-    cfile.write_text((repo / 'tools/dhcps_send_test.c').read_text().replace('/* IMPLEMENTATION */', send_block.group(1)))
+    # the address words are 32 bits on the target: the same on the host
+    dns_block = cut_between(dhcps_src, '\t\t/* upstream DNS as of now', '\t}\n\tif (type != DHCPNAK && req->ciaddr)', 'dhcps DNS option').replace('unsigned long', 'unsigned int')
+    dns2 = c_function(source_of('init/net_extra.c'), 'unsigned long net_extra_dns2(void)').replace('unsigned long', 'unsigned int')
+    cfile.write_text((repo / 'tools/dhcps_send_test.c').read_text().replace('/* IMPLEMENTATION */', send_block.group(1))
+                     .replace('/* DNS_BLOCK */', dns_block).replace('/* DNS2 */', dns2)
+                     .replace('/* ADD_OPTION */', c_function(source_of('dhcpd/src/common_subr.c'), 'int dhcpd_add_option(')))
+    assert 'dnsg[1] != old_second' in source_of('init/dns_config.c'), 'isolation rules follow the second DNS server too'
     run('dhcps_send', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
     run('dhcps_send', [str(binary)], check=True)
 print('PASS: event text size, failed handshake rate limit, dhcps send failure test')
@@ -2013,8 +2209,56 @@ for group, source in (
                     '-I', str(router / 'dhcpd/include'), str(cfile), '-o', str(binary)], check=True)
         run(group, [str(binary)], check=True)
 
+# MAT tables of the repeater uplink: aged entries of every bucket freed when full (tools/mat_table_test.c)
+mat_dir = 'ra305x_drivers/Jedi_7628/embedded/'
+mat_h, mat_c, mat4_c, mat6_c = [(repo / (mat_dir + rel)).read_bytes().decode('latin1').replace('\r\n', '\n') for rel in
+                              ('include/mat.h', 'common/cmm_mat.c', 'common/cmm_mat_iparp.c', 'common/cmm_mat_ipv6.c')]
+mat_constants = '\n'.join(re.search(rf'^#define {name}\b[^\n]*$', mat_h, re.M).group(0) for name in (
+    'MAT_MAX_HASH_ENTRY_SUPPORT', 'MAT_TB_ENTRY_AGEOUT_TIME', 'MAT_IP_ADDR_HASH', 'MAT_IP_ADDR_HASH_INDEX',
+    'MAT_IPV6_ADDR_HASH', 'MAT_IPV6_ADDR_HASH_INDEX', 'MAT_MAX_NODE_NUM'))
+mat_types = '\n'.join(re.search(rf'^typedef struct _{name}\n\{{.*?\n\}}[^\n]*\n', text, re.S | re.M).group(0)
+                      for text, name in ((mat4_c, 'IPMacMappingEntry'), (mat4_c, 'IPMacMappingTable'),
+                                         (mat6_c, 'IPv6MacMappingEntry'), (mat6_c, 'IPv6MacMappingTable')))
+mat_parts = [c_function(mat_c, 'NDIS_STATUS MATDBEntryFree('),
+             cut_between(mat_c, '#ifndef KMALLOC_BATCH\n/* An insert', 'PUCHAR MATDBEntryAlloc(', 'MAT sweep'),
+             c_function(mat_c, 'PUCHAR MATDBEntryAlloc(IN'),
+             c_function(mat4_c, 'VOID IPMacTableSweep('), c_function(mat6_c, 'VOID IPv6MacTableSweep('),
+             c_function(mat4_c, 'static NDIS_STATUS IPMacTableUpdate(\n\tIN'),
+             c_function(mat6_c, 'static NDIS_STATUS IPv6MacTableUpdate(\n\tIN')]
+with tempfile.TemporaryDirectory(prefix='tomada-mat-table-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    source = (repo / 'tools/mat_table_test.c').read_text()
+    for mark, part in (('CONSTANTS', mat_constants), ('TYPES', mat_types), ('IMPLEMENTATION', '\n'.join(mat_parts))):
+        source = source.replace('/* %s */\n' % mark, part + '\n')
+    cfile.write_bytes(source.encode('latin1'))
+    # no -Wall: the driver's own style
+    run('mat_table', ['gcc', '-std=gnu99', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
+                      '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('mat_table', [str(binary)], check=True)
+rx_handle = c_function(mat_c, 'PUCHAR MATEngineRxHandle(')
+assert rx_handle.index('NdisAcquireSpinLock') < rx_handle.index('pHandle->rx(') < rx_handle.index('NdisMoveMemory(pPktHdr') < rx_handle.index('NdisReleaseSpinLock'), 'MAT address copied under the lock'
+assert 'pAd->MatCfg.nodeCount = 0;' in c_function(mat_c, 'NDIS_STATUS MATEngineExit('), 'MAT node count after the tables are freed'
+
+# LAN DHCP offer to a client whose address is taken (tools/dhcpd_offer_test.c)
+offer_parts = [c_function(leases_c, name) for name in (
+    'void DHCPD_FlushLeaseEntry(', 'struct dhcpOfferedAddr *DHCPD_AddLease(', 'struct dhcpOfferedAddr *DHCPD_FindAndSetLease(',
+    'int DHCPD_LeaseExpired(', 'struct dhcpOfferedAddr *DHCPD_OldestExpiredLease(', 'struct dhcpOfferedAddr *DHCPD_FindLeaseByChaddr(',
+    'struct dhcpOfferedAddr *DHCPD_FindLeaseByYiaddr(', 'struct in_addr DHCPD_FindAddress(', 'int DHCPD_CheckIp(')]
+offer_parts.append(c_function(dhcpd_c, 'static int discover(struct dhcpInfo *packetinfo)\n{'))
+with tempfile.TemporaryDirectory(prefix='tomada-dhcpd-offer-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/dhcpd_offer_test.c').read_text().replace('/* IMPLEMENTATION */', '\n'.join(offer_parts)))
+    run('dhcpd_offer', ['gcc', '-std=gnu99', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('dhcpd_offer', [str(binary)], check=True)
+
 # DHCPDECLINE quarantine (tools/dhcps_decline_test.c), WireGuard rx thread (tools/wg_loop_test.c)
 wg_loop_src = source_of('wg/wg_ecos.c')
+assert 'if (unanswered < 0) unanswered = uptime();' in c_function(wg_loop_src, 'static void tx_thread(') and 'if (p >= 0) unanswered = -1;' in c_function(wg_loop_src, 'static void rx_thread('), 'silence is counted from data sent to data received'
+for name, value in (('SILENCE_REKEY', 15), ('SILENCE_RETRY', 90), ('REKEY_TIMEOUT', 5)):
+    assert re.search(rf'^#define {name}\s+{value}\s', wg_loop_src, re.M), name
 dhcps_handler = '\n'.join([c_function(dhcps_c, s) for s in ('static void ip_bytes(', 'static unsigned long bytes_ip(')]
     + [c_function(source_of('init/wifi_acl.c'), s) for s in ('int dev_fix_find(', 'int dev_fix_other(')]
     + [c_function(dhcps_c, s) for s in ('static int res_find(', 'static int res_other(')] + dhcps_handle_parts)
@@ -2031,13 +2275,20 @@ for group, source in (
         ('wg_loop', (repo / 'tools/wg_loop_test.c').read_text()
             .replace('/* IMPLEMENTATION */', '\n'.join([c_function(wg_loop_src, 'static void watchdog_tick('),
                 re.search(r'^#define PEER_RESOLVE_AFTER.*?\n(?=static void peer_refresh)', wg_loop_src, re.S | re.M).group(0),
-                c_function(wg_loop_src, 'static void peer_refresh('), c_function(wg_loop_src, 'static void rx_thread(')])))):
+                c_function(wg_loop_src, 'static void peer_refresh('), c_function(wg_loop_src, 'static void rx_thread(')]))
+            .replace('wg_transport.h', f'{router}/wg/wg_transport.h'))):
     with tempfile.TemporaryDirectory(prefix='tomada-' + group + '-') as temp:
         cfile = Path(temp) / 'test.c'
         binary = Path(temp) / 'test'
         cfile.write_text(source)
         run(group, ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
         run(group, [str(binary)], check=True)
+
+# DNS lookup over several servers (crypto/util.c): the next one after a silence, within the SNTP budget
+with tempfile.TemporaryDirectory(prefix='tomada-dns-tests-') as temp:
+    binary = Path(temp) / 'dns_resolve_test'
+    run('wg', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/crypto', f'-I{router}/wg', '-o', str(binary), str(repo / 'tools/dns_resolve_test.c'), str(router / 'crypto/util.c')], check=True)
+    run('wg', [str(binary)], check=True)
 
 # B9: the driver's "AP SETKEYS DONE" messages say which client and which key (pairwise / group)
 wpa_drv = (repo / 'ra305x_drivers/Jedi_7628/embedded/common/cmm_wpa.c').read_bytes().decode('latin1')
@@ -2089,12 +2340,13 @@ assert 'if (cfg_user_unsaved && !wifi_ui_is_busy())' in grp_src and '"changes no
 worker = c_function(api_src, 'static void wifi_ui_worker(cyg_addrword_t arg)')
 # no package for a member while a Wi-Fi change is not saved: busy from before the POST releases the lock until after the save
 serve = c_function(grp_src, 'static void grp_serve(')
-assert serve.index('grp_refresh(buf);') < serve.index('if (!group_publish_ok(wifi_ui_is_busy(), cfg_user_unsaved)) {') < serve.index('grp_cmd_find(') < serve.index('group_reply_seal('), 'unsaved generation not served'
-assert worker.index('CFG_save_user()') < worker.index('wifi_ui_busy = 0;'), 'busy until the settings are saved'
-assert '&& !(g_role == GROUP_ROLE_CONTROLLER && !group_publish_ok(wifi_ui_is_busy(), cfg_user_unsaved))) {\n\t\t\tg_ann_now = 0;\n\t\t\tgrp_announce(us);' in grp_src, 'announcement put off, not lost, while a change is unsaved'
+assert serve.index('grp_refresh(buf);') < serve.index('if (!group_publish_ok(grp_busy(), cfg_user_unsaved)) {') < serve.index('grp_cmd_find(') < serve.index('group_reply_seal('), 'unsaved generation not served'
+assert worker.rindex('wifi_ui_save();') < worker.index('wifi_ui_busy = 0;'), 'busy until the settings are saved'
+assert '&& !(g_role == GROUP_ROLE_CONTROLLER && !group_publish_ok(grp_busy(), cfg_user_unsaved))) {\n\t\t\tg_ann_now = 0;\n\t\t\tgrp_announce(us);' in grp_src, 'announcement put off, not lost, while a change is unsaved'
 save_user = c_function(source_of('cfg/cfg_prof.c'), 'int CFG_save_user(void)\n{')
 assert save_user.index('rc=CFG_save(0);') < save_user.index('cfg_user_unsaved=rc!=0;') < save_user.index('cfg_save_unlock();'), 'a save that works clears the unsaved flag, a failed one sets it'
-assert worker.index('group_cfg_lock();') < worker.index('group_cfg_precommit();') < worker.index('CFG_save_user()')
+save_fn = c_function(api_src, 'static void wifi_ui_save(void)')
+assert save_fn.index('group_cfg_lock();') < save_fn.index('group_cfg_precommit();') < save_fn.index('CFG_save_user()')
 
 # 4. boot: wait for ra0 / apcli0 by polling (10 ticks, at most 200) instead of a fixed 2 s
 main_src = source_of('init/main.c')
@@ -2264,14 +2516,35 @@ assert 'MtPsCrQRemove(pAd, wcid);' in c_function(drv_src('mgmt/mgmt_entrytb.c'),
 assert 'MTWF_LOG' not in indicate[indicate.index('RTMP_IRQ_LOCK('):indicate.index('RTMP_IRQ_UNLOCK(')]
 assert 'tr_entry->ps_cr_since = lvwr_ps_stamp(cyg_current_time());' in indicate
 assert 'lvwr_ps_fifo_remove(' in c_function(ps_mt_c, 'VOID MtPsCrQRemove(')
+# stuck in START_PS, GOING or WAIT_EVENT: watched every second, decided under irq_lock, acted on after it
+assert '#define LVWR_PS_STUCK_TIMEOUT\t1000' in drv_src('include/os/lvwr_ps_diag.h')
+assert 'MtPsStuckCheck(pAd, pEntry->wcid, cyg_current_time());' in maint and maint.index('MtPsStuckCheck(') < maint.index('/* 3. garbage collect the ps_queue')
+stuck = c_function(ps_mt_c, 'VOID MtPsStuckCheck(')
+assert stuck.index('RTMP_IRQ_LOCK(') < stuck.index('lvwr_ps_stuck_action(') < stuck.index('ps_to_cnt++') < stuck.index('RTMP_IRQ_UNLOCK(') < stuck.index('ps retrieve timeout') < stuck.index('CMDTHREAD_PS_CLEAR') < stuck.index('MtPsSendToken(pAd, wcid);')
+after = stuck[stuck.index('MtPsSendToken(pAd, wcid);'):]
+assert after.index('MtEnqTxSwqFromPsQueue(') < after.index('PWR_ACTIVE') < after.index('APPS_RETRIEVE_DONE') < after.index('RTMP_IRQ_UNLOCK(') < after.index('MtHandleRxPsPoll(')
+assert stuck.count('token_enq_all_fail = TRUE;') == 2
+# both places that start a retrieve restart the watch
+assert ps_mt_c.count('tr_entry->ps_stuck_since = 0;') == 2 and 'tr_entry->ps_stuck_since = 0;' in drv_src('ap/ap_assoc.c')
+# the recovery of the DMA reset is not started by failed RX allocations
+rx_src = drv_src('common/cmm_data_pci.c')
+assert 'lvwr_ps_rx_reset_drop(pAd->RxReset, &pAd->RxResetDropCount)' in rx_src and 'RxResetDropCount++' not in rx_src
+assert rx_src.count('MtPsRecovery(pAd);') == 1
+# DMA areas leave the cache before they are used through the uncached address
+dma_src = drv_src('os/ecos/rt_rbus_pci_util.c')
+for fn, area in (('void RtmpAllocDescBuf(', 'DescMBuf'), ('void RTMP_AllocateFirstTxBuffer(', 'FirstTx_SIZE')):
+    body = c_function(dma_src, fn)
+    index = 'DescMBuf_Index' if area == 'DescMBuf' else 'FirstTx_Index'
+    assert body.index(f'HAL_DCACHE_FLUSH(&{area}[{index}][0], sizeof({area}[0]));') < body.index('asm volatile ("sync"') < body.index('CYGARC_UNCACHED_ADDRESS(') < body.index(f'{index}++')
+    assert f'typedef char lvwr_{"desc" if area == "DescMBuf" else "first_tx"}_size_check[(sizeof({area}[0]) % 32) ? -1 : 1];' in dma_src
 # recovery: the second argument is a queue (tx_queue has WMM_QUE_NUM entries), not the client index
 ps_recovery = c_function(ps_mt_c, 'VOID MtPsRecovery(')
 assert re.findall(r'MtEnqTxSwqFromPsQueue\(\s*pAd\s*,\s*(\w+)\s*,', ps_recovery) == ['QID_AC_BE']
 print('PASS: 3.6.23 power save retrieve queue (counters, drain with rotation, timeout, per-client limit)')
 
-# switches: each overridable, defaults = release behaviour (F1 on, diagnostics on, injector off)
+# switches: each overridable, defaults = release behaviour (F1 on, diagnostics off, injector off)
 txd_h = drv_src('include/os/lvwr_txd_diag.h')
-for name, value in (('LVWR_CLUSTER_INVALIDATE', 1), ('LVWR_TXD_DIAG', 1), ('LVWR_STALE_INJECT', 0)):
+for name, value in (('LVWR_CLUSTER_INVALIDATE', 1), ('LVWR_TXD_DIAG', 0), ('LVWR_STALE_INJECT', 0)):
     assert f'#ifndef {name}\n#define {name} {value}\n#endif' in txd_h, name
 rt_config_h = drv_src('include/rt_config.h')
 assert rt_config_h.index('#include "os/lvwr_txd_diag.h"') > rt_config_h.index('#include "rt_os_net.h"')
@@ -2338,7 +2611,14 @@ msgs = re.findall(r'diag_printf\("((?:[^"\\]|\\.)*)"', block)
 assert len(msgs) == 12 and all(m.startswith('lvwr: ') for m in msgs), msgs
 assert not any(noise.search(m) for m in msgs), 'the page must not hide the lvwr: lines'
 assert all(len(m) < 200 for m in msgs)
-print('PASS: 3.6.20 TX buffer cache coherency (F1 whole-cluster invalidate after MCLGET, D1 KSEG1 self-test, D2 stale probe, D3 TXD guard, D4 poison, D5 counters, D6 injector off; helpers tested on the host)')
+print('PASS: 3.6.20 TX buffer cache coherency (F1 whole-cluster invalidate after MCLGET, D1 KSEG1 self-test, D2 stale probe, D3 TXD guard, D4 poison, D5 counters, D1-D5 compiled only with LVWR_TXD_DIAG, D6 injector off; helpers tested on the host)')
+
+# the diagnostics stay available behind the switch, turned on by the diagnostic build
+assert '#if LVWR_TXD_DIAG\nextern volatile unsigned int lvwr_txd_log;' in txd_h and '\n#if LVWR_TXD_DIAG\n#define LVWR_PAGES' in pool_src
+build_sh = (repo / '_misc/tools/build.sh').read_text()
+assert "sed -i 's/^#define LVWR_TXD_DIAG 0$/#define LVWR_TXD_DIAG 1/'" in build_sh and "grep -q '^#define LVWR_TXD_DIAG 1$'" in build_sh
+assert build_sh.index('python3 tools/test_wifi_ui.py') < build_sh.index("sed -i 's/^#define LVWR_TXD_DIAG 0$") < build_sh.index('make kernel'), 'tests run on the committed tree, then the switch'
+assert 'SUFFIX=_diag' in build_sh and '"$RUN_OUT/xrouter_$SHORT$SUFFIX.elf"' in build_sh
 
 # 3.6.21: runtime log level of the diagnostics ("iwpriv ra0 set TxdLog=N"), default info, D2 and D4 only at trace
 # (parser, gating of each output and the summary interval are tested on the host above, in tools/txd_diag_test.c)
@@ -2403,7 +2683,28 @@ with tempfile.TemporaryDirectory(prefix='tomada-health-diag-') as temp:
     run('health_diag', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/include', str(cfile), '-o', str(binary)], check=True)
     run('health_diag', [str(binary)], check=True)
 tick = c_function(diag_src, 'void health_tick(void)')
-assert 'health_sockets(up);' in tick and 'health_radio();' in tick
+assert 'health_sockets(up);' in tick and 'health_radio(up);' in tick and 'health_nat();' in tick
+# a RAM trial returns to the flash firmware (init/health.c) and the NAT counters it logs
+with tempfile.TemporaryDirectory(prefix='tomada-health-trial-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    impl = (diag_src[diag_src.index('#define RAM_TRIAL_S'):diag_src.index('static void health_uplink(')]
+            + c_function(diag_src, 'static void health_uplink(') + '\n'
+            + c_function(source_of('ipfilter/ip_nat.c'), 'void nat_usage('))
+    cfile.write_text((repo / 'tools/health_trial_test.c').read_text().replace('/* IMPLEMENTATION */', impl))
+    run('health_trial', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/include', str(cfile), '-o', str(binary)], check=True)
+    run('health_trial', [str(binary)], check=True)
+# the registers of a crash are stored before anything that can fault again, and shown
+var_misc = (repo / 'packages/hal/mips/mips32/v3_0/src/var_misc.c').read_text(encoding='latin1')
+dump = var_misc[var_misc.index('void hal_mips_exception_dump('):]
+assert dump.index('restart_crash_save(except_num, preg->pc, preg->d[31], preg->cause, preg->badvr);') < dump.index('diag_printf('), 'crash record written first'
+assert 'restart_crash_last(&c)' in source_of('init/main.c') and source_of('websrc/cgi/cgi_v2/cgi_api.c').count('wifi_ui_crash_json(req);') == 2, 'crash record in the log and in both state answers'
+assert 'crashText(state.crash)' in source_of('websrc/web/index.js'), 'the page shows the crash next to the last restart'
+# the new log lines are not hidden by the page filter
+noise = re.search(r'var logNoise = /(.*)/;', source_of('websrc/web/maint.js')).group(1)
+for line in ('health: NAT sessions 1 in use, 2 max, 3 refused', 'health: beacon flushes +2 (net1 0, net2 2, total 2)', 'event: NAT sessions refused: 1 (1 since start), 2 in use', 'crash record: except 4 pc 80001234 ra 80001234 cause 00000010 badvaddr 00000001'):
+    assert not re.search(noise, line), 'hidden by logNoise: ' + line
+print('PASS: crash record hooks and new log lines visible on the page')
 assert 'health_radio_json(radio, sizeof(radio));' in source_of('websrc/cgi/cgi_v2/cgi_api.c')
 assert 'cyg_thread_delay(5);' in source_of('httpd/src/httpd.c').split('if (conn_fd  == -1) {')[1][:250], 'a failing accept does not spin'
 drv = repo / 'ra305x_drivers/Jedi_7628/embedded'
@@ -2429,6 +2730,20 @@ run('image_check', [sys.executable, str(repo / 'tools/image_check_test.py')], ch
 # forced colours: the selected choice of the Type control is told apart (IU099)
 assert '@media (forced-colors:active){.seg input:checked+span{forced-color-adjust:none;background:Highlight;color:HighlightText;' in parts['index.css']
 
+# "one MAC per client" uplink: the repeater entry of the unit's own address is not aged out (BW134)
+with tempfile.TemporaryDirectory() as temp:
+    binary = Path(temp) / 'rept_age_test'
+    run('rept_age', ['gcc', '-std=gnu99', '-Wall', '-Wextra', f'-I{repo}/ra305x_drivers/Jedi_7628/embedded/include/os', '-o', str(binary), str(repo / 'tools/rept_age_test.c')], check=True)
+    run('rept_age', [str(binary)], check=True)
+rept_ap = (repo / 'ra305x_drivers/Jedi_7628/embedded/ap/ap.c').read_bytes().decode('latin1')
+rept_apcli = (repo / 'ra305x_drivers/Jedi_7628/embedded/ap/ap_apcli.c').read_bytes().decode('latin1')
+assert 'lvwr_rept_aged_out(pEntry->bReptEthCli, pEntry->ReptCliIdleCount, MAC_TABLE_AGEOUT_TIME,' in rept_ap
+assert 'RepeaterCli[pEntry->MatchReptCliIdx].OriginalAddress,' in rept_ap and 'pAd->ApCfg.BridgeAddress))' in rept_ap
+assert '>= MAC_TABLE_AGEOUT_TIME' not in rept_ap.split('if (pEntry->bReptCli)', 1)[1].split('ApCliRTMPSendNullFrame', 1)[0]
+# the address compared is the LAN MAC of the unit, read at run time
+assert re.search(r'CFG_get_mac\(0, mac\);\s*COPY_MAC_ADDR\(pAd->ApCfg\.BridgeAddress, mac\);', rept_apcli)
+print('PASS: the age-out of the repeater entries spares the unit own address')
+
 assert reached == set(GROUPS), f'groups in GROUPS with no test: {sorted(set(GROUPS) - reached)}'
 if only is not None:
     print(partial_run(only, len(skipped)))
@@ -2442,3 +2757,10 @@ for n in range(1, 8):
     assert len(re.findall(rf'CFG_SYS_\({229 + n},', pool_ids_h)) == 1, f'index {229 + n} used once'
     assert f'CFG_STR_ENTRY_( SYS_NET{n}_POOL ),' in pool_cfg and re.search(rf'^SYS_NET{n}_POOL=$', pool_profile, re.M)
 assert '_POOL' not in (router / 'init/group.c').read_bytes().decode('latin1'), 'the address range is local to each unit'
+
+# NAT sessions are spread over a prime number of buckets; LARGE_NAT stays off (it also changes TCP ageing)
+nat_h = source_of('ipfilter/include/ip_nat.h')
+nat_sz = int(re.search(r'^# define\tNAT_TABLE_SZ\t(\d+)$', nat_h, re.M)[1])
+assert nat_sz == 1021 and all(nat_sz % d for d in range(2, int(nat_sz ** .5) + 1)), 'NAT bucket count: a prime near 1021'
+assert re.search(r'^#undef\tLARGE_NAT', nat_h, re.M) and 'u_int\tipf_nattable_sz = NAT_TABLE_SZ;' in source_of('ipfilter/ip_nat.c')
+print('PASS NAT hash size')

@@ -1,17 +1,23 @@
 /* PPPoE dial-on-demand trigger in fr_check (ipfilter/fil.c): settings read only when they can matter */
+#include <arpa/inet.h>
 #include <assert.h>
 #include <stdio.h>
 
 typedef struct { unsigned short th_sport, th_dport; } tcphdr_t;
 typedef struct { int fin_p; void *fin_dp; } fr_info_t;
-#define IPPROTO_TCP 6
-#define IPPROTO_UDP 17
 #define CFG_POE_AUTO 1
 #define CFG_WAN_IP_MODE 2
 #define CFG_PTP_WANIF 3
 #define PPPOEMODE 3
 #define PPTPMODE 4
 #define DUALWAN_PPPOEMODE 7
+
+/* with no dial-up module built nothing reads need_dialup_flag: no settings lookup at all */
+#if defined(CONFIG_PPPOE) || defined(CONFIG_PPTP) || defined(CONFIG_L2TP)
+#define DIALLING 1
+#else
+#define DIALLING 0
+#endif
 
 static int need_dialup_flag;
 static int cfg_auto, cfg_wan, cfg_wanif, reads;
@@ -26,10 +32,7 @@ static int CFG_get(int id, void *v)
 static void check(fr_info_t *fin)
 {
 	tcphdr_t *tcp;
-	unsigned short dport = 0;
-	int pppoe_mode = 0;
-	int wan_mode = 0;
-	(void)tcp; (void)dport;
+	(void)fin; (void)tcp;
 /* IMPLEMENTATION */
 }
 
@@ -48,12 +51,12 @@ int main(void)
 	for (proto = 0; proto < 3; proto++)
 	for (flag = 0; flag <= 2; flag++) {
 		int pppoe = wan == PPPOEMODE || wan == DUALWAN_PPPOEMODE;
-		int trigger = !flag && protos[proto] == IPPROTO_UDP && port == 53;
+		int trigger = DIALLING && !flag && protos[proto] == IPPROTO_UDP && port == 53;
 #ifdef CONFIG_PPTP_PPPOE
 		pppoe |= wan == PPTPMODE && wanif == 2;
 #endif
 		cfg_wan = wan; cfg_auto = autom; cfg_wanif = wanif;
-		h.th_dport = port; fin.fin_p = protos[proto];
+		h.th_dport = htons(port); fin.fin_p = protos[proto];
 		need_dialup_flag = flag; reads = 0;
 		check(&fin);
 		assert(need_dialup_flag == (trigger && autom == 1 && pppoe ? 1 : flag));
@@ -61,6 +64,16 @@ int main(void)
 		if (!trigger)
 			assert(reads == 0);
 	}
+	/* the port is in network byte order: 13568 has the bytes of 53 swapped and is not DNS */
+	cfg_wan = PPPOEMODE; cfg_auto = 1;
+	h.th_dport = htons(13568); fin.fin_p = IPPROTO_UDP;
+	need_dialup_flag = 0; reads = 0;
+	check(&fin);
+	assert(!need_dialup_flag && !reads);
+	/* a DNS query of a client */
+	h.th_dport = htons(53); need_dialup_flag = 0; reads = 0;
+	check(&fin);
+	assert(DIALLING ? need_dialup_flag == 1 && reads : !need_dialup_flag && !reads);
 	puts("PASS dial-on-demand settings read only when needed, same outcome");
 	return 0;
 }

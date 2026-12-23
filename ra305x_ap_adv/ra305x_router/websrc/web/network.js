@@ -3,7 +3,7 @@
 (function (glob) {
 'use strict';
 (glob.lvwrMods = glob.lvwrMods || {}).network = {api: 2, init: function (P) {
-var $ = P.$, IPV4 = P.IPV4, asciiKey = P.asciiKey, dvNameOK = P.dvNameOK, dvOne = P.dvOne;
+var $ = P.$, IPV4 = P.IPV4, asciiKey = P.asciiKey, dvNameOK = P.dvNameOK, dvNetOf = P.dvNetOf, dvOne = P.dvOne;
 var fin = P.fin, getJSON = P.getJSON, listEmpty = P.listEmpty, listItem = P.listItem, modeText = P.modeText;
 var msg = P.msg, pane = P.pane, postOK = P.postOK, renderStatus = P.renderStatus;
 var saveRestart = P.saveRestart, securityName = P.securityName, ssidOK = P.ssidOK;
@@ -89,7 +89,7 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     }
     function check(id, label) {
       var l = document.createElement('label'); l.className = 'check';
-      var c = document.createElement('input'); c.type = 'checkbox'; c.id = id; l.appendChild(c); l.appendChild(document.createTextNode(' ' + label)); return add(l);
+      var c = document.createElement('input'); c.type = 'checkbox'; c.id = id; l.appendChild(c); l.appendChild(document.createTextNode(' ' + label)); add(l); return c;
     }
     /* Type: two radio buttons side by side; the group answers .value ('bridge' or 'nat') like a select */
     function typeButtons(n) {
@@ -154,6 +154,8 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     fs = bottom;
     var il = shared('isolate', 'div'); add(il); fs = il;
     check('net' + n + '-isolate', 'Clients cannot see each other');
+    var hi = check('net' + n + '-hidden', 'Hide the network name'), hh = document.createElement('small'); hh.id = 'net' + n + '-hidden-hint';
+    hi.setAttribute('aria-describedby', hh.id); hh.textContent = 'Clients must type the name to join; this is not a protection. A device that uses this network as its uplink must have the name typed in.'; add(hh);
     fs = bottom;
     /* the group may manage the minimum signal of a network it does not share: a lock of its own */
     var rl = document.createElement('fieldset'); rl.id = 'net' + n + '-rssi-lock'; rl.className = 'lock'; add(rl); fs = rl;
@@ -257,6 +259,7 @@ function netGuest(n) {
   $('net' + n + '-inet').value = 'wan';
   REACH.forEach(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); if (c) c.checked = false; });
   $('net' + n + '-isolate').checked = true;
+  $('net' + n + '-hidden').checked = false;
   update(); netShow(n, true); netSums();
   /* the button just disabled itself: keep keyboard focus in the box instead of letting it fall to the body */
   $('net' + n + '-ssid').focus();
@@ -321,6 +324,7 @@ function fillNetwork() {
     var reach = (x.reach || (n === 1 ? 'device' : '')).split(',');
     REACH.forEach(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); if (c) c.checked = reach.indexOf(rr[0]) >= 0; });
     $('net' + n + '-isolate').checked = !!x.isolate;
+    $('net' + n + '-hidden').checked = !!x.hidden;
     if (n > 1) {
       $('net' + n + '-sched').value = x.schedule || '';
       $('net' + n + '-sched-hint').textContent = x.off_by_schedule ? 'Off now (outside its window).' : 'Empty: always on. The window may cross midnight, e.g. 22:00-06:00.';
@@ -396,7 +400,8 @@ function parseSurvey(raw) {
 }
 function surveySecurity(s) {
   if (/^NONE/.test(s)) return {value: 'open', label: 'Open'};
-  if (/WPA3|SAE|8021X|EAP/i.test(s) || !/PSK/.test(s)) return {value: null, label: s};
+  /* the driver always joins with WPA2 and AES: a router with only WPA1 or TKIP is out */
+  if (/WPA3|SAE|8021X|EAP/i.test(s) || !/WPA2PSK/.test(s) || !/AES/.test(s)) return {value: null, label: s};
   if (/WPA1|TKIP/.test(s)) return {value: 'mixed', label: 'WPA/WPA2'};
   return {value: 'wpa2', label: 'WPA2'};
 }
@@ -559,6 +564,7 @@ setupForm.addEventListener('submit', function (e) {
       body.set('REACH' + n, REACH.filter(function (rr) { return netReached(n, rr[0], count); }).map(function (rr) { return rr[0]; }).join(','));
     }
     body.set('ISOLATE' + n, $('net' + n + '-isolate').checked ? '1' : '0');
+    body.set('HIDDEN' + n, $('net' + n + '-hidden').checked ? '1' : '0');
     body.set('RSSI' + n, $('net' + n + '-rssi').value);
     if (n > 1) {
       var sc = $('net' + n + '-sched').value.trim();
@@ -789,17 +795,24 @@ function listsOpen() {
 pane('h-pfwd').addEventListener('toggle', function () { if (pane('h-pfwd').open && P.ready() && !pfDirty) pfLoad(); });
 pane('h-routes').addEventListener('toggle', function () { if (pane('h-routes').open && P.ready() && !rtDirty) rtLoad(); });
 
-/* Devices (init/wifi_acl.c): state.devices = [{mac, name, ip, access: default|allow|block, nets: [] (all) or [n..]}],
- * state.devices_max, state.allow_nets = networks open only to the allowed devices. dvList is the list being edited,
- * sent whole with Save (ACTION=devices); the Status tab changes one device at once (ACTION=client). */
-var dvList = [], dvNew = {nets: []}, dvGone = {};	/* dvGone: devices removed in the list being edited, not saved yet */
+/* Devices (init/wifi_acl.c): state.devices = [{mac, name, acc: access on networks 1-7 as A (allow), B (block), D,
+ * ip: {network: address}, off: {network: 'nonat'|'out'} stored addresses not in use, lost: address of an old entry}],
+ * state.addr_nets = [{n, subnet}] networks that take an address, state.devices_max, devices_full, devices_space,
+ * state.allow_nets = networks open only to the allowed devices. dvList is the list being edited, sent whole with
+ * Save (ACTION=devices); the Status tab changes one device at once (ACTION=client). In the edited list
+ * ip['?'] is an address that is in none of the networks. */
+var dvList = [], dvGone = {}, dvOpen = {};	/* dvGone: devices removed, not saved yet; dvOpen: rows shown per network */
 var DV_ACCESS = [['default', 'Default'], ['allow', 'Allow'], ['block', 'Block']];
+var DV_LETTER = {'default': 'D', allow: 'A', block: 'B'};
 function dvActive() { var a = []; (state.networks || []).forEach(function (x, i) { if (x.enabled) a.push(i + 1); }); return a; }
 /* the server sends the limit (DEV_MAX in wifi_acl.h); without it the page sets none and the server refuses with "at most N" */
 function dvMax() { return +state.devices_max || 0; }
-/* first problem of a list: {i: row, f: field, text}, or null */
+/* the access on every network, or 'mixed' */
+function dvAll(acc) { return acc === 'DDDDDDD' ? 'default' : acc === 'AAAAAAA' ? 'allow' : acc === 'BBBBBBB' ? 'block' : 'mixed'; }
+function dvKeys(o) { return Object.keys(o).sort(); }
+/* first problem of a list: {i: row, f: field, n: network, text}, or null */
 function dvCheck(list) {
-  var macs = {}, ips = {}, i, d, who;
+  var macs = {}, ips = {}, i, k, n, d, who, ip, keys;
   for (i = 0; i < list.length; i++) {
     d = list[i]; who = (d.name ? d.name + ' ' : '') + '(' + d.mac + '): ';
     if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(d.mac)) return {i: i, f: 'mac', text: 'MAC: six pairs of hexadecimal digits, for example aa:bb:cc:dd:ee:ff.'};
@@ -807,39 +820,122 @@ function dvCheck(list) {
     if (macs[d.mac]) return {i: i, f: 'mac', text: d.mac + ' is already in the list.'};
     macs[d.mac] = 1;
     if (!dvNameOK(d.name)) return {i: i, f: 'name', text: who + 'the name may have up to 16 bytes (fewer with accented letters), without ; | =.'};
-    if (d.ip && !IPV4.test(d.ip)) return {i: i, f: 'ip', text: who + 'address: four numbers 0-255, for example 10.0.1.50.'};
-    if (d.ip && ips[d.ip]) return {i: i, f: 'ip', text: d.ip + ' is already the fixed address of another device.'};
-    if (d.ip) ips[d.ip] = 1;
-    if (!d.name && !d.ip && d.access === 'default') return {i: i, f: 'name', text: who + 'give it a name, a fixed address or an access.'};
+    keys = dvKeys(d.ip);
+    for (k = 0; k < keys.length; k++) {
+      n = keys[k]; ip = d.ip[n];
+      if (!IPV4.test(ip)) return {i: i, f: 'ip', n: n, text: who + 'address: four numbers 0-255, for example 10.0.1.50.'};
+      if (dvNetOf(ip) !== +n) return {i: i, f: 'ip', n: n, text: who + ip + (n === '?' ? ' is in no network where this device hands out addresses' : ' is not in network ' + n) + '.'};
+      if (ips[n + ' ' + ip]) return {i: i, f: 'ip', n: n, text: ip + ' is already the fixed address of another device.'};
+      ips[n + ' ' + ip] = 1;
+    }
+    if (!d.name && !keys.length && !dvKeys(d.off).length && !d.lost && d.acc === 'DDDDDDD') return {i: i, f: 'name', text: who + 'give it a name, a fixed address or an access.'};
   }
   return dvMax() && list.length > dvMax() ? {i: dvMax(), f: 'mac', text: 'At most ' + dvMax() + ' devices.'} : null;
 }
-function dvNorm(d) { return {mac: String(d.mac).trim().toLowerCase().replace(/-/g, ':'), name: String(d.name || '').trim(), ip: String(d.ip || '').trim(), access: d.access || 'default', nets: (d.nets || []).slice()}; }
-function dvToggleNet(d, n, on) {
-  d.nets = d.nets.filter(function (x) { return x !== n; });
-  if (on) d.nets.push(n);
-  d.nets.sort(function (a, b) { return a - b; });
+function dvCopy(o) { var c = {}; Object.keys(o || {}).forEach(function (k) { c[k] = String(o[k]).trim(); }); return c; }
+function dvNorm(d) {
+  var c = {mac: String(d.mac).trim().toLowerCase().replace(/-/g, ':'), name: String(d.name || '').trim(), acc: d.acc || 'DDDDDDD', ip: dvCopy(d.ip), off: dvCopy(d.off)};
+  if (d.lost) c.lost = d.lost;
+  return c;
 }
-/* ticks for the active networks; none ticked = all. Networks not active keep their value in d.nets */
-function dvNetBoxes(box, d, idp, who) {
-  var act = dvActive();
-  box.textContent = '';
-  if (act.length < 2) { box.textContent = 'All'; return; }
-  act.forEach(function (n) {
-    var l = document.createElement('label'), c = document.createElement('input');
-    l.className = 'check'; c.type = 'checkbox'; c.id = idp + n; c.checked = d.nets.indexOf(n) >= 0;
-    c.setAttribute('aria-label', 'Network ' + n + ' for ' + who);
-    c.addEventListener('change', function () { dvToggleNet(d, n, c.checked); });
-    l.appendChild(c); l.appendChild(document.createTextNode(' ' + n)); box.appendChild(l);
-  });
+/* the address typed in the compact row, for the network that holds it */
+function dvSetIp(d, value) {
+  var v = value.trim(), n = v ? dvNetOf(v) : 0;
+  d.ip = {};
+  if (!v) return;
+  d.ip[n || '?'] = v;
+  delete d.off[n];
 }
-function dvSelect(id, value, label) {
+function dvSelect(id, value, label, mixed) {
   var s = document.createElement('select');
   s.id = id; s.setAttribute('aria-label', label);
-  DV_ACCESS.forEach(function (o) { var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; s.appendChild(op); });
+  DV_ACCESS.concat(mixed ? [['mixed', 'Per network']] : []).forEach(function (o) { var op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; s.appendChild(op); });
   s.value = value; return s;
 }
-function dvRender() {
+function dvInput(id, value, max, label) {
+  var x = document.createElement('input');
+  x.id = id; x.maxLength = max; x.autocomplete = 'off'; x.spellcheck = false; x.value = value; x.setAttribute('aria-label', label);
+  return x;
+}
+function dvNote(box, text, cls) {
+  var s = document.createElement('small');
+  s.className = cls || 'sub'; s.textContent = text; box.appendChild(s);
+}
+function dvOffText(n, why) { return 'Network ' + n + ': stored address not in use (' + (why === 'out' ? 'outside the subnet' : 'no addresses of this device there') + ').'; }
+/* what the compact row does not show */
+function dvSummary(d) {
+  var out = [];
+  if (dvAll(d.acc) === 'mixed')
+    ['A', 'B'].forEach(function (a) {
+      var nets = [];
+      d.acc.split('').forEach(function (x, i) { if (x === a) nets.push(i + 1); });
+      if (nets.length) out.push((a === 'A' ? 'allow ' : 'block ') + nets.join(', '));
+    });
+  if (dvKeys(d.ip).length > 1) out.push(dvKeys(d.ip).map(function (n) { return d.ip[n]; }).join(', '));
+  return out.join(' · ');
+}
+/* the row with one line per network: the active ones and those the entry has settings for */
+function dvDetail(d, i, changed) {
+  var tr = document.createElement('tr'), td = document.createElement('td'), id = 'dv-r' + i + '-', nat = {}, act = dvActive(), n;
+  (state.addr_nets || []).forEach(function (x) { nat[x.n] = x.subnet; });
+  tr.id = id + 'detail'; td.colSpan = 6; td.className = 'dv-detail'; tr.appendChild(td);
+  for (n = 1; n <= 7; n++) (function (n) {
+    var letter = d.acc.charAt(n - 1);
+    if (act.indexOf(n) < 0 && !nat[n] && letter === 'D' && !d.ip[n] && !d.off[n]) return;
+    var line = document.createElement('div'), lab = document.createElement('span'), who = ' of ' + (d.name || d.mac) + ' on network ' + n;
+    var ac = dvSelect(id + 'access' + n, letter === 'A' ? 'allow' : letter === 'B' ? 'block' : 'default', 'Access' + who);
+    line.className = 'dv-line'; lab.textContent = 'Network ' + n; line.appendChild(lab); line.appendChild(ac);
+    ac.addEventListener('change', function () { d.acc = d.acc.slice(0, n - 1) + DV_LETTER[ac.value] + d.acc.slice(n); dvRender(id + 'access' + n); });
+    if (nat[n]) {
+      var ip = dvInput(id + 'ip' + n, d.ip[n] || '', 15, 'Fixed address' + who);
+      ip.placeholder = nat[n];
+      ip.addEventListener('input', function () {
+        if (ip.value.trim()) { d.ip[n] = ip.value.trim(); delete d.off[n]; } else delete d.ip[n];
+      });
+      ip.addEventListener('change', changed);
+      line.appendChild(ip);
+    } else dvNote(line, 'addresses from the main router');
+    if (d.off[n]) {
+      var drop = document.createElement('button');
+      drop.type = 'button'; drop.id = id + 'drop' + n; drop.className = 'mini secondary'; drop.textContent = 'Forget address';
+      drop.addEventListener('click', function () { delete d.off[n]; dvRender(id + 'access' + n); });
+      dvNote(line, dvOffText(n, d.off[n]), 'sub warn-text'); line.appendChild(drop);
+    }
+    td.appendChild(line);
+  })(n);
+  return tr;
+}
+/* the address column of the compact row */
+function dvIpCell(cell, d, id) {
+  var ips = dvKeys(d.ip);
+  cell.textContent = '';
+  if (ips.length > 1) {
+    dvNote(cell, ips.length + ' addresses');
+    if (d.ip['?'] !== undefined) {	/* an address of no network has no line under "Per network": its own field */
+      var lost = dvInput(id + 'ip?', d.ip['?'], 15, 'Address of ' + d.mac + ' in no network');
+      lost.addEventListener('change', function () {
+        var v = lost.value.trim(), n = v ? dvNetOf(v) || '?' : 0;
+        delete d.ip['?'];
+        if (v) { d.ip[n] = v; delete d.off[n]; }
+        dvRender(n === '?' ? lost.id : id + 'more');
+      });
+      cell.appendChild(lost);
+    }
+  } else {
+    var ip = dvInput(id + 'ip', ips.length ? d.ip[ips[0]] : '', 15, 'Fixed address of ' + d.mac);
+    ip.placeholder = 'none';
+    ip.addEventListener('input', function () { dvSetIp(d, ip.value); });
+    cell.appendChild(ip);
+  }
+  dvKeys(d.off).forEach(function (n) { dvNote(cell, dvOffText(n, d.off[n]), 'sub warn-text'); });
+  if (d.lost) dvNote(cell, d.lost + ' is in no network of this device: dropped at the next save.', 'sub warn-text');
+}
+function dvNetsCell(cell, d, more) {
+  cell.textContent = '';
+  cell.appendChild(more);
+  if (dvSummary(d)) dvNote(cell, dvSummary(d));
+}
+function dvRender(focus) {
   var body = $('dv-list');
   body.textContent = '';
   if (!dvList.length) {
@@ -847,56 +943,85 @@ function dvRender() {
     td0.colSpan = 6; td0.textContent = 'No devices.'; tr0.appendChild(td0); body.appendChild(tr0);
   }
   dvList.forEach(function (d, i) {
-    var tr = document.createElement('tr'), id = 'dv-r' + i + '-', cells = [], k;
+    var tr = document.createElement('tr'), id = 'dv-r' + i + '-', cells = [], k, all = dvAll(d.acc);
     for (k = 0; k < 6; k++) { cells.push(document.createElement('td')); tr.appendChild(cells[k]); }
-    var nm = document.createElement('input'), ip = document.createElement('input'), ac = dvSelect(id + 'access', d.access, 'Access of ' + d.mac);
-    nm.id = id + 'name'; nm.maxLength = 16; nm.autocomplete = 'off'; nm.spellcheck = false; nm.value = d.name; nm.setAttribute('aria-label', 'Name of ' + d.mac);
+    var nm = dvInput(id + 'name', d.name, 16, 'Name of ' + d.mac), ac = dvSelect(id + 'access', all, 'Access of ' + d.mac, all === 'mixed');
     nm.addEventListener('input', function () { d.name = nm.value; });
-    ip.id = id + 'ip'; ip.maxLength = 15; ip.autocomplete = 'off'; ip.spellcheck = false; ip.value = d.ip; ip.placeholder = 'none'; ip.setAttribute('aria-label', 'Fixed address of ' + d.mac);
-    ip.addEventListener('input', function () { d.ip = ip.value; });
-    ac.addEventListener('change', function () { d.access = ac.value; });
+    ac.addEventListener('change', function () {
+      if (ac.value === 'mixed') return;
+      d.acc = new Array(8).join(DV_LETTER[ac.value]); dvRender(id + 'access');
+    });
     cells[0].appendChild(nm);
     var mac = document.createElement('span'); mac.className = 'mono'; mac.textContent = d.mac; cells[1].appendChild(mac);
-    cells[2].appendChild(ip); cells[3].appendChild(ac);
-    cells[4].className = 'dv-nets'; dvNetBoxes(cells[4], d, id + 'net', d.name || d.mac);
+    dvIpCell(cells[2], d, id);
+    cells[3].appendChild(ac);
+    var more = document.createElement('button');
+    more.type = 'button'; more.id = id + 'more'; more.className = 'mini secondary'; more.textContent = 'Per network';
+    more.setAttribute('aria-expanded', dvOpen[d.mac] ? 'true' : 'false');
+    more.setAttribute('aria-label', 'Settings per network of ' + (d.name || d.mac));
+    more.addEventListener('click', function () { dvOpen[d.mac] = !dvOpen[d.mac]; dvRender(id + 'more'); });
+    cells[4].className = 'dv-nets';
+    dvNetsCell(cells[4], d, more);
     var rm = document.createElement('button');
     rm.type = 'button'; rm.id = id + 'rm'; rm.className = 'mini secondary'; rm.textContent = 'Remove';
     rm.addEventListener('click', function () { dvGone[d.mac] = 1; dvList.splice(i, 1); dvRender(); msg($('dv-msg'), 'Removed from the list: press Save to apply.'); });
     cells[5].className = 'right'; cells[5].appendChild(rm);
     body.appendChild(tr);
+    /* the compact field replaces every address: it must show those typed per network */
+    if (dvOpen[d.mac]) body.appendChild(dvDetail(d, i, function () { dvIpCell(cells[2], d, id); dvNetsCell(cells[4], d, more); }));
   });
+  dvUse();
+  if (focus && $(focus)) $(focus).focus();
+}
+/* how much of the list is used: the number of devices and, from the device, the room in the settings */
+function dvUse() {
+  var space = state.devices_space;
+  $('dv-use').textContent = dvList.length + (dvMax() ? ' of at most ' + dvMax() : '') + (dvList.length === 1 ? ' device' : ' devices') +
+    (space === undefined ? '' : ', ' + space + '% of the settings space used by the saved list') +
+    (state.devices_full ? ' (' + state.devices_full + ' devices always fit).' : '.');
 }
 function dvFill() {
   dvList = (state.devices || []).map(dvNorm);
-  dvNew = {nets: []}; dvGone = {};
-  dvNetBoxes($('dv-nets'), dvNew, 'dv-n', 'the new device');
+  dvGone = {}; dvOpen = {};
   dvRender();
 }
 /* one device changed by the Status tab: the core has merged it in state.devices (dvMergeState); the list being edited gets the same change */
-P.on('devices', function (op, mac, name, ip) {
-  dvOne(dvList, !dvGone[mac], op, mac, name, ip);
+P.on('devices', function (op, mac, name, ip, net, acc) {
+  dvOne(dvList, !dvGone[mac], op, mac, name, ip, net, acc);
   dvRender();
 });
 $('dv-add').addEventListener('click', function () {
-  var out = $('dv-msg'), item = dvNorm({mac: $('dv-mac').value, name: $('dv-name').value, ip: $('dv-ip').value, access: $('dv-access').value, nets: dvNew.nets});
+  var out = $('dv-msg'), item = dvNorm({mac: $('dv-mac').value, name: $('dv-name').value, acc: new Array(8).join(DV_LETTER[$('dv-access').value || 'default'])});
+  dvSetIp(item, $('dv-ip').value);
   var err = dvCheck(dvList.concat([item]));
   if (err && err.i === dvList.length) return badField(out, $('dv-' + err.f), err.text);
   dvList.push(item); delete dvGone[item.mac];
   $('dv-mac').value = ''; $('dv-name').value = ''; $('dv-ip').value = ''; $('dv-access').value = 'default';
-  dvNew = {nets: []}; dvNetBoxes($('dv-nets'), dvNew, 'dv-n', 'the new device');
   dvRender(); msg(out, 'Added to the list: press Save to apply.');
 });
+/* one entry of ACTION=devices: mac|name|access|addresses ("n=*" keeps a stored address not in use) */
+function dvItem(d) {
+  var addr = dvKeys(d.ip).map(function (n) { return n + '=' + d.ip[n]; }).concat(dvKeys(d.off).map(function (n) { return n + '=*'; }));
+  return [d.mac, d.name, dvAll(d.acc) === 'mixed' ? d.acc : dvAll(d.acc), addr.join(',')].join('|');
+}
 $('dv-save').addEventListener('click', function () {
   var out = $('dv-msg'), list = dvList.map(dvNorm), body = new URLSearchParams(), err = dvCheck(list);
   if (err) {
-    if (err.i < list.length) return badField(out, $('dv-r' + err.i + '-' + (err.f === 'mac' ? 'name' : err.f)), err.text);
+    if (err.i < list.length) {
+      var id = 'dv-r' + err.i + '-' + (err.f === 'mac' ? 'name' : err.f);
+      if (err.f === 'ip' && !$(id)) {	/* more than one address: the field is in the row of its network */
+        dvOpen[list[err.i].mac] = true; dvRender(); id += err.n;
+      }
+      return badField(out, $(id), err.text);
+    }
     msg(out, err.text, 'bad');
     return;
   }
   body.set('ACTION', 'devices');
-  body.set('LIST', list.map(function (d) { return [d.mac, d.name, d.ip, d.access, d.nets.join(',')].join('|'); }).join(';'));
+  body.set('LIST', list.map(dvItem).join(';'));
   return postOK('/system_apply.html', body).then(function () {
-    dvList = list; dvGone = {}; state.devices = list.map(dvNorm); dvRender();
+    list.forEach(function (d) { delete d.lost; });
+    dvList = list; dvGone = {}; state.devices = list.map(dvNorm); delete state.devices_space; dvRender();
     msg(out, list.length ? 'Saved: ' + list.length + (list.length === 1 ? ' device' : ' devices') + '. A fixed address is given at the next request of the device (reconnect it to apply at once).' : 'Saved: no devices.', 'good');
   }).then(null, function (err2) { msg(out, err2.message || 'Could not save the devices.', 'bad'); });
 });
@@ -923,7 +1048,7 @@ $('acl-save').addEventListener('click', function () {
     var sel = $('acl-net' + n);
     if (sel ? sel.value === 'allowed' : (state.allow_nets || []).indexOf(n) >= 0) nets.push(n);
   }
-  if (nets.length && !(state.devices || []).some(function (d) { return d.access === 'allow'; })) { msg(out, 'Allow at least one device first: below, or Allow in the client list.', 'bad'); return; }
+  if (nets.length && !(state.devices || []).some(function (d) { return (d.acc || '').indexOf('A') >= 0; })) { msg(out, 'Allow at least one device first: below, or Allow in the client list.', 'bad'); return; }
   body.set('ACTION', 'wifiaccess'); body.set('ALLOW_NETS', nets.join(','));
   return postOK('/system_apply.html', body).then(function () {
     state.allow_nets = nets;

@@ -1026,6 +1026,7 @@ unsigned int write_flsh_cfg_fwm_off = 0;
 /* Request body limits (Content-Length) by target, checked before reading the body */
 #define HTTPD_BODY_MAX		(16*1024)
 #define HTTPD_BODY_RULES_MAX	(32*1024)	/* fw_apply.html: up to 24 rules, URL-encoded */
+#define HTTPD_BODY_SYSTEM_MAX	(32*1024)	/* system_apply.html: up to 96 devices, URL-encoded */
 #define HTTPD_BODY_CONFIG_MAX	(40*1024)	/* config_restore.html: a file up to 32000 bytes, multipart */
 /* firmware_apply.html: the largest image ramboot accepts (RB_MAX_PAYLOAD, 1 MiB, plus
  * the 64-byte uImage header: cli/ramboot.c), plus the multipart framing */
@@ -1087,6 +1088,8 @@ static int httpd_post_check(http_req *req)
 		limit = HTTPD_BODY_CONFIG_MAX;
 	else if (!strcmp(file, "fw_apply.html"))
 		limit = HTTPD_BODY_RULES_MAX;
+	else if (!strcmp(file, "system_apply.html"))
+		limit = HTTPD_BODY_SYSTEM_MAX;
 	else
 		limit = HTTPD_BODY_MAX;
 

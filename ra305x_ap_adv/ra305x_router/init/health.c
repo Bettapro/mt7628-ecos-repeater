@@ -2,7 +2,8 @@
  * Repeater supervision, called every 30 s by the sched thread (health_tick):
  * - liveness checks for the watchdog (sched itself, the mon thread, the "Network alarm" thread);
  * - Wi-Fi uplink check: without a link for SYS_UPLINK_WD minutes it restarts
- *   (at most once an hour: never in the first hour after start);
+ *   (at most once an hour: never in the first hour after start); a RAM trial that never
+ *   finds the uplink restarts into the flash firmware after RAM_TRIAL_S;
  * - memory, thread stacks and network buffers: a log line and an event when
  *   they cross a threshold and when they recover; the network buffer use also goes
  *   to the log once an hour;
@@ -26,6 +27,8 @@
 #include <wifi_clients.h>
 #include "sched.h"
 #include <restart_reason.h>
+#include <cyg/io/flash.h>
+#include <flash_policy.h>
 
 extern int CFG_get_str(int id, char *val);
 extern int mon_snd_cmd(int cmd);
@@ -39,6 +42,8 @@ extern void net_sock_stats(unsigned int *total, unsigned int *free_now, unsigned
 
 extern int wpa_fail_take(unsigned char *mac, int *bss);	/* init/wpa_fail.c */
 extern unsigned long fr_lstate_full;	/* ipfilter/ip_state.c */
+extern void nat_usage(unsigned long *inuse, unsigned long *maxuse, unsigned long *refused);	/* ipfilter/ip_nat.c */
+extern const unsigned int sys_build_time;	/* init/version.c */
 
 static unsigned long uptime_s(void)
 {
@@ -80,7 +85,15 @@ static void health_started(void)
 	ev.up = 0;
 	now = wg_ecos_unix_time(0);
 	ev.when = now ? now - uptime_s() : 0;
-	snprintf(ev.text, sizeof(ev.text), "Started (%s)", restart_reason_text(restart_reason_last(0)));
+	{
+		struct restart_crash c;
+
+		if (restart_crash_last(&c))
+			snprintf(ev.text, sizeof(ev.text), "Started (%s), crash %u: pc %08x ra %08x cause %08x addr %08x",
+				restart_reason_text(restart_reason_last(0)), c.except, c.pc, c.ra, c.cause, c.badvaddr);
+		else
+			snprintf(ev.text, sizeof(ev.text), "Started (%s)", restart_reason_text(restart_reason_last(0)));
+	}
 	cyg_scheduler_lock();
 	if (!ev_started) {	/* another thread may have been faster */
 		ev_started = stored = 1;
@@ -210,10 +223,37 @@ void health_group_inputs(int *rssi, int *rate, int *clients, int *channel)
 	*channel = grp_channel;
 }
 
+/* 1 when this run is a "Test in RAM" (or a RAM boot from U-Boot) and the flash holds a
+ * firmware to go back to. The restart reason alone is not enough: its record sits after the
+ * BSS, at an address that moves between builds, so a different image does not find it. An
+ * image that is not the one in flash was built at another time than the flash uImage header
+ * says. Without a valid header (install interrupted, RAM image used to recover) a restart
+ * would boot a damaged flash: never then. Nor right after such a restart: an installed image
+ * taken for a trial would otherwise restart again and again */
+#define RAM_TRIAL_S		600
+#define RAM_TRIAL_BUILD_S	600	/* longest time from build_time.h to the uImage header */
+static int health_ram_trial(void)
+{
+	unsigned char h[12];
+	cyg_flashaddr_t err;
+	unsigned int made;
+
+	if (cyg_flash_read(TF_FW_FIRST, h, sizeof(h), &err) ||
+	    h[0] != 0x27 || h[1] != 0x05 || h[2] != 0x19 || h[3] != 0x56)
+		return 0;
+	if (restart_reason_last(0) == RR_RAM_TRIAL)
+		return 0;
+	if (restart_reason_last(0) == RR_RAM_TEST)
+		return 1;
+	made = ((unsigned int)h[8] << 24) | (h[9] << 16) | (h[10] << 8) | h[11];
+	return made - sys_build_time > RAM_TRIAL_BUILD_S;
+}
+
 static void health_uplink(void *dev, unsigned long up)
 {
 	static int was_up = -1;
 	static unsigned long down_since;
+	static int trial_over;		/* uplink seen since the start, or the trial already judged */
 	struct wifi_ui_uplink u;
 	char v[CFG_STR_MAX_SZ + 1];
 	int linked, minutes;
@@ -240,11 +280,29 @@ static void health_uplink(void *dev, unsigned long up)
 		if (was_up >= 0 || linked)
 			health_event(linked ? "Main router connected (%d dBm, %u Mbps)" : "Main router connection lost",
 				linked ? u.rssi : 0, linked ? u.rate_mbps : 0);
+		if (linked && was_up == 0) {	/* the uplink came back */
+			extern void DHCPC_uplink_up(void);
+			DHCPC_uplink_up();
+		}
 		was_up = linked;
 		down_since = linked ? 0 : up;
 	}
-	if (linked)
+	if (linked) {
+		trial_over = 1;
 		return;
+	}
+
+	/* independent of SYS_UPLINK_WD and of the first-hour guard: a trial image that cannot
+	 * reach the main router may leave nobody able to reach the unit */
+	if (!trial_over && up >= RAM_TRIAL_S) {
+		trial_over = 1;
+		if (health_ram_trial()) {
+			health_event("Restarting: RAM trial, no main router for 10 min, back to the flash firmware");
+			restart_reason_set(RR_RAM_TRIAL, 0);
+			mon_snd_cmd(MON_CMD_REBOOT);
+			return;
+		}
+	}
 
 	/* SYS_UPLINK_WD: minutes without uplink before the restart; empty = 10, "0" = never */
 	v[0] = 0;
@@ -629,6 +687,23 @@ static int health_sock_out(unsigned int *rounds, unsigned int free_now, unsigned
 	return 1;
 }
 
+/* NAT table: a full table, or one host at its limit, makes new connections fail with no other
+ * trace. One log line an hour and an event when refusals grow */
+static void health_nat(void)
+{
+	static struct grow refusals;
+	static unsigned int log_round;
+	unsigned long inuse, maxuse, refused, more;
+
+	nat_usage(&inuse, &maxuse, &refused);
+	if (++log_round >= BUF_LOG_ROUNDS) {
+		log_round = 0;
+		diag_printf("health: NAT sessions %lu in use, %lu max, %lu refused\n", inuse, maxuse, refused);
+	}
+	if (health_grew(&refusals, refused, &more))
+		health_event("NAT sessions refused: %lu (%lu since start), %lu in use", more, refused, inuse);
+}
+
 static void health_sockets(unsigned long up)
 {
 	static int low;
@@ -697,9 +772,15 @@ void health_radio_json(char *out, int len)
 
 /* one event when the driver has reset the radio; the driver itself only counts, since its
  * recovery can run at interrupt time */
-static void health_radio(void)
+/* the driver could not bring a stuck radio back in this many checks in a row (30 s each) */
+#define RADIO_FAIL_ROUNDS	4
+
+static void health_radio(unsigned long up)
 {
-	static struct grow resets;
+	static struct grow resets, flushes;
+	static unsigned long fails_seen;
+	static int failing;
+	unsigned long fails;
 	struct wifi_ui_radio r;
 	void *dev = ra0_dev();
 	unsigned long more, bcn = 0;
@@ -707,10 +788,36 @@ static void health_radio(void)
 
 	if (!dev || !wifi_ui_get_radio(dev, &r))
 		return;
-	if (!health_grew(&resets, (unsigned long)r.pse_resets + r.dma_resets, &more))
-		return;
 	for (i = 0; i < WIFI_UI_RADIO_BSS; i++)
 		bcn += r.bcn_recovery[i];
+	/* beacon queue flushes leave no other trace: a log line only, not to fill the events */
+	if (health_grew(&flushes, bcn, &more)) {
+		char v[CFG_STR_MAX_SZ + 1], nets[WIFI_UI_RADIO_BSS * 20];
+		int bss, n = 0;
+
+		v[0] = 0;
+		CFG_get_str(CFG_WLN_BssidNum, v);
+		bss = atoi(v);
+		nets[0] = 0;
+		for (i = 0; i < WIFI_UI_RADIO_BSS; i++)
+			if (i < bss || r.bcn_recovery[i])
+				n += snprintf(nets + n, sizeof(nets) - n, "net%d %u, ", i + 1, r.bcn_recovery[i]);
+		diag_printf("health: beacon flushes +%lu (%stotal %lu)\n", more, nets, bcn);
+	}
+	/* only a restart is left; at most one an hour, as never in the first hour after one */
+	fails = (unsigned long)r.pse_fails + r.dma_fails;
+	failing = fails > fails_seen ? failing + 1 : 0;
+	fails_seen = fails;
+	if (failing >= RADIO_FAIL_ROUNDS && up >= 3600) {
+		failing = 0;
+		health_event("Restarting: the Wi-Fi radio reset keeps failing (PSE %u, DMA %u failed)",
+			r.pse_fails, r.dma_fails);
+		restart_reason_set(RR_RADIO, (int)fails);
+		mon_snd_cmd(MON_CMD_REBOOT);
+		return;
+	}
+	if (!health_grew(&resets, (unsigned long)r.pse_resets + r.dma_resets, &more))
+		return;
 	health_event("Wi-Fi radio reset: PSE %u (%u failed), DMA %u (%u failed), beacon flushes %lu",
 		r.pse_resets, r.pse_fails, r.dma_resets, r.dma_fails, bcn);
 }
@@ -779,7 +886,8 @@ void health_tick(void)
 	health_wrong_psk();
 	health_resources();
 	health_sockets(up);
-	health_radio();
+	health_nat();
+	health_radio(up);
 	{
 		/* 64-bit interface totals (lib/net_stat.c): fold before a 32-bit wrap */
 		extern void netif_totals_update(void);

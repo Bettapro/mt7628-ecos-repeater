@@ -414,8 +414,8 @@
 #define CFG_SYS_GROUP_MANAGED	CFG_SYS_(214,CFG_TYPE_STR)
 #define CFG_SYS_GROUP_ACCEPT	CFG_SYS_(215,CFG_TYPE_STR)
 #define CFG_SYS_GROUP_SALT	CFG_SYS_(216,CFG_TYPE_STR)
-/* Devices list (init/wifi_acl.c): DEV1..8 hold one list, "aabbccddeeff|name|a.b.c.d|X|nets;..."
- * (X empty, A allow or B block; nets = digits 1-7, empty = all), at most 48 entries */
+/* Devices list (init/wifi_acl.c): DEV1..16 hold one list, "aabbccddeeff|name|tokens;..."
+ * (token: A allow, B block or D default, network digit, 0 = the others, optional host number) */
 #define CFG_SYS_DEV1	CFG_SYS_(217,CFG_TYPE_STR)
 #define CFG_SYS_DEV2	CFG_SYS_(218,CFG_TYPE_STR)
 #define CFG_SYS_DEV3	CFG_SYS_(219,CFG_TYPE_STR)
@@ -436,6 +436,12 @@
 #define CFG_SYS_NET5_POOL	CFG_SYS_(234,CFG_TYPE_STR)
 #define CFG_SYS_NET6_POOL	CFG_SYS_(235,CFG_TYPE_STR)
 #define CFG_SYS_NET7_POOL	CFG_SYS_(236,CFG_TYPE_STR)
+/* group member: when Wi-Fi changes from the group restart it (GROUP_RESTART_*, init/group.c) */
+#define CFG_SYS_GROUP_RESTART	CFG_SYS_(237,CFG_TYPE_STR)
+#define CFG_SYS_DEV13	CFG_SYS_(238,CFG_TYPE_STR)
+#define CFG_SYS_DEV14	CFG_SYS_(239,CFG_TYPE_STR)
+#define CFG_SYS_DEV15	CFG_SYS_(240,CFG_TYPE_STR)
+#define CFG_SYS_DEV16	CFG_SYS_(241,CFG_TYPE_STR)
 /* Static routes of the page: the SDK's RT_ENTRY1..16 (init/static_rt.c, include/static_rt.h) */
 /* WireGuard client (wg/wg_ecos.c) */
 #define CFG_SYS_WG_EN	CFG_SYS_(50,CFG_TYPE_STR)

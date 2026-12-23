@@ -13,7 +13,7 @@ static long now(void) { return clock_s; }
 /* IMPLEMENTATION_TYPES */
 
 /* no reservations */
-static void res_load(struct res_tab *t) { t->n = 0; }
+static void res_load(struct res_tab *t, int net, unsigned long ip, unsigned long mask) { t->n = 0; }
 static int res_find(const struct res_tab *t, const unsigned char *mac, unsigned long net, unsigned long mask, unsigned long *ip)
 {
 	(void)t; (void)mac; (void)net; (void)mask; (void)ip;

@@ -39,6 +39,7 @@
 <button type="button" id="refresh-now" class="secondary">Refresh now</button></div>
 
 <details class="pane" open aria-labelledby="h-status"><summary><h2 id="h-status">Overview</h2></summary>
+<p class="banner" id="st-grp-restart" hidden>Restart pending: Wi-Fi changes from the group are not active yet. <a href="#group-role">Open the Group tab</a>.</p>
 <div class="cols2">
 <div><h3>Services</h3>
 <dl>
@@ -102,8 +103,8 @@
 </div>
 <div class="scroll">
 <table id="dev-table">
-<thead><tr><th>Interface</th><th>Name</th><th>Receiving</th><th>Sending</th><th>Received</th><th>Sent</th></tr></thead>
-<tbody id="dev-ifs"><tr><td colspan="6">–</td></tr></tbody>
+<thead><tr><th>Name</th><th>Receiving</th><th>Sending</th><th>Received</th><th>Sent</th></tr></thead>
+<tbody id="dev-ifs"><tr><td colspan="5">–</td></tr></tbody>
 </table>
 </div>
 <small id="dev-radio" hidden></small>
@@ -326,9 +327,10 @@
 <div class="row actions"><button type="button" id="acl-save">Save access</button></div>
 <p id="acl-msg" class="msg" role="status" aria-live="polite"></p>
 <h3>Known devices</h3>
+<small id="dv-use"></small>
 <div class="scroll">
 <table id="dv-table">
-<thead><tr><th>Name</th><th>MAC</th><th>Fixed address</th><th>Access</th><th title="None ticked: all the networks">Networks</th><th class="right">Actions</th></tr></thead>
+<thead><tr><th>Name</th><th>MAC</th><th>Fixed address</th><th>Access</th><th>Networks</th><th class="right">Actions</th></tr></thead>
 <tbody id="dv-list"><tr><td colspan="6">No devices.</td></tr></tbody>
 </table>
 </div>
@@ -343,10 +345,8 @@
 <div><label for="dv-access">Access</label>
 <select id="dv-access"><option value="default">Default</option><option value="allow">Allow</option><option value="block">Block</option></select></div>
 </div>
-<span id="dv-nets-lab" class="fl">Networks</span>
-<div id="dv-nets" class="checks" role="group" aria-labelledby="dv-nets-lab">All</div>
 <div class="row actions"><button type="button" id="dv-add" class="secondary">Add</button><button type="button" id="dv-save">Save devices</button></div>
-<small id="dv-ip-hint">Fixed address: used only where this device hands out addresses (router and gateway modes, NAT networks); the address must be in that network. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Block: refused on the networks open to everyone. Allow: counts on the “Only the allowed devices” networks. Networks: none ticked means all. Also from the client list in the Status tab. Up to 48.</small>
+<small id="dv-ip-hint">Fixed address: used only where this device hands out addresses (router and gateway modes, NAT networks); the address must be in one of those networks. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Block: refused on the networks open to everyone. Allow: counts on the “Only the allowed devices” networks. Access and address apply to every network; Per network sets them one by one. Also from the client list in the Status tab.</small>
 <p id="dv-msg" class="msg" role="status" aria-live="polite"></p>
 </fieldset>
 </details>
@@ -475,6 +475,7 @@
 <div><label for="wg-port">Port</label>
 <input id="wg-port" pattern="\s*\d{1,5}\s*" inputmode="numeric" maxlength="5"></div>
 </div>
+<small>If this device can be reached only through the tunnel, set &ldquo;Restart when down for&rdquo; under Advanced.</small>
 <details class="adv">
 <summary>Advanced</summary>
 <div class="grid2">
@@ -483,14 +484,14 @@
 <div><label for="wg-watchdog">Restart when down for (min)</label>
 <input id="wg-watchdog" pattern="\s*\d{1,4}\s*" aria-describedby="wg-timers-hint" inputmode="numeric" maxlength="4" placeholder="0"></div>
 </div>
-<small id="wg-timers-hint">Keepalive 25 keeps the tunnel open through NAT (0 disables). Restart: 0 = off, otherwise 5–1440 minutes without a session, useful when nobody is on site.</small>
+<small id="wg-timers-hint">Keepalive 25 keeps the tunnel open through NAT (0 disables). Restart: 0 = off, otherwise 5–1440 minutes without a session, useful when nobody is on site. No restart in the first hour after a start.</small>
 <label for="wg-dns">DNS for networks sent through the tunnel</label>
 <input id="wg-dns" maxlength="15" autocomplete="off" spellcheck="false" placeholder="1.1.1.1">
 <label for="wg-psk">Preshared key (optional)</label>
 <input id="wg-psk" aria-describedby="wg-psk-hint" type="password" maxlength="44" autocomplete="off" spellcheck="false">
 <small id="wg-psk-hint">Leave empty for none.</small>
 <label class="check"><input type="checkbox" id="wg-wss" aria-describedby="wg-wss-hint"> Carry WireGuard over HTTPS (wstunnel, TCP 443)</label>
-<small id="wg-wss-hint">For networks that block UDP. The server must run wstunnel and forward to the server port above.</small>
+<small id="wg-wss-hint">For networks that block UDP. The server must run wstunnel and forward to the server port above. Without a session for 3 minutes, UDP and HTTPS are tried in turn.</small>
 <div id="wg-wss-fields">
 <label for="wg-wss-path">WebSocket path</label>
 <input id="wg-wss-path" maxlength="95" autocomplete="off" spellcheck="false" placeholder="/wstunnel/events">
@@ -510,6 +511,9 @@
 <!-- ============================== Group ============================== -->
 <div class="tab" id="tab-group" role="tabpanel" aria-labelledby="t-group">
 
+<div id="grp-pending" class="banner" hidden>Restart pending: Wi-Fi changes from the group are saved but not active. Until the restart this device keeps the old Wi-Fi names and passwords, while the controller already uses the new ones.
+<button type="button" class="mini danger" id="grp-restart-now">Restart now</button></div>
+<p id="grp-restart-msg" class="msg" role="status" aria-live="polite"></p>
 <details class="pane" aria-labelledby="h-group" id="group-role"><summary><h2 id="h-group">Role and passphrase</h2></summary>
 <p class="lead">Devices with this firmware on the same network can share chosen settings: you change them on the controller and the members copy them. Each member keeps all its other settings, and chooses which shared settings it accepts.</p>
 <form id="grp-form" novalidate>
@@ -560,6 +564,16 @@
 <label class="check"><input type="checkbox" id="grp-a-maint"> Maintenance and logging</label>
 <small>This device applies only what the controller shares and is ticked here; the rest stays its own. Nothing ticked pauses the group on this device. Ticking a category again replaces those settings with the controller's. Admin user name and password, and maintenance and logging, are taken only when ticked here.</small>
 </fieldset>
+<div id="grp-restart-cfg" hidden>
+<label for="grp-restart-when">Wi-Fi changes from the group</label>
+<select id="grp-restart-when" aria-describedby="grp-restart-hint">
+<option value="0">Apply at once (restart within a minute)</option>
+<option value="1">At the next scheduled restart</option>
+<option value="2">By hand</option>
+</select>
+<small id="grp-restart-hint">Wi-Fi network changes are active after a restart. Only a new name, password or security of a network that is on and has no schedule can wait. Any other change (networks added or removed, switched on or off, schedules, addresses, routing, this device’s Wi-Fi uplink) restarts it at once, also while a change is waiting; so does switching networks on or off on this page. Do not defer on a device that others use as their uplink: they follow the change at once and stay disconnected until this device restarts.</small>
+<p id="grp-restart-noat" class="msg warn" hidden>No daily restart is set (Maintenance &gt; Automatic restart): the changes wait until this device is restarted by hand.</p>
+</div>
 <div class="row actions" id="grp-share-actions" hidden><button type="button" id="grp-share-save">Save</button></div>
 <p id="grp-share-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
@@ -631,7 +645,7 @@
 </details>
 
 <details class="pane" aria-labelledby="h-firmware"><summary><h2 id="h-firmware">Firmware update</h2></summary>
-<p class="lead">Upload a firmware image (.img). <strong>Check</strong> verifies it, <strong>Test in RAM</strong> runs it without writing flash (a restart returns to the installed firmware), <strong>Install</strong> writes it and restarts: boot loader, settings and Wi-Fi calibration are kept. Do not unplug the device while installing. Requires an admin password.</p>
+<p class="lead">Upload a firmware image (.img). <strong>Check</strong> verifies it, <strong>Test in RAM</strong> runs it without writing flash (a restart returns to the installed firmware; with a Wi-Fi uplink it restarts by itself if the main router is not reached within 10 minutes), <strong>Install</strong> writes it and restarts: boot loader, settings and Wi-Fi calibration are kept. Do not unplug the device while installing. Requires an admin password.</p>
 <label for="fw-file">Firmware image</label>
 <input id="fw-file" type="file" accept=".img,.bin">
 <div class="row actions">
@@ -751,7 +765,10 @@
 <optgroup label="Fixed offset, no summer time" id="tz-fixed"></optgroup>
 </select>
 <small id="tz-hint">Used by network schedules. UTC until you choose a zone.</small>
-<div class="row actions"><button type="button" id="tz-save">Save time zone</button></div>
+<label for="time-server">Time server</label>
+<input id="time-server" aria-describedby="time-server-hint" maxlength="63" autocomplete="off" spellcheck="false" placeholder="pool.ntp.org">
+<small id="time-server-hint">Name or IPv4 address, asked first; the public servers are used if it does not answer. Empty: public servers only. Used at the next synchronization, at the latest after 6 hours.</small>
+<div class="row actions"><button type="button" id="tz-save">Save time settings</button></div>
 </fieldset>
 <h3>Device name</h3>
 <label for="device-name">Device name</label>

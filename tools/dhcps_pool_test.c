@@ -48,7 +48,7 @@ static void diag_printf(const char *fmt, ...)
 /* IMPLEMENTATION_TYPES */
 
 static struct res_tab reserved;
-static void res_load(struct res_tab *t) { *t = reserved; }
+static void res_load(struct res_tab *t, int net, unsigned long ip, unsigned long mask) { *t = reserved; }
 
 static void reply(struct net *n, const struct dhcpd *req, int type, unsigned long yiaddr, struct ifnet *out)
 {

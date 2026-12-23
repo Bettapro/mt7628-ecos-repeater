@@ -15,6 +15,15 @@ static unsigned long uptime_s(void) { return test_up; }
 static unsigned long wg_ecos_unix_time(int sync) { (void)sync; return test_unix; }
 static int restart_reason_last(int *detail) { (void)detail; return 0; }
 static const char *restart_reason_text(int reason) { (void)reason; return "power_on"; }
+struct restart_crash { unsigned int except, pc, ra, cause, badvaddr; };
+static int crashed;
+static int restart_crash_last(struct restart_crash *c)
+{
+	struct restart_crash test = { 31, 0x80001234U, 0x80005678U, 0x10000010U, 0xfffffffcU };
+
+	*c = test;
+	return crashed;
+}
 static void logbuf_set_clock(long base) { (void)base; }
 static int sched_tz(void) { return 0; }
 static void cyg_scheduler_lock(void) {}
@@ -97,6 +106,11 @@ int main(void)
 	}
 	puts("PASS: seen briefly amends the joined event");
 	test_started();
+	/* after a crash the "Started" event carries the registers and still fits */
+	ev_count = ev_next = ev_started = 0;
+	crashed = 1;
+	health_started();
+	assert(!strcmp(oldest(0)->text, "Started (power_on), crash 31: pc 80001234 ra 80005678 cause 10000010 addr fffffffc"));
 	puts("PASS: \"Started\" is the first event, dated at the start");
 	return 0;
 }

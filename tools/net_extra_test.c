@@ -25,8 +25,8 @@ static cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp) { (void
 static char ranges[8][40]; /* range handed to the DHCP server of raN */
 static int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns, const char *range) { (void)ip; (void)mask; (void)dns; strcpy(ranges[ifname[2] - '0'], range); return 0; }
 static int DHCPS_net_add_port(const char *ifname, const char *port) { (void)ifname; (void)port; return 0; }
-static unsigned long test_dns;
-static unsigned long DNS_group_get(int i) { (void)i; return test_dns; }
+static unsigned long test_dns, test_dns2;
+static unsigned long DNS_group_get(int i) { return i == 0 ? test_dns : i == 1 ? test_dns2 : 0; }
 static void FW_setrule(char *r) { (void)r; }
 static unsigned long lan_rescue_ip(void) { return inet_addr("192.168.11.1"); }
 #define SYS_lan_if "br0"
@@ -144,6 +144,43 @@ int main(void)
 		net_extra_fw_flushed();
 		net_extra_fw_rules(collect);
 		assert(find("pass in quick on ra1 proto tcp/udp from any to 10.0.1.53/32 port = 53\n") >= 0);
+		strcpy(cfg[CFG_SYS_NET2_VIA], "wg");
+	}
+	/* a second server gets the same port 53 pass and nothing else; a repeated or
+	 * lone second one adds nothing */
+	{
+		int k, n53 = 0, one;
+		strcpy(cfg[CFG_SYS_NET2_VIA], "");
+		nrules = 0;
+		net_extra_fw_flushed();
+		net_extra_fw_rules(collect);
+		one = nrules;
+		for (k = 0; k < nrules; k++) n53 += !!strstr(rules[k], "port = 53\n");
+		assert(n53 > 0);
+		test_dns2 = test_dns;
+		assert(!net_extra_dns2());
+		nrules = 0;
+		net_extra_fw_flushed();
+		net_extra_fw_rules(collect);
+		assert(nrules == one);
+		test_dns2 = inet_addr("10.0.1.54");
+		assert(net_extra_dns2() == test_dns2);
+		nrules = 0;
+		net_extra_fw_flushed();
+		net_extra_fw_rules(collect);
+		assert(nrules == one + n53);
+		assert(find("pass in quick on ra1 proto tcp/udp from any to 10.0.1.54/32 port = 53\n") ==
+		       find("pass in quick on ra1 proto tcp/udp from any to 10.0.1.53/32 port = 53\n") + 1);
+		for (k = find("pass in quick on ra1 proto tcp/udp from any to 10.0.1.54/32 port = 53\n") - 1; k >= 0; k--)
+			assert(strncmp(rules[k], "block in quick on ra1 ", 22));
+		for (k = 0; k < nrules; k++) assert(!strstr(rules[k], "10.0.1.54") || strstr(rules[k], "port = 53\n"));
+		{
+			unsigned long first = test_dns;
+			test_dns = 0;
+			assert(!net_extra_dns2());
+			test_dns = first;
+		}
+		test_dns2 = 0;
 		strcpy(cfg[CFG_SYS_NET2_VIA], "wg");
 	}
 	/* LAN address not known yet (bridge-based LAN before its lease): no "/0" blocks */

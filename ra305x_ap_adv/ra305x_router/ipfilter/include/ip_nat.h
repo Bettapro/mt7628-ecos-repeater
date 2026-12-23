@@ -42,8 +42,9 @@
 #ifndef	HOSTMAP_SIZE
 # define	HOSTMAP_SIZE	127
 #endif
+/* hash buckets for up to CONFIG_NAT_TABLE_MAX sessions, walked for every NAT packet; a prime */
 #ifndef	NAT_TABLE_SZ
-# define	NAT_TABLE_SZ	127
+# define	NAT_TABLE_SZ	1021
 #endif
 
 //#ifndef NAT_TABLE_MAX

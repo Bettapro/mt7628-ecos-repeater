@@ -20,6 +20,7 @@
 #define GROUP_C_DEFAULT_ACCEPT	(GROUP_C_ALL & ~(GROUP_C_ADMIN | GROUP_C_MAINT))
 #define GROUP_C_NETOFF		0x100	/* group_apply only: a network switched on or off (no restart) */
 #define GROUP_C_UPLINK		0x200	/* group_apply only: the uplink followed a shared network */
+#define GROUP_C_NOWAIT		0x400	/* group_apply only: a Wi-Fi change the member's restart cannot wait for */
 
 /* what a controller sends, or what a member accepts: categories and, for GROUP_C_WIFI,
  * networks (bit n-1 = network n) */
@@ -35,6 +36,12 @@ void group_set_format(const struct group_set *g, char *out, int size);
 /* SYS_GROUP_ACCEPT: like group_set_parse, but empty accepts GROUP_C_DEFAULT_ACCEPT (every
  * network) */
 int group_accept_parse(const char *s, struct group_set *g);
+/* SYS_GROUP_RESTART, a member's own setting: when it restarts for Wi-Fi changes from the
+ * group. Empty, "0" and anything unknown mean at once */
+#define GROUP_RESTART_NOW	0
+#define GROUP_RESTART_SCHEDULED	1	/* with the daily restart, SYS_REBOOT_AT */
+#define GROUP_RESTART_MANUAL	2
+int group_restart_when(const char *s);
 /* what both sets name (a Wi-Fi category without networks is dropped) */
 void group_set_and(const struct group_set *a, const struct group_set *b, struct group_set *out);
 
@@ -229,6 +236,10 @@ int group_serve_ok(long now, long peer_seen, long age, long last, long gap);
 /* 1 if the result of a passphrase search (NOMATCH, NOGROUP) is old enough to be cleared */
 int group_join_res_stale(long now, long at, long limit);
 
+/* controller: the restart after a change of a shared name, password or security waits for the
+ * active members with a Wi-Fi uplink, at most this long */
+#define GROUP_REBOOT_WAIT_S	30
+
 #ifndef GROUP_HOST_TEST
 void group_start(void);		/* boot and page: starts the thread once, if a role is set */
 void group_wake(void);		/* settings saved: read them again now */
@@ -238,8 +249,13 @@ void group_wake(void);		/* settings saved: read them again now */
 void group_set_pass(const char *pass);
 void group_sync_now(void);	/* member: fetch the package at once */
 int group_command(const unsigned char mac[6], int cmd);	/* controller: 0, or -1 (not a controller, table full) */
+void group_reboot(void);	/* restart for a saved change, after that wait */
+int group_wait_left(void);	/* seconds it still waits, 0: none */
+unsigned group_shared_nets(void);
 int group_reboot_minutes(void);	/* this device's offset for SYS_REBOOT_AT, 0 if none */
 int group_state_json(char *buf, int size);
+int group_restart_pending(void);	/* member: 1 while Wi-Fi changes wait for a restart */
+void group_restart_if_pending(void);	/* networks were switched on or off: restart if changes wait */
 /* settings commit and save, one at a time (group thread and web server) */
 void group_cfg_lock(void);
 void group_cfg_unlock(void);

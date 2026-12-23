@@ -39,8 +39,61 @@ static void send_block(struct ifnet *out, struct net *n, unsigned char *dst_mac,
 /* IMPLEMENTATION */
 }
 
+/* option 6 of a reply: both upstream servers, or the one set for the network */
+#define DHCP_END 0xff
+#define DHCP_PADDING 0
+#define DHCP_DNS_SERVER 6
+#define OPT_CODE 0
+#define OPT_LEN 1
+#define OPT_DATA 2
+#define DHCPD_DIAG(...) ((void)0)
+struct dns_net { unsigned long dns; };
+struct dhcpd { unsigned char options[308]; };
+static unsigned int upstream[2];
+/* net_extra.c, with the address type of the target (32 bits) */
+static unsigned long net_extra_dns(void) { return upstream[0]; }
+static unsigned long DNS_group_get(int i) { return upstream[i]; }
+/* DNS2 */
+
+/* ADD_OPTION */
+
+static int dns_option(struct dns_net *n, unsigned char *out)
+{
+	struct dhcpd reply, *d = &reply;
+	int len;
+
+	memset(&reply, 0, sizeof reply);
+	d->options[0] = DHCP_END;
+/* DNS_BLOCK */
+	if (d->options[0] == DHCP_END)
+		return 0;
+	assert(d->options[0] == DHCP_DNS_SERVER);
+	len = d->options[1];
+	assert(d->options[2 + len] == DHCP_END);
+	memcpy(out, d->options + 2, len);
+	return len;
+}
+
+static void test_dns_option(void)
+{
+	struct dns_net upstream_net = { 0 }, fixed = { 0 };
+	unsigned char got[16];
+	unsigned int a = inet_addr("10.0.1.53"), b = inet_addr("10.0.1.54"), c = inet_addr("1.1.1.1");
+
+	assert(dns_option(&upstream_net, got) == 0);
+	upstream[0] = a;
+	assert(dns_option(&upstream_net, got) == 4 && !memcmp(got, &a, 4));
+	upstream[1] = a;
+	assert(dns_option(&upstream_net, got) == 4);
+	upstream[1] = b;
+	assert(dns_option(&upstream_net, got) == 8 && !memcmp(got, &a, 4) && !memcmp(got + 4, &b, 4));
+	fixed.dns = c;
+	assert(dns_option(&fixed, got) == 4 && !memcmp(got, &c, 4));
+}
+
 int main(void)
 {
+	test_dns_option();
 	struct ifnet ifp;
 	struct net n = { "br0" };
 	unsigned char mac[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };

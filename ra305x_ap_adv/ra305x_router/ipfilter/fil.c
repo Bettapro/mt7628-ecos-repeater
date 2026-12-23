@@ -920,8 +920,6 @@ int out;
 	int up;
 	tcphdr_t *tcp;
 	u_short dport = 0;
-	int pppoe_mode = 0;
-	int wan_mode = 0;
 		
 #  ifdef M_CANFASTFWD
 	/*
@@ -1285,14 +1283,17 @@ logit:
 		mc = m_copym(m, 0, M_COPYALL, M_DONTWAIT);
 	
 	// 2009-08-28: fix connect-on-demand for ping DNS
+#if defined(CONFIG_PPPOE) || defined(CONFIG_PPTP) || defined(CONFIG_L2TP)
 	/* the settings are read only for a packet that can start the dialling:
 	 * each CFG_get locks the scheduler and searches the list */
 	if (need_dialup_flag == 0 && fin->fin_p == IPPROTO_UDP)
 	{
 		tcp = (tcphdr_t *)fin->fin_dp;
-		dport = tcp->th_dport;
-		if (dport == 53)
+		if (ntohs(tcp->th_dport) == 53)
 		{
+			int pppoe_mode = 0;
+			int wan_mode = 0;
+
 			CFG_get(CFG_POE_AUTO, &pppoe_mode);
 			CFG_get(CFG_WAN_IP_MODE, &wan_mode);
 			#ifdef	CONFIG_PPTP_PPPOE
@@ -1305,6 +1306,7 @@ logit:
 				need_dialup_flag = 1;
 		}
 	}
+#endif
 	
 	/* 19/02/04 Roger ++,  force to block inbound packets which no rule match in WAN*/	
 	if(	(!out) && 

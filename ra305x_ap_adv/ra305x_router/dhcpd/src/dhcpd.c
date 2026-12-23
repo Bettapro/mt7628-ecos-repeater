@@ -188,12 +188,12 @@ void DHCPD_LoadStaticLeases(void)
     /* LV-WR01M: fixed addresses of the devices list (SYS_DEV keys) inside this network,
      * as static leases; the others belong to the extra networks (dhcps_net.c) */
     {
-        extern int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip);
+        extern int dhcp_res_get(int i, unsigned long lan_ip, unsigned long lan_mask, unsigned char *mac, unsigned long *ip);
         unsigned char rmac[6];
         unsigned long rip;
         int k;
 
-        for (k = 0; dhcp_res_get(k, rmac, &rip) == 0; k++)
+        for (k = 0; dhcp_res_get(k, server_config.server.s_addr, server_config.mask.s_addr, rmac, &rip) == 0; k++)
         {
             in_addr_t h = ntohl(rip);
 
@@ -485,15 +485,26 @@ static int discover(struct dhcpInfo *packetinfo)
     /* the client is in our lease/offered table */
     lease = DHCPD_FindLeaseByChaddr(oldpacket->chaddr);
     if (lease &&
-        ((lease->flag & STATICL) ||
-         (ntohl(lease->yiaddr.s_addr) >= ntohl(server_config.start.s_addr) && ntohl(lease->yiaddr.s_addr) <= ntohl(server_config.end.s_addr))))
+        !((lease->flag & STATICL) ||
+          (ntohl(lease->yiaddr.s_addr) >= ntohl(server_config.start.s_addr) && ntohl(lease->yiaddr.s_addr) <= ntohl(server_config.end.s_addr))))
+        lease = NULL;
+
+    // check same IP, if we found static lease
+    // and conflict with other PC, it not need to reserve
+    if (lease && DHCPD_CheckIp(lease->yiaddr, oldpacket->chaddr, (lease->flag & STATICL ? 0: 1)) > 0)
+    {
+        if (lease->flag & STATICL)
+            return -1;
+
+        /* kept, this lease would end every DISCOVER here for as long as the
+         * other host is on: the client gets a free address instead */
+        DHCPD_FlushLeaseEntry(lease);
+        lease = NULL;
+    }
+
+    if (lease)
     {
         DHCPD_DIAG("mac has been exist!");
-
-        // check same IP, if we found static lease
-        // and conflict with other PC, it not need to reserve
-        if (DHCPD_CheckIp(lease->yiaddr, oldpacket->chaddr, (lease->flag & STATICL ? 0: 1)) > 0)
-            return -1;
 
         // reseved IP
         if (lease->flag & RESERVED)

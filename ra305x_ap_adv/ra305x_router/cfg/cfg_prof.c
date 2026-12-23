@@ -1038,6 +1038,9 @@ int cfg_del(int id, int adj)
     int rc = CFG_NFOUND;
     int obsz;
 
+    /* the list is shifted in place, as in cfg_set: find and move as one step, or a
+     * CFG_set of another thread in between damages the list */
+    CFG_LOCK();
     p=cfg_find((char *)cfg_list.head, cfg_list.len, id);
     if (!p)
         goto err1 ;
@@ -1045,7 +1048,7 @@ int cfg_del(int id, int adj)
     endp = (cfgobj *)( (unsigned int) cfg_list.head +  cfg_list.len) ;
     obsz=sizeof(*p) + p->len ;
     cfg_log("CFG_del: remove cid=%x,@ %x\n", (int)cid, (p+1));
-    memcpy( p, (void*)((unsigned int)(p+1)+p->len), (unsigned int)endp - (unsigned int)p - obsz );
+    memmove( p, (void*)((unsigned int)(p+1)+p->len), (unsigned int)endp - (unsigned int)p - obsz );
     cfg_list.len -= obsz; 
     cfg_list.num-- ;
     rc = CFG_OK;
@@ -1065,6 +1068,7 @@ int cfg_del(int id, int adj)
         }
     }
 err1:
+    CFG_UNLOCK();
     if (rc)
         cfg_log("CFG_get:not found cid:%x\n", (int)cid);
 	
@@ -1225,65 +1229,103 @@ static int cfg_parse(char *from, int len, struct cfgobj_list_t *cfg_lp)
 // RETURN
 //     =0 : ok ,  < 0 : fail
 //------------------------------------------------------------------------------
+/* used when there is no memory for the profile at the start: the driver still gets a whole
+ * one, with a hidden network that nobody can join */
+static char wlan_prof_fallback[] =
+	"#The word of \"Default\" must not be removed\nDefault\n"
+	"BssidNum=1\nSSID1=profile-error\nHideSSID=1\nAuthMode=WPA2PSK\nEncrypType=AES\nAccessPolicy0=1\n";
+
+/* the Wi-Fi profile of the settings into out, whole lines only; returns the length it needs,
+ * without the final NUL. It is written only when size holds all of it */
+static int wlan_profile(struct cfgobj_list_t *cfg_lp, char *out, int size)
+{
+	static const char head[] = "#The word of \"Default\" must not be removed\nDefault\n";
+	cfgobj *wp, *endp;
+	char num[16];
+	const char *str, *val;
+	int need = sizeof(head) - 1;
+
+	if (need < size)
+		memcpy(out, head, sizeof(head));
+
+	endp = (cfgobj *) ((char *)cfg_lp->head + cfg_lp->len);
+
+	for (wp = (cfgobj *)(cfg_lp->head); wp < endp;
+		wp = (cfgobj *)((char *)(wp+1) + wp->len))
+	{
+		int n, v;
+
+		if (!cid_ok(wp->cid))
+			continue;
+		str = CFG_id2str(wp->cid);
+		if (strstr(str, "WLN") == NULL)
+			continue;
+		switch (CFG_ID_TYPE(wp->cid))
+		{
+		case CFG_TYPE_STR:
+			val = wp->len ? (char *)(wp+1) : "";
+			break;
+		case CFG_TYPE_MAC:
+			val = (char *)ether_ntoa((struct ether_addr *)(wp+1));
+			break;
+		case CFG_TYPE_INT:
+			sprintf(num, "%d", *(int *)(wp+1));
+			val = num;
+			break;
+		case CFG_TYPE_IP:
+			val = inet_ntoa(*(struct in_addr *)(wp+1));
+			break;
+		default:
+			val = (char *)(wp+1);
+			break;
+		}
+		str += 4;
+		n = strlen(str);
+		v = strlen(val);
+		if (need + n + v + 2 < size) {
+			memcpy(out + need, str, n);
+			out[need + n] = '=';
+			memcpy(out + need + n + 1, val, v);
+			out[need + n + 1 + v] = '\n';
+			out[need + n + v + 2] = 0;
+		}
+		need += n + v + 2;
+	}
+	return need;
+}
+
+/* The profile the driver reads is wlanbuf. Its length depends on the settings (a restored file
+ * may hold long values), so it is sized for them. 0 also when there is no memory: the previous
+ * profile or the fallback stays, and a failure here would make CFG_load drop good settings */
 int CFG_parse_wlan(struct cfgobj_list_t *cfg_lp)
 {
-	cfgobj * p, *wp, *endp;
-	int wlen, num;
-	char *str;
-	int rc = 0; 
-	int d;
-	char *var;
-	int optr = 0;
+	static int wlanbuf_size;
+	int need;
 
 	if(cfg_lp->head == NULL)
 		return -1;
 
-	if (wlanbuf == NULL)
-		wlanbuf = malloc(7200);
+	need = wlan_profile(cfg_lp, NULL, 0) + 1;
+	if (need > wlanbuf_size) {
+		int size = need < 7200 ? 7200 : need;	/* room for later changes */
+		char *buf = malloc(size);
 
-	optr += sprintf(wlanbuf+optr, "%s", "#The word of \"Default\" must not be removed\nDefault\n");
-
-	endp = (cfgobj *) ((unsigned int)cfg_lp->head + cfg_lp->len) ;
-
-	for (wp = (cfgobj *)(cfg_lp->head); wp < endp; 
-		wp= (cfgobj*)((unsigned int)(wp+1)+wp->len))
-	{
-		if(cid_ok(wp->cid))
-		{
-			str = CFG_id2str(wp->cid);
-
-			if(strstr(str, "WLN") != NULL)
-			{				
-				optr += sprintf(wlanbuf+optr, "%s=", str+4);
-
-				switch (CFG_ID_TYPE(wp->cid))
-				{	
-					case CFG_TYPE_STR:
-						if ( wp->len )
-                    				optr += sprintf(wlanbuf+optr, "%s\n", (char *)(wp+1));
-                				else
-                    				optr += sprintf(wlanbuf+optr, "\n" );
-                    			break;
-					case CFG_TYPE_MAC:
-						optr += sprintf(wlanbuf+optr, "%s\n", ether_ntoa( (struct ether_addr *)(wp+1)));
-						break;
-					case CFG_TYPE_INT:
-						optr += sprintf(wlanbuf+optr, "%d\n", *(int *)(wp+1));
-						break;
-					case CFG_TYPE_IP:
-                       			optr += sprintf(wlanbuf+optr, "%s\n", inet_ntoa( *(struct in_addr *)(wp+1)));
-						break;
-					default:
-						optr += sprintf(wlanbuf+optr, "%s\n", (char *)(wp+1));
-                				break;
-				}		
-			}
+		if (buf == NULL) {
+			diag_printf("cfg_parse_wlan: no memory for a %d byte Wi-Fi profile, not applied\n", need);
+			if (wlanbuf == NULL)
+				wlanbuf = (unsigned char *)wlan_prof_fallback;
+			return 0;
 		}
+		if (wlanbuf != (unsigned char *)wlan_prof_fallback)
+			free(wlanbuf);
+		wlanbuf = (unsigned char *)buf;
+		wlanbuf_size = size;
 	}
+	wlan_profile(cfg_lp, (char *)wlanbuf, wlanbuf_size);
 
-	diag_printf("cfg_parse_wlan: parse %d bytes!\n", optr);
-	
-	return rc;
+	diag_printf("cfg_parse_wlan: parse %d bytes!\n", need - 1);
+
+	return 0;
 }
 
 
@@ -2112,6 +2154,14 @@ static void cfg_save_unlock(void)
 {
     cfg_save_owner = 0;
     cyg_mutex_unlock(&cfg_save_mx);
+}
+
+/* The restart was refused after CFG_save_before_reboot: without this every later save waits
+ * for ever, also the one of the install that would repair an incomplete one. */
+void CFG_save_reboot_cancel(void)
+{
+    if (cfg_save_owner == cyg_thread_self())
+        cfg_save_unlock();
 }
 
 /* The last whole record in the window after a failed save: cfg_flash then no longer points

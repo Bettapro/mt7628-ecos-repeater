@@ -3,14 +3,15 @@
  * called at each tab change and once the settings are read. /group_state.html is read when the
  * tab is shown and every 10 s while it stays shown (every 2 s while the group key is being made
  * or the group searched for); the form is filled the first time only, so choices not saved yet
- * survive a tab change. POST /group_apply.html: ROLE, KEY, SET (controller), ACCEPT (member);
+ * survive a tab change. POST /group_apply.html: ROLE, KEY, SET (controller), ACCEPT and
+ * RESTART (member);
  * FORGET=1 with ROLE=off; SYNC=1; COMMAND and MAC (controller: Identify, Sync, Restart for a member).
  * ES5 only: the page's helpers (post, getJSON, delay) return promises, used with then(). */
 (function (glob) {
 'use strict';
 glob.groupTab = function (ui) {
 var $ = ui.$, msg = ui.msg, badField = ui.badField, unbad = ui.unbad, post = ui.post, parse = ui.parse, nets = ui.nets, describe = ui.describe;
-var CATS = ui.cats, NAMES = ui.names;
+var CATS = ui.cats, NAMES = ui.names, saveRestart = ui.saveRestart;
 var FULL = 'wifi:1,2,3,4,5,6,7;clients;fw;time;admin;maint';
 /* what a member accepts with no choice saved (empty ACCEPT): admin and maint are opted in */
 var DEFAULT_ACCEPT = 'wifi:1,2,3,4,5,6,7;clients;fw;time';
@@ -62,6 +63,8 @@ function showRole() {
   $('grp-share').hidden = role !== 'controller';
   $('grp-accept').hidden = role !== 'member';
   $('grp-share-actions').hidden = role === 'off';
+  $('grp-restart-cfg').hidden = role !== 'member';
+  $('grp-restart-noat').hidden = $('grp-restart-when').value !== '1' || !!ui.state().reboot_at;
   $('grp-sync').hidden = role !== 'member' || !member;
   /* role off (here and on the device) and a stored passphrase: it can be forgotten */
   var forgettable = role === 'off' && !!(data && data.role === 'off' && data.key);
@@ -222,6 +225,7 @@ function fill(d, form) {
   data = d;
   if (form) {
     $('grp-role').value = d.role;
+    $('grp-restart-when').value = String(d.restart_when || 0);
     boxFill('grp-c-', shareNets, d.set);
     boxFill('grp-a-', acceptNets, d.accept || DEFAULT_ACCEPT);
     $('grp-key').value = '';
@@ -230,6 +234,7 @@ function fill(d, form) {
     $('grp-key').placeholder = d.key ? 'saved (unchanged)' : 'required';
   }
   showRole();
+  $('grp-pending').hidden = !d.restart_pending;
   var st = d.role === 'off' ? 'Not in a group.' : 'State: ' + d.state + '.';
   if (d.role === 'controller') st += ' Generation ' + d.gen + '; shares ' + describe(d.set) + '.';
   if (d.role === 'member') {
@@ -289,6 +294,7 @@ function save(b, out) {
     var newly = data && data.role === 'member' && data.managed ? added(data.accept || DEFAULT_ACCEPT, accept || DEFAULT_ACCEPT) : '';
     if (newly && !window.confirm('This device will replace its ' + newly + ' with the controller’s, if the controller shares them. Continue?')) return null;
     body.set('ACCEPT', accept);
+    body.set('RESTART', $('grp-restart-when').value);
   }
   b.disabled = true;
   return post('/group_apply.html', body, 15000).then(function (text) {
@@ -323,6 +329,13 @@ $('grp-forget').addEventListener('click', function () {
   }).then(null, function (err) {
     msg(out, err.message || 'Could not save.', 'bad');
   }).then(function () { b.disabled = false; });
+});
+$('grp-restart-when').addEventListener('change', showRole);
+$('grp-restart-now').addEventListener('click', function () {
+  if (!window.confirm('Restart the device now?')) return null;
+  var body = new URLSearchParams();
+  body.set('ACTION', 'reboot');
+  return saveRestart($('grp-restart-msg'), $('grp-restart-now'), '/system_apply.html', body, {text: 'Restarting…'});
 });
 /* Enter in the passphrase saves, as the button does */
 $('grp-form').addEventListener('submit', function (e) { e.preventDefault(); return save($('grp-save'), $('grp-msg')); });

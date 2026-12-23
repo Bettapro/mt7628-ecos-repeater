@@ -252,7 +252,7 @@ void DNS_config(void)
 {
 	int i, j;
 	in_addr_t dns;
-	in_addr_t old_first = dnsg[0];
+	in_addr_t old_first = dnsg[0], old_second = dnsg[1];
 	
 	int static_enabled = 0;
 	int static_first = 0;
@@ -325,9 +325,9 @@ void DNS_config(void)
 		}
 	}*/
 
-	/* the isolation rules let the networks without access to the LAN reach this
-	 * server on port 53 */
-	if (dnsg[0] != old_first)
+	/* the isolation rules let the networks without access to the LAN reach these
+	 * two servers on port 53 */
+	if (dnsg[0] != old_first || dnsg[1] != old_second)
 		net_extra_lan_changed();
 }
 

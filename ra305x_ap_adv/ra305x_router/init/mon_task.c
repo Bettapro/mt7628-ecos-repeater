@@ -58,6 +58,7 @@ extern int config_ntp_save_time;
 //==============================================================================
 extern void sys_reboot(void);
 extern void CFG_save_before_reboot(void);
+extern void CFG_save_reboot_cancel(void);
 extern int ramboot_flash_busy(void);
 extern int ramboot_fw_incomplete(void);
 extern void health_event(const char *fmt, ...);
@@ -645,6 +646,7 @@ static void mon_main(void)
 			 * meantime (the wait of this check ends with it, then an incomplete one refuses).
 			 * Checked before the reset registers are written. */
 			if (!mon_reboot_allowed()) {
+				CFG_save_reboot_cancel();
 				mon_reboot_refused(cmd);
 				continue;
 			}

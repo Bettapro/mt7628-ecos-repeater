@@ -135,23 +135,51 @@ function resetTraffic() {
 /* one device changed from the Status tab (as the firmware merges ACTION=client): in a list, and in the one being edited */
 /* a device missing from the list being edited is added to it, unless it was removed there and not saved yet:
  * an action of the Status tab does not bring that one back (the saved list does get the change) */
-function dvOne(list, create, op, mac, name, ip) {
+function dvOne(list, create, op, mac, name, ip, net, acc) {
   var i, d = null;
   for (i = 0; i < list.length; i++) if (list[i].mac === mac) { d = list[i]; break; }
   if (op === 'remove') { if (d) list.splice(i, 1); return; }
   if (!d && !create) return;
-  if (!d) { d = {mac: mac, name: '', ip: '', access: 'default', nets: []}; list.push(d); }
-  if (op === 'allow' || op === 'block' || op === 'default') d.access = op;
+  if (!d) { d = {mac: mac, name: '', acc: 'DDDDDDD', ip: {}, off: {}}; list.push(d); }
+  if (op === 'allow' || op === 'block' || op === 'default') d.acc = dvAccessAfter(d.acc, op, net);
+  if (op === 'access') d.acc = acc;
   if (op === 'name') d.name = name;
-  if (op === 'fixip') d.ip = ip;
+  if (op === 'fixip') dvFix(d, ip, net);
   if ((op === 'allow' || op === 'block') && name && !d.name) d.name = name;
-  if (!d.name && !d.ip && d.access === 'default') list.splice(list.indexOf(d), 1);
+  if (!d.name && !Object.keys(d.ip).length && !Object.keys(d.off).length && !d.lost && d.acc === 'DDDDDDD') list.splice(list.indexOf(d), 1);
 }
-function dvMergeState(op, mac, name, ip) {
+/* Allow, Block and Default with the client's network: all networks when the entry is alike on all of
+ * them, else only that one. Without it: the networks the entry has an access on (all when none), and
+ * nothing when some are allowed and others blocked (the device refuses) */
+function dvAccessAfter(acc, op, net) {
+  var to = op.charAt(0).toUpperCase(), alike = /^(A{7}|B{7}|D{7})$/.test(acc), mixed = acc.indexOf('A') >= 0 && acc.indexOf('B') >= 0;
+  return acc.split('').map(function (a, i) { return (net ? alike || i === net - 1 : !mixed && (alike || a !== 'D')) ? to : a; }).join('');
+}
+/* the network (1-7) whose subnet of addresses holds ip, or 0 (state.addr_nets) */
+function dvNetOf(ip) {
+  var found = 0;
+  function num(a) { return a.split('.').reduce(function (v, x) { return v * 256 + +x; }, 0); }
+  if (!IPV4.test(ip)) return 0;
+  (state.addr_nets || []).forEach(function (x) {
+    var p = x.subnet.split('/'), size = Math.pow(2, 32 - +p[1]);
+    if (!found && Math.floor(num(ip) / size) === Math.floor(num(p[0]) / size)) found = x.n;
+  });
+  return found;
+}
+/* Fix IP: the address of the network that holds it; empty: that of network net, all of them without net */
+function dvFix(d, ip, net) {
+  if (ip) {
+    var n = dvNetOf(ip);
+    if (!n) return;
+    d.ip[n] = ip; delete d.off[n]; delete d.lost;
+  } else if (net) { delete d.ip[net]; delete d.off[net]; }
+  else { d.ip = {}; d.off = {}; delete d.lost; }
+}
+function dvMergeState(op, mac, name, ip, net, acc) {
   mac = mac.toLowerCase();
   state.devices = state.devices || [];
-  dvOne(state.devices, true, op, mac, name, ip);
-  uiEmit('devices', op, mac, name, ip);	/* network.js, if loaded, updates the list being edited */
+  dvOne(state.devices, true, op, mac, name, ip, net, acc);
+  uiEmit('devices', op, mac, name, ip, net, acc);	/* network.js, if loaded, updates the list being edited */
 }
 function modWanted() { return TAB_MOD[currentTab] || ''; }
 function modMsg(text, kind) { msg($('mod-msg'), text, kind); }
@@ -359,12 +387,17 @@ function asciiKey(v) { return /^[\x20-\x7e]{8,63}$/.test(v); }
 function ssidOK(v) { return v.length > 0 && new TextEncoder().encode(v).length <= 32 && !/[\x00-\x1f\x7f]/.test(v); }
 /* reasons of init/restart_reason.c */
 var RESTART_TEXT = {
-  requested: 'Requested (page, command or settings change)', scheduled: 'Scheduled restart', ram_test: 'Test in RAM',
+  requested: 'Requested (page, command or settings change)', scheduled: 'Scheduled restart', ram_test: 'Test in RAM', ram_trial: 'RAM trial without the main router: back to flash',
   watchdog: 'Watchdog (a thread stopped answering)', button: 'Reset button', group: 'Group controller',
   install: 'Firmware installed', uplink: 'No main router for too long', sockets: 'No free network socket for too long',
-  wireguard: 'No WireGuard session for too long (watchdog)',
+  wireguard: 'No WireGuard session for too long (watchdog)', radio: 'The Wi-Fi radio reset kept failing',
   unannounced: 'Not announced (crash or hardware reset)', power_on: 'Power on, power loss or reset'
 };
+
+/* registers of a crash, decoded with the .elf of that firmware */
+function crashText(c) {
+  return c ? '; crash: exception ' + c.except + ', pc ' + c.pc + ', ra ' + c.ra + ', cause ' + c.cause + ', address ' + c.badvaddr : '';
+}
 
 function uptime(s) {
   var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
@@ -410,7 +443,8 @@ function renderStatus() {
   else {
     var s = (state.uplink_status || '').trim();
     var connected = /connected/i.test(s) && !/disconnected|not connected/i.test(s);
-    up.textContent = (state.uplink || '–') + ' — ' + (connected ? 'connected' : 'not connected' + (s ? ' (' + s + ')' : '') + '. Check the password and channel.');
+    up.textContent = (state.uplink || '–') + ' — ' + (connected ? 'connected' : s === 'authenticating' ? 'associated, not authenticated: wrong password?' :
+      'not connected' + (s ? ' (' + s + ')' : '') + '. Check the password and channel.');
     up.className = connected ? 'ok' : 'bad';
   }
   $('st-channel').textContent = state.channel || '–';
@@ -418,7 +452,7 @@ function renderStatus() {
   $('st-opmode').textContent = mt.charAt(0).toUpperCase() + mt.slice(1);
   $('st-telnet').textContent = state.telnet ? 'Enabled (TCP 23)' : state.telnet_off ? 'Off' : 'Disabled — requires an admin password and a WPA2 device network';
   $('st-uptime').textContent = state.uptime != null ? uptime(state.uptime) : '–';
-  $('st-lastrestart').textContent = state.last_restart ? (RESTART_TEXT[state.last_restart] || state.last_restart) : '–';
+  $('st-lastrestart').textContent = state.last_restart ? (RESTART_TEXT[state.last_restart] || state.last_restart) + crashText(state.crash) : '–';
   /* how bridged clients reach the main router: only with a Wi-Fi uplink and a bridged network */
   var bridgedNet = nets.some(function (n) { return n.type === 'bridge' || !n.address; });
   $('st-upmode').textContent = !rep ? 'Ethernet cable (no translation)' : !bridgedNet ? 'Routed (NAT networks only)' :
@@ -431,6 +465,7 @@ function renderStatus() {
   rs.push('if a service stops responding');
   var rt = rs.join(' · ');
   $('st-restart').textContent = rt.charAt(0).toUpperCase() + rt.slice(1);
+  $('st-grp-restart').hidden = !state.group_restart_pending;
   var wg = state.wireguard || {};
   var wgEl = $('st-wg');
   if (!wg.enabled) { wgEl.textContent = 'Off'; wgEl.className = ''; }
@@ -447,7 +482,7 @@ function renderStatus() {
   /* the last firmware install did not finish: the flash holds no complete firmware, so the
    * device refuses every restart (a power cycle would leave it without a firmware) */
   if (state.firmware && state.firmware.incomplete) msg($('st-apply'), 'The firmware install did not complete. The device will not restart until the firmware is installed again (Firmware update). Do not power it off before that.', 'bad');
-  else if (state.busy) msg($('st-apply'), 'Applying settings…');
+  else if (state.busy) msg($('st-apply'), state.stage === 'waiting_group' ? 'Saved. Waiting for the group members before the Wi-Fi restarts…' : 'Applying settings…');
   else if (state.error) msg($('st-apply'), 'The last change failed (error ' + state.error + ').', 'bad');
   else msg($('st-apply'), '');
 }
@@ -513,13 +548,18 @@ function netError(err) { return err.name === 'TimeoutError' || err.name === 'Typ
 /* uptime in seconds; false if the device does not answer, Infinity if it gives none */
 function devUptime() {
   return fetch('/device_state.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(3000)}).then(function (r) { return r.json(); })
-    .then(function (d) { return typeof d.uptime === 'number' ? d.uptime : Infinity; }, function () { return false; });
+    .then(function (d) {
+      groupWait = d.group_wait || 0;
+      return typeof d.uptime === 'number' ? d.uptime : Infinity;
+    }, function () { groupWait = 0; return false; });
 }
+var groupWait = 0;	/* seconds a group controller still holds its restart back for the members */
+function groupWaitText() { return 'Waiting for the group members to receive the change before restarting (up to ' + groupWait + ' s).'; }
 /* Waits for the restart: 'back' (uptime lower than before, or the device went away and answers
  * again), 'down' (still away when the time is over), 'unchanged' (it never restarted; with
  * probing, after about 20 s). moved: the address changes, so the device is not expected back
  * at this one: 'down' is enough. */
-function waitRestart(base, probing, moved) {
+function waitRestart(base, probing, moved, waiting) {
   var down = false, t0 = Date.now(), i = 0;
   function step() {
     if (!(i < 60 && Date.now() - t0 < 150000)) return Promise.resolve(down ? 'down' : 'unchanged');
@@ -527,7 +567,10 @@ function waitRestart(base, probing, moved) {
       var k = i++;
       if (up === false) { down = true; if (moved) return 'down'; }
       else if (down || (base !== false && up < base)) return 'back';
-      else if (probing && k >= 9) return 'unchanged';
+      else if (groupWait > 0) {	/* not restarting yet: the limits count from the end of the wait */
+        t0 = Date.now(); i = 0;
+        if (waiting) waiting();
+      } else if (probing && k >= 9) return 'unchanged';
       return step();
     });
   }
@@ -537,12 +580,17 @@ function waitRestart(base, probing, moved) {
  * o.text: what was saved; o.moved: how to find the device when its address changes (no reload);
  * o.after: runs when confirmed; o.bad: text when it did not restart. */
 function restartDone(out, sent, base, o) {
-  var wait = Promise.resolve('down');
+  var wait = Promise.resolve('down'), held = '';
   restarting = true; restartOps++;
   devPrev = null; clPrev = null;	/* the counters start again with the restart */
   if (!o.moved || !sent) {
     msg(out, o.text + ' Waiting for the device… keep this page open.');
-    wait = waitRestart(base, !sent, !!o.moved);
+    wait = waitRestart(base, !sent, !!o.moved, function () { msg(out, o.text + ' ' + groupWaitText() + ' Keep this page open.'); });
+  } else if (state && state.group_role === 'controller') {
+    wait = devUptime().then(function () {	/* the new address comes later when the group is waited for */
+      if (groupWait > 0) held = ' ' + groupWaitText();
+      return 'down';
+    });
   }
   return fin(wait, function () { restarting = --restartOps > 0; }).then(function (res) {
     if (res === 'unchanged' && !sent) {
@@ -550,7 +598,7 @@ function restartDone(out, sent, base, o) {
       return false;
     }
     if (o.after) o.after();
-    if (o.moved) msg(out, o.text + ' ' + o.moved, 'good');
+    if (o.moved) msg(out, o.text + held + ' ' + o.moved, 'good');
     else if (res === 'back') {
       msg(out, 'The device restarted. Reloading the page…', 'good');
       if (typeof location.reload === 'function') location.reload();
@@ -599,10 +647,13 @@ function upQuality(rssi) {
   return [1, 'very weak', 'The connection may drop: move the extender much closer to the main router.'];
 }
 /* recoveries of the Wi-Fi radio since start ("radio" of the device state, sent only when there
- * were some): beacon queue flushes per network (N1...), resets of the packet engine and DMA */
-function radioText(r) {
+ * were some): beacon queue flushes per network, resets of the packet engine and DMA */
+function radioText(r, list) {
   if (!r) return '';
-  var beacons = (r.bcn || []).map(function (n, i) { return n ? 'N' + (i + 1) + ' ' + n : ''; }).filter(Boolean).join(', ');
+  var beacons = (r.bcn || []).map(function (n, i) { 
+    var x = (list || []).filter(function (y) { return y.net === i + 1; })[0] || {net: i + 1};
+    return n ? ifName(x, list) + ' \u00d7' + n : '';
+  }).filter(Boolean).join(', ');
   function resets(label, n, failed) { return n || failed ? label + ' ' + (n || 0) + (failed ? ' (' + failed + ' failed)' : '') : ''; }
   var parts = [beacons && 'beacon queue flushes ' + beacons, resets('engine resets', r.pse, r.pse_fail), resets('DMA resets', r.dma, r.dma_fail)].filter(Boolean);
   return parts.length ? 'Wi-Fi radio recoveries since start: ' + parts.join(' \u00b7 ') : '';
@@ -632,7 +683,7 @@ function devExtra(d) {
     setTile('dev-stk', d.stack_pct, d.stack_pct + '%', 70, 85);
     $('dev-stk-txt').textContent = 'busiest: ' + d.stack_thread + ' (' + devBytes(d.stack_used) + ' of ' + devBytes(d.stack_size) + ')';
   }
-  var radio = radioText(d.radio);
+  var radio = radioText(d.radio, d.interfaces);
   $('dev-radio').hidden = !radio;
   $('dev-radio').textContent = radio;
   if (d.macs) { $('det-mac-eth').textContent = d.macs.eth0; $('det-mac-wifi').textContent = d.macs.ra0; $('det-mac-up').textContent = d.macs.apcli0; }
@@ -735,20 +786,27 @@ function thSave() {
 }
 /* a usable interval: not too long (the page was away) and no counter restart
  * (device restarted: the difference looks like a wrap, far beyond 1 Gbit/s) */
-/* device table: a short code, then the full name (the SSID for a Wi-Fi network) */
-function ifCode(x) {
-  return x.net ? 'N' + x.net : {eth0: 'ETH', apcli0: 'UL', eth1: 'WAN'}[x.name] || x.name;
-}
-/* interface names in the traffic history: a Wi-Fi network is "Network N", its details are in the tooltip */
-function ifName(x) {
-  return x.net ? 'Network ' + x.net : {eth0: 'Ethernet', apcli0: 'Uplink', eth1: 'WAN'}[x.name] || x.label || x.name;
+/* One name per interface, the same in the device table, the traffic history and the radio
+ * recoveries line: the SSID for a Wi-Fi network. The network number is added only when the SSID
+ * alone would not tell which interface it is. list: all the interfaces of the reading */
+function ifName(x, list) {
+  function base(y) { return y.net ? y.ssid || 'Network ' + y.net : {eth0: 'Ethernet', apcli0: 'Uplink', eth1: 'WAN'}[y.name] || y.label || y.name; }
+  var name = base(x);
+  if (!x.net || !x.ssid) return name;
+  var taken = name === 'Uplink' || name === 'Ethernet' || (list || []).some(function (y) { return y.net !== x.net && base(y) === name; });
+  return taken ? name + ' (network ' + x.net + ')' : name;
 }
 function ifTip(x) {
-  return x.net ? [x.ssid, x.nat ? 'NAT' : 'bridge', x.off ? 'switched off' : ''].filter(Boolean).join(' · ') : '';
+  return x.net ? ['network ' + x.net, x.nat ? 'NAT' : 'bridge', x.off ? 'switched off' : ''].filter(Boolean).join(' \u00b7 ') : '';
 }
 function thOk(dt) { return dt > 0 && dt <= 180; }
 function thSane(bytes, dt) { return bytes / dt < 125e6; }
 function thSampleIfs(list, t) {
+  /* the stored names follow the current ones even when there is no sample to add */
+  list.forEach(function (x) {
+    var h = TH.ifs[x.name];
+    if (h) { h.n = ifName(x, list); h.tip = ifTip(x); }
+  });
   if (!devPrev) return;
   var dt = (t - devPrev.t) / 1000, t1 = t / 1000;
   if (!thOk(dt)) return;
@@ -758,7 +816,7 @@ function thSampleIfs(list, t) {
     var rx = devDelta(x.rx, old.rx), tx = devDelta(x.tx, old.tx);
     if (!thSane(rx, dt) || !thSane(tx, dt)) return;
     var h = TH.ifs[x.name] || (TH.ifs[x.name] = {s: {}});
-    h.n = ifName(x);
+    h.n = ifName(x, list);
     h.tip = ifTip(x);
     thAdd(h.s, t1 - dt, t1, rx, tx);
   });
@@ -1061,14 +1119,15 @@ function devLoad() {
     list.forEach(function (x) {
       var old = devPrev && devPrev.ifs[x.name], dt = devPrev ? (t - devPrev.t) / 1000 : 0, tr = document.createElement('tr');
       var now = old && dt > 0;
-      [ifCode(x), (x.net && x.ssid || ifName(x)) + (x.up || x.net ? '' : ' (down)'),
+      var name = ifName(x, list);
+      [name + (x.up || x.net ? '' : ' (down)'),
        now ? devSpeed(x.rx, old.rx, dt) : '–', now ? devSpeed(x.tx, old.tx, dt) : '–',
        devBytes(devTotal(x.rx_total, x.rx)), devBytes(devTotal(x.tx_total, x.tx))].forEach(function (v, i) {
-        var td = document.createElement('td');
-        if (i === 1) {	/* the name: cut with an ellipsis, whole in the tooltip (SSID: text only) */
+        var td = document.createElement(i ? 'td' : 'th');
+        if (!i) {	/* the name, row header; a long one wraps (SSID: text only) */
           var nm = document.createElement('span');
           nm.className = 'if-name'; nm.textContent = v; td.appendChild(nm);
-          td.title = x.net ? ifTip(x) : v;
+          td.scope = 'row'; td.title = x.net ? name + ' \u00b7 ' + ifTip(x) : v;
         } else {
           td.textContent = v; td.className = 'nowrap';
         }
@@ -1078,7 +1137,7 @@ function devLoad() {
         var badge = document.createElement('span');
         badge.className = 'fwr-badge'; badge.textContent = 'off';
         tr.className = 'if-off';
-        tr.children[1].appendChild(badge);
+        tr.children[0].appendChild(badge);
       }
       target.appendChild(tr);
     });
@@ -1141,20 +1200,20 @@ function clSay(text, kind) { clNote = {text: text, kind: kind, until: Date.now()
 function clFind(list, mac) { return list.filter(function (d) { return d.mac === mac.toLowerCase(); })[0]; }
 function clEntry(list, mac) {
   var d = clFind(list, mac) || {name: '', ip: '', access: 'default', nets: []};
-  return [d.access, d.name, d.ip, d.nets].join('|');
+  return [d.acc, d.name, JSON.stringify(d.ip), JSON.stringify(d.off)].join('|');
 }
 /* from the settings s just read: the requests that put back the entry as it was before Block or Allow,
  * and the entry they leave; null when an undo could not be exact: list not read, or managed by the
  * group (the controller replaces it) */
-function clBefore(s, op, mac, name) {
+function clBefore(s, op, mac, name, net) {
   if (!s.devices || (s.group_role === 'member' && grpParse(s.group_managed || '').clients)) return null;
   var d = clFind(s.devices, mac), steps = [['remove', null]], list = [];
   if (d) {
-    steps = [[d.access || 'default', null]];
+    steps = [['access', d.acc]];
     if (name != null) steps.push(['name', d.name || '']);
-    list.push({mac: d.mac, name: d.name, ip: d.ip, access: d.access, nets: d.nets});
+    list.push({mac: d.mac, name: d.name, acc: d.acc, ip: d.ip, off: d.off});
   }
-  dvOne(list, true, op, mac.toLowerCase(), name, null);
+  dvOne(list, true, op, mac.toLowerCase(), name, null, net);
   return {steps: steps, after: clEntry(list, mac)};
 }
 function clOfferUndo(text, mac, label, before) {
@@ -1187,8 +1246,8 @@ $('undo-btn').addEventListener('click', function () {
       return p.then(function () {
         var body = new URLSearchParams();
         body.set('ACTION', 'client'); body.set('OP', s[0]); body.set('MAC', u.mac);
-        if (s[1] != null) body.set('NAME', s[1]);
-        return postOK('/system_apply.html', body).then(function () { done++; dvMergeState(s[0], u.mac, s[1], null); });
+        if (s[1] != null) body.set(s[0] === 'access' ? 'ACC' : 'NAME', s[1]);
+        return postOK('/system_apply.html', body).then(function () { done++; dvMergeState(s[0], u.mac, s[0] === 'access' ? null : s[1], null, 0, s[0] === 'access' ? s[1] : null); });
       });
     }, Promise.resolve()).then(function () {
       clUndoing = false; clUndoHide();
@@ -1202,25 +1261,32 @@ $('undo-btn').addEventListener('click', function () {
   });
 });
 function clAction(op, mac, label, c, saved) {
-  var body = new URLSearchParams(), name = null, ip = null;
+  var body = new URLSearchParams(), name = null, ip = null, net = +c.network || 0;
   if (clUndoing) return clSay('Wait: the previous change is being undone.', 'bad');
   if (clReading) return clSay('Wait: the previous change is being sent.', 'bad');
-  if (op === 'block' && !window.confirm('Block ' + label + ' (' + mac + ')? It will be disconnected and refused on the networks open to everyone.')) return;
+  /* an entry that differs between networks is changed only on the client's one (dvAccessAfter) */
+  var only = net && !/^(A{7}|B{7}|D{7})$/.test(saved.acc) ? ' on network ' + net + ' only' : '';
+  var where = only ? only + ' (see Network → Devices)' : '';
+  if (op === 'block' && !window.confirm('Block ' + label + ' (' + mac + ')? It will be disconnected and refused ' +
+    (where ? where.slice(1) : 'on the networks open to everyone') + '.')) return;
   if (op === 'name') {
     var nm = window.prompt('Name of ' + label + ' (up to 16 bytes, without ; | =), empty to remove it:', saved.name || dvCleanName(c.name || ''));
     if (nm == null) return;
     name = nm.trim();
     if (!dvNameOK(name)) return clSay('The name may have up to 16 bytes (fewer with accented letters), without ; | =.', 'bad');
   } else if (op === 'fixip') {
-    var ad = window.prompt('Fixed address of ' + label + ' (empty to remove it):', c.ip || saved.ip || '');
+    var ad = window.prompt('Fixed address of ' + label + ' (empty to remove it):', c.ip || (saved.ip || {})[net] || '');
     if (ad == null) return;
     ip = ad.trim();
+    if (!ip && net && !(saved.ip || {})[net] && !(saved.off || {})[net]) return clSay(label + ' has no fixed address on this network: nothing removed (see Network → Devices).', 'bad');
     if (ip && !IPV4.test(ip)) return clSay('Address: four numbers 0-255, for example 10.0.1.50.', 'bad');
-    if (ip && (state.devices || []).some(function (d) { return d.mac !== mac && d.ip === ip; })) return clSay(ip + ' is already the fixed address of another device.', 'bad');
+    if (ip && !dvNetOf(ip)) return clSay(ip + ' is not an address this device hands out (router, gateway and NAT networks): reserve it on the main router.', 'bad');
+    if (ip && (state.devices || []).some(function (d) { return d.mac !== mac && (d.ip || {})[dvNetOf(ip)] === ip; })) return clSay(ip + ' is already the fixed address of another device.', 'bad');
   } else if ((op === 'allow' || op === 'block') && !dvSaved(mac).name && c.name) name = dvCleanName(c.name) || null;
   body.set('ACTION', 'client'); body.set('OP', op); body.set('MAC', mac);
   if (name != null) body.set('NAME', name);
   if (ip != null) body.set('IP', ip);
+  if (net && (op === 'allow' || op === 'block' || op === 'default' || op === 'fixip')) body.set('NET', net);
   clUndoHide();
   /* with another action still unanswered the list does not tell the previous state */
   var seq = ++clSeq, undoable = (op === 'allow' || op === 'block') && !clPending;
@@ -1228,10 +1294,10 @@ function clAction(op, mac, label, c, saved) {
   function send(before) {
     return postOK('/system_apply.html', body).then(function () {
       clPending--;
-      if (op !== 'disconnect') dvMergeState(op, mac, name, ip);
-      if (before && seq === clSeq) clOfferUndo(label + (op === 'block' ? ' blocked.' : ' allowed.'), mac, label, before);
-      clSay(op === 'block' ? label + ' blocked. Unblock it under Network → Devices.'
-        : op === 'allow' ? label + ' allowed: it may join the networks open only to the allowed devices (Network → Devices).'
+      if (op !== 'disconnect') dvMergeState(op, mac, name, ip, net);
+      if (before && seq === clSeq) clOfferUndo(label + (op === 'block' ? ' blocked' : ' allowed') + only + '.', mac, label, before);
+      clSay(op === 'block' ? label + ' blocked' + where + '. Unblock it under Network → Devices.'
+        : op === 'allow' ? label + (where ? ' allowed' + where + '.' : ' allowed: it may join the networks open only to the allowed devices (Network → Devices).')
         : op === 'default' ? label + ' is back to the default access.'
         : op === 'name' ? (name ? label + ' named ' + name + '.' : 'Name removed.')
         : op === 'fixip' ? (ip ? label + ' gets ' + ip + ' from its next request (reconnect it to apply at once).' : 'Fixed address removed.')
@@ -1243,7 +1309,7 @@ function clAction(op, mac, label, c, saved) {
   /* the previous state is read now: the entry may have been saved elsewhere since the last reading.
    * No other action meanwhile, so the requests leave in the order of the clicks */
   clReading = true;
-  return fetchState().then(function (s) { return clBefore(s, op, mac, name); }).then(null, function () { return null; })
+  return fetchState().then(function (s) { return clBefore(s, op, mac, name, net); }).then(null, function () { return null; })
     .then(function (before) { clReading = false; return send(before); });
 }
 var IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
@@ -1368,7 +1434,7 @@ function grpTab() {
     grpLoading = false;
     grp = glob.groupTab({$: $, msg: msg, badField: badField, unbad: unbad, post: post, getJSON: getJSON, delay: delay, asciiKey: asciiKey, copyText: copyText, pane: pane,
       parse: grpParse, nets: grpNets, describe: grpDescribe, banners: grpBanners, names: GRP_NAMES, cats: GRP_CATS,
-      state: function () { return state; }, visible: function () { return currentTab === 'group' && stateReady; }});
+      saveRestart: saveRestart, state: function () { return state; }, visible: function () { return currentTab === 'group' && stateReady; }});
     grp.tab();
   };
   s.onerror = failed;
@@ -1379,7 +1445,7 @@ function grpTab() {
 var DV_NAME_BYTES = 16;
 function dvSaved(mac) {
   var d = (state.devices || []).filter(function (x) { return x.mac === mac.toLowerCase(); })[0];
-  return d || {mac: mac, name: '', ip: '', access: 'default', nets: []};
+  return d || {mac: mac, name: '', acc: 'DDDDDDD', ip: {}, off: {}};
 }
 /* a name the firmware takes: no control characters, ';' '|' or '=', at most 16 bytes */
 function dvCleanName(name) {
@@ -1422,7 +1488,7 @@ function clLoad(periodic) {
       nm.textContent = c.ssid || ('Network ' + c.network); nn.textContent = 'network ' + c.network;
       badge.appendChild(nm); badge.appendChild(nn); tdNet.appendChild(badge);
       /* Device: name, IP, MAC */
-      var saved = dvSaved(c.mac), shown = saved.name || c.name;	/* the saved name first, the learned one as fallback */
+      var saved = dvSaved(c.mac), shown = saved.name || c.name, here = saved.acc.charAt(c.network - 1);	/* the saved name first, the learned one as fallback */
       var tdDev = clCell(tr, shown || c.ip || 'Unknown device', (shown && c.ip ? c.ip + ' · ' : '') + c.mac);
       tdDev.className = 'c-dev'; tdDev.setAttribute('data-label', 'Device');
       /* Signal: box with bars, dBm and a word */
@@ -1456,7 +1522,7 @@ function clLoad(periodic) {
       var tdConn = clCell(tr, clDuration(c.connected)); tdConn.className = 'c-conn'; tdConn.setAttribute('data-label', 'Connected');
       var actions = clCell(tr, ''), acts = document.createElement('div'); actions.className = 'right c-btn'; acts.className = 'acts'; actions.appendChild(acts);
       /* an allowed device offers Default instead of Allow, a blocked one Unblock instead of Block (both OP=default) */
-      [['Disconnect', 'disconnect'], saved.access === 'allow' ? ['Default', 'default'] : ['Allow', 'allow'], saved.access === 'block' ? ['Unblock', 'default'] : ['Block', 'block'], ['Name', 'name'], ['Fix IP', 'fixip']].forEach(function (a) {
+      [['Disconnect', 'disconnect'], here === 'A' ? ['Default', 'default'] : ['Allow', 'allow'], here === 'B' ? ['Unblock', 'default'] : ['Block', 'block'], ['Name', 'name'], ['Fix IP', 'fixip']].forEach(function (a) {
         var b = document.createElement('button'); b.type = 'button'; b.className = a[1] === 'block' ? 'mini danger' : 'mini secondary';
         b.textContent = a[0];
         b.addEventListener('click', function () { clAction(a[1], c.mac, shown || c.ip || c.mac, c, saved); });
@@ -1528,7 +1594,7 @@ var P = {
   watchState: function (fn) { stateWatchers.push(fn); fn(state); }, on: uiOn, ready: function () { return stateReady; }, tab: function () { return currentTab; },
   restarting: function () { return restarting; }, devLast: devLast, resetTraffic: resetTraffic, $: $,
   IPV4: IPV4, asciiKey: asciiKey, confirmRisk: confirmRisk, copyText: copyText, delay: delay,
-  devUptime: devUptime, dvNameOK: dvNameOK, dvOne: dvOne, fetchState: fetchState,
+  devUptime: devUptime, dvNameOK: dvNameOK, dvNetOf: dvNetOf, dvOne: dvOne, fetchState: fetchState,
   fin: fin, getJSON: getJSON, listEmpty: listEmpty, listItem: listItem,
   modeText: modeText, msg: msg, netError: netError, pane: pane,
   badField: badField, unbad: unbad, replyField: replyField,

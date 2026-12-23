@@ -43,6 +43,7 @@ static int save_fail;
 volatile int cfg_user_unsaved;	/* as cfg/cfg_prof.c: set by a save that fails, cleared by one that works */
 static int saves;
 static int CFG_save_user(void) { saves++; cfg_user_unsaved = save_fail != 0; return save_fail ? -1 : 0; }
+int group_restart_pending(void) { return 0; }
 void group_cfg_lock(void) {}
 void group_cfg_unlock(void) {}
 void group_cfg_precommit(void) {}
@@ -103,6 +104,18 @@ void btn_reload(void) {}
 #ifndef CFG_SYS_DEV12
 #define CFG_SYS_DEV12 240
 #endif
+#ifndef CFG_SYS_DEV13
+#define CFG_SYS_DEV13 236
+#endif
+#ifndef CFG_SYS_DEV14
+#define CFG_SYS_DEV14 237
+#endif
+#ifndef CFG_SYS_DEV15
+#define CFG_SYS_DEV15 238
+#endif
+#ifndef CFG_SYS_DEV16
+#define CFG_SYS_DEV16 239
+#endif
 #ifndef CFG_SYS_WIFI_ALLOWNET
 #define CFG_SYS_WIFI_ALLOWNET 250
 #endif
@@ -110,7 +123,17 @@ void btn_reload(void) {}
 #define CFG_SYS_WIFI_BLOCK 251
 #define CFG_SYS_WIFI_ALLOW2 252
 #define CFG_SYS_DHCP_RES1 253
+#define diag_printf(...) ((void)0)
+/* network 2 is routed at 10.0.2.1/24; network 1 is the LAN of the settings */
+int net_extra_bridge_base(void) { return 0; }
+int net_extra_routed(int n, unsigned long *ip, unsigned long *mask)
+{
+ if (n != 2) return 0;
+ *ip = inet_addr("10.0.2.1"); *mask = inet_addr("255.255.255.0"); return 1;
+}
+#define LAN() do{strcpy(cfg[CFG_LAN_IP],"192.168.1.1");strcpy(cfg[CFG_LAN_MSK],"255.255.255.0");}while(0)
 #include "wifi_acl.c"
+#undef diag_printf
 int sched_is_off(int n) { return 0; }
 int sched_led_off_now(void) { return 0; } /* LEDs on */
 static unsigned test_off_mask; /* bit n: network n switched off */
@@ -144,6 +167,11 @@ int HTTPD_reconf;
 #define MON_CMD_REBOOT 2
 static int reboots;
 static void mon_snd_cmd(int cmd) { assert(cmd==MON_CMD_REBOOT); reboots++; }
+static int test_group_wait;
+static unsigned test_shared_nets;
+int group_wait_left(void) { return test_group_wait; }
+unsigned group_shared_nets(void) { return test_shared_nets; }
+void group_reboot(void) { mon_snd_cmd(MON_CMD_REBOOT); }
 int wg_ecos_state(void) { return 4; }
 const char *wg_ecos_status(void) { return "Connected to 164.163.10.88:51820"; }
 int wg_ecos_public_key(char b64[45]) { strcpy(b64,"cfMOYfs5ZT4ic035jD9qCG4UM/KgpdfZNUNhynZ2KS4="); return 0; }
@@ -201,7 +229,7 @@ static void setup(const char *mode) {
  const char *v[]={mode,"Test AP","test-pass-123","6","Test uplink","uplink-pass-123","wpa2",NULL};
  for(i=0;i<12;i++){names[i]=i<8?n[i]:NULL;values[i]=i<8?v[i]:NULL;}
  for(i=0;i<256;i++)strcpy(cfg[i],"original");
- sets=0;fail_at=-1;output[0]=0;wifi_ui_busy=0;save_fail=0;cfg_user_unsaved=0;commit_rc=1;saves=0;HTTPD_reconf=0;reboots=0;applies=reloads=drv_n=0;req_net=0;memset(req_mac,0,6);
+ sets=0;fail_at=-1;output[0]=0;wifi_ui_busy=0;save_fail=0;test_group_wait=0;test_shared_nets=0;cfg_user_unsaved=0;commit_rc=1;saves=0;HTTPD_reconf=0;reboots=0;applies=reloads=drv_n=0;req_net=0;memset(req_mac,0,6);
 }
 /* the request's items: name, value, name, value ... (a NULL value is an item without a value; query(NULL) = no items) */
 static void query_(const char *k, ...) {
@@ -243,7 +271,7 @@ int main(void) {
  setup("ap");fail_at=7;CGI_wifi_apply(&post);assert(strstr(output,"ERROR:"));for(i=0;i<256;i++)assert(!strcmp(cfg[i],"original"));
  setup("ap");strcpy(cfg[CFG_WLN_SSID1],"</script>\"&");CGI_wifi_state(&post);assert(strstr(output,"\\u003c/script\\u003e"));assert(!strstr(output,"</script>"));assert(!strstr(output,"test-pass"));
  /* last restart: the reason read at boot (none yet: power on), then each reason by its name */
- setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"power_on\""));
+ setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"power_on\""));assert(strstr(output,"\"group_restart_pending\":0"));
  restart_reason_set(RR_WATCHDOG,1);assert(restart_reason_take(0)==RR_WATCHDOG);setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"watchdog\""));
  assert(restart_reason_take(0)==RR_UNANNOUNCED);setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"unannounced\""));
  /* Device network security */
@@ -273,7 +301,8 @@ int main(void) {
  ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");commit_rc=0;CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(saves==0);
  ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");commit_rc=0;cfg_user_unsaved=1;CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(saves==1);assert(!cfg_user_unsaved);
  ADMIN("admin","new-pass-1","new-pass-1","");CGI_admin_apply(&get);assert(strstr(output,"POST required"));assert(sets==0);
- setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");uplink_up=0;CGI_wifi_state(&post);assert(strstr(output,"\"uplink_status\":\"disconnected\""));uplink_up=1;
+ setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");uplink_up=0;CGI_wifi_state(&post);assert(strstr(output,"\"uplink_status\":\"disconnected\""));
+ setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");uplink_up=2;CGI_wifi_state(&post);assert(strstr(output,"\"uplink_status\":\"authenticating\""));uplink_up=1;
  /* WireGuard */
 #define WGK "YrZ7dX/8XFcP54QatyBWLDXipzhGnLWtvf1iPwG9bCA="
 #define WG(e,a,k,h,p,ka,psk) do{setup("ap");names[0]="ENABLED";values[0]=(e);names[1]="ADDRESS";values[1]=(a);names[2]="PEER_PUBLIC_KEY";values[2]=(k);names[3]="ENDPOINT";values[3]=(h);names[4]="PORT";values[4]=(p);names[5]="KEEPALIVE";values[5]=(ka);names[6]="PRESHARED_KEY";values[6]=(psk);for(i=7;i<12;i++)names[i]=NULL;}while(0)
@@ -329,6 +358,10 @@ int main(void) {
  setup("router");strcpy(cfg[CFG_WLN_ApCliSsid],"Other");strcpy(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71");CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliBssid],""));
  setup("router");strcpy(cfg[CFG_WLN_ApCliSsid],"Test uplink");strcpy(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71");names[8]="UPLINK_BSSID";values[8]="";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliBssid],""));
  setup("router");strcpy(cfg[CFG_WLN_ApCliBssid],"28:ee:52:37:d2:71");CGI_wifi_state(&post);assert(strstr(output,"\"uplink_bssid\":\"28:ee:52:37:d2:71\""));
+ /* network 1 stays hidden: this form has no field for it */
+ setup("ap");strcpy(cfg[CFG_WLN_HideSSID],"1;0;1;0;0;0;0");CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_HideSSID],"1;0;1;0;0;0;0"));
+ setup("ap");strcpy(cfg[CFG_WLN_HideSSID],"0;1");CGI_wifi_apply(&post);assert(!strcmp(cfg[CFG_WLN_HideSSID],"0;1;0;0"));
+ setup("ap");strcpy(cfg[CFG_WLN_HideSSID],"");CGI_wifi_apply(&post);assert(!strcmp(cfg[CFG_WLN_HideSSID],"0;0;0;0"));
  /* leaving router mode also restarts; the extra networks' entries are kept */
  setup("ap");strcpy(cfg[CFG_SYS_OPMODE],"2");strcpy(cfg[CFG_WLN_ApCliEnable],"1");strcpy(cfg[CFG_WLN_AuthMode],"OPEN;WPA2PSK;OPEN;OPEN");strcpy(cfg[CFG_WLN_BssidNum],"3");
  CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(reboots==1);assert(!strcmp(cfg[CFG_SYS_OPMODE],"3"));assert(!strcmp(cfg[CFG_WLN_AuthMode],"WPA2PSK;WPA2PSK;OPEN;OPEN"));assert(!strcmp(cfg[CFG_WLN_BssidNum],"3"));
@@ -355,7 +388,7 @@ int main(void) {
  /* state */
  NETSETUP();strcpy(cfg[CFG_WLN_BssidNum],"2");strcpy(cfg[CFG_WLN_SSID2],"guest");strcpy(cfg[CFG_SYS_NET2_IP],"10.0.2.1/24");strcpy(cfg[CFG_SYS_NET2_INTERNET],"1");strcpy(cfg[CFG_LAN_DHCPD_EN],"1");strcpy(cfg[CFG_WLN_WPAPSK2],"secret-net-key");
  CGI_wifi_state(&post);assert(strstr(output,"\"mode\":\"router\""));assert(strstr(output,"\"lan\":{\"address\":\"10.0.1.1/24\",\"dhcp\":1}"));
- assert(strstr(output,"{\"id\":2,\"enabled\":1,\"ssid\":\"guest\",\"security\":\"open\",\"isolate\":0,\"type\":\"nat\",\"address\":\"10.0.2.1/24\""));assert(strstr(output,"{\"id\":3,\"enabled\":0"));assert(strstr(output,"\"via\":\"wan\""));assert(!strstr(output,"secret-net-key"));
+ assert(strstr(output,"{\"id\":2,\"enabled\":1,\"ssid\":\"guest\",\"security\":\"open\",\"isolate\":0,\"hidden\":0,\"type\":\"nat\",\"address\":\"10.0.2.1/24\""));assert(strstr(output,"{\"id\":3,\"enabled\":0"));assert(strstr(output,"\"via\":\"wan\""));assert(!strstr(output,"secret-net-key"));
   setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"firmware\":{\"busy\":0,\"state\":\"idle\",\"error\":\"none\",\"incomplete\":0}"));
  /* DHCP address range POOLn of a NAT network: absent keeps it, empty clears it, checked against the address sent with it */
 #define POOL_ERR "ERROR: POOL2 must be first-last inside the network"
@@ -371,6 +404,13 @@ int main(void) {
  puts("PASS: router mode, per-SSID list preservation, networks validation/overlaps/apply and state");
  /* unified setup: uplink cable|wifi, each network nat|bridge */
 #define S1(up) do{NETSETUP();Q("UPLINK",up);Q("CHANNEL","6");Q("COUNT","1");Q("SSID1","home");Q("SECURITY1","wpa2");Q("PASSWORD1","12345678");}while(0)
+ /* HIDDENn: WLN_HideSSID always has seven items; absent keeps the saved one */
+ S1("cable");strcpy(cfg[CFG_WLN_HideSSID],"0;1");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_HideSSID],"0;1;0;0;0;0;0"));
+ S1("cable");strcpy(cfg[CFG_WLN_HideSSID],"0;1;0;0");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("HIDDEN1","1");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_HideSSID],"1;1;0;0;0;0;0"));
+ strcpy(cfg[CFG_WLN_BssidNum],"2");CGI_wifi_state(&post);assert(strstr(output,"\"isolate\":0,\"hidden\":1,"));
+ S1("cable");strcpy(cfg[CFG_WLN_HideSSID],"1;1;0;0;0;0;0");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("HIDDEN1","0");CGI_setup_apply(&post);assert(!strcmp(cfg[CFG_WLN_HideSSID],"0;1;0;0;0;0;0"));
+ S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("HIDDEN1","yes");CGI_setup_apply(&post);assert(strstr(output,"HIDDEN1 must be 0 or 1"));assert(sets==0);
+ reboots=0;
  S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(reboots==1);
  assert(!strcmp(cfg[CFG_SYS_OPMODE],"1"));assert(!strcmp(cfg[CFG_LAN_IP],"192.168.11.1"));assert(!strcmp(cfg[CFG_LAN_DHCPD_EN],"1"));assert(!strcmp(cfg[CFG_WLN_ApCliEnable],"0"));assert(!strcmp(cfg[CFG_SYS_NET1_IP],""));
  assert(!strcmp(cfg[CFG_WLN_WPAPSK1],"12345678"));assert(!strncmp(cfg[CFG_WLN_AuthMode],"WPA2PSK;",8));
@@ -444,6 +484,44 @@ int main(void) {
  NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"3");strcpy(cfg[CFG_SYS_NET2_VLAN],"10");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("VLAN2","20");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_VLAN],"10"));assert(!strcmp(cfg[CFG_SYS_NET3_VLAN],"original"));
  puts("PASS: VLAN per bridged network (cable uplink, reserved 1/2, range, duplicates, NAT/Wi-Fi refused, past COUNT cleared, state, networks_apply keeps it)");
  fail_at=5;S1("cable");fail_at=5;Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");strcpy(cfg[CFG_SYS_OPMODE],"2");CGI_setup_apply(&post);assert(strstr(output,"could not"));assert(!strcmp(cfg[CFG_SYS_OPMODE],"2"));assert(reboots==0);
+ /* a group controller waiting for its members refuses a second change of the shared networks or
+  * of the uplink before writing; the same values and the other networks still save */
+#define BUSY "ERROR: the group members are still receiving the previous Wi-Fi change; wait a few seconds and save again"
+#define WAIT(mask) do{test_group_wait=20;test_shared_nets=(mask);}while(0)
+#define SAVED() do{strcpy(cfg[CFG_WLN_SSID1],"home");strcpy(cfg[CFG_WLN_WPAPSK1],"12345678");strcpy(cfg[CFG_WLN_AuthMode],"WPA2PSK;OPEN");strcpy(cfg[CFG_WLN_EncrypType],"AES;NONE");strcpy(cfg[CFG_WLN_SSID2],"guest");}while(0)
+#define CABLE() do{S1("cable");SAVED();strcpy(cfg[CFG_WLN_ApCliEnable],"0");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");WAIT(1);}while(0)
+#define WIFI() do{S1("wifi");SAVED();strcpy(cfg[CFG_WLN_ApCliSsid],"AP31");strcpy(cfg[CFG_WLN_ApCliBssid],"");strcpy(cfg[CFG_WLN_ApCliAuthMode],"WPA2PSK");strcpy(cfg[CFG_WLN_ApCliEncrypType],"AES");strcpy(cfg[CFG_WLN_ApCliWPAPSK],"uplink-pass-1");Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","wpa2");Q("TYPE1","bridge");WAIT(1);}while(0)
+#define REFUSED(f) do{f(&post);assert(!strcmp(output,BUSY));assert(sets==0&&saves==0&&reboots==0);}while(0)
+#define SAVES(f) do{f(&post);assert(!strcmp(output,"OK"));}while(0)
+ CABLE();SAVES(CGI_setup_apply);
+ CABLE();strcpy(cfg[CFG_WLN_SSID1],"old");REFUSED(CGI_setup_apply);
+ CABLE();strcpy(cfg[CFG_WLN_WPAPSK1],"previous-key");REFUSED(CGI_setup_apply);
+ CABLE();strcpy(cfg[CFG_WLN_AuthMode],"OPEN;OPEN");REFUSED(CGI_setup_apply);
+ CABLE();strcpy(cfg[CFG_WLN_ApCliEnable],"1");REFUSED(CGI_setup_apply);
+ CABLE();strcpy(cfg[CFG_WLN_SSID1],"old");test_shared_nets=2;SAVES(CGI_setup_apply);
+ CABLE();strcpy(cfg[CFG_WLN_SSID1],"old");test_group_wait=0;SAVES(CGI_setup_apply);
+ WIFI();SAVES(CGI_setup_apply);
+ WIFI();Q("UPLINK_PASSWORD","uplink-pass-2");REFUSED(CGI_setup_apply);
+ WIFI();strcpy(cfg[CFG_WLN_ApCliSsid],"other");Q("UPLINK_PASSWORD","uplink-pass-1");REFUSED(CGI_setup_apply);
+#define NETS() do{NETSETUP();SAVED();strcpy(cfg[CFG_WLN_AuthMode],"WPA2PSK;OPEN");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");WAIT(2);}while(0)
+ NETS();SAVES(CGI_networks_apply);
+ NETS();strcpy(cfg[CFG_WLN_SSID2],"old");REFUSED(CGI_networks_apply);
+ NETS();strcpy(cfg[CFG_WLN_SSID2],"old");test_shared_nets=1;SAVES(CGI_networks_apply);
+ /* wifi_apply, also while its worker waits for the members */
+#define SAME() do{setup("ap");strcpy(cfg[CFG_WLN_ApCliEnable],"0");strcpy(cfg[CFG_WLN_SSID1],"Test AP");strcpy(cfg[CFG_WLN_WPAPSK1],"test-pass-123");strcpy(cfg[CFG_WLN_AuthMode],"WPA2PSK");strcpy(cfg[CFG_WLN_EncrypType],"AES");WAIT(1);}while(0)
+ SAME();SAVES(CGI_wifi_apply);
+ SAME();strcpy(cfg[CFG_WLN_WPAPSK1],"previous-key");REFUSED(CGI_wifi_apply);
+ SAME();wifi_ui_busy=1;REFUSED(CGI_wifi_apply);
+#undef NETS
+#undef SAME
+#undef CABLE
+#undef WIFI
+#undef SAVED
+#undef SAVES
+#undef REFUSED
+#undef WAIT
+#undef BUSY
+ puts("PASS: a waiting group controller refuses a second change of the shared networks or uplink");
  puts("PASS: unified setup (cable/Wi-Fi uplink, NAT/bridge per network, Ethernet, validation, rollback)");
  puts("PASS: WireGuard validation, preshared key handling, admin requirement, save+restart and state");
  puts("PASS: admin credentials validation, current-password check and save");
@@ -459,93 +537,108 @@ int main(void) {
  assert(strstr(output,"\"btn_rst\":\"leds\",\"buttons\":[{\"pin\":37,\"level\":\"low\",\"short\":\"uplink\",\"long\":\"reboot\"},{\"pin\":null,\"level\":\"low\",\"short\":\"none\",\"long\":\"none\"}],\"btn_pins\":[37]"));
  setup("ap");strcpy(cfg[CFG_SYS_BTN_RST],"junk");test_gpio1=0;CGI_wifi_state(&post);assert(strstr(output,"\"btn_rst\":\"reboot\""));assert(strstr(output,"\"btn_pins\":[]"));test_gpio1=1UL<<18;
  puts("PASS: buttons in the state (reset button action, two entries, usable pins)");
- /* devices list in the state: entries as objects (junk skipped, names escaped), nets [] = every network, no old lists */
- setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"devices\":[],\"devices_max\":" XSTR(DEV_MAX) ",\"allow_nets\":[]"));
+ /* devices list in the state: access per network, addresses in use and not usable, space used; no old lists */
+ setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"devices\":[],\"devices_max\":" XSTR(DEV_MAX) ",\"devices_full\":" XSTR(DEV_FULL) ",\"devices_space\":0,\"addr_nets\":[{\"n\":2,\"subnet\":\"10.0.2.0/24\"}],\"allow_nets\":[]"));
  assert(!strstr(output,"\"blocked\"") && !strstr(output,"\"allowed\"") && !strstr(output,"dhcp_res"));
- setup("ap");strcpy(cfg[CFG_SYS_DEV1],"aabbccddee01||10.0.0.9|B|;junk;AABBCCDDEE02|TV \"<x>\"||A|13");strcpy(cfg[CFG_SYS_DEV4],"aabbccddee03|Phone|192.168.1.7||");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"2,3");
- CGI_wifi_state(&post);assert(strstr(output,"\"devices\":[{\"mac\":\"aa:bb:cc:dd:ee:01\",\"name\":\"\",\"ip\":\"10.0.0.9\",\"access\":\"block\",\"nets\":[]},{\"mac\":\"aa:bb:cc:dd:ee:02\",\"name\":\"TV \\\"\\u003cx\\u003e\\\"\",\"ip\":\"\",\"access\":\"allow\",\"nets\":[1,3]},{\"mac\":\"aa:bb:cc:dd:ee:03\",\"name\":\"Phone\",\"ip\":\"192.168.1.7\",\"access\":\"default\",\"nets\":[]}],\"devices_max\":" XSTR(DEV_MAX) ",\"allow_nets\":[2,3]"));
+ setup("ap");LAN();strcpy(cfg[CFG_SYS_DEV1],"aabbccddee01||B0B29;junk;AABBCCDDEE02|TV \"<x>\"|A1A320A41000");strcpy(cfg[CFG_SYS_DEV4],"aabbccddee03|Phone|172.16.0.7||");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"2,3");
+ CGI_wifi_state(&post);assert(strstr(output,"\"devices\":[{\"mac\":\"aa:bb:cc:dd:ee:01\",\"name\":\"\",\"acc\":\"BBBBBBB\",\"ip\":{\"2\":\"10.0.2.9\"},\"off\":{}},"
+  "{\"mac\":\"aa:bb:cc:dd:ee:02\",\"name\":\"TV \\\"\\u003cx\\u003e\\\"\",\"acc\":\"ADAADDD\",\"ip\":{},\"off\":{\"3\":\"nonat\",\"4\":\"nonat\"}},"
+  "{\"mac\":\"aa:bb:cc:dd:ee:03\",\"name\":\"Phone\",\"acc\":\"DDDDDDD\",\"ip\":{},\"off\":{},\"lost\":\"172.16.0.7\"}],"));
+ assert(strstr(output,"\"devices_space\":2,\"addr_nets\":[{\"n\":1,\"subnet\":\"192.168.1.0/24\"},{\"n\":2,\"subnet\":\"10.0.2.0/24\"}],\"allow_nets\":[2,3]"));
+ setup("ap");LAN();strcpy(cfg[CFG_SYS_DEV1],"aabbccddee01||D2999");CGI_wifi_state(&post);assert(strstr(output,"\"ip\":{},\"off\":{\"2\":\"out\"}"));
  /* the old keys are not read */
- setup("ap");strcpy(cfg[CFG_SYS_DEV1],"");strcpy(cfg[CFG_SYS_DEV2],"");strcpy(cfg[CFG_SYS_DEV3],"");strcpy(cfg[CFG_SYS_DEV4],"");strcpy(cfg[CFG_SYS_DEV5],"");strcpy(cfg[CFG_SYS_DEV6],"");strcpy(cfg[CFG_SYS_DEV7],"");strcpy(cfg[CFG_SYS_DEV8],"");
+ setup("ap");strcpy(cfg[CFG_SYS_DEV1],"");strcpy(cfg[CFG_SYS_DEV4],"");
  strcpy(cfg[CFG_SYS_WIFI_BLOCK],"aa:bb:cc:dd:ee:01=old");strcpy(cfg[CFG_SYS_WIFI_ALLOW2],"aa:bb:cc:dd:ee:03");strcpy(cfg[CFG_SYS_DHCP_RES1],"aabbccddee01=10.0.0.9");
  CGI_wifi_state(&post);assert(strstr(output,"\"devices\":[],"));
- puts("PASS: devices list in the state (entries, networks, names escaped, junk skipped, old lists not read)");
+ puts("PASS: devices list in the state (access and addresses per network, unusable ones flagged, space, names escaped, old lists not read)");
  /* ACTION=devices: the whole list, validated at once, one save, then the Wi-Fi apply and the DHCP reload */
- setup("ap");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"");
- query("LIST","aa:bb:cc:dd:ee:01|TV|192.168.1.20|allow|1,3;AA:BB:CC:DD:EE:02||10.0.0.9|default|;aa:bb:cc:dd:ee:03|Phone||block|");
+ setup("ap");LAN();strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"");
+ query("LIST","aa:bb:cc:dd:ee:01|TV|ADADDDD|1=192.168.1.20,2=10.0.2.20;AA:BB:CC:DD:EE:02||default|2=10.0.2.9;aa:bb:cc:dd:ee:03|Phone|block|");
  devices_ui_list(&post);assert(!strcmp(output,"OK"));
- assert(!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|TV|192.168.1.20|A|13;aabbccddee02||10.0.0.9||;aabbccddee03|Phone||B|") && !cfg[CFG_SYS_DEV2][0] && !cfg[CFG_SYS_DEV12][0]);
+ assert(!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|TV|A120D220A3;aabbccddee02||D29;aabbccddee03|Phone|B0") && !cfg[CFG_SYS_DEV2][0] && !cfg[CFG_SYS_DEV16][0]);
  assert(applies==1 && reloads==1 && sets==DEV_KEYS);
+ /* "n=*" keeps the stored address */
+ query("LIST","aa:bb:cc:dd:ee:01|TV|default|2=*");output[0]=0;devices_ui_list(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|TV|D220"));
  /* an empty list removes them all */
- query("LIST","");output[0]=0;sets=0;devices_ui_list(&post);assert(!strcmp(output,"OK")&&!cfg[CFG_SYS_DEV1][0]&&applies==2&&reloads==2);
+ query("LIST","");output[0]=0;sets=0;devices_ui_list(&post);assert(!strcmp(output,"OK")&&!cfg[CFG_SYS_DEV1][0]&&applies==3&&reloads==3);
  /* refused as a whole: nothing saved, nothing applied */
  {
   static const struct { const char *list, *why; } bad[] = {
-   { "aa:bb:cc:dd:ee:01|a|||;zz:bb:cc:dd:ee:02|b|||", "ERROR: zz:bb:cc:dd:ee:02: MAC must be" },
-   { "aa:bb:cc:dd:ee:01|a=b|||", "ERROR: aa:bb:cc:dd:ee:01: name must be" },
-   { "aa:bb:cc:dd:ee:01|a|10.0.0.300||", "ERROR: aa:bb:cc:dd:ee:01: address must be a.b.c.d" },
-   { "aa:bb:cc:dd:ee:01|a|224.0.0.1||", "ERROR: aa:bb:cc:dd:ee:01: not a usable device address" },
-   { "aa:bb:cc:dd:ee:01|a||sometimes|", "ERROR: aa:bb:cc:dd:ee:01: access must be" },
-   { "aa:bb:cc:dd:ee:01|a||allow|9", "ERROR: aa:bb:cc:dd:ee:01: networks must be" },
-   { "aa:bb:cc:dd:ee:01|a|10.0.0.1||;aa:bb:cc:dd:ee:02|b|10.0.0.1||", "ERROR: aa:bb:cc:dd:ee:02: address 10.0.0.1 is already the fixed address of aa:bb:cc:dd:ee:01" },
-   { "aa:bb:cc:dd:ee:01|a|||;aa:bb:cc:dd:ee:01|b|||", "ERROR: aa:bb:cc:dd:ee:01: listed twice" },
+   { "aa:bb:cc:dd:ee:01|a;zz:bb:cc:dd:ee:02|b", "ERROR: zz:bb:cc:dd:ee:02: MAC must be" },
+   { "aa:bb:cc:dd:ee:01|a=b", "ERROR: aa:bb:cc:dd:ee:01: name must be" },
+   { "aa:bb:cc:dd:ee:01|a||2=10.0.2.300", "ERROR: aa:bb:cc:dd:ee:01: address must be a.b.c.d" },
+   { "aa:bb:cc:dd:ee:01|a||2=10.0.3.5", "ERROR: aa:bb:cc:dd:ee:01: 10.0.3.5 is not a device address of network 2" },
+   { "aa:bb:cc:dd:ee:01|a||3=10.0.3.5", "ERROR: aa:bb:cc:dd:ee:01: network 3 has no addresses of this device" },
+   { "aa:bb:cc:dd:ee:01|a|sometimes", "ERROR: aa:bb:cc:dd:ee:01: access must be" },
+   { "aa:bb:cc:dd:ee:01|a||2=10.0.2.5;aa:bb:cc:dd:ee:02|b||2=10.0.2.5", "ERROR: aa:bb:cc:dd:ee:02: 10.0.2.5 address is already the fixed address of aa:bb:cc:dd:ee:01 on network 2" },
+   { "aa:bb:cc:dd:ee:01|a;aa:bb:cc:dd:ee:01|b", "ERROR: aa:bb:cc:dd:ee:01: listed twice" },
   };
   for (i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++) {
-   setup("ap");strcpy(cfg[CFG_SYS_DEV1],"aabbccddee09|keep|||");query("LIST",bad[i].list);
-   devices_ui_list(&post);if(!starts(bad[i].why))fprintf(stderr,"bad %d: %s\n",i,output);assert(starts(bad[i].why));assert(sets==0&&applies==0&&reloads==0&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee09|keep|||"));
+   setup("ap");LAN();strcpy(cfg[CFG_SYS_DEV1],"aabbccddee09|keep|");query("LIST",bad[i].list);
+   devices_ui_list(&post);if(!starts(bad[i].why))fprintf(stderr,"bad %d: %s\n",i,output);assert(starts(bad[i].why));assert(sets==0&&applies==0&&reloads==0&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee09|keep|"));
   }
  }
  setup("ap");query(NULL);devices_ui_list(&post);assert(starts("ERROR: LIST must be")&&sets==0);
- /* DEV_MAX fit, one more does not; DEV_MAX entries of the largest form fit in the keys too (the guarantee) */
+ /* DEV_MAX fit, one more does not; DEV_FULL entries with long names and every setting fit; past the keys it is refused; 63 per network */
  {
-  char list[8192]; int k;
-  list[0]=0;for(k=0;k<DEV_MAX;k++)sprintf(list+strlen(list),"a0:00:00:00:00:%02x|dev-%d||block|;",k+1,k);
+  char list[16384]; int k;
+  list[0]=0;for(k=0;k<DEV_MAX;k++)sprintf(list+strlen(list),"a0:00:00:00:00:%02x|dev-%d;",k+1,k);
   setup("ap");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"");query("LIST",list);devices_ui_list(&post);assert(!strcmp(output,"OK"));
-  strcat(list,"a0:00:00:00:00:77|x|||");setup("ap");query("LIST",list);devices_ui_list(&post);assert(starts("ERROR: a0:00:00:00:00:77: the list is full (at most " XSTR(DEV_MAX))&&sets==0);
-  list[0]=0;for(k=0;k<DEV_MAX;k++)sprintf(list+strlen(list),"a0:00:00:00:00:%02x|1234567890123456|223.1.1.%d|allow|1,2,3,4,5,6,7;",k+1,k+1);
-  setup("ap");query("LIST",list);devices_ui_list(&post);assert(!strcmp(output,"OK"));
+  strcat(list,"a0:00:00:00:00:77|x");setup("ap");query("LIST",list);devices_ui_list(&post);assert(starts("ERROR: a0:00:00:00:00:77: the list is full (at most " XSTR(DEV_MAX))&&sets==0);
+  list[0]=0;for(k=0;k<DEV_FULL;k++)sprintf(list+strlen(list),"a0:00:00:00:00:%02x|1234567890123456|ABABABA|1=192.168.1.%d,2=10.0.2.%d;",k+1,k+100,k+100);
+  setup("ap");LAN();query("LIST",list);devices_ui_list(&post);assert(!strcmp(output,"OK"));
+  list[0]=0;for(k=0;k<DEV_MAX;k++)sprintf(list+strlen(list),"a0:00:00:00:00:%02x|1234567890123456|DDDDDDD|1=192.168.1.%d,2=10.0.2.%d;",k+1,k+100,k+100);
+  for(k=0;k<DEV_MAX;k++){char *p=list;int c;for(c=0;c<k;c++)p=strchr(p,';')+1;p=strstr(p,"DDDDDDD");memcpy(p,"ABABABA",k<63?7:0);}
+  setup("ap");LAN();query("LIST",list);devices_ui_list(&post);assert(starts("ERROR: the list does not fit in the settings")&&sets==0);
+  list[0]=0;for(k=0;k<64;k++)sprintf(list+strlen(list),"a0:00:00:00:00:%02x||DDBDDDD;",k+1);
+  setup("ap");query("LIST",list);devices_ui_list(&post);assert(starts("ERROR: more than 63 devices blocked on network 3")&&sets==0);
  }
  /* a write that fails, a flash save that fails: no apply */
- setup("ap");fail_at=3;query("LIST","aa:bb:cc:dd:ee:01|a|||");devices_ui_list(&post);assert(!strcmp(output,"ERROR: settings could not be applied")&&applies==0&&reloads==0);
- setup("ap");save_fail=1;query("LIST","aa:bb:cc:dd:ee:01|a|||");devices_ui_list(&post);assert(!strcmp(output,"ERROR: saving to flash failed")&&applies==0&&reloads==0);
- /* lockout on the merged list: nobody allowed on a network only for the allowed devices; the device in use */
- setup("ap");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"2");query("LIST","aa:bb:cc:dd:ee:01|a||block|;aa:bb:cc:dd:ee:02|b||allow|3");
+ setup("ap");fail_at=3;query("LIST","aa:bb:cc:dd:ee:01|a");devices_ui_list(&post);assert(!strcmp(output,"ERROR: settings could not be applied")&&applies==0&&reloads==0);
+ setup("ap");save_fail=1;query("LIST","aa:bb:cc:dd:ee:01|a");devices_ui_list(&post);assert(!strcmp(output,"ERROR: saving to flash failed")&&applies==0&&reloads==0);
+ /* lockout on the merged list, network by network */
+ setup("ap");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"2");query("LIST","aa:bb:cc:dd:ee:01|a|block;aa:bb:cc:dd:ee:02|b|DDADDDD");
  devices_ui_list(&post);assert(starts("ERROR: no device is allowed on network 2")&&sets==0);
- query("LIST","aa:bb:cc:dd:ee:02|b||allow|2,3");output[0]=0;devices_ui_list(&post);assert(!strcmp(output,"OK"));
- setup("ap");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"2");req_net=2;memcpy(req_mac,"\xaa\xbb\xcc\xdd\xee\x09",6);query("LIST","aa:bb:cc:dd:ee:02|b||allow|");
+ query("LIST","aa:bb:cc:dd:ee:02|b|DAADDDD");output[0]=0;devices_ui_list(&post);assert(!strcmp(output,"OK"));
+ setup("ap");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"2");req_net=2;memcpy(req_mac,"\xaa\xbb\xcc\xdd\xee\x09",6);query("LIST","aa:bb:cc:dd:ee:02|b|allow");
  devices_ui_list(&post);assert(starts("ERROR: this device (aa:bb:cc:dd:ee:09) is connected to network 2 and is not allowed")&&sets==0);
- query("LIST","aa:bb:cc:dd:ee:02|b||allow|;aa:bb:cc:dd:ee:09|me||allow|2");output[0]=0;devices_ui_list(&post);assert(!strcmp(output,"OK"));
- setup("ap");req_net=1;memcpy(req_mac,"\xaa\xbb\xcc\xdd\xee\x09",6);query("LIST","aa:bb:cc:dd:ee:09|me||block|");
+ query("LIST","aa:bb:cc:dd:ee:02|b|allow;aa:bb:cc:dd:ee:09|me|DADDDDD");output[0]=0;devices_ui_list(&post);assert(!strcmp(output,"OK"));
+ setup("ap");req_net=1;memcpy(req_mac,"\xaa\xbb\xcc\xdd\xee\x09",6);query("LIST","aa:bb:cc:dd:ee:09|me|block");
  devices_ui_list(&post);assert(starts("ERROR: this device (aa:bb:cc:dd:ee:09)")&&strstr(output,"cannot be blocked")&&sets==0);
- query("LIST","aa:bb:cc:dd:ee:09|me||block|3");output[0]=0;devices_ui_list(&post);assert(!strcmp(output,"OK"));	/* blocked only on a network it is not on */
- puts("PASS: ACTION=devices (whole list, one validation naming the bad entry, DEV_MAX devices, full entries, failed writes, lockout)");
+ query("LIST","aa:bb:cc:dd:ee:09|me|DDBDDDD");output[0]=0;devices_ui_list(&post);assert(!strcmp(output,"OK"));	/* blocked only on a network it is not on */
+ puts("PASS: ACTION=devices (whole list, one validation naming the bad entry, limits, full entries, kept addresses, failed writes, lockout)");
  /* ACTION=client: disconnect, and one change merged into the entry of the device */
- setup("ap");query("OP","dance","MAC","aa:bb:cc:dd:ee:01");devices_ui_client(&post);assert(!strcmp(output,"ERROR: OP must be disconnect, allow, block, default, name, fixip or remove")&&sets==0);
+ setup("ap");query("OP","dance","MAC","aa:bb:cc:dd:ee:01");devices_ui_client(&post);assert(!strcmp(output,"ERROR: OP must be disconnect, allow, block, default, access, name, fixip or remove")&&sets==0);
  setup("ap");query("OP","block","MAC","aa:bb:cc:dd:ee");devices_ui_client(&post);assert(!strcmp(output,"ERROR: MAC must be aa:bb:cc:dd:ee:ff")&&sets==0);
  setup("ap");query("OP",NULL,"MAC","aa:bb:cc:dd:ee:01");devices_ui_client(&post);assert(starts("ERROR: OP must be"));
  setup("ap");query("OP","disconnect","MAC","AA:bb:cc:dd:ee:01");devices_ui_client(&post);assert(!strcmp(output,"OK")&&sets==0&&drv_n==7&&!strcmp(drv_log[0],"ra0 DisConnectSta=aa:bb:cc:dd:ee:01")&&!strcmp(drv_log[6],"ra6 DisConnectSta=aa:bb:cc:dd:ee:01")&&applies==0);
- setup("ap");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"");
- query("OP","block","MAC","aa:bb:cc:dd:ee:01","NAME","Old TV");devices_ui_client(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|Old TV||B|")&&applies==1&&reloads==1);	/* created, with a name */
- query("OP","fixip","MAC","aa:bb:cc:dd:ee:01","IP","192.168.1.20");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|Old TV|192.168.1.20|B|")&&reloads==2);
- query("OP","name","MAC","aa:bb:cc:dd:ee:01","NAME","TV");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|TV|192.168.1.20|B|"));
- query("OP","allow","MAC","aa:bb:cc:dd:ee:01");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|TV|192.168.1.20|A|"));
- query("OP","block","MAC","aa:bb:cc:dd:ee:02");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|TV|192.168.1.20|A|;aabbccddee02|||B|"));
- query("OP","default","MAC","aa:bb:cc:dd:ee:02");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|TV|192.168.1.20|A|"));	/* nothing left: the entry goes */
- strcpy(cfg[CFG_SYS_DEV1],"aabbccddee01|TV|192.168.1.20|A|13");	/* the networks of an entry are kept */
- query("OP","block","MAC","aa:bb:cc:dd:ee:01");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|TV|192.168.1.20|B|13"));
- query("OP","fixip","MAC","aa:bb:cc:dd:ee:01","IP","");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|TV||B|13"));
- query("OP","name","MAC","aa:bb:cc:dd:ee:01","NAME","");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_SYS_DEV1],"aabbccddee01|||B|13"));
- query("OP","remove","MAC","aa:bb:cc:dd:ee:01");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!cfg[CFG_SYS_DEV1][0]);
- query("OP","remove","MAC","aa:bb:cc:dd:ee:01");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK")&&!cfg[CFG_SYS_DEV1][0]);	/* not there: nothing to do */
+#define CLIENT(...) do{query(__VA_ARGS__);output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK"));}while(0)
+#define IS(s) assert(!strcmp(cfg[CFG_SYS_DEV1],s))
+ setup("ap");LAN();strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"");
+ CLIENT("OP","block","MAC","aa:bb:cc:dd:ee:01","NAME","Old TV");IS("aabbccddee01|Old TV|B0");assert(applies==1&&reloads==1);	/* created, with a name */
+ CLIENT("OP","fixip","MAC","aa:bb:cc:dd:ee:01","IP","192.168.1.20","NET","1");IS("aabbccddee01|Old TV|B0B120");assert(reloads==2);
+ CLIENT("OP","fixip","MAC","aa:bb:cc:dd:ee:01","IP","10.0.2.30","NET","2");IS("aabbccddee01|Old TV|B0B120B230");
+ CLIENT("OP","allow","MAC","aa:bb:cc:dd:ee:01");IS("aabbccddee01|Old TV|A0A120A230");	/* Allow and Block keep the addresses */
+ CLIENT("OP","default","MAC","aa:bb:cc:dd:ee:01");IS("aabbccddee01|Old TV|D120D230");
+ CLIENT("OP","access","MAC","aa:bb:cc:dd:ee:01","ACC","DABDDDD");IS("aabbccddee01|Old TV|D120A230B3");	/* Undo */
+ CLIENT("OP","block","MAC","aa:bb:cc:dd:ee:01","NET","2");IS("aabbccddee01|Old TV|D120B230B3");	/* mixed: the client's network only */
+ query("OP","access","MAC","aa:bb:cc:dd:ee:01","ACC","DABDDDD");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK"));
+ query("OP","block","MAC","aa:bb:cc:dd:ee:01");sets=0;output[0]=0;devices_ui_client(&post);assert(starts("ERROR: this device is allowed on some networks")&&sets==0);
+ CLIENT("OP","fixip","MAC","aa:bb:cc:dd:ee:01","IP","","NET","2");IS("aabbccddee01|Old TV|D120A2B3");
+ CLIENT("OP","fixip","MAC","aa:bb:cc:dd:ee:01","IP","");IS("aabbccddee01|Old TV|A2B3");
+ CLIENT("OP","name","MAC","aa:bb:cc:dd:ee:01","NAME","");IS("aabbccddee01||A2B3");
+ CLIENT("OP","remove","MAC","aa:bb:cc:dd:ee:01");assert(!cfg[CFG_SYS_DEV1][0]);
+ CLIENT("OP","remove","MAC","aa:bb:cc:dd:ee:01");assert(!cfg[CFG_SYS_DEV1][0]);	/* not there: nothing to do */
  /* refused */
- setup("ap");strcpy(cfg[CFG_SYS_DEV1],"aabbccddee01|a|10.0.0.7|A|;aabbccddee02|b|||");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"");
+ setup("ap");LAN();strcpy(cfg[CFG_SYS_DEV1],"aabbccddee01|a|A0D27;aabbccddee02|b|");strcpy(cfg[CFG_SYS_WIFI_ALLOWNET],"");
  query("OP","name","MAC","aa:bb:cc:dd:ee:02");devices_ui_client(&post);assert(starts("ERROR: NAME is needed")&&sets==0);
  query("OP","fixip","MAC","aa:bb:cc:dd:ee:02");output[0]=0;devices_ui_client(&post);assert(starts("ERROR: IP is needed")&&sets==0);
  query("OP","name","MAC","aa:bb:cc:dd:ee:02","NAME","a;b");output[0]=0;devices_ui_client(&post);assert(starts("ERROR: NAME must be")&&sets==0);
  query("OP","fixip","MAC","aa:bb:cc:dd:ee:02","IP","10.0.0");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"ERROR: IP must be a.b.c.d")&&sets==0);
- query("OP","fixip","MAC","aa:bb:cc:dd:ee:02","IP","10.0.0.7");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"ERROR: 10.0.0.7 is already the fixed address of aa:bb:cc:dd:ee:01")&&sets==0);
- query("OP","fixip","MAC","aa:bb:cc:dd:ee:02","IP","0.1.2.3");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"ERROR: 0.1.2.3 is not a usable device address")&&sets==0);
- query("OP","fixip","MAC","aa:bb:cc:dd:ee:01","IP","10.0.0.7");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"OK"));	/* its own address again */
- setup("ap");{char list[8192];int k;list[0]=0;for(k=0;k<DEV_MAX;k++)sprintf(list+strlen(list),"%saa:bb:cc:dd:00:%02x|||block|",k?";":"",k+1);strcpy(cfg[CFG_SYS_DEV1],"");
+ query("OP","fixip","MAC","aa:bb:cc:dd:ee:02","IP","10.0.2.7");output[0]=0;devices_ui_client(&post);assert(!strcmp(output,"ERROR: 10.0.2.7 is already the fixed address of aa:bb:cc:dd:ee:01")&&sets==0);
+ query("OP","fixip","MAC","aa:bb:cc:dd:ee:02","IP","172.16.0.3");output[0]=0;devices_ui_client(&post);assert(starts("ERROR: 172.16.0.3 is not a device address of a NAT network")&&sets==0);
+ CLIENT("OP","fixip","MAC","aa:bb:cc:dd:ee:01","IP","10.0.2.7");	/* its own address again */
+ setup("ap");{char list[8192];int k;list[0]=0;for(k=0;k<DEV_MAX;k++)sprintf(list+strlen(list),"%saa:bb:cc:dd:00:%02x|n",k?";":"",k+1);strcpy(cfg[CFG_SYS_DEV1],"");
   query("LIST",list);devices_ui_list(&post);assert(!strcmp(output,"OK"));output[0]=0;
   query("OP","block","MAC","aa:bb:cc:dd:ee:77");sets=0;devices_ui_client(&post);assert(!strcmp(output,"ERROR: the list of devices is full (" XSTR(DEV_MAX) ")")&&sets==0);}
  /* lockout: a device that would be shut out, the device in use blocked, nobody left allowed */

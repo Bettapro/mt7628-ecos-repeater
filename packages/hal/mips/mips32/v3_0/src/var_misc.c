@@ -358,11 +358,18 @@ static inline int unwind_user_frame(struct stackframe *old_frame,
 
 extern int os_show_mem(int argc , char* argv[]);
 
+/* firmware: init/restart_reason.c, a record in RAM that survives the reset */
+extern void restart_crash_save(unsigned int except, unsigned int pc, unsigned int ra,
+	unsigned int cause, unsigned int badvaddr);
+
 volatile int _wait_in_except = 0;
 void hal_mips_exception_dump(CYG_ADDRWORD data, int except_num, CYG_ADDRWORD info)
 {
 	int i;
 	HAL_SavedRegisters *preg = (HAL_SavedRegisters *) info;
+
+	/* first: anything below can fault again or hang */
+	restart_crash_save(except_num, preg->pc, preg->d[31], preg->cause, preg->badvr);
 
 	diag_printf("\n\nExcept %d: %s\n", except_num, __except_name[except_num]);
 	for (i=0; i<32; i+= 4)

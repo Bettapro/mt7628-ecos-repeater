@@ -17,7 +17,7 @@ int main(void)
 	int d = -1, r, i;
 	unsigned int save[4];
 
-	assert(sizeof rr_host_rec == 16);
+	assert(sizeof rr_host_rec == 64);
 
 	/* RAM that never held a record (power on: zeros, or anything else) */
 	poke(0, 0, 0, 0);
@@ -116,6 +116,33 @@ int main(void)
 	assert(!strcmp(restart_reason_text(RR_UNANNOUNCED), "unannounced"));
 	assert(!strcmp(restart_reason_text(RR_POWER_ON), "power_on"));
 	assert(!strcmp(restart_reason_text(0), "power_on") && !strcmp(restart_reason_text(77), "power_on"));
+	/* crash record: none after a normal restart or with random contents */
+	{
+		struct restart_crash c;
+
+		restart_reason_take(0);
+		assert(!restart_crash_last(&c));
+		for (i = RR_CRASH; i < 16; i++)
+			rr_host_rec[i] = 0xa5a5a5a5U;
+		restart_reason_take(0);
+		assert(!restart_crash_last(&c));
+
+		/* saved by the exception handler, read once; a fault during the dump does not
+		 * replace the first one, and announcing a restart does not touch it */
+		restart_crash_save(4, 0x80001234U, 0x80005678U, 0x10000010U, 0x00000002U);
+		restart_crash_save(6, 1, 2, 3, 4);
+		restart_reason_default(RR_REQUESTED);
+		assert(restart_reason_take(0) == RR_REQUESTED);
+		assert(restart_crash_last(&c) && c.except == 4 && c.pc == 0x80001234U && c.ra == 0x80005678U &&
+		       c.cause == 0x10000010U && c.badvaddr == 2);
+		assert(restart_reason_take(0) == RR_UNANNOUNCED && !restart_crash_last(&c));
+
+		/* a corrupted record is ignored */
+		restart_crash_save(4, 0x80001234U, 0, 0, 0);
+		rr_host_rec[RR_CRASH + 2] ^= 1;
+		restart_reason_take(0);
+		assert(!restart_crash_last(&c));
+	}
 	puts("PASS: restart reason record (set, take, re-arm, checksum, invalid and random records)");
 	return 0;
 }

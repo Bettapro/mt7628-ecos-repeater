@@ -724,7 +724,7 @@ static void wlan_apply_runtime_locked(void)
 	if (dev && macs)
 		ndev = dev_load(dev);
 	else
-		diag_printf("Wi-Fi clients: no memory for the devices list, applied empty\n");
+		diag_printf("Wi-Fi clients: no memory for the devices list, access lists left as they were\n");
 	nets = acl_allow_nets();
 	v[0] = 0;
 	CFG_get_str(CFG_SYS_RSSI_MIN, v);
@@ -737,8 +737,12 @@ static void wlan_apply_runtime_locked(void)
 		snprintf(rlog + strlen(rlog), sizeof(rlog) - strlen(rlog), "%s%d", n ? ";" : "", rssi);
 		/* policy off while the list is rebuilt: the driver checks the connected clients at
 		 * every change, so clearing the list of an "allow" network would drop them all */
-		wlan_drv_set(ifn, "AccessPolicy=0");
-		wlan_drv_set(ifn, "ACLClearAll=1");
+		/* without the list the driver keeps its list and policy: touching either could admit
+		 * blocked devices. Network 1 switched off needs no list: it must be empty */
+		if ((dev && macs) || (n == 0 && wlan_net_off(1))) {
+			wlan_drv_set(ifn, "AccessPolicy=0");
+			wlan_drv_set(ifn, "ACLClearAll=1");
+		}
 		if (n == 0) {
 			/* network 1 switched off: ra0 must stay up for the Wi-Fi uplink (apcli0),
 			 * so it becomes a hidden network with an empty "allow" list: nobody can
@@ -759,8 +763,6 @@ static void wlan_apply_runtime_locked(void)
 		 * none: then nobody joins) on a network open only to them, else policy 2 "deny" with
 		 * the blocked ones, off (0) when none is blocked */
 		nmac = dev && macs ? dev_acl_build(dev, ndev, n + 1, nets, macs, &policy) : 0;
-		if (!dev || !macs)
-			policy = (nets >> n) & 1 ? 1 : 0;
 		for (i = 0; i < nmac; i++) {
 			char mac[18];
 			acl_mac_format(macs[i], mac);
@@ -768,7 +770,8 @@ static void wlan_apply_runtime_locked(void)
 			wlan_drv_set(ifn, cmd);
 		}
 		snprintf(cmd, sizeof(cmd), "AccessPolicy=%d", policy);
-		wlan_drv_set(ifn, cmd);
+		if (dev && macs)
+			wlan_drv_set(ifn, cmd);
 		snprintf(cmd, sizeof(cmd), "AssocReqRssiThres=%d", rssi);
 		wlan_drv_set(ifn, cmd);
 		snprintf(cmd, sizeof(cmd), "KickStaRssiLow=%d", rssi ? rssi - 5 : 0);

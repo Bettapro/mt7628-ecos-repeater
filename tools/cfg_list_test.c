@@ -35,7 +35,17 @@ static struct {
 } ram __attribute__((aligned(4)));
 static cfgobj_list cfg_list;
 
+/* the list is shifted only under the lock */
+static void *locked_memmove(void *to, const void *from, size_t n)
+{
+	assert(locked);
+	return memmove(to, from, n);
+}
+#define memmove locked_memmove
+
 /* LIST */
+
+#undef memmove
 
 #define WINDOW     0x5000 /* CFG_FLSH_CONF_SZ */
 #define BOOT_BLOCK 0x1000 /* CFG_FLSH_BOOT_SZ */
@@ -212,8 +222,31 @@ static void test_parse_too_large(void)
 	assert(cfg_list.num == num + 1);
 }
 
+static void test_del(void)
+{
+	int e, len;
+
+	reset();
+	assert(set(SYS_STR(1), text(16, 'a')) == CFG_INSERT);
+	assert(set(SYS_STR(2), text(32, 'b')) == CFG_INSERT);
+	assert(set(SYS_STR(3), text(16, 'c')) == CFG_INSERT);
+	len = cfg_list.len;
+	e = events;
+	assert(cfg_del(SYS_STR(2), 0) == CFG_OK);
+	check_guard();
+	assert(cfg_list.num == 2 && cfg_list.len == len - 32 - (int)sizeof(cfgobj) && events == e + 1);
+	assert(!strcmp((char *)(cfg_find((char *)cfg_list.head, cfg_list.len, SYS_STR(3)) + 1), text(16, 'c')));
+	/* a missing key releases the lock too */
+	assert(cfg_del(SYS_STR(2), 1) == CFG_NFOUND);
+	check_guard();
+	assert(cfg_del(SYS_STR(1), 1) == CFG_OK);
+	check_guard();
+	assert(cfg_list.num == 1);
+}
+
 int main(void)
 {
+	test_del();
 	test_all_lists_full();
 	test_limit();
 	test_parse_too_large();

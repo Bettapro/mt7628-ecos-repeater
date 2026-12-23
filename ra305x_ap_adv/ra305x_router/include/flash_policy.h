@@ -12,7 +12,7 @@
 #define TF_CFGBAK_FIRST 0x1F0000U
 #define TF_CFGBAK_END 0x200000U
 #define TF_FW_END TF_CFGBAK_FIRST
-static int tf_span(unsigned int addr, unsigned int len,
+static __inline__ int tf_span(unsigned int addr, unsigned int len,
                    unsigned int first, unsigned int end)
 {
     return len != 0 && addr >= first && addr < end && len <= end - addr;

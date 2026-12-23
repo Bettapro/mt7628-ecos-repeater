@@ -116,9 +116,16 @@ static struct lease *by_mac(struct net *n, const unsigned char *mac)
 /* all reservations, read and parsed once */
 struct res_tab { int n; struct dev_fix f[DEV_MAX]; };
 
-static void res_load(struct res_tab *t)
+/* the fixed addresses of network net (1-7), served at ip/mask */
+static void res_load(struct res_tab *t, int net, unsigned long ip, unsigned long mask)
 {
-	t->n = dev_fix_load(t->f, DEV_MAX);
+	unsigned char a[4], m[4];
+	unsigned int w = (unsigned int)ip;
+
+	memcpy(a, &w, 4);
+	w = (unsigned int)mask;
+	memcpy(m, &w, 4);
+	t->n = dev_fix_load(t->f, DEV_MAX, net, a, m);
 }
 
 static void ip_bytes(unsigned long a, unsigned char b[4])
@@ -136,11 +143,17 @@ static unsigned long bytes_ip(const unsigned char b[4])
 	return w;
 }
 
-int dhcp_res_get(int i, unsigned char *mac, unsigned long *ip)
+/* the fixed addresses of the LAN (network 1) for the main server, which asks for i = 0, 1, ... */
+int dhcp_res_get(int i, unsigned long lan_ip, unsigned long lan_mask, unsigned char *mac, unsigned long *ip)
 {
-	struct res_tab t;
+	static struct res_tab t;	/* too large for the DHCP thread's stack; used by it alone */
 
-	res_load(&t);
+	if (i == 0) {
+		t.n = 0;
+		/* bridge-based setups: network 1 is not the LAN */
+		if (!net_extra_bridge_base())
+			res_load(&t, 1, lan_ip, lan_mask);
+	}
 	if (i < 0 || i >= t.n)
 		return -1;
 	memcpy(mac, t.f[i].mac, 6);
@@ -216,9 +229,10 @@ static struct lease *assign(struct net *n, const unsigned char *mac, unsigned lo
 {
 	struct lease *l = by_mac(n, mac), *slot = 0;
 	unsigned long first, last, ip, rip;
-	struct res_tab res;	/* read once per request, not once per address tried */
+	/* read once per request, not once per address tried; static (server thread only): too large for its stack */
+	static struct res_tab res;
 	int i;
-	res_load(&res);
+	res_load(&res, n->ifname[2] - '0' + 1, n->ip, n->mask);	/* "raN" serves network N + 1 */
 	/* a reserved address wins, also over a device that holds it now */
 	if (res_find(&res, mac, n->ip, n->mask, &rip)) {
 		for (i = 0; i < LEASES; i++)
@@ -288,8 +302,11 @@ static void reply(struct net *n, const struct dhcpd *req, int type, unsigned lon
 		dhcpd_add_option(d->options, DHCP_ROUTER, 4, &n->ip);
 		/* upstream DNS as of now: at boot the WAN may not have a lease yet */
 		{
-			unsigned long dns = n->dns ? n->dns : net_extra_dns();
-			if (dns) dhcpd_add_option(d->options, DHCP_DNS_SERVER, 4, &dns);
+			unsigned long dns[2];
+
+			dns[0] = n->dns ? n->dns : net_extra_dns();
+			dns[1] = n->dns ? 0 : net_extra_dns2();
+			if (dns[0]) dhcpd_add_option(d->options, DHCP_DNS_SERVER, dns[1] ? 8 : 4, dns);
 		}
 	}
 	if (type != DHCPNAK && req->ciaddr) { dst = req->ciaddr; dst_mac = (unsigned char *)req->chaddr; }

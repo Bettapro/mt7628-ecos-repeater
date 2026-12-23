@@ -3,31 +3,42 @@
  * the DHCP servers for the fixed addresses).
  *
  * One list of devices, one entry per MAC, spread over DEV_KEYS settings keys SYS_DEV1, SYS_DEV2, ...:
- *   "aabbccddeeff|name|a.b.c.d|X|nets;..."
+ *   "aabbccddeeff|name|tokens;..."
  *   name     0-16 bytes, no control characters, ';' '|' or '='
- *   a.b.c.d  the fixed address of the device (empty: none), one device each
- *   X        empty = default, A = allowed, B = blocked
- *   nets     the Wi-Fi networks the access applies to, digits 1-7 (empty: all)
+ *   tokens   no separators, "A250B3": letter A (allowed), B (blocked) or D (default), network
+ *            digit 1-7, then the host number of the fixed address in that network (optional).
+ *            Digit 0 stands for every network no other token names ("A0": allowed everywhere).
+ * The host number is the offset from the start of the network's subnet: the address follows the
+ * subnet when it changes. It is used only in NAT networks; one that no longer fits is ignored (and
+ * kept). Unique in each network.
  * SYS_WIFI_ALLOWNET = the networks open only to the allowed devices ("2,3"; empty: every
- * network is open to everyone except the blocked devices). On such a network the allowed
- * devices that apply to it are the only ones that join; on the others the blocked ones are
- * refused. The fixed address is the device's on every network (the DHCP server of the network
- * the address belongs to uses it). The older lists (SYS_WIFI_BLOCK*, SYS_WIFI_ALLOW*,
- * SYS_DHCP_RES*) are not read any more.
+ * network is open to everyone except the blocked devices). On such a network the devices allowed
+ * on it are the only ones that join; on the others the ones blocked on it are refused.
+ * Entries "mac12|name|a.b.c.d|X|nets" (one access, one address) are read and converted; they are
+ * written in the format above at the next save. The older lists (SYS_WIFI_BLOCK*, SYS_WIFI_ALLOW*,
+ * SYS_DHCP_RES*) are not read.
  * Built for the host with -DWIFI_ACL_HOST_TEST (tools/wifi_acl_test.c): the caller provides
- * CFG_get_str, CFG_set_str and the key numbers. */
+ * CFG_get_str, CFG_set_str, the key numbers, net_extra_routed and net_extra_bridge_base. */
 #ifndef WIFI_ACL_HOST_TEST
 #include <cfg_def.h>
 #include <cfg_id.h>
 #endif
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#ifndef WIFI_ACL_HOST_TEST
+#include <cyg/infra/diag.h>
+#endif
 #include <wifi_acl.h>
 #include <ipv4_strict.h>
 
-#define DEV_ITEM_MAX	64	/* room for the longest entry in the settings (DEV_ENTRY_LEN, 55 characters) and a NUL */
-typedef char dev_item_room[(DEV_ITEM_MAX > DEV_ENTRY_LEN) ? 1 : -1];
-#define DEV_API_ITEM_MAX	80	/* the longest entry of the page is 72 */
+#define DEV_ITEM_MAX	128	/* room for the longest entry in the settings (DEV_ENTRY_LONG, 100 characters) and a NUL */
+typedef char dev_item_room[(DEV_ITEM_MAX > DEV_ENTRY_LONG) ? 1 : -1];
+#define DEV_API_ITEM_MAX	224	/* the longest entry of the page is 193 */
+#define DEV_ALL_NETS	((1u << ACL_NETS) - 1)
+
+extern int net_extra_routed(int n, unsigned long *ip, unsigned long *mask);	/* init/net_extra.c */
+extern int net_extra_bridge_base(void);
 
 static int acl_hex(int c)
 {
@@ -149,11 +160,105 @@ static int dev_ip_none(const unsigned char ip[4])
 	return !(ip[0] | ip[1] | ip[2] | ip[3]);
 }
 
+/* ---------------- addresses in the networks ---------------- */
+
+static unsigned int ip_num(const unsigned char ip[4])
+{
+	return ((unsigned int)ip[0] << 24) | ((unsigned int)ip[1] << 16) | ((unsigned int)ip[2] << 8) | ip[3];
+}
+
+static void num_ip(unsigned int v, unsigned char ip[4])
+{
+	ip[0] = (unsigned char)(v >> 24);
+	ip[1] = (unsigned char)(v >> 16);
+	ip[2] = (unsigned char)(v >> 8);
+	ip[3] = (unsigned char)v;
+}
+
+void dev_nets_load(struct dev_nets *nets)
+{
+	unsigned long ip, mask;
+	unsigned char a[4], m[4];
+	char v[256 + 1];
+	unsigned int w;
+	int n;
+
+	memset(nets, 0, sizeof(*nets));
+	for (n = 1; n <= ACL_NETS; n++)
+		if (net_extra_routed(n, &ip, &mask)) {
+			w = (unsigned int)ip;	/* network order: the 4 bytes as they are */
+			memcpy(a, &w, 4);
+			w = (unsigned int)mask;
+			memcpy(m, &w, 4);
+			nets->n[n - 1].ip = ip_num(a);
+			nets->n[n - 1].mask = ip_num(m);
+		}
+	/* router and gateway modes: network 1 is the LAN, served by the main DHCP server */
+	if (!net_extra_bridge_base()) {
+		v[0] = 0;
+		CFG_get_str(CFG_LAN_IP, v);
+		if (dev_ip_parse(v, a))
+			return;
+		v[0] = 0;
+		CFG_get_str(CFG_LAN_MSK, v);
+		if (dev_ip_parse(v, m))
+			return;
+		nets->n[0].ip = ip_num(a);
+		nets->n[0].mask = ip_num(m);
+	}
+}
+
+int dev_host_addr(const struct dev_nets *nets, int net, unsigned int host, unsigned char ip[4])
+{
+	const struct dev_net *d;
+
+	if (!nets || net < 1 || net > ACL_NETS || !nets->n[net - 1].mask)
+		return DEV_ADDR_NONAT;
+	d = &nets->n[net - 1];
+	if (!host || host >= ~d->mask || ((d->ip & d->mask) | host) == d->ip)
+		return DEV_ADDR_OUT;
+	num_ip((d->ip & d->mask) | host, ip);
+	return DEV_ADDR_OK;
+}
+
+int dev_addr_host(const struct dev_nets *nets, const unsigned char ip[4], int *net, unsigned int *host)
+{
+	unsigned char a[4];
+	unsigned int v = ip_num(ip), h;
+	int n;
+
+	for (n = 1; n <= ACL_NETS; n++) {
+		if (!nets || !nets->n[n - 1].mask || (v & nets->n[n - 1].mask) != (nets->n[n - 1].ip & nets->n[n - 1].mask))
+			continue;
+		h = v & ~nets->n[n - 1].mask;
+		if (h > DEV_HOST_MAX || dev_host_addr(nets, n, h, a) != DEV_ADDR_OK)
+			continue;
+		*net = n;
+		*host = h;
+		return 0;
+	}
+	return -1;
+}
+
 /* ---------------- the list ---------------- */
+
+/* 1 if there is something to save */
+static int dev_kept(const struct dev_ent *e)
+{
+	int k;
+
+	if (e->name[0] || e->allow || e->block)
+		return 1;
+	for (k = 0; k < ACL_NETS; k++)
+		if (e->host[k])
+			return 1;
+	return 0;
+}
 
 int dev_empty(const struct dev_ent *e)
 {
-	return !e->name[0] && dev_ip_none(e->ip) && e->access == DEV_DEFAULT;
+	/* an old entry whose address cannot be converted stays visible on the page until a save */
+	return !dev_kept(e) && dev_ip_none(e->lost);
 }
 
 int dev_find(const struct dev_ent *e, int n, const unsigned char mac[6])
@@ -176,36 +281,137 @@ int dev_remove(struct dev_ent *e, int n, const unsigned char mac[6])
 	return n - 1;
 }
 
-/* index of the entry that has this fixed address (other than skip, -1 for none), or -1 */
-static int dev_ip_owner(const struct dev_ent *e, int n, const unsigned char ip[4], int skip)
+/* index of the entry that has this host number in network net (other than skip, -1 for none), or -1 */
+static int dev_host_owner(const struct dev_ent *e, int n, int net, unsigned int host, int skip)
 {
 	int i;
 
 	for (i = 0; i < n; i++)
-		if (i != skip && !memcmp(e[i].ip, ip, 4))
+		if (i != skip && e[i].host[net - 1] == host)
 			return i;
 	return -1;
 }
 
+static void dev_access(struct dev_ent *d, unsigned int nets, int access)
+{
+	d->allow = (unsigned char)(access == DEV_ALLOW ? d->allow | nets : d->allow & ~nets);
+	d->block = (unsigned char)(access == DEV_BLOCK ? d->block | nets : d->block & ~nets);
+}
+
+/* "allow", "block", "default" or one letter A, B, D per network, into d: 0 or -1 */
+static int dev_access_parse(const char *s, struct dev_ent *d)
+{
+	int k;
+
+	d->allow = d->block = 0;
+	if (!s[0] || !strcmp(s, "default"))
+		return 0;
+	if (!strcmp(s, "allow")) {
+		d->allow = DEV_ALL_NETS;
+		return 0;
+	}
+	if (!strcmp(s, "block")) {
+		d->block = DEV_ALL_NETS;
+		return 0;
+	}
+	if (strlen(s) != ACL_NETS)
+		return -1;
+	for (k = 0; k < ACL_NETS; k++) {
+		if (s[k] != 'A' && s[k] != 'B' && s[k] != 'D')
+			return -1;
+		dev_access(d, 1u << k, s[k] == 'A' ? DEV_ALLOW : s[k] == 'B' ? DEV_BLOCK : DEV_DEFAULT);
+	}
+	return 0;
+}
+
+static int dev_tokens(const char *p, struct dev_ent *d)
+{
+	unsigned int seen = 0, host;
+	int access, net, digits, rest = -1;
+
+	while (*p) {
+		if (*p != 'A' && *p != 'B' && *p != 'D')
+			return -1;
+		access = *p == 'A' ? DEV_ALLOW : *p == 'B' ? DEV_BLOCK : DEV_DEFAULT;
+		p++;
+		if (*p < '0' || *p > '0' + ACL_NETS)
+			return -1;
+		net = *p++ - '0';
+		if (seen & (1u << net))
+			return -1;
+		seen |= 1u << net;
+		if (*p == '0')
+			return -1;
+		for (host = 0, digits = 0; *p >= '0' && *p <= '9'; p++, digits++) {
+			if (digits == 8)
+				return -1;
+			host = host * 10 + (*p - '0');
+		}
+		if (host > DEV_HOST_MAX || (!net && digits))
+			return -1;
+		if (!net) {
+			rest = access;
+			continue;
+		}
+		d->host[net - 1] = host;
+		dev_access(d, 1u << (net - 1), access);
+	}
+	if (rest >= 0)
+		dev_access(d, DEV_ALL_NETS & ~(seen >> 1), rest);
+	return 0;
+}
+
+/* "a.b.c.d|X|nets" of an entry with one access and one address */
+static int dev_item_old(char *ip, char *acc, const char *nets_txt, struct dev_ent *d, const struct dev_nets *nets)
+{
+	unsigned char a[4] = { 0, 0, 0, 0 };
+	unsigned int bits = 0, host;
+	const char *p;
+	int net;
+
+	if (ip[0] && (dev_ip_parse(ip, a) || !dev_ip_valid(a)))
+		return -1;
+	if (acc[0] && (acc[1] || (acc[0] != 'A' && acc[0] != 'B')))
+		return -1;
+	if (strlen(nets_txt) > ACL_NETS)
+		return -1;
+	for (p = nets_txt; *p; p++) {
+		if (*p < '1' || *p > '0' + ACL_NETS)
+			return -1;
+		bits |= 1u << (*p - '1');
+	}
+	if (acc[0])
+		dev_access(d, bits ? bits : DEV_ALL_NETS, acc[0] == 'A' ? DEV_ALLOW : DEV_BLOCK);
+	if (ip[0]) {
+		if (!dev_addr_host(nets, a, &net, &host))
+			d->host[net - 1] = host;
+		else
+			memcpy(d->lost, a, 4);
+	}
+	return 0;
+}
+
 /* one entry of the settings text, l characters at s: 0, or -1 if it is not valid */
-static int dev_item(const char *s, int l, struct dev_ent *d)
+static int dev_item(const char *s, int l, struct dev_ent *d, const struct dev_nets *nets)
 {
 	char item[DEV_ITEM_MAX], *f[5], *p;
-	int i, h, k;
+	int i, h, k, nf;
 
 	if (l >= DEV_ITEM_MAX)
 		return -1;
 	memcpy(item, s, l);
 	item[l] = 0;
-	f[0] = item;
-	for (i = 1, p = item; i < 5; i++) {
+	p = item;
+	for (nf = 0;;) {
+		f[nf++] = p;
 		p = strchr(p, '|');
 		if (!p)
-			return -1;
+			break;
 		*p++ = 0;
-		f[i] = p;
+		if (nf == 5)
+			return -1;
 	}
-	if (strchr(p, '|'))
+	if (nf != 3 && nf != 5)
 		return -1;
 	memset(d, 0, sizeof(*d));
 	if (strlen(f[0]) != 12)
@@ -220,31 +426,20 @@ static int dev_item(const char *s, int l, struct dev_ent *d)
 	if (acl_name_check(f[1]))
 		return -1;
 	strcpy(d->name, f[1]);
-	if (f[2][0] && (dev_ip_parse(f[2], d->ip) || !dev_ip_valid(d->ip)))
-		return -1;
-	if (f[3][0] && (f[3][1] || (f[3][0] != 'A' && f[3][0] != 'B')))
-		return -1;
-	d->access = f[3][0] == 'A' ? DEV_ALLOW : f[3][0] == 'B' ? DEV_BLOCK : DEV_DEFAULT;
-	if (strlen(f[4]) > ACL_NETS)
-		return -1;
-	for (p = f[4]; *p; p++) {
-		if (*p < '1' || *p > '0' + ACL_NETS)
-			return -1;
-		d->nets |= (unsigned char)(1u << (*p - '1'));
-	}
-	return 0;
+	return nf == 3 ? dev_tokens(f[2], d) : dev_item_old(f[2], f[3], f[4], d, nets);
 }
 
-int dev_cfg_parse(const char *s, struct dev_ent *e, int n, int max)
+int dev_cfg_parse(const char *s, struct dev_ent *e, int n, int max, const struct dev_nets *nets)
 {
 	struct dev_ent d;
-	int l;
+	int l, k;
 
 	while (s && *s && n < max) {
 		l = strcspn(s, ";");
-		if (!dev_item(s, l, &d) && dev_find(e, n, d.mac) < 0) {
-			if (!dev_ip_none(d.ip) && dev_ip_owner(e, n, d.ip, -1) >= 0)
-				memset(d.ip, 0, 4);
+		if (!dev_item(s, l, &d, nets) && dev_find(e, n, d.mac) < 0) {
+			for (k = 0; k < ACL_NETS; k++)
+				if (d.host[k] && dev_host_owner(e, n, k + 1, d.host[k], -1) >= 0)
+					d.host[k] = 0;
 			if (!dev_empty(&d))
 				e[n++] = d;
 		}
@@ -255,43 +450,153 @@ int dev_cfg_parse(const char *s, struct dev_ent *e, int n, int max)
 	return n;
 }
 
-int dev_cfg_format(const struct dev_ent *e, int n, char out[][ACL_KEY_LEN + 1], int nkeys)
+static void dev_token(char *item, int access, int net, unsigned int host)
 {
-	char item[DEV_ITEM_MAX], ip[16], nets[ACL_NETS + 1];
-	int i, k = 0, len, b, j;
+	item += strlen(item);
+	item += sprintf(item, "%c%d", access == DEV_ALLOW ? 'A' : access == DEV_BLOCK ? 'B' : 'D', net);
+	if (host)
+		sprintf(item, "%u", host);
+}
 
-	for (i = 0; i < nkeys; i++)
+static void dev_item_format(const struct dev_ent *e, char item[DEV_ITEM_MAX])
+{
+	int acc[ACL_NETS], count[3] = { 0, 0, 0 }, k, rest = 0, plain = 0, best;
+
+	sprintf(item, "%02x%02x%02x%02x%02x%02x|%s|", e->mac[0], e->mac[1], e->mac[2], e->mac[3], e->mac[4], e->mac[5], e->name);
+	for (k = 0; k < ACL_NETS; k++) {
+		acc[k] = (e->allow >> k) & 1 ? DEV_ALLOW : (e->block >> k) & 1 ? DEV_BLOCK : DEV_DEFAULT;
+		if (!e->host[k]) {
+			count[acc[k]]++;
+			plain++;
+		}
+	}
+	/* the shortest form: list the networks with an access (rest = 0), or "A0"/"B0" and the ones that differ */
+	best = count[DEV_ALLOW] + count[DEV_BLOCK];
+	for (k = DEV_ALLOW; k <= DEV_BLOCK; k++)
+		if (1 + plain - count[k] < best) {
+			best = 1 + plain - count[k];
+			rest = k;
+		}
+	if (rest)
+		dev_token(item, rest, 0, 0);
+	for (k = 0; k < ACL_NETS; k++)
+		if (e->host[k] || acc[k] != rest)
+			dev_token(item, acc[k], k + 1, e->host[k]);
+}
+
+/* fills out (NULL: only measures) and returns the characters the entries take in keys of
+ * ACL_KEY_LEN + 1, which may go beyond nkeys of them */
+static int dev_pack(const struct dev_ent *e, int n, char out[][ACL_KEY_LEN + 1], int nkeys)
+{
+	char item[DEV_ITEM_MAX];
+	int i, k = 0, used = 0, len;
+
+	for (i = 0; out && i < nkeys; i++)
 		out[i][0] = 0;
 	for (i = 0; i < n; i++) {
-		ip[0] = 0;
-		if (!dev_ip_none(e[i].ip))
-			dev_ip_format(e[i].ip, ip);
-		for (b = 1, j = 0; b <= ACL_NETS; b++)
-			if (e[i].nets & (1u << (b - 1)))
-				nets[j++] = (char)('0' + b);
-		nets[j] = 0;
-		sprintf(item, "%02x%02x%02x%02x%02x%02x|%s|%s|%s|%s", e[i].mac[0], e[i].mac[1], e[i].mac[2],
-			e[i].mac[3], e[i].mac[4], e[i].mac[5], e[i].name, ip,
-			e[i].access == DEV_ALLOW ? "A" : e[i].access == DEV_BLOCK ? "B" : "", nets);
+		if (!dev_kept(&e[i]))
+			continue;
+		dev_item_format(&e[i], item);
 		len = strlen(item);
-		while (k < nkeys && strlen(out[k]) + (out[k][0] ? 1 : 0) + len > ACL_KEY_LEN)
+		if (used && used + 1 + len > ACL_KEY_LEN) {
 			k++;
-		if (k >= nkeys)
-			return -1;
-		if (out[k][0])
-			strcat(out[k], ";");
-		strcat(out[k], item);
+			used = 0;
+		}
+		if (out && k < nkeys) {
+			if (used)
+				strcat(out[k], ";");
+			strcat(out[k], item);
+		}
+		used += len + (used ? 1 : 0);
 	}
-	return 0;
+	return k * (ACL_KEY_LEN + 1) + used;
+}
+
+int dev_cfg_format(const struct dev_ent *e, int n, char out[][ACL_KEY_LEN + 1], int nkeys)
+{
+	return dev_pack(e, n, out, nkeys) <= nkeys * (ACL_KEY_LEN + 1) ? 0 : -1;
+}
+
+int dev_space(const struct dev_ent *e, int n)
+{
+	int all = DEV_KEYS * (ACL_KEY_LEN + 1);
+
+	return (dev_pack(e, n, NULL, DEV_KEYS) * 100 + all - 1) / all;
 }
 
 /* ---------------- the page's text and changes ---------------- */
 
-int dev_api_parse(const char *s, struct dev_ent *e, int max, char *err, int len)
+/* "n=a.b.c.d,n=*,..." of one entry of the page into d: 0, or -1 and the reason in err */
+static int dev_api_addr(char *s, struct dev_ent *d, const char *ms, const struct dev_nets *nets, const struct dev_ent *cur, int ncur, char *err, int len)
 {
-	char item[DEV_API_ITEM_MAX], ms[18], ips[16], mo[18], *f[5], *p;
+	unsigned char a[4];
+	unsigned int seen = 0, host;
+	char *p, *next;
+	int net, at, i;
+
+	for (p = s; p && *p; p = next) {
+		next = strchr(p, ',');
+		if (next)
+			*next++ = 0;
+		if (p[0] < '1' || p[0] > '0' + ACL_NETS || p[1] != '=' || (seen & (1u << (p[0] - '1')))) {
+			snprintf(err, len, "%s: addresses must be n=a.b.c.d, one for each network 1-%d", ms, ACL_NETS);
+			return -1;
+		}
+		net = p[0] - '0';
+		seen |= 1u << (net - 1);
+		p += 2;
+		if (!strcmp(p, "*")) {
+			i = dev_find(cur, ncur, d->mac);
+			if (i >= 0)
+				d->host[net - 1] = cur[i].host[net - 1];
+			continue;
+		}
+		if (dev_ip_parse(p, a)) {
+			snprintf(err, len, "%s: address must be a.b.c.d", ms);
+			return -1;
+		}
+		if (!nets->n[net - 1].mask) {
+			snprintf(err, len, "%s: network %d has no addresses of this device: reserve %s on the main router", ms, net, p);
+			return -1;
+		}
+		if (dev_addr_host(nets, a, &at, &host) || at != net) {
+			snprintf(err, len, "%s: %s is not a device address of network %d", ms, p, net);
+			return -1;
+		}
+		d->host[net - 1] = host;
+	}
+	return 0;
+}
+
+/* 0, or -1 and the reason in err when a host number of d is taken by another entry */
+static int dev_addr_free(const struct dev_ent *e, int n, const struct dev_ent *d, int skip, const struct dev_nets *nets, const char *ms, char *err, int len)
+{
+	unsigned char a[4];
+	char ips[16], mo[18];
+	int k, o;
+
+	for (k = 0; k < ACL_NETS; k++) {
+		if (!d->host[k])
+			continue;
+		o = dev_host_owner(e, n, k + 1, d->host[k], skip);
+		if (o < 0)
+			continue;
+		acl_mac_format(e[o].mac, mo);
+		if (dev_host_addr(nets, k + 1, d->host[k], a) == DEV_ADDR_OK)
+			dev_ip_format(a, ips);
+		else
+			snprintf(ips, sizeof ips, "stored");
+		snprintf(err, len, "%s%s%s address is already the fixed address of %s on network %d", ms, *ms ? ": " : "", ips, mo, k + 1);
+		return -1;
+	}
+	return 0;
+}
+
+int dev_api_parse(const char *s, struct dev_ent *e, int max, const struct dev_nets *nets, const struct dev_ent *cur, int ncur, char *err, int len)
+{
+	char item[DEV_API_ITEM_MAX], ms[18], *f[4], *p;
 	struct dev_ent d;
-	int n = 0, l, i, o, nf;
+	int n = 0, l, i, nf;
 
 	while (s && *s) {
 		l = strcspn(s, ";");
@@ -314,13 +619,13 @@ int dev_api_parse(const char *s, struct dev_ent *e, int max, char *err, int len)
 			if (!p)
 				break;
 			*p++ = 0;
-			if (nf == 5) {
+			if (nf == 4) {
 				snprintf(err, len, "%.17s: too many fields", f[0]);
 				return -1;
 			}
 		}
-		for (i = nf; i < 5; i++)
-			f[i] = (char *)"";
+		for (i = nf; i < 4; i++)
+			f[i] = item + l;	/* the empty string */
 		memset(&d, 0, sizeof d);
 		if (acl_mac_parse(f[0], d.mac)) {
 			snprintf(err, len, "%.17s: MAC must be aa:bb:cc:dd:ee:ff", f[0]);
@@ -336,38 +641,18 @@ int dev_api_parse(const char *s, struct dev_ent *e, int max, char *err, int len)
 			return -1;
 		}
 		strcpy(d.name, f[1]);
-		if (f[2][0] && dev_ip_parse(f[2], d.ip)) {
-			snprintf(err, len, "%s: address must be a.b.c.d", ms);
+		if (dev_access_parse(f[2], &d)) {
+			snprintf(err, len, "%s: access must be default, allow, block or one of A, B, D for each network", ms);
 			return -1;
 		}
-		if (!dev_ip_none(d.ip) && !dev_ip_valid(d.ip)) {
-			snprintf(err, len, "%s: not a usable device address", ms);
+		if (dev_api_addr(f[3], &d, ms, nets, cur, ncur, err, len))
 			return -1;
-		}
-		if (!strcmp(f[3], "allow"))
-			d.access = DEV_ALLOW;
-		else if (!strcmp(f[3], "block"))
-			d.access = DEV_BLOCK;
-		else if (f[3][0] && strcmp(f[3], "default")) {
-			snprintf(err, len, "%s: access must be default, allow or block", ms);
-			return -1;
-		}
-		if (acl_nets_check(f[4])) {
-			snprintf(err, len, "%s: networks must be empty or 1-%d separated by commas, each once", ms, ACL_NETS);
-			return -1;
-		}
-		d.nets = (unsigned char)acl_nets_parse(f[4]);
 		if (dev_find(e, n, d.mac) >= 0) {
 			snprintf(err, len, "%s: listed twice", ms);
 			return -1;
 		}
-		o = dev_ip_none(d.ip) ? -1 : dev_ip_owner(e, n, d.ip, -1);
-		if (o >= 0) {
-			dev_ip_format(d.ip, ips);
-			acl_mac_format(e[o].mac, mo);
-			snprintf(err, len, "%s: address %s is already the fixed address of %s", ms, ips, mo);
+		if (dev_addr_free(e, n, &d, -1, nets, ms, err, len))
 			return -1;
-		}
 		if (dev_empty(&d))
 			continue;
 		if (n >= max) {
@@ -379,12 +664,12 @@ int dev_api_parse(const char *s, struct dev_ent *e, int max, char *err, int len)
 	return n;
 }
 
-int dev_op(struct dev_ent *e, int n, int max, const char *op, const unsigned char mac[6], const char *name, const char *ip, char *err, int len)
+int dev_op(struct dev_ent *e, int n, int max, const struct dev_nets *nets, const char *op, const unsigned char mac[6], const char *name, const char *arg, int net, char *err, int len)
 {
-	struct dev_ent *d;
-	unsigned char a[4] = { 0, 0, 0, 0 };
-	char ips[16], os[18];
-	int i, o, acc = -1;
+	struct dev_ent *d, t;
+	unsigned char a[4];
+	unsigned int host = 0, target;
+	int i, at = 0, acc = -1;
 
 	if (!strcmp(op, "remove"))
 		return dev_remove(e, n, mac);
@@ -394,8 +679,8 @@ int dev_op(struct dev_ent *e, int n, int max, const char *op, const unsigned cha
 		acc = DEV_BLOCK;
 	else if (!strcmp(op, "default"))
 		acc = DEV_DEFAULT;
-	else if (strcmp(op, "name") && strcmp(op, "fixip")) {
-		snprintf(err, len, "OP must be disconnect, allow, block, default, name, fixip or remove");
+	else if (strcmp(op, "name") && strcmp(op, "fixip") && strcmp(op, "access")) {
+		snprintf(err, len, "OP must be disconnect, allow, block, default, access, name, fixip or remove");
 		return -1;
 	}
 	if (name && acl_name_check(name)) {
@@ -403,46 +688,73 @@ int dev_op(struct dev_ent *e, int n, int max, const char *op, const unsigned cha
 		return -1;
 	}
 	i = dev_find(e, n, mac);
-	if (!strcmp(op, "fixip") && ip && *ip) {
-		if (dev_ip_parse(ip, a)) {
+	if (i >= 0)
+		t = e[i];
+	else {
+		memset(&t, 0, sizeof(t));
+		memcpy(t.mac, mac, 6);
+	}
+	if (acc >= 0) {
+		target = t.allow | t.block;
+		if (net >= 1 && net <= ACL_NETS) {
+			/* the client is on NET: a change that skipped it would leave it as it was, so
+			 * only an entry alike on every network is changed on all of them */
+			if (!target || t.allow == DEV_ALL_NETS || t.block == DEV_ALL_NETS)
+				target = DEV_ALL_NETS;
+			else
+				target = 1u << (net - 1);
+		} else if (t.allow && t.block) {
+			snprintf(err, len, "this device is allowed on some networks and blocked on others: change it in Network > Devices");
+			return -1;
+		}
+		dev_access(&t, target ? target : DEV_ALL_NETS, acc);
+		if (name && *name)
+			strcpy(t.name, name);
+	} else if (!strcmp(op, "access")) {
+		if (!arg || dev_access_parse(arg, &t)) {
+			snprintf(err, len, "ACC must be default, allow, block or one of A, B, D for each network");
+			return -1;
+		}
+	} else if (!strcmp(op, "name"))
+		strcpy(t.name, name ? name : "");
+	else if (arg && *arg) {
+		if (dev_ip_parse(arg, a)) {
 			snprintf(err, len, "IP must be a.b.c.d");
 			return -1;
 		}
-		if (!dev_ip_valid(a)) {
-			snprintf(err, len, "%s is not a usable device address", ip);
+		if (dev_addr_host(nets, a, &at, &host)) {
+			snprintf(err, len, "%s is not a device address of a NAT network of this unit: reserve it on the main router", arg);
 			return -1;
 		}
-		o = dev_ip_owner(e, n, a, i);
-		if (o >= 0) {
-			dev_ip_format(a, ips);
-			acl_mac_format(e[o].mac, os);
-			snprintf(err, len, "%s is already the fixed address of %s", ips, os);
+		t.host[at - 1] = host;
+		memset(t.lost, 0, 4);
+		if (dev_host_owner(e, n, at, host, i) >= 0) {
+			char mo[18];
+
+			acl_mac_format(e[dev_host_owner(e, n, at, host, i)].mac, mo);
+			snprintf(err, len, "%s is already the fixed address of %s", arg, mo);
 			return -1;
+		}
+	} else {
+		/* with the client's network given, the addresses of the other networks stay */
+		if (net >= 1 && net <= ACL_NETS)
+			t.host[net - 1] = 0;
+		else {
+			memset(t.host, 0, sizeof(t.host));
+			memset(t.lost, 0, 4);
 		}
 	}
+	if (dev_empty(&t))
+		return dev_remove(e, n, mac);
 	if (i < 0) {
-		/* nothing to clear on a device that is not in the list */
-		if (acc == DEV_DEFAULT || (!strcmp(op, "name") && !(name && *name)) || (!strcmp(op, "fixip") && !(ip && *ip)))
-			return n;
 		if (n >= max) {
 			snprintf(err, len, "the list of devices is full (%d)", max);
 			return -1;
 		}
-		memset(&e[n], 0, sizeof(e[n]));
-		memcpy(e[n].mac, mac, 6);
 		i = n++;
 	}
 	d = &e[i];
-	if (acc >= 0) {
-		d->access = (unsigned char)acc;
-		if (name && *name)
-			strcpy(d->name, name);
-	} else if (!strcmp(op, "name"))
-		strcpy(d->name, name ? name : "");
-	else
-		memcpy(d->ip, a, 4);
-	if (dev_empty(d))
-		n = dev_remove(e, n, mac);
+	*d = t;
 	return n;
 }
 
@@ -450,12 +762,15 @@ int dev_op(struct dev_ent *e, int n, int max, const char *op, const unsigned cha
 
 int dev_acl_build(const struct dev_ent *e, int n, int net, unsigned int allow_nets, unsigned char (*macs)[6], int *policy)
 {
-	int i, cnt = 0, allow = net >= 1 && net <= ACL_NETS && ((allow_nets >> (net - 1)) & 1);
-	int want = allow ? DEV_ALLOW : DEV_BLOCK;
+	unsigned int bit = net >= 1 && net <= ACL_NETS ? 1u << (net - 1) : 0;
+	int i, cnt = 0, allow = (allow_nets & bit) != 0;
 
 	for (i = 0; i < n; i++)
-		if (e[i].access == want && (!e[i].nets || (net >= 1 && (e[i].nets & (1u << (net - 1))))))
-			memcpy(macs[cnt++], e[i].mac, 6);
+		if ((allow ? e[i].allow : e[i].block) & bit) {
+			if (macs)
+				memcpy(macs[cnt], e[i].mac, 6);
+			cnt++;
+		}
 	*policy = allow ? 1 : cnt ? 2 : 0;
 	return cnt;
 }
@@ -465,15 +780,25 @@ extern int wlan_net_off(int n);	/* init/lan_start.c; a stub in the host test */
 int acl_lockout(unsigned int nets, const struct dev_ent *e, int n, int req_net, const unsigned char req_mac[6], char *msg, int len)
 {
 	char m[18];
-	unsigned char macs[DEV_MAX][6];
 	const struct dev_ent *me;
-	int net, policy, i, applies;
+	unsigned int bit;
+	int net, policy, i;
 
-	if (n > DEV_MAX)
-		n = DEV_MAX;
+	/* more than the driver takes would be left out without a word */
+	for (net = 1; net <= ACL_NETS; net++) {
+		bit = 1u << (net - 1);
+		if (dev_acl_build(e, n, net, bit, NULL, &policy) > DEV_ACL_MAX) {
+			snprintf(msg, len, "more than %d devices allowed on network %d: the Wi-Fi driver takes no more", DEV_ACL_MAX, net);
+			return -1;
+		}
+		if (dev_acl_build(e, n, net, 0, NULL, &policy) > DEV_ACL_MAX) {
+			snprintf(msg, len, "more than %d devices blocked on network %d: the Wi-Fi driver takes no more", DEV_ACL_MAX, net);
+			return -1;
+		}
+	}
 	/* a network switched off has no clients to shut out: it does not need an allowed device */
 	for (net = 1; net <= ACL_NETS; net++)
-		if ((nets & (1u << (net - 1))) && !wlan_net_off(net) && !dev_acl_build(e, n, net, nets, macs, &policy)) {
+		if ((nets & (1u << (net - 1))) && !wlan_net_off(net) && !dev_acl_build(e, n, net, nets, NULL, &policy)) {
 			snprintf(msg, len, "no device is allowed on network %d yet: allow at least one before opening it only to the allowed devices", net);
 			return -1;
 		}
@@ -481,14 +806,14 @@ int acl_lockout(unsigned int nets, const struct dev_ent *e, int n, int req_net, 
 		return 0;
 	i = dev_find(e, n, req_mac);
 	me = i >= 0 ? &e[i] : NULL;
-	applies = me && (!me->nets || (me->nets & (1u << (req_net - 1))));
+	bit = 1u << (req_net - 1);
 	acl_mac_format(req_mac, m);
-	if (nets & (1u << (req_net - 1))) {
-		if (!applies || me->access != DEV_ALLOW) {
+	if (nets & bit) {
+		if (!me || !(me->allow & bit)) {
 			snprintf(msg, len, "this device (%s) is connected to network %d and is not allowed: allow it first, or it would be shut out", m, req_net);
 			return -1;
 		}
-	} else if (applies && me->access == DEV_BLOCK) {
+	} else if (me && (me->block & bit)) {
 		snprintf(msg, len, "this device (%s) is the one you are using this page from: it cannot be blocked on network %d", m, req_net);
 		return -1;
 	}
@@ -497,16 +822,16 @@ int acl_lockout(unsigned int nets, const struct dev_ent *e, int n, int req_net, 
 
 /* ---------------- fixed addresses ---------------- */
 
-int dev_fix_parse(const char *s, struct dev_fix *f, int n, int max)
+int dev_fix_parse(const char *s, struct dev_fix *f, int n, int max, int net, const struct dev_nets *nets)
 {
 	struct dev_ent d;
 	int l;
 
 	while (s && *s && n < max) {
 		l = strcspn(s, ";");
-		if (!dev_item(s, l, &d) && !dev_ip_none(d.ip)) {
+		if (!dev_item(s, l, &d, nets) && d.host[net - 1] &&
+		    dev_host_addr(nets, net, d.host[net - 1], f[n].ip) == DEV_ADDR_OK) {
 			memcpy(f[n].mac, d.mac, 6);
-			memcpy(f[n].ip, d.ip, 4);
 			n++;
 		}
 		s += l;
@@ -557,6 +882,7 @@ int dev_fix_other(const struct dev_fix *f, int n, const unsigned char ip[4], con
 static const int dev_ids[] = {
 	CFG_SYS_DEV1, CFG_SYS_DEV2, CFG_SYS_DEV3, CFG_SYS_DEV4, CFG_SYS_DEV5, CFG_SYS_DEV6,
 	CFG_SYS_DEV7, CFG_SYS_DEV8, CFG_SYS_DEV9, CFG_SYS_DEV10, CFG_SYS_DEV11, CFG_SYS_DEV12,
+	CFG_SYS_DEV13, CFG_SYS_DEV14, CFG_SYS_DEV15, CFG_SYS_DEV16,
 };
 /* no key missing (a short initializer would leave a silent zero) and none extra */
 typedef char dev_ids_full[(sizeof(dev_ids) / sizeof(dev_ids[0]) == DEV_KEYS) ? 1 : -1];
@@ -564,12 +890,14 @@ typedef char dev_ids_full[(sizeof(dev_ids) / sizeof(dev_ids[0]) == DEV_KEYS) ? 1
 int dev_load(struct dev_ent *e)
 {
 	char v[256 + 1];	/* CFG_get_str copies without a limit: room for a whole key */
+	struct dev_nets nets;
 	int k, n = 0;
 
+	dev_nets_load(&nets);
 	for (k = 0; k < DEV_KEYS; k++) {
 		v[0] = 0;
 		CFG_get_str(dev_ids[k], v);
-		n = dev_cfg_parse(v, e, n, DEV_MAX);
+		n = dev_cfg_parse(v, e, n, DEV_MAX, &nets);
 	}
 	return n;
 }
@@ -593,31 +921,69 @@ void dev_keys_set(char in[][ACL_KEY_LEN + 1])
 		CFG_set_str(dev_ids[k], in[k]);
 }
 
+/* an old entry's address that is in no NAT network leaves the settings with this save */
+static void dev_log_lost(char old[][ACL_KEY_LEN + 1])
+{
+	struct dev_nets nets;
+	struct dev_ent d;
+	const char *s;
+	char ips[16], ms[18];
+	int k, l;
+
+	dev_nets_load(&nets);
+	for (k = 0; k < DEV_KEYS; k++)
+		for (s = old[k]; *s; s += s[l] ? l + 1 : l) {
+			l = strcspn(s, ";");
+			if (dev_item(s, l, &d, &nets) || dev_ip_none(d.lost))
+				continue;
+			dev_ip_format(d.lost, ips);
+			acl_mac_format(d.mac, ms);
+			diag_printf("Devices list: fixed address %s of %s dropped (in no NAT network of this unit)\n", ips, ms);
+		}
+}
+
 int dev_save(const struct dev_ent *e, int n)
 {
-	char out[DEV_KEYS][ACL_KEY_LEN + 1], old[DEV_KEYS][ACL_KEY_LEN + 1];
-	int k;
+	char (*out)[ACL_KEY_LEN + 1], (*old)[ACL_KEY_LEN + 1];
+	int k, rc = 0;
 
-	if (n > DEV_MAX || dev_cfg_format(e, n, out, DEV_KEYS))
+	if (n > DEV_MAX || dev_space(e, n) > 100)
 		return -1;
+	/* 4 KB each: too much for the caller's stack */
+	out = malloc(2 * DEV_KEYS * (ACL_KEY_LEN + 1));
+	if (!out)
+		return -2;
+	old = out + DEV_KEYS;
+	dev_cfg_format(e, n, out, DEV_KEYS);
 	dev_keys_get(old);
 	for (k = 0; k < DEV_KEYS; k++)
 		if (CFG_set_str(dev_ids[k], out[k]) < 0) {
 			dev_keys_set(old);	/* no half-written list stays in RAM */
-			return -2;
+			rc = -2;
+			break;
 		}
-	return 0;
+	if (!rc)
+		dev_log_lost(old);
+	free(out);
+	return rc;
 }
 
-int dev_fix_load(struct dev_fix *f, int max)
+int dev_fix_load(struct dev_fix *f, int max, int net, const unsigned char ip[4], const unsigned char mask[4])
 {
+	struct dev_nets nets;
 	char v[256 + 1];
 	int k, n = 0;
 
+	if (net < 1 || net > ACL_NETS)
+		return 0;
+	/* the subnet the server runs with: the settings may already hold the next one */
+	memset(&nets, 0, sizeof(nets));
+	nets.n[net - 1].ip = ip_num(ip);
+	nets.n[net - 1].mask = ip_num(mask);
 	for (k = 0; k < DEV_KEYS; k++) {
 		v[0] = 0;
 		CFG_get_str(dev_ids[k], v);
-		n = dev_fix_parse(v, f, n, max);
+		n = dev_fix_parse(v, f, n, max, net, &nets);
 	}
 	return n;
 }

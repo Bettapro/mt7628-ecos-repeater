@@ -89,8 +89,8 @@ meter{width:140px;height:14px;vertical-align:middle}
 .tile{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;min-width:0}
 .t-label{color:var(--muted);font-size:.85rem}.t-value{font-size:1.35rem;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.2}
 .tile meter{width:100%;height:8px}.t-sub{color:var(--muted);font-size:.78rem;line-height:1.35}
-#dev-ifs tr{cursor:default}#dev-ifs td:nth-child(n+3),#dev-table th:nth-child(n+3){text-align:right;font-variant-numeric:tabular-nums}
-#dev-table th:first-child,#dev-ifs td:first-child{width:1%}.if-name{display:inline-block;max-width:11em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+#dev-ifs tr{cursor:default}#dev-ifs td,#dev-table thead th:nth-child(n+2){text-align:right;font-variant-numeric:tabular-nums}
+#dev-ifs th{color:inherit;font-weight:400}.if-name{display:inline-block;max-width:11em;overflow-wrap:break-word;vertical-align:bottom}#dev-radio{overflow-wrap:break-word}.th-items button.th-chip{max-width:100%;overflow-wrap:anywhere}
 @media (max-width:560px){.if-name{max-width:6em}}
 .scroll{overflow-x:auto}.scroll>table{min-width:560px}.side{display:contents}
 #cl-list tr{cursor:default}#cl-list td{vertical-align:top}
@@ -116,7 +116,7 @@ meter{width:140px;height:14px;vertical-align:middle}
 #cl-table td.c-rate::before,#cl-table td.c-act::before,#cl-table td.c-conn::before{content:attr(data-label);display:block;font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
 #cl-table td.c-btn{text-align:left}#cl-table .acts{justify-content:flex-start}
 }
-#dv-list tr{cursor:default}#dv-list td{vertical-align:middle}#dv-list input:not([type=checkbox]),#dv-list select{padding:5px 8px;min-width:7em}#dv-list .check{margin:0}#dv-list td.dv-nets{white-space:nowrap}#dv-list td.dv-nets .check{display:inline-flex;margin:0 8px 0 0;font-weight:400}
+#dv-list tr{cursor:default}#dv-list td{vertical-align:middle}#dv-list input:not([type=checkbox]),#dv-list select{padding:5px 8px;min-width:7em}#dv-list .check{margin:0}#dv-list .dv-line{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0}#dv-list td.dv-nets{white-space:nowrap}#dv-list td.dv-nets .check{display:inline-flex;margin:0 8px 0 0;font-weight:400}
 button.mini{padding:3px 8px;font-size:.8rem;font-weight:500;margin:0 4px 4px 0}
 a.mini-link{display:inline-block;padding:3px 8px;font-size:.8rem;font-weight:500;border:1px solid var(--accent);border-radius:6px;color:var(--accent);text-decoration:none;margin:0 4px 4px 0}
 #grp-table td{vertical-align:middle}#grp-table .sub{font-family:inherit}.grp-acts{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}.grp-acts button.mini,.grp-acts a.mini-link{margin:0}
@@ -174,7 +174,7 @@ legend{font-weight:600;padding:0 4px}
 @media (forced-colors:active){.seg input:checked+span{forced-color-adjust:none;background:Highlight;color:HighlightText;border-color:Highlight}}
 .net-nat{border:1px solid var(--line);border-radius:8px;padding:0 12px 10px;margin:12px 0 8px}
 /* interface table: a network switched off */
-tr.if-off td{color:var(--muted)}tr.if-off .fwr-badge{margin-left:8px}
+tr.if-off td,#dev-ifs tr.if-off th{color:var(--muted)}tr.if-off .fwr-badge{margin-left:8px}
 .pw-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 10px}.pw-head small{margin:0}
 .fl{display:block;font-weight:600;font-size:.95rem;margin:14px 0 5px}
 .checks{display:flex;flex-wrap:wrap;gap:4px 16px}.checks .check{margin:4px 0;font-weight:400}

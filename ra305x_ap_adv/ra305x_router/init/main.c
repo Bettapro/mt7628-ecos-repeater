@@ -128,6 +128,13 @@ int main(void)
 	{
 		int rr_detail, rr = restart_reason_last(&rr_detail);
 		diag_printf("restart reason: %s (%d)\n", restart_reason_text(rr), rr_detail);
+		{
+			struct restart_crash c;
+
+			if (restart_crash_last(&c))
+				diag_printf("crash record: except %u pc %08x ra %08x cause %08x badvaddr %08x\n",
+					c.except, c.pc, c.ra, c.cause, c.badvaddr);
+		}
 	}
 	//board_init();
 

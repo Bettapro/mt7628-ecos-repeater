@@ -4520,4 +4520,11 @@ u_short sport, dport;
 	return 0;
 }
 
-
+/* for init/health.c: sessions in use, the maximum since start and the refused ones (no entry
+ * available, or a per-host or port limit) */
+void nat_usage(unsigned long *inuse, unsigned long *maxuse, unsigned long *refused)
+{
+	*inuse = nat_stats.ns_inuse;
+	*maxuse = nat_stats.ns_maxuse;
+	*refused = nat_stats.ns_memfail + nat_stats.ns_badnat;
+}

@@ -20,7 +20,9 @@
  *                 with nonce_m as associated data: an old answer, and the command in it,
  *                 cannot be replayed
  *   package       "#GROUP_SET=<set>" (the manifest) then NAME=value for every shared
- *                 setting. Per-network items of ';' lists are NAME#n (WLN_AuthMode#3);
+ *                 setting. The SYS_DEVn keys travel as SYS_DEVNn: 3.6.24 and older cannot
+ *                 read their entries, ignore the name and keep their own list; their
+ *                 SYS_DEV1..12 are still accepted. Per-network items of ';' lists are NAME#n (WLN_AuthMode#3);
  *                 NET_ON#n and NET_OFF#n say whether network n exists and is switched on.
  *
  * Sealing is ChaCha20-Poly1305 (crypto/aead.c) with a key derived from the group
@@ -175,6 +177,15 @@ int group_accept_parse(const char *s, struct group_set *g)
 	return group_set_parse(s, g);
 }
 
+int group_restart_when(const char *s)
+{
+	if (s && !strcmp(s, "1"))
+		return GROUP_RESTART_SCHEDULED;
+	if (s && !strcmp(s, "2"))
+		return GROUP_RESTART_MANUAL;
+	return GROUP_RESTART_NOW;
+}
+
 void group_set_and(const struct group_set *a, const struct group_set *b, struct group_set *out)
 {
 	struct group_set r;
@@ -192,12 +203,18 @@ typedef int (*grp_key_cb)(void *ctx, const char *name, unsigned cat);
 /* the settings of a category without networks; NULL-terminated */
 static const char *const grp_clients[] = { "SYS_DEV1", "SYS_DEV2", "SYS_DEV3", "SYS_DEV4",
 	"SYS_DEV5", "SYS_DEV6", "SYS_DEV7", "SYS_DEV8", "SYS_DEV9", "SYS_DEV10", "SYS_DEV11", "SYS_DEV12",
+	"SYS_DEV13", "SYS_DEV14", "SYS_DEV15", "SYS_DEV16",
 	"SYS_WIFI_ALLOWNET", "SYS_RSSI_MIN", "SYS_RSSI_NET", "SYS_RATE_DOWN", "SYS_RATE_UP", NULL };
 /* the SYS_DEV names are DEV_KEYS (wifi_acl.h) and the other 5 entries and the NULL follow them */
 typedef char grp_clients_keys[(sizeof(grp_clients) / sizeof(grp_clients[0]) == DEV_KEYS + 6) ? 1 : -1];
-/* the devices list in a package, every key full ("SYS_DEVnn=" + 255 + newline), stays within a third of
+/* the devices list in a package, every key full ("SYS_DEVNnn=" + 255 + newline), stays within a third of
  * GROUP_BLOB_MAX: the rest of the package (Wi-Fi, firewall, ...) keeps its room */
-typedef char grp_devices_margin[(DEV_KEYS * (10 + ACL_KEY_LEN + 1) <= GROUP_BLOB_MAX / 3) ? 1 : -1];
+typedef char grp_devices_margin[(DEV_KEYS * (11 + ACL_KEY_LEN + 1) <= GROUP_BLOB_MAX / 3) ? 1 : -1];
+/* name of the SYS_DEVn keys in a package: a member that cannot read the entries of this
+ * format must not overwrite its list with them (it would end up empty, blocks included) */
+#define GRP_DEV_WIRE	"SYS_DEVN"
+/* SYS_DEV keys of a package that uses the key names themselves (3.6.24 and older) */
+#define GRP_DEV_OLD_KEYS	12
 /* LED and button pins: every node of a group is the same board */
 static const char *const grp_time[] = { "SYS_TZ_OFFSET", "SYS_LED", "SYS_LED1", "SYS_LED2", "SYS_LED3",
 	"SYS_LED4", "SYS_LED5", "SYS_BTN_RST", "SYS_BTN1", "SYS_BTN2", NULL };
@@ -468,7 +485,10 @@ static int grp_build_cb(void *ctx, const char *name, unsigned cat)
 	for (k = 0; val[k]; k++)
 		if (val[k] == '\n' || val[k] == '\r')
 			val[k] = ' ';
-	k = snprintf(b->out + b->len, b->size - b->len, "%s=%s\n", name, val);
+	if (!strncmp(name, "SYS_DEV", 7))
+		k = snprintf(b->out + b->len, b->size - b->len, GRP_DEV_WIRE "%s=%s\n", name + 7, val);
+	else
+		k = snprintf(b->out + b->len, b->size - b->len, "%s=%s\n", name, val);
 	/* the C library returns the length the text needs, this firmware's snprintf the number of
 	 * characters written (at most size - 1): k >= room - 1 is a full buffer in both */
 	if (k < 0 || k >= b->size - b->len - 1) {
@@ -501,7 +521,7 @@ int group_build(const struct group_set *g, group_get_fn get, char *out, int size
 
 /* ---------------- a member applies a package ---------------- */
 
-/* the member's Wi-Fi uplink repeats shared network n (same name before the package): it
+/* the member's Wi-Fi uplink repeats shared network n (same name and password before the package): it
  * follows that network's new name, password and security */
 static int grp_uplink_follow(int n, char lists[GRP_LISTS][256], group_get_fn get, group_set_fn set)
 {
@@ -538,8 +558,17 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 	unsigned on_mask = 0, on_val = 0, off_mask = 0, off_val = 0;
 	const char *p = blob, *end = blob + len;
 	int first = 1, i, follow = 0;
+	/* networks with a new name, password or security; any other Wi-Fi change sets nowait */
+	unsigned renamed = 0;
+	int nowait = 0, old_count;
+	char old_off[32];
+	/* the devices list came under the key names: a controller with GRP_DEV_OLD_KEYS keys */
+	int dev_old = 0, dev_new = 0;
 
 	memset(r, 0, sizeof *r);
+	if (get("WLN_BssidNum", cur, sizeof cur) < 0) cur[0] = 0;
+	old_count = cur[0] ? atoi(cur) : 1;
+	if (get("SYS_NET_OFF", old_off, sizeof old_off) < 0) old_off[0] = 0;
 	for (i = 0; i < GRP_LISTS; i++) {
 		if (get(grp_lists[i].name, orig[i], sizeof orig[i]) < 0)
 			orig[i][0] = 0;
@@ -572,17 +601,31 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 				r->used = r->got;
 			if (r->used.cats & GROUP_C_WIFI) {
 				/* which accepted network the Wi-Fi uplink repeats, before anything changes */
-				char ap[64], en[8];
+				char ap[64], en[8], appsk[260];
 				int n;
 				if (get("WLN_ApCliEnable", en, sizeof en) < 0) en[0] = 0;
 				if (get("WLN_ApCliSsid", ap, sizeof ap) < 0) ap[0] = 0;
+				if (get("WLN_ApCliWPAPSK", appsk, sizeof appsk) < 0) appsk[0] = 0;
 				for (n = 1; atoi(en) && ap[0] && n <= GROUP_NET_MAX && !follow; n++) {
 					char name[16];
 					if (!(r->used.nets & (1u << (n - 1))))
 						continue;
 					sprintf(name, "WLN_SSID%d", n);
 					if (get(name, cur, sizeof cur) < 0) cur[0] = 0;
-					if (!strcmp(cur, ap))
+					if (strcmp(cur, ap))
+						continue;
+					/* the main router may use the same name with its own password. An
+					 * open network and an open uplink have none, whatever key is stored */
+					{
+						char modes[256], mode[32], upmode[32];
+						if (get("WLN_AuthMode", modes, sizeof modes) < 0) modes[0] = 0;
+						grp_item(mode, sizeof mode, modes, n - 1, "OPEN");
+						if (get("WLN_ApCliAuthMode", upmode, sizeof upmode) < 0) upmode[0] = 0;
+						sprintf(name, "WLN_WPAPSK%d", n);
+						if (get(name, cur, sizeof cur) < 0) cur[0] = 0;
+						if (strcmp(cur, appsk) && (strcmp(mode, "OPEN") || strcmp(upmode, "OPEN")))
+							continue;
+					}
 						follow = n;
 				}
 			}
@@ -596,6 +639,11 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 			continue;
 		}
 		*val++ = 0;
+		if (!strncmp(line, GRP_DEV_WIRE, 8) && grp_num_is(line + 8, 1, DEV_KEYS, "")) {
+			memmove(line + 7, line + 8, strlen(line + 8) + 1);
+			dev_new = 1;
+		} else if (!strncmp(line, "SYS_DEV", 7) && grp_num_is(line + 7, 1, DEV_KEYS, ""))
+			dev_old = 1;
 		cat = grp_key_cat(&r->used, line);
 		if (!cat) {
 			if (grp_key_cat(&r->got, line))
@@ -623,8 +671,14 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 			if (li < 0)
 				continue;
 			grp_item(cur, sizeof cur, lists[li], n - 1, grp_lists[li].pad);
-			if (strcmp(cur, val) && grp_item_set(lists[li], sizeof lists[li], n - 1, val, grp_lists[li].pad))
+			if (!strcmp(cur, val))
+				continue;
+			if (grp_item_set(lists[li], sizeof lists[li], n - 1, val, grp_lists[li].pad))
 				return -1;
+			if (!strcmp(line, "WLN_AuthMode") || !strcmp(line, "WLN_EncrypType"))
+				renamed |= bit;
+			else
+				nowait = 1;
 			continue;
 		}
 		if (get(line, cur, sizeof cur) < 0)
@@ -634,9 +688,29 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 		if (set(line, val) < 0)
 			return -1;
 		r->changed |= cat;
+		if (cat != GROUP_C_WIFI)
+			continue;
+		if (!strncmp(line, "WLN_SSID", 8))
+			renamed |= 1u << (atoi(line + 8) - 1);
+		else if (!strncmp(line, "WLN_WPAPSK", 10))
+			renamed |= 1u << (atoi(line + 10) - 1);
+		else
+			nowait = 1;
 	}
 	if (first)
 		return -1;
+	/* an old controller's list replaces the whole one: entries left in the keys it does not
+	 * have could allow a device it blocks */
+	if (dev_old && !dev_new && (r->used.cats & GROUP_C_CLIENTS))
+		for (i = GRP_DEV_OLD_KEYS + 1; i <= DEV_KEYS; i++) {
+			char name[16];
+			sprintf(name, "SYS_DEV%d", i);
+			if (get(name, cur, sizeof cur) < 0 || !cur[0])
+				continue;
+			if (set(name, "") < 0)
+				return -1;
+			r->changed |= GROUP_C_CLIENTS;
+		}
 	for (i = 0; i < GRP_LISTS; i++)
 		if (strcmp(lists[i], orig[i])) {
 			if (set(grp_lists[i].name, lists[i]) < 0)
@@ -686,6 +760,7 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 			if (set("WLN_BssidNum", c) < 0)
 				return -1;
 			r->changed |= GROUP_C_WIFI;
+			nowait = 1;
 		}
 	}
 	if (follow && (r->changed & GROUP_C_WIFI)) {
@@ -694,6 +769,27 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 			return -1;
 		if (k)
 			r->changed |= GROUP_C_UPLINK;
+	}
+	if (r->changed & GROUP_C_WIFI) {
+		/* until the restart the old name and password stay: only harmless on a network
+		 * that is on before and after and has no schedule to bring it up later */
+		char now_off[32], c[16], name[24], sched[16];
+		int count, n;
+
+		if (get("WLN_BssidNum", c, sizeof c) < 0) c[0] = 0;
+		count = c[0] ? atoi(c) : 1;
+		if (get("SYS_NET_OFF", now_off, sizeof now_off) < 0) now_off[0] = 0;
+		for (n = 1; n <= GROUP_NET_MAX; n++) {
+			if (!(renamed & (1u << (n - 1))))
+				continue;
+			sprintf(name, "SYS_NET%d_SCHED", n);
+			sched[0] = 0;
+			if (n >= 2 && get(name, sched, sizeof sched) < 0) sched[0] = 0;
+			if (n > old_count || n > count || grp_in_numlist(old_off, n) || grp_in_numlist(now_off, n) || sched[0])
+				nowait = 1;
+		}
+		if (nowait || (r->changed & GROUP_C_NETOFF))
+			r->changed |= GROUP_C_NOWAIT;
 	}
 	return 0;
 }
@@ -1501,6 +1597,15 @@ static unsigned g_gap;
 static int g_err;			/* member: the last transfer or apply failed */
 static volatile int g_wake, g_sync, g_ann_now;
 static long g_reboot_at, g_ident_until;
+/* member: Wi-Fi changes saved and not active yet: 1 waiting, 2 restart asked (still shown,
+ * should the restart be refused). In RAM only: any restart applies the settings */
+static int g_restart_pending;
+/* controller: its own restart waits for the members until this time (0: no wait), so those
+ * that reach it over Wi-Fi get the new password while the old one still works */
+static volatile long g_wait_until;
+static volatile int g_reboot_wanted;		/* restart asked, sent when the wait ends */
+static unsigned char g_wifi_ref[16];		/* shared names, passwords and security already saved */
+static int g_have_wifi_ref;
 static int g_started;
 static cyg_handle_t g_handle;
 static cyg_thread g_obj;
@@ -1714,6 +1819,120 @@ static int grp_package(char *buf)
 	return group_build(&g_set, grp_get, buf, GROUP_BLOB_MAX);
 }
 
+/* digest of what a member needs to stay connected to the shared networks */
+static void grp_wifi_digest(unsigned char out[16])
+{
+	static const char *const lists_name[] = { "WLN_AuthMode", "WLN_EncrypType" };
+	static const char *const pad[] = { "OPEN", "NONE" };
+	char lists[2][256], name[16], buf[16 + 2 * 260 + 2 * 32];
+	int n, i;
+
+	memset(out, 0, 16);
+	if (!(g_set.cats & GROUP_C_WIFI))
+		return;
+	for (i = 0; i < 2; i++)
+		if (grp_get(lists_name[i], lists[i], sizeof lists[i]) < 0)
+			lists[i][0] = 0;
+	for (n = 1; n <= GROUP_NET_MAX; n++) {
+		int len = 16;
+
+		if (!(g_set.nets & (1u << (n - 1))))
+			continue;
+		memcpy(buf, out, 16);
+		for (i = 0; i < 2; i++) {
+			char val[260];
+
+			sprintf(name, i ? "WLN_WPAPSK%d" : "WLN_SSID%d", n);
+			if (grp_get(name, val, sizeof val) < 0)
+				val[0] = 0;
+			len += snprintf(buf + len, sizeof buf - len, "%s\n", val);
+		}
+		for (i = 0; i < 2; i++) {
+			char item[32];
+
+			grp_item(item, sizeof item, lists[i], n - 1, pad[i]);
+			len += snprintf(buf + len, sizeof buf - len, "%s\n", item);
+		}
+		group_hash(buf, len, out);
+	}
+}
+
+/* controller, called with the settings lock held. save 0: a change about to be saved, which
+ * arms the wait when it renames a shared network or changes its password or security */
+static void grp_wait_track(int save)
+{
+	static unsigned char armed[16];		/* what the running wait was started for */
+	unsigned char d[16];
+
+	grp_wifi_digest(d);
+	if (!g_have_wifi_ref || (save && !g_wait_until && !cfg_user_unsaved)) {
+		memcpy(g_wifi_ref, d, 16);
+		g_have_wifi_ref = 1;
+	} else if (!save && memcmp(g_wifi_ref, d, 16) && (!g_wait_until || memcmp(armed, d, 16))) {
+		/* the reference stays old while waiting: without armed, a later save that leaves
+		 * the shared networks as they are would extend the wait */
+		memcpy(armed, d, 16);
+		g_wait_until = grp_now() + GROUP_REBOOT_WAIT_S;
+		g_ann_now = 1;		/* goes out as soon as the change is saved */
+	}
+}
+
+/* the shared Wi-Fi networks, bit 0: network 1 */
+unsigned group_shared_nets(void)
+{
+	return (g_set.cats & GROUP_C_WIFI) ? g_set.nets : 0;
+}
+
+/* controller: seconds the restart still waits, 0 when no member is left to wait for. Every
+ * active member with a Wi-Fi uplink counts until it announces the new package */
+int group_wait_left(void)
+{
+	long now = grp_now();
+	int i;
+
+	if (!g_wait_until || now >= g_wait_until || g_role != GROUP_ROLE_CONTROLLER)
+		return 0;
+	for (i = 0; i < GROUP_PEERS; i++) {
+		struct grp_peer *p = group_peer_best(g_peers[i], now);
+
+		if (p && grp_path_fresh(p, now) && p->a.role == GROUP_ROLE_MEMBER && p->a.uplink == 2
+		    && memcmp(p->a.hash, g_hash, 16))
+			return (int)(g_wait_until - now);
+	}
+	return 0;
+}
+
+/* restart after a settings change: at once, or from the group thread when the members are done */
+void group_reboot(void)
+{
+	int left = g_started ? group_wait_left() : 0;
+
+	if (left) {
+		g_reboot_wanted = 1;
+		diag_printf("group: restart waits for the members (at most %d s)\n", left);
+		return;
+	}
+	g_wait_until = 0;
+	mon_snd_cmd(MON_CMD_REBOOT);
+}
+
+static void grp_wait_tick(long now)
+{
+	if (g_reboot_wanted && !group_wait_left()) {
+		g_reboot_wanted = 0;
+		g_wait_until = 0;
+		mon_snd_cmd(MON_CMD_REBOOT);
+	} else if (g_wait_until && now >= g_wait_until)
+		g_wait_until = 0;
+}
+
+/* a change being applied holds back announcements and transfers, except while it waits for
+ * the members (the settings are saved by then, or cfg_user_unsaved still holds them back) */
+static int grp_busy(void)
+{
+	return wifi_ui_is_busy() && !g_wait_until;
+}
+
 /* controller: a new generation when the package changed; member: the hash of its accepted part */
 /* the package in buf (its length; -1 when none is built) and its hash; a controller
  * publishes a new generation when the package changed. save 0: the new generation is only
@@ -1745,6 +1964,7 @@ static int grp_refresh2(char *buf, int save)
 		group_cfg_unlock();
 		return n;
 	}
+	grp_wait_track(save);
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_GEN, v, sizeof v);
 	group_gen_parse(v, &gen, stored, NULL);
@@ -2012,6 +2232,9 @@ static void grp_announce(int s)
 	a.uplink = atoi(v) ? 2 : 1;
 	a.gen = g_gen;
 	memcpy(a.hash, g_role == GROUP_ROLE_MEMBER ? g_ctl_hash : g_hash, 16);
+	/* the controller restarts once it sees its hash: not before the package is in the flash */
+	if (g_role == GROUP_ROLE_MEMBER && g_retry.pending)
+		memset(a.hash, 0, 16);
 	grp_mac(a.mac);
 	a.uptime = (unsigned long)grp_now();
 	CFG_get_strn(CFG_SYS_MDNS_NAME, a.name, sizeof a.name);
@@ -2292,7 +2515,7 @@ static void grp_serve(int ls, char *buf)
 	n = grp_refresh(buf);
 	/* a change not saved (yet, or because the save failed): its generation is only in RAM, the
 	 * member asks again. Checked after grp_refresh, which waits for the POST making the change */
-	if (!group_publish_ok(wifi_ui_is_busy(), cfg_user_unsaved)) {
+	if (!group_publish_ok(grp_busy(), cfg_user_unsaved)) {
 		close(s);
 		return;
 	}
@@ -2378,6 +2601,57 @@ static void grp_run_cmd(int cmd)
 	snprintf(g_last + strlen(g_last), sizeof g_last - strlen(g_last), "; %s asked by the controller", grp_cmd_name(cmd));
 }
 
+static int grp_restart_when(void)
+{
+	char v[96];
+
+	v[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_RESTART, v, sizeof v);
+	return group_restart_when(v);
+}
+
+/* member: restart for the Wi-Fi networks, not every member at the same moment */
+static void grp_restart_soon(void)
+{
+	unsigned char rnd = 0;
+
+	x_getrandom(&rnd, 1);
+	g_reboot_at = grp_now() + 5 + rnd % 26;
+}
+
+/* member: Wi-Fi networks change at boot. The restart can be left for later only when nothing
+ * but names, passwords and security of networks that are on changed (GROUP_C_NOWAIT): the
+ * running firmware applies on/off, schedules and firewall rules from the new settings. A
+ * followed uplink cannot wait either: the device upstream has the new password */
+static void grp_wifi_restart(unsigned changed)
+{
+	if (!(changed & (GROUP_C_UPLINK | GROUP_C_NOWAIT)) && grp_restart_when() != GROUP_RESTART_NOW) {
+		g_restart_pending = 1;
+		return;
+	}
+	grp_restart_soon();
+}
+
+/* a network switched on or off while changes wait would go on air with the old values */
+void group_restart_if_pending(void)
+{
+	if (!g_restart_pending || g_reboot_at)
+		return;
+	grp_restart_soon();
+	diag_printf("group: restarting for the pending Wi-Fi changes\n");
+}
+
+/* member: the option was set back to "at once" while changes were waiting */
+static void grp_restart_option(void)
+{
+	if (g_restart_pending != 1 || grp_restart_when() != GROUP_RESTART_NOW)
+		return;
+	g_restart_pending = 2;
+	if (!g_reboot_at)
+		grp_restart_soon();
+	diag_printf("group: restarting for the pending Wi-Fi changes\n");
+}
+
 /* member: what the settings of an applied package need, once they are saved */
 static void grp_after_save(unsigned changed)
 {
@@ -2399,12 +2673,10 @@ static void grp_after_save(unsigned changed)
 		wlan_apply_runtime();
 		sched_net_apply();
 	}
-	if (changed & GROUP_C_WIFI) {
-		unsigned char rnd = 0;
-		x_getrandom(&rnd, 1);
-		/* Wi-Fi networks change at boot; not every member at the same moment */
-		g_reboot_at = grp_now() + 5 + rnd % 26;
-	}
+	if (changed & GROUP_C_WIFI)
+		grp_wifi_restart(changed);
+	else if (changed & GROUP_C_NETOFF)
+		group_restart_if_pending();
 }
 
 /* member: the stored role and key still allow the package fetched with g_key; called with the
@@ -2447,9 +2719,11 @@ static int grp_save_retry(long now)
 	g_err = 0;
 	changed = g_unsaved;
 	g_unsaved = 0;
-	snprintf(g_last, sizeof g_last, "generation %lu saved%s", g_gen, changed & GROUP_C_WIFI ? ", restarting" : "");
+	g_ann_now = 1;		/* a controller may be waiting for it */
 	diag_printf("group: settings of generation %lu saved\n", g_gen);
 	grp_after_save(changed);
+	snprintf(g_last, sizeof g_last, "generation %lu saved%s", g_gen,
+		 !(changed & GROUP_C_WIFI) ? "" : g_reboot_at ? ", restarting" : ", restart pending");
 	return 1;
 }
 
@@ -2576,16 +2850,19 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	g_err = 0;
 	if (g_join_res == GRP_J_NOMATCH || g_join_res == GRP_J_NOGROUP)
 		g_join_res = GRP_J_NONE;	/* the group answers: the old search result is moot */
+	g_ann_now = 1;		/* a controller may be waiting for it */
 	grp_after_save(r.changed);
 	if (!r.used.cats)
 		snprintf(g_last, sizeof g_last, "generation %lu: nothing accepted (paused)", gen);
 	else if (r.changed & GROUP_C_ALL)
 		snprintf(g_last, sizeof g_last, "generation %lu applied (%s)%s%s", gen, v,
-			 r.changed & GROUP_C_UPLINK ? ", uplink follows" : "", r.changed & GROUP_C_WIFI ? ", restarting" : "");
+			 r.changed & GROUP_C_UPLINK ? ", uplink follows" : "",
+			 !(r.changed & GROUP_C_WIFI) ? "" : g_reboot_at ? ", restarting" : ", restart pending");
 	else
 		snprintf(g_last, sizeof g_last, "generation %lu: nothing to change", gen);
 	diag_printf("group: generation %lu from %s: %s%s\n", gen, inet_ntoa(ia),
-		    r.changed & GROUP_C_WIFI ? "applied, restarting for the Wi-Fi networks" : r.changed ? "applied" : "nothing to change",
+		    !(r.changed & GROUP_C_WIFI) ? r.changed ? "applied" : "nothing to change" :
+		    g_reboot_at ? "applied, restarting for the Wi-Fi networks" : "applied, restart pending for the Wi-Fi networks",
 		    r.changed & GROUP_C_UPLINK ? " (the uplink follows the shared network)" : "");
 	grp_run_cmd(cmd);
 }
@@ -2692,6 +2969,7 @@ static void group_thread(cyg_addrword_t arg)
 			restart_reason_set(RR_GROUP, 0);
 			mon_snd_cmd(MON_CMD_REBOOT);
 		}
+		grp_wait_tick(now);
 		grp_identify_tick(now);
 		if ((g_join_res == GRP_J_NOMATCH || g_join_res == GRP_J_NOGROUP) && group_join_res_stale(now, g_join_res_at, GROUP_JOIN_RES_S))
 			g_join_res = GRP_J_NONE;
@@ -2699,8 +2977,10 @@ static void group_thread(cyg_addrword_t arg)
 			int was = g_role;
 			g_wake = 0;
 			grp_load_cfg();
+			grp_restart_option();
 			if (was != g_role) {
 				memset(g_peers, 0, sizeof g_peers);
+				g_have_wifi_ref = 0;
 				cyg_scheduler_lock();
 				memset(g_cmds, 0, sizeof g_cmds);
 				cyg_scheduler_unlock();
@@ -2756,7 +3036,7 @@ static void group_thread(cyg_addrword_t arg)
 		/* a controller does not announce a generation it will not serve yet; g_ann_now and
 		 * last_ann stay, so the announcement goes out as soon as the change is saved */
 		if (g_have_key && (g_ann_now || now - last_ann >= GROUP_ANNOUNCE_S)
-		    && !(g_role == GROUP_ROLE_CONTROLLER && !group_publish_ok(wifi_ui_is_busy(), cfg_user_unsaved))) {
+		    && !(g_role == GROUP_ROLE_CONTROLLER && !group_publish_ok(grp_busy(), cfg_user_unsaved))) {
 			g_ann_now = 0;
 			grp_announce(us);
 			last_ann = now;
@@ -2925,6 +3205,11 @@ int group_reboot_minutes(void)
 	return group_reboot_offset(mac);
 }
 
+int group_restart_pending(void)
+{
+	return g_restart_pending != 0;
+}
+
 int group_state_json(char *buf, int size)
 {
 	static const char *const roles[] = { "off", "controller", "member" };
@@ -2975,6 +3260,7 @@ int group_state_json(char *buf, int size)
 		group_set_format(&s, v, sizeof v);
 	}
 	GRP_JADD(j, ",\"accept\":\"%s\"", v);
+	GRP_JADD(j, ",\"restart_when\":%d,\"restart_pending\":%s", grp_restart_when(), g_restart_pending ? "true" : "false");
 	grp_hex(h, g_role == GROUP_ROLE_MEMBER ? g_ctl_hash : g_hash, 4);
 	GRP_JADD(j, ",\"gen\":%lu,\"hash\":\"%s\",\"gap\":%u,\"local\":%s,\"last\":", g_gen, h, g_gap, grp_local_changed() ? "true" : "false");
 	grp_jstr(j, g_last);

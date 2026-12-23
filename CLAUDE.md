@@ -20,10 +20,10 @@ They take precedence over the general AZ guidelines.
 ### Code
 - On the lines you touch, follow the file's style: SDK C with tabs and braces as in the file; page JavaScript ES5, no frameworks.
 - **Line endings:** the repository is all LF (`.gitattributes` `* text=auto eol=lf`, local `core.autocrlf=false`): do not reintroduce CRLF.
-- **Log messages:** if you change a `diag_printf` string, also update the page filters that recognise it (for example `logNoise` in `index.js`).
+- **Log messages:** if you change a `diag_printf` string, also update the page filters that recognise it (for example `logNoise` in `maint.js`).
 - **Web pages:** every file in `websrc/web/` must stay under `LVWR_ZWEB_PAGE_MAX` (192 KB). Above it the server answers 500 and `_misc/tools/build.sh` stops the build.
 - **Configuration key indexes:** fixed, never reused. A new key must be added in three places:
-  - `include/cfg_id.h`, next free `CFG_SYS_` index (currently used up to 229);
+  - `include/cfg_id.h`, next free `CFG_SYS_` index (currently used up to 241);
   - `cfg/cfg_data.c`;
   - `config/ap_router/outline/profile.txt`, with an empty default if possible.
 - **Backward compatibility:** not needed with old keys or old hashes, unless told otherwise.

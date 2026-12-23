@@ -17,10 +17,19 @@
 #define CFG_SYS_DEV10	9
 #define CFG_SYS_DEV11	10
 #define CFG_SYS_DEV12	11
-#define CFG_SYS_WIFI_ALLOWNET	12
-static char cfg[13][257];
+#define CFG_SYS_DEV13	12
+#define CFG_SYS_DEV14	13
+#define CFG_SYS_DEV15	14
+#define CFG_SYS_DEV16	15
+#define CFG_SYS_WIFI_ALLOWNET	16
+#define CFG_LAN_IP	17
+#define CFG_LAN_MSK	18
+static char cfg[19][257];
 static int CFG_get_str(int id, char *v) { strcpy(v, cfg[id]); return 0; }
 static int CFG_set_str(int id, char *v) { strcpy(cfg[id], v); return 0; }
+#define diag_printf(...) ((void)0)
+int net_extra_bridge_base(void) { return 0; }
+int net_extra_routed(int n, unsigned long *ip, unsigned long *mask) { (void)n; (void)ip; (void)mask; return 0; }
 int wlan_net_off(int n) { (void)n; return 0; }
 
 #include "../ra305x_ap_adv/ra305x_router/init/wifi_acl.c"
