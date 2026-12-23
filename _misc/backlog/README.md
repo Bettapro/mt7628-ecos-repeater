@@ -4,7 +4,7 @@ Updated 23/12/2026, after development on a branch: changes not released and not 
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 130. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 131. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
@@ -20,13 +20,13 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BN125](BN125.md) | DHCP server: unchecked message type and host name written over a literal | Built, not yet tested | P2 | to test |
 | [BW126](BW126.md) | Networks 2+ can stay without beacons after a DMA reset | Built, not yet tested | P2 | to test |
 | [BU127](BU127.md) | Every networks save erases UPLINK_BSSID | Built, not yet tested | P2 | to test |
-| [BS101](BS101.md) | Telnet and log leftovers of the console review | Light | P4 | to do |
+| [BS101](BS101.md) | Telnet and log leftovers of the console review | Light | P4 | partly done |
 | [BS017](BS017.md) | From the survey: `sched_net_apply` without a lock between... | Light | P2 | to test |
 | [VN018](VN018.md) | Tests still to do on the device: B8/B9 (a drop rule on an... | Light | P3 | to test |
 | [BW019](BW019.md) | Network 1 key mismatch after saving with a second network... | Light | P2 | observe |
 | [BN020](BN020.md) | When the first DNS changes, clients of NAT networks keep... | Light | P2 | to test |
 | [BU023](BU023.md) | Graphic glitch on the Status page | Light | P3 | to test |
-| [EN024](EN024.md) | DHCP of the NAT networks is not configurable... | Light | P3 | to do |
+| [EN024](EN024.md) | DHCP of the NAT networks is not configurable... | Light | P3 | partly done |
 | [EU025](EU025.md) | Page layout: the "Who may connect" part of the "Client... | Light | P3 | to test |
 | [VN026](VN026.md) | Load test with many clients, to be done on another device... | Light | P3 | to test |
 | [EG027](EG027.md) | Cards managed by the group (member device): today a yellow... | Light | P3 | to test |
@@ -36,7 +36,7 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [VN033](VN033.md) | Per-client speed limit on NAT networks | Light | P2 | to test |
 | [VW034](VW034.md) | "lvwr: ps retrieve failed" frequency | Light | P2 | to test |
 | [IW036](IW036.md) | `late` spikes in `txd diag` (not corruption): `late` counts... | Light | P3 | to do |
-| [EG039](EG039.md) | Group NAT networks: one address plan for the whole group, a... | Light | P3 | to do |
+| [EG039](EG039.md) | Group NAT networks: clients moving between units | Light | P3 | partly done |
 | [BS041](BS041.md) | Telnet misbehaves with PuTTY (owner, 12/12/2026; screenshot... | Light | P3 | to test |
 | [EU043](EU043.md) | Page lists as their own file (follow-up of the `index.js`... | Light | P4 | to do |
 | [VN044](VN044.md) | NAT networks with a client were never tested in router or... | Light | P3 | to test |
@@ -48,8 +48,8 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [VW056](VW056.md) | Check `CW_SETTLE_S` (5 s) with a wrong password on other... | Light | P4 | to test |
 | [VS058](VS058.md) | Memory measures (test unit, 3.6.22 builds) | Light | P3 | to test |
 | [BG098](BG098.md) | Generation N+1 kept only in RAM after a failed save or with `SAVE=0`... | Light | P3 | to test |
-| [BS102](BS102.md) | HTTP: slow or never-closing clients can hold the only worker or the sockets | Light | P2 | partly done |
-| [BU104](BU104.md) | Per-client traffic counter is 32 bit and restarts past 4 GB | Light | P4 | to do |
+| [BS102](BS102.md) | HTTP: slow or never-closing clients can hold the only worker or the sockets | Light | P2 | to test |
+| [BU104](BU104.md) | Per-client and WireGuard traffic totals are 32 bit and restart past 4 GB | Light | P4 | to test |
 | [BS106](BS106.md) | Settings restore accepts a truncated file, backup can be short | Light | P2 | to test |
 | [BS107](BS107.md) | One failed settings save after a power loss between two records | Light | P4 | to test |
 | [BN108](BN108.md) | WireGuard WSS mode: the watchdog is not reached while DNS fails | Light | P2 | to test |
@@ -67,6 +67,7 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BN128](BN128.md) | Saved DHCP leases can fill the settings window in router mode | Light | P3 | to test |
 | [BS129](BS129.md) | CFG_set2 appends to the factory block without a size check | Light | P4 | to test |
 | [BN130](BN130.md) | DHCP option parsing reads past the options and skips wrongly | Light | P4 | to test |
+| [BN131](BN131.md) | WireGuard: the wg0 interface can be attached twice | Light | P4 | to do |
 | [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 | to do |
 | [EG062](EG062.md) | Group member restart (owner request 10/12/2026): a member... | Medium | P3 | to do |
 | [ES063](ES063.md) | Behaviour tests instead of source assertions, most valuable... | Medium | P2 | partly done |
