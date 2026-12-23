@@ -1,6 +1,6 @@
 # Open items (backlog)
 
-Updated 23/12/2026: 3.6.24 released, so far installed only on the test unit.
+Updated 23/12/2026: 3.6.24 released, installed on the test unit and on one production unit.
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
