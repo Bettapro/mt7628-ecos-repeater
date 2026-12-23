@@ -18,6 +18,8 @@ Work diary: flash backup, analysis and testing of the firmware
 | Reset button | **GPIO38**, active low (not GPIO45 as on the repo's HX7628_L2) |
 | WPS button | **GPIO45** (found with `button test`, 07/12/2026); GPIO45-46 are the UART1 group |
 
+Wi-Fi radio (MCU) firmware: the E2 build in use is `20150625211422` (`ra305x_drivers/Jedi_7628/embedded/include/mcu/mt7628_e2_firmware.h`, 63536 bytes). A newer one, `20151201183641`, is `firmware/mt7628_e2.bin` in `openwrt/mt76` (binary redistribution allowed by its `firmware/LICENSE`): never tried, benefit unknown; try it only if Wi-Fi problems point at the radio, on the test unit with Test in RAM.
+
 ## Flash layout
 
 | Offset | Size | Contents |
