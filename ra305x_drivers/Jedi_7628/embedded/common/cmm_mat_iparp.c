@@ -177,6 +177,8 @@ static NDIS_STATUS IPMacTableUpdate(
 
 	hashIdx = MAT_IP_ADDR_HASH_INDEX(ipAddr);
 
+	/* against the sweep and the other users of the table */
+	NdisAcquireSpinLock(&pMatCfg->MATDBLock);
 	pEntry = pPrev = pIPMacTable->hash[hashIdx];
 	while(pEntry)
 	{
@@ -192,6 +194,7 @@ static NDIS_STATUS IPMacTableUpdate(
 			/* compare is useless. So we directly copy it into the entry. */
 			NdisMoveMemory(pEntry->macAddr, pMacAddr, 6);
 			pEntry->lastTime = now;
+			NdisReleaseSpinLock(&pMatCfg->MATDBLock);
 			return TRUE;
 		}
 		else
@@ -246,10 +249,42 @@ static NDIS_STATUS IPMacTableUpdate(
 
 		pMatCfg->nodeCount++;
 
+		NdisReleaseSpinLock(&pMatCfg->MATDBLock);
 		return TRUE;
 	}
 
+	NdisReleaseSpinLock(&pMatCfg->MATDBLock);
+
 	return FALSE;
+}
+
+
+VOID IPMacTableSweep(MAT_STRUCT *pMatCfg, ULONG now)
+{
+	IPMacMappingTable *pTable;
+	IPMacMappingEntry *pEntry, **ppLink;
+	INT i;
+
+	pTable = (IPMacMappingTable *)pMatCfg->MatTableSet.IPMacTable;
+	if ((!pTable) || (!pTable->valid))
+		return;
+
+	/* the last bucket holds the broadcast entry, which never ages */
+	for (i = 0; i < MAT_MAX_HASH_ENTRY_SUPPORT; i++)
+	{
+		ppLink = &pTable->hash[i];
+		while ((pEntry = *ppLink) != NULL)
+		{
+			if (RTMP_TIME_AFTER(now, pEntry->lastTime + MAT_TB_ENTRY_AGEOUT_TIME))
+			{
+				*ppLink = pEntry->pNext;
+				MATDBEntryFree(pMatCfg, (PUCHAR)pEntry);
+				pMatCfg->nodeCount--;
+			}
+			else
+				ppLink = &pEntry->pNext;
+		}
+	}
 }
 
 

@@ -174,6 +174,7 @@ typedef struct _MAT_STRUCT_
 	BOOLEAN				bMACRepeaterEn;
 #endif /* MAC_REPEATER_SUPPORT */
 	UINT32				nodeCount;		/* the number of nodes which connect to Internet via us. */
+	ULONG				lastSweep;		/* when the full-table sweep last ran */
 	VOID				*pPriv;
 }MAT_STRUCT;
 
@@ -197,6 +198,13 @@ typedef struct _MATProtoTable
 VOID dumpPkt(PUCHAR pHeader, int len);
 
 /*#define KMALLOC_BATCH */
+
+/* IPv4, IPv6 and PPPoE entries together */
+#define MAT_MAX_NODE_NUM		256
+
+/* free the aged IPv4 / IPv6 entries of every bucket */
+VOID IPMacTableSweep(MAT_STRUCT *pMatCfg, ULONG now);
+VOID IPv6MacTableSweep(MAT_STRUCT *pMatCfg, ULONG now);
 
 PUCHAR MATDBEntryAlloc(
 	IN MAT_STRUCT 	*pMatStruct, 

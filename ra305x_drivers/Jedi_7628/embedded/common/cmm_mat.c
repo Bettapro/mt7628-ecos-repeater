@@ -97,6 +97,26 @@ NDIS_STATUS MATDBEntryFree(
 
 }
 
+#ifndef KMALLOC_BATCH
+/* An insert only ages the bucket it walks, so entries of gone addresses pile up
+ * in the others. Once a second at most: a table full of live entries would be
+ * walked for every packet of a new address. */
+static VOID MATDBSweep(IN MAT_STRUCT *pMatStruct)
+{
+	ULONG now;
+
+	NdisGetSystemUpTime(&now);
+	if (now - pMatStruct->lastSweep < OS_HZ)
+		return;
+	pMatStruct->lastSweep = now;
+
+	NdisAcquireSpinLock(&pMatStruct->MATDBLock);
+	IPMacTableSweep(pMatStruct, now);
+	IPv6MacTableSweep(pMatStruct, now);
+	NdisReleaseSpinLock(&pMatStruct->MATDBLock);
+}
+#endif
+
 PUCHAR MATDBEntryAlloc(IN MAT_STRUCT *pMatStruct, IN UINT32 size)
 {
 #ifdef KMALLOC_BATCH
@@ -112,7 +132,10 @@ PUCHAR MATDBEntryAlloc(IN MAT_STRUCT *pMatStruct, IN UINT32 size)
 #else
 	UCHAR *pPtr = NULL;
 
-	if (pMatStruct->nodeCount >= 128)
+	if (pMatStruct->nodeCount >= MAT_MAX_NODE_NUM)
+		MATDBSweep(pMatStruct);
+
+	if (pMatStruct->nodeCount >= MAT_MAX_NODE_NUM)
 	{
 		return NULL;
 	}
@@ -303,16 +326,17 @@ PUCHAR MATEngineRxHandle(
 		{
 			pHandle = MATProtoTb[i].pHandle;	/* the pHandle must not be null! */
 			pLayerHdr = (pPktHdr + MAT_ETHER_HDR_LEN);
-/*			RTMP_SEM_LOCK(&MATDBLock); */
+			/* pMacAddr points into a table entry: a Tx that preempts
+			 * may free it, so it is copied before the lock is released */
+			NdisAcquireSpinLock(&pAd->MatCfg.MATDBLock);
 			if(pHandle->rx!=NULL)
 				pMacAddr = pHandle->rx((PVOID)&pAd->MatCfg, RTPKT_TO_OSPKT(pPkt), pLayerHdr, NULL);
-/*			RTMP_SEM_UNLOCK(&MATDBLock); */
+			if (pMacAddr)
+				NdisMoveMemory(pPktHdr, pMacAddr, MAC_ADDR_LEN);
+			NdisReleaseSpinLock(&pAd->MatCfg.MATDBLock);
 			break;
 		}
 	}
-
-	if (pMacAddr)
-		NdisMoveMemory(pPktHdr, pMacAddr, MAC_ADDR_LEN);
 
 	return NULL;
 
@@ -375,6 +399,8 @@ NDIS_STATUS MATEngineExit(
 	}
 #endif
 
+	/* the exit handlers free the entries without counting them */
+	pAd->MatCfg.nodeCount = 0;
 	pAd->MatCfg.status = MAT_ENGINE_STAT_EXITED;
 	
 	return TRUE;

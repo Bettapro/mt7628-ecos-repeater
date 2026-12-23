@@ -184,6 +184,34 @@ NDIS_STATUS  dumpIPv6MacTb(
 }
 
 
+VOID IPv6MacTableSweep(MAT_STRUCT *pMatCfg, ULONG now)
+{
+	IPv6MacMappingTable *pTable;
+	IPv6MacMappingEntry *pEntry, **ppLink;
+	INT i;
+
+	pTable = (IPv6MacMappingTable *)pMatCfg->MatTableSet.IPv6MacTable;
+	if ((!pTable) || (!pTable->valid))
+		return;
+
+	/* the last bucket holds the broadcast entry, which never ages */
+	for (i = 0; i < MAT_MAX_HASH_ENTRY_SUPPORT; i++)
+	{
+		ppLink = &pTable->hash[i];
+		while ((pEntry = *ppLink) != NULL)
+		{
+			if (RTMP_TIME_AFTER(now, pEntry->lastTime + MAT_TB_ENTRY_AGEOUT_TIME))
+			{
+				*ppLink = pEntry->pNext;
+				MATDBEntryFree(pMatCfg, (PUCHAR)pEntry);
+				pMatCfg->nodeCount--;
+			}
+			else
+				ppLink = &pEntry->pNext;
+		}
+	}
+}
+
 
 static NDIS_STATUS IPv6MacTableUpdate(
 	IN MAT_STRUCT		*pMatCfg,
@@ -201,6 +229,8 @@ static NDIS_STATUS IPv6MacTableUpdate(
 		return FALSE;
 	
 	hashIdx = MAT_IPV6_ADDR_HASH_INDEX(pIPv6Addr);
+	/* against the sweep and the other users of the table */
+	NdisAcquireSpinLock(&pMatCfg->MATDBLock);
 	pEntry = pPrev = pIPv6MacTable->hash[hashIdx];
 	while(pEntry)
 	{
@@ -214,6 +244,7 @@ static NDIS_STATUS IPv6MacTableUpdate(
 			NdisMoveMemory(pEntry->macAddr, pMacAddr, 6);
 			NdisGetSystemUpTime(&pEntry->lastTime);
 			
+	        NdisReleaseSpinLock(&pMatCfg->MATDBLock);
 	        return TRUE;
 		}
         else
@@ -267,8 +298,11 @@ static NDIS_STATUS IPv6MacTableUpdate(
 		
 		pMatCfg->nodeCount++;
 
+		NdisReleaseSpinLock(&pMatCfg->MATDBLock);
 		return TRUE;
 	}
+
+	NdisReleaseSpinLock(&pMatCfg->MATDBLock);
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("IPv6MacTableUpdate():Insertion failed!\n"));
 	
