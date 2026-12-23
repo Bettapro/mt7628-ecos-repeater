@@ -180,6 +180,9 @@ struct tcpcb {
 	u_long	snd_cwnd_prev;		/* cwnd prior to retransmit */
 	u_long	snd_ssthresh_prev;	/* ssthresh prior to retransmit */
 	u_long	t_badrxtwin;		/* window for retransmit recovery */
+/* connections closed by the application */
+	tcp_seq	t_orphan_una;		/* snd_una at the last progress */
+	u_int	t_orphan_since;		/* ticks of the last progress, 0 = none */
 };
 
 /*

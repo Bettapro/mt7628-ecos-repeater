@@ -1250,7 +1250,6 @@ VOID PeerPairMsg2Action(
                      LEN_AES_PTK);   /* Must is 48 bytes */
 
          NdisMoveMemory(pEntry->PTK, PTK, LEN_AES_PTK);
-         hex_dump("PTK", PTK, LEN_AES_PTK);
 	}
 	else
 #endif /* CONFIG_HOTSPOT_R2 */
@@ -1314,7 +1313,6 @@ VOID PeerPairMsg2Action(
 			gtk_ptr = HSClientGTK;
 
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s:Random unique GTK for each mobile device when dgaf disable\n", __FUNCTION__));
-			hex_dump("GTK", gtk_ptr, 32);
 		}
 #endif
 
@@ -1453,7 +1451,6 @@ VOID WPAPairMsg3Retry(
 		gtk_ptr = HSClientGTK;
 		
 		DBGPRINT(RT_DEBUG_OFF, ("%s:Random unique GTK for each mobile device when dgaf disable\n", __FUNCTION__));
-		hex_dump("GTK", gtk_ptr, 32);
 	}
 #endif 
 	/* Construct EAPoL message - Pairwise Msg 3*/

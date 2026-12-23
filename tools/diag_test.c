@@ -17,8 +17,7 @@ typedef unsigned char cyg_ucount8;
 typedef bool cyg_bool;
 #define externC
 
-#define TELNET_BUF_LENGTH 512
-static char telnetBuf[TELNET_BUF_LENGTH + 10];
+#define TELNET_BUF_LENGTH 128
 /* what was copied to telnet */
 static char telnet[4096];
 static int telnet_len;
@@ -78,6 +77,8 @@ static int vp(const char *fmt, ...)
 }
 
 static char other[64];
+static void other_print(void) { diag_printf("XY %d\n", 42); }
+static void preempt_next_char(void) { preempt = other_print; }
 static void other_thread(void) { diag_sprintf(other, "other %d\n", 7); }
 
 /* copy of s without its NUL, in a heap buffer of exactly strlen(s) bytes */
@@ -168,6 +169,11 @@ int main(void)
 		preempt = other_thread;
 		diag_printf("%s|%600d", big, 9);
 		CHECK(telnet_len == console_len && !strcmp(telnet, console), "long output: telnet copy complete across flushes");
+		telnet_len = 0;
+		console_len = 0;
+		preempt = preempt_next_char;
+		diag_printf("first %s\n", "line");
+		CHECK(!strcmp(telnet, "XY 42\r\nfirst line\r\n"), "two diag_printf at once: telnet text of each is whole");
 	}
 
 	/* 2b. console with a precision: only the first N bytes are checked and read */

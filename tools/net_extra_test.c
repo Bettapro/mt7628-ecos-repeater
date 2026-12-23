@@ -8,7 +8,7 @@
 #define diag_printf printf
 
 enum { CFG_SYS_NET2_IP = 1, CFG_SYS_NET3_IP, CFG_SYS_NET4_IP, CFG_SYS_NET2_REACH, CFG_SYS_NET3_REACH, CFG_SYS_NET4_REACH,
-       CFG_SYS_NET2_INTERNET, CFG_SYS_NET3_INTERNET, CFG_SYS_NET4_INTERNET, CFG_SYS_NET2_VIA, CFG_SYS_NET3_VIA, CFG_SYS_NET4_VIA, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP, CFG_SYS_NET5_REACH, CFG_SYS_NET6_REACH, CFG_SYS_NET7_REACH, CFG_SYS_NET5_INTERNET, CFG_SYS_NET6_INTERNET, CFG_SYS_NET7_INTERNET, CFG_SYS_NET5_VIA, CFG_SYS_NET6_VIA, CFG_SYS_NET7_VIA, CFG_SYS_NET1_IP, CFG_SYS_NET1_REACH, CFG_SYS_NET1_INTERNET, CFG_SYS_NET1_VIA, CFG_SYS_OPMODE, CFG_SYS_WG_DNS, CFG_SYS_ETH_NET, CFG_WLN_ApCliEnable, CFG_WLN_BssidNum, CFG_SYS_WG_ADDR, CFG_SYS_RM_EN, CFG_SYS_RM_PORT, CFG_MAX };
+       CFG_SYS_NET2_INTERNET, CFG_SYS_NET3_INTERNET, CFG_SYS_NET4_INTERNET, CFG_SYS_NET2_VIA, CFG_SYS_NET3_VIA, CFG_SYS_NET4_VIA, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP, CFG_SYS_NET5_REACH, CFG_SYS_NET6_REACH, CFG_SYS_NET7_REACH, CFG_SYS_NET5_INTERNET, CFG_SYS_NET6_INTERNET, CFG_SYS_NET7_INTERNET, CFG_SYS_NET5_VIA, CFG_SYS_NET6_VIA, CFG_SYS_NET7_VIA, CFG_SYS_NET1_IP, CFG_SYS_NET1_REACH, CFG_SYS_NET1_INTERNET, CFG_SYS_NET1_VIA, CFG_SYS_OPMODE, CFG_SYS_WG_DNS, CFG_SYS_ETH_NET, CFG_WLN_ApCliEnable, CFG_WLN_BssidNum, CFG_SYS_NET1_POOL, CFG_SYS_NET2_POOL, CFG_SYS_NET3_POOL, CFG_SYS_NET4_POOL, CFG_SYS_NET5_POOL, CFG_SYS_NET6_POOL, CFG_SYS_NET7_POOL, CFG_SYS_WG_ADDR, CFG_SYS_RM_EN, CFG_SYS_RM_PORT, CFG_MAX };
 static char cfg[CFG_MAX][64];
 static int CFG_get_str(int id, char *val) { strcpy(val, cfg[id]); return 0; }
 static int CFG_get_strn(int id, char *val, int sz) { snprintf(val, sz, "%s", cfg[id]); return 0; }
@@ -22,7 +22,8 @@ static unsigned long test_wan_ip;
 #define SYS_wan_ip   test_wan_ip
 typedef int cyg_bool_t;
 static cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp) { (void)intf; (void)setp; return 1; }
-static int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns) { (void)ifname; (void)ip; (void)mask; (void)dns; return 0; }
+static char ranges[8][40]; /* range handed to the DHCP server of raN */
+static int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns, const char *range) { (void)ip; (void)mask; (void)dns; strcpy(ranges[ifname[2] - '0'], range); return 0; }
 static int DHCPS_net_add_port(const char *ifname, const char *port) { (void)ifname; (void)port; return 0; }
 static unsigned long test_dns;
 static unsigned long DNS_group_get(int i) { (void)i; return test_dns; }
@@ -223,6 +224,46 @@ int main(void)
 		assert(!strcmp(nat[2], "map br0 fromif ra1 0/0 -> 0/32 portmap tcp/udp 10000:13499\n"));
 		assert(!strcmp(nat[3], "map br0 fromif ra1 0/0 -> 0/32 icmpidmap icmp 45000:46399\n"));
 		assert(!strncmp(nat[4], "map br0 fromif ra2 ", 19) && !strncmp(nat[5], "map br0 fromif ra2 ", 19));
+	}
+	/* DHCP address range: inside the network, without its network and broadcast address */
+	{
+		unsigned long ip = inet_addr("10.0.2.1"), mask = inet_addr("255.255.255.0"), a = 7, b = 7;
+		static const char *const bad[] = { "", "10.0.2.10", "10.0.2.10-", "-10.0.2.20", "10.0.2.20-10.0.2.10",
+			"10.0.2.0-10.0.2.20", "10.0.2.10-10.0.2.255", "10.0.3.10-10.0.3.20", "10.0.2.10-10.0.3.20", "10.0.1.250-10.0.2.20",
+			"10.0.2.10 -10.0.2.20", "10.0.2.10-10.0.2.20 ", "10.0.2.10-10.0.2.20-10.0.2.30", "10.0.2-10.0.2.20",
+			"10.0.2.10-10.0.2.256", "255.255.255.255255-10.0.2.20", "10.0.2.1-10.0.2.1" };
+		int i;
+
+		for (i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++)
+			assert(net_extra_pool_parse(bad[i], ip, mask, &a, &b) == -1 && a == 7 && b == 7);
+		assert(!net_extra_pool_parse("10.0.2.1-10.0.2.254", ip, mask, &a, &b) && a == ntohl(inet_addr("10.0.2.1")) && b == ntohl(inet_addr("10.0.2.254")));
+		assert(!net_extra_pool_parse("10.0.2.9-10.0.2.9", ip, mask, &a, &b) && a == b && a == ntohl(inet_addr("10.0.2.9")));
+		/* handed to the network's DHCP server */
+		strcpy(cfg[CFG_SYS_NET2_IP], "10.0.2.1/24");
+		strcpy(cfg[CFG_SYS_NET2_POOL], "10.0.2.20-10.0.2.60");
+		strcpy(cfg[CFG_WLN_BssidNum], "3");
+		net_extra_apply();
+		assert(!strcmp(ranges[1], "10.0.2.20-10.0.2.60"));
+		cfg[CFG_SYS_NET2_POOL][0] = 0;
+		net_extra_apply();
+		assert(!ranges[1][0]);
+	}
+	/* each raN is served with the range of network N+1 (network 1 too in a bridge setup) */
+	{
+		static const int ips[] = { CFG_SYS_NET1_IP, CFG_SYS_NET2_IP, CFG_SYS_NET3_IP, CFG_SYS_NET4_IP, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP };
+		static const int pools[] = { CFG_SYS_NET1_POOL, CFG_SYS_NET2_POOL, CFG_SYS_NET3_POOL, CFG_SYS_NET4_POOL, CFG_SYS_NET5_POOL, CFG_SYS_NET6_POOL, CFG_SYS_NET7_POOL };
+		int i;
+
+		strcpy(cfg[CFG_SYS_OPMODE], "3");
+		strcpy(cfg[CFG_WLN_BssidNum], "7");
+		for (i = 0; i < 7; i++) {
+			sprintf(cfg[ips[i]], "10.0.%d.1/24", i + 1);
+			sprintf(cfg[pools[i]], "10.0.%d.20-10.0.%d.60", i + 1, i + 1);
+		}
+		memset(ranges, 0, sizeof ranges);
+		nnat = 0;
+		net_extra_apply();
+		for (i = 0; i < 7; i++) assert(!strcmp(ranges[i], cfg[pools[i]]));
 	}
 	puts("PASS: routed networks, address parsing and isolation rules (reach list, Internet, device access, via WireGuard, network 1 in bridge setups)");
 	return 0;

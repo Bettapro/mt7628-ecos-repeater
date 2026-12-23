@@ -36,7 +36,26 @@ struct wifi_ui_client {
 	 * rx_phy 0 = nothing received yet */
 	unsigned short tx_phy;
 	unsigned short rx_phy;
+	unsigned int tx_bytes_hi;	/* times tx_bytes and rx_bytes went past 4 GB */
+	unsigned int rx_bytes_hi;
 };
+
+/* The driver's byte counters of a station entry are 32 bit and only grow while the entry
+ * lives, but it is updated without a lock and can step back a little: only a value more than
+ * half the range below the last one seen is a wrap. hi and seen live in the entry,
+ * cleared together with the counter. Fold and read under the MAC table lock. */
+static __inline__ void wifi_ui_bytes_fold(unsigned int now, unsigned int *hi, unsigned int *seen)
+{
+	if (now < *seen && *seen - now > 0x80000000u)
+		(*hi)++;
+	*seen = now;
+}
+
+/* high half of the total, counting a wrap not folded yet */
+static __inline__ unsigned int wifi_ui_bytes_hi(unsigned int now, unsigned int hi, unsigned int seen)
+{
+	return hi + (now < seen && seen - now > 0x80000000u);
+}
 
 /* Link to the main router (apcli0 interface) */
 struct wifi_ui_uplink {

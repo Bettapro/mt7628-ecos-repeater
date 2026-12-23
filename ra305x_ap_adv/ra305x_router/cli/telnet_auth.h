@@ -72,6 +72,10 @@ static inline int telnet_allowed_check_due(unsigned long long now, unsigned long
 /* logged in client with a full send buffer: waits of 100 ms, 3 s in total */
 #define TELNET_SEND_WAIT_TICKS	10
 #define TELNET_SEND_WAITS	30
+/* waits for all the writes of one command: 60 s */
+#define TELNET_SEND_CMD_WAITS	600
+/* ticks telnet_close_client() waits for other threads to leave send() */
+#define TELNET_CLOSE_WAITS	100
 
 #define TELNET_SEND_OK		0
 #define TELNET_SEND_FULL	1	/* not all accepted within the allowed waits */

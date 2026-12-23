@@ -1,20 +1,18 @@
 /* Host test of the address choice of the routed networks' DHCP server (dhcpd/src/dhcps_net.c).
- * struct lease and the functions under test are cut from the source by tools/test_wifi_ui.py and
- * pasted at IMPLEMENTATION; there are no reservations and the clock is a variable. */
+ * The constants, types and functions under test are cut from the source by tools/test_wifi_ui.py and
+ * pasted at IMPLEMENTATION_TYPES and IMPLEMENTATION; there are no reservations and the clock is a variable. */
 #include <arpa/inet.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
-#define LEASES		64
-#define LEASE_SECS	3600
-#define POOL_FIRST	100
-#define POOL_LAST	199
 
 static long clock_s;
 static long now(void) { return clock_s; }
 
-struct res_tab { int n; };
+/* IMPLEMENTATION_TYPES */
+
+/* no reservations */
 static void res_load(struct res_tab *t) { t->n = 0; }
 static int res_find(const struct res_tab *t, const unsigned char *mac, unsigned long net, unsigned long mask, unsigned long *ip)
 {
@@ -37,7 +35,7 @@ static const unsigned char C[6] = { 2, 0, 0, 0, 0, 0xc };
 /* DHCPREQUEST that is ACKed */
 static struct lease *take(const unsigned char *mac, unsigned long want)
 {
-	struct lease *l = assign(&net, mac, want);
+	struct lease *l = assign(&net, mac, want, 1);
 
 	assert(l);
 	l->expires = now() + LEASE_SECS;
@@ -54,8 +52,8 @@ int main(void)
 	clock_s = 10;
 
 	/* renewal with a valid lease */
-	take(C, 0);		/* slot 0, .100 */
-	a = take(A, 0);		/* slot 1, .101 */
+	take(C, ip100);		/* slot 0 */
+	a = take(A, ip101);	/* slot 1 */
 	assert(a == &net.leases[1] && a->ip == ip101);
 	assert(take(A, ip101) == a && a->ip == ip101);
 

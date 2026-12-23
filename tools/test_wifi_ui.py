@@ -23,10 +23,10 @@ import tempfile
 GROUPS = (
     'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'ramboot_busy', 'dhcp', 'wg', 'mdns',
     'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
-    'cmd_boot', 'telnet_auth', 'net_extra', 'fw_rules', 'port_fwd', 'static_rt', 'group', 'cfg_restore',
-    'cfg_state', 'cfg_list', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'diag',
+    'cmd_boot', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'static_rt', 'group', 'cfg_restore',
+    'cfg_state', 'cfg_list', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'health_peak', 'health_brief', 'health_flow',
-    'health_event', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
+    'health_event', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd',
 )
@@ -159,7 +159,9 @@ implementation += '\n' + source[state_start:source.index('\n}\n', state_start) +
 constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed', 'CFG_del'})
 defines = '#define CFG_NO_EVENT 999\n' + ''.join(f'#define {name} {i+1}\n' for i, name in enumerate(constants))
 harness = (repo / 'tools/wifi_ui_test.c').read_text()
-harness = defines + harness.replace('/* IMPLEMENTATION */', implementation)
+pool_parse = (repo / 'ra305x_ap_adv/ra305x_router/init/net_extra.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+pool_parse = re.search(r'^int net_extra_pool_parse\(.*?\n\}\n', pool_parse, re.S | re.M).group(0)
+harness = defines + harness.replace('/* IMPLEMENTATION */', implementation).replace('/* POOL_PARSE */', '#include <ipv4_strict.h>\n' + pool_parse)
 with tempfile.TemporaryDirectory(prefix='tomada-wifi-tests-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
@@ -321,6 +323,32 @@ print('PASS: bridged AP/repeater cold boot uses DHCP despite a legacy static-IP 
 # WireGuard protocol core (wg/wg_proto.c): keyed BLAKE2s KAT and TAI64N.
 # Interop with a real wg0: wg_host_test <priv> <pub> <ip> <port> <tunnel-src> <ping-dst>
 router = repo / 'ra305x_ap_adv/ra305x_router'
+
+# traffic totals past 4 GB (tools/client_totals_test.c)
+net_stat_src = (router / 'lib/net_stat.c').read_bytes().decode('latin1')
+cgi_totals = (router / 'websrc/cgi/cgi_v2/cgi_api.c').read_bytes().decode('latin1')
+totals_start = cgi_totals.index('static void wifi_ui_client_totals(')
+implementation = cgi_totals[totals_start:cgi_totals.index('\n}\n', totals_start) + 3]
+netif_start = net_stat_src.index('#define NETIF64_MAX')
+netif_code = net_stat_src[netif_start:net_stat_src.index('/* "Reset traffic counters" on the page */', netif_start)]
+# long is 32 bit on the device: the same here, for the wrap
+implementation += netif_code.replace('unsigned long long', 'uint64_t').replace('unsigned long', 'uint32_t')
+totals_harness = (repo / 'tools/client_totals_test.c').read_text()
+with tempfile.TemporaryDirectory(prefix='tomada-totals-tests-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text(totals_harness.replace('/* IMPLEMENTATION */', implementation))
+    run('client_totals', ['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', f'-I{router}/include', str(cfile), '-o', str(binary)], check=True)
+    run('client_totals', [str(binary)], check=True)
+driver = repo / 'ra305x_drivers/Jedi_7628/embedded'
+ap_src = (driver / 'ap/ap.c').read_bytes().decode('latin1')
+assert 'wifi_ui_bytes_fold((unsigned int)pEntry->TxBytes, &pEntry->TxBytesHi, &pEntry->TxBytesSeen);' in ap_src
+assert 'wifi_ui_bytes_fold((unsigned int)pEntry->RxBytes, &pEntry->RxBytesHi, &pEntry->RxBytesSeen);' in ap_src
+ioctl_src = (driver / 'os/ecos/ap_ioctl.c').read_bytes().decode('latin1')
+assert 'wifi_ui_bytes_hi(c->tx_bytes, pEntry->TxBytesHi, pEntry->TxBytesSeen)' in ioctl_src
+assert 'wifi_ui_bytes_hi(c->rx_bytes, pEntry->RxBytesHi, pEntry->RxBytesSeen)' in ioctl_src
+assert 'wifi_ui_client_totals(req, &c[i]);' in cgi_totals
+
 with tempfile.TemporaryDirectory(prefix='tomada-wg-tests-') as temp:
     binary = Path(temp) / 'wg_host_test'
     sources = [repo / 'tools/wg_host_test.c', router / 'wg/wg_proto.c'] + [router / 'crypto' / f for f in ('blake2s.c', 'c25519.c', 'aead.c', 'sha2.c')]
@@ -513,6 +541,27 @@ with tempfile.TemporaryDirectory(prefix='tomada-boot-tests-') as temp:
     run('cmd_boot', [str(binary)], check=True, stdout=subprocess.PIPE)
     print('PASS: startup script command-tree walk, results and isolation from the config')
 
+# Telnet output: connection change under a sender, per command limit, no key dumps in the driver
+cp101 = (router / 'cli/cmd_proc.c').read_bytes().decode('latin1')
+part101 = cp101[cp101.index('/* set when a write to the client cannot complete'):cp101.index('#else\nvoid telnet_printf')]
+close101 = cp101[cp101.index('/* descriptor of a closed client'):cp101.index('/* fd_set based callbacks')]
+with tempfile.TemporaryDirectory(prefix='tomada-telnet-write-') as temp:
+    cfile = Path(temp) / 'telnet_write_test.c'
+    binary = Path(temp) / 'telnet_write_test'
+    cfile.write_text((repo / 'tools/telnet_write_test.c').read_text().replace('/* IMPLEMENTATION */', part101).replace('/* CLOSE_CLIENT */', close101))
+    run('telnet_write', ['gcc', '-std=gnu99', '-Wall', '-Wno-unused', '-pthread', f'-I{router}/cli', str(cfile), '-o', str(binary)], check=True)
+    run('telnet_write', [str(binary)], check=True)
+assert 'telnet_cmd_waits = TELNET_SEND_CMD_WAITS;' in cp101[cp101.index('static void get_cmd('):], 'each command gets the whole send limit again'
+for name101, dumps101 in (('ap/ap_wds.c', ['hex_dump("Wds Key"']), ('ap/ap_cfg.c', ['hex_dump("Key.ik_keydata']),
+                          ('common/cmm_wpa.c', ['hex_dump("PTK"', 'hex_dump("GTK"'])):
+    src101 = (router.parent.parent / 'ra305x_drivers/Jedi_7628/embedded' / name101).read_bytes().decode('latin1')
+    for dump101 in dumps101:
+        assert dump101 not in src101, 'driver: no key dump at Debug=3: ' + dump101
+get101 = cp101[cp101.index('static void get_cmd('):]
+assert get101.index('telnet_close_held();') < get101.index('struct timeval wait_timeout'), 'a held descriptor is closed by the console'
+assert 'if (fd_telnet < 0 || telnet_held_fd >= 0) {' in get101, 'the console wakes up to close a held descriptor'
+print('PASS: source assertions, no Wi-Fi key hex dumps at Debug=3')
+
 # Telnet login: attempt limit and discard of queued input (cli/telnet_auth.h)
 with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     binary = Path(temp) / 'telnet_auth_test'
@@ -540,7 +589,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     assert off.index('telnet_write(telnetSwitchedOff') < off.index('size = 0;') < off.index('telnet_close_client();'), 'message, half typed command dropped, client closed'
     assert 'telnet_iac_feed(&telnet_iac, c)' in cp and cp.count('read(fd_client,') == 1, 'one telnet read per select round'
     # one bounded output path: a client that does not read cannot stop the console
-    assert not re.search(r'(?<![\w])(write|send)\(fd_client,(?! msg, len, MSG_DONTWAIT)', cp) and cp.count('send(fd_client, msg, len, MSG_DONTWAIT)') == 1, 'a single function writes to the telnet client'
+    assert not re.search(r'(?<![\w])(write|send)\(fd_client,', cp) and cp.count('send(*(int *)ctx, msg, len, MSG_DONTWAIT)') == 1, 'a single function writes to the telnet client'
     assert 'telnet_send_all(' in cp and 'ioctl(fd_client, FIONBIO, &nonblock)' in cp, 'the client socket never blocks'
     printf_fn = cp[cp.index('void telnet_printf(char *message, int messagelen)\n{'):]
     printf_fn = printf_fn[:printf_fn.index('\n}\n')]
@@ -865,6 +914,17 @@ with tempfile.TemporaryDirectory(prefix='tomada-httpd-deadline-') as temp:
     cfile.write_bytes((repo / 'tools/httpd_deadline_test.c').read_text().replace('/* IMPLEMENTATION */', out_c).encode('latin1'))
     run('httpd_deadline', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('httpd_deadline', [str(binary)], check=True)
+
+# TCP timers: connections closed by the application give their socket back quickly
+with tempfile.TemporaryDirectory(prefix='tomada-tcp-orphan-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    timer_c = (router / 'tcpip/sys/netinet/tcp_timer.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+    orphan_c = timer_c[timer_c.index('static int\ttcp_keepcnt'):timer_c.index('int\ttcp_syn_backoff')]
+    msl_c = timer_c[timer_c.index('void\ntcp_timer_2msl('):timer_c.index('void\ntcp_timer_keep(')]
+    cfile.write_bytes((repo / 'tools/tcp_orphan_test.c').read_text().replace('/* IMPLEMENTATION */', orphan_c + msl_c).encode('latin1'))
+    run('tcp_orphan', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('tcp_orphan', [str(binary)], check=True)
 
 # SNTP clock helpers (wg/wg_time.h): NTP to UNIX around 2036, 2038 and 2106, reply validation
 with tempfile.TemporaryDirectory(prefix='tomada-wg-time-tests-') as temp:
@@ -1304,8 +1364,8 @@ assert re.search(r'lan_dhcp_active = 0;\s*lan_dhcp_queued = 0;\s*untimeout\(', s
 # 64-bit interface totals (lib/net_stat.c): 10 slots, and the 30 s fold covers every interface of the page
 netif_src = source_of('lib/net_stat.c')
 netif_upd = c_function(netif_src, 'void netif_totals_update(')
-assert re.search(r'#define NETIF64_MAX\s+10\b', netif_src), 'NETIF64_MAX is 10'
-assert all(f'"{n}"' in netif_upd for n in ['eth0', 'eth1', 'apcli0'] + [f'ra{i}' for i in range(7)]), 'netif_totals_update folds eth0, eth1, apcli0 and ra0..ra6'
+assert re.search(r'#define NETIF64_MAX\s+11\b', netif_src), 'NETIF64_MAX is 11'
+assert all(f'"{n}"' in netif_upd for n in ['eth0', 'eth1', 'apcli0'] + [f'ra{i}' for i in range(7)] + ['wg0']), 'netif_totals_update folds eth0, eth1, apcli0, ra0..ra6 and wg0'
 assert 'cgiFunc ignores the legacy CMD' in source_of('websrc/cgi/cgi_v2/cgi_api.c') and 'runs CGI_do_cmd for any POST' not in source_of('websrc/cgi/cgi_v2/cgi_api.c')
 print('PASS: 3.6.11 review fixes: SNTP zero/KoD/alarm refused, flsh_erase full-block error, escaped form names keep the lock, FW_init after flush, limiter table-full delay, DHCP queued flag, stale comment')
 # 3.6.12
@@ -1850,19 +1910,27 @@ dhcpd_parts = [
     c_function(dhcpd_c, 'static int dhcpd_message_type('),
     c_function(dhcpd_c, 'static void dhcpd_dispatch('),
 ]
-dhcps_parts = [
-    re.search(r'^struct lease \{.*?\nstruct net \{.*?\n\};\n', dhcps_c, re.S | re.M).group(0).replace('\tstruct ifnet *ifp;\n', '\tvoid *ifp;\n').replace('\tstruct ifnet *ifp2;\n', '\tvoid *ifp2;\n'),
-    c_function(dhcps_c, 'static int in_pool('),
-    c_function(dhcps_c, 'static struct lease *by_mac('),
-    c_function(dhcps_c, 'static int ip_taken('),
-    c_function(dhcps_c, 'static struct lease *assign('),
-]
+# constants and types as compiled; the driver's interface pointers are opaque on the host
+wifi_acl_h = source_of('include/wifi_acl.h')
+dhcps_types = '\n'.join([
+    re.search(r'^#define NETS\b.*?^#define POOL_LAST[^\n]*\n', dhcps_c, re.S | re.M).group(0),
+    re.search(r'^#define DEV_MAX\b[^\n]*\n', wifi_acl_h, re.M).group(0),
+    re.search(r'^struct dev_fix \{.*?\n\};\n', wifi_acl_h, re.S | re.M).group(0),
+    re.search(r'^struct lease \{.*?\nstruct net \{.*?\n\};\n', dhcps_c, re.S | re.M).group(0)
+        .replace('\tstruct ifnet *ifp;\n', '\tvoid *ifp;\n').replace('\tstruct ifnet *ifp2;\n', '\tvoid *ifp2;\n'),
+    re.search(r'^struct res_tab \{[^\n]*\n', dhcps_c, re.M).group(0),
+])
+dhcps_assign_parts = [c_function(dhcps_c, s) for s in (
+    'static int host_addr(', 'static void pool_range(', 'static int in_pool(', 'static struct lease *by_mac(',
+    'static int ip_taken(', 'static int is_free(', 'static unsigned int mac_hash(', 'static struct lease *assign(')]
+dhcps_handle_parts = dhcps_assign_parts + [c_function(dhcps_c, s) for s in ('static void quarantine(', 'static void handle(')]
 for group, source in (
         ('dhcpd_msg', (repo / 'tools/dhcpd_msg_test.c').read_text()
             .replace('/* IMPLEMENTATION */', '\n'.join(dhcpd_parts))
             .replace('/* SEND_ACK */', c_function(dhcpd_c, 'int send_ack(struct dhcpInfo *oldpacketinfo, struct in_addr yiaddr)\n{'))),
         ('dhcps_assign', (repo / 'tools/dhcps_assign_test.c').read_text()
-            .replace('/* IMPLEMENTATION */', '\n'.join(dhcps_parts)))):
+            .replace('/* IMPLEMENTATION_TYPES */', dhcps_types)
+            .replace('/* IMPLEMENTATION */', '\n'.join(dhcps_assign_parts)))):
     with tempfile.TemporaryDirectory(prefix='tomada-' + group + '-') as temp:
         cfile = Path(temp) / 'test.c'
         binary = Path(temp) / 'test'
@@ -1873,13 +1941,19 @@ for group, source in (
 
 # DHCPDECLINE quarantine (tools/dhcps_decline_test.c), WireGuard rx thread (tools/wg_loop_test.c)
 wg_loop_src = source_of('wg/wg_ecos.c')
+dhcps_handler = '\n'.join([c_function(dhcps_c, s) for s in ('static void ip_bytes(', 'static unsigned long bytes_ip(')]
+    + [c_function(source_of('init/wifi_acl.c'), s) for s in ('int dev_fix_find(', 'int dev_fix_other(')]
+    + [c_function(dhcps_c, s) for s in ('static int res_find(', 'static int res_other(')] + dhcps_handle_parts)
+dhcps_range = '\n'.join([f'#include "{router}/include/ipv4_strict.h"', c_function(source_of('init/net_extra.c'), 'int net_extra_pool_parse('),
+                         c_function(dhcps_c, 'static void set_range('),
+                         c_function(dhcps_c, 'int DHCPS_net_start(')])
 for group, source in (
         ('dhcps_decline', (repo / 'tools/dhcps_decline_test.c').read_text()
-            .replace('/* IMPLEMENTATION_TYPES */', re.search(r'^struct lease \{.*?\nstruct net \{.*?\n\};\n', dhcps_c, re.S | re.M).group(0)
-                     .replace('\tstruct ifnet *ifp;\n', '\tvoid *ifp;\n').replace('\tstruct ifnet *ifp2;\n', '\tvoid *ifp2;\n'))
-            .replace('/* IMPLEMENTATION */', '\n'.join(c_function(dhcps_c, s) for s in (
-                'static int in_pool(', 'static struct lease *by_mac(', 'static int ip_taken(', 'static void quarantine(',
-                'static struct lease *assign(', 'static void handle(')))),
+            .replace('/* IMPLEMENTATION_TYPES */', dhcps_types)
+            .replace('/* IMPLEMENTATION */', dhcps_handler)),
+        ('dhcps_pool', '#define HAVE_NET_START\n' + (repo / 'tools/dhcps_pool_test.c').read_text()
+            .replace('/* IMPLEMENTATION_TYPES */', dhcps_types)
+            .replace('/* IMPLEMENTATION */', dhcps_handler + '\n' + dhcps_range)),
         ('wg_loop', (repo / 'tools/wg_loop_test.c').read_text()
             .replace('/* IMPLEMENTATION */', '\n'.join([c_function(wg_loop_src, 'static void watchdog_tick('),
                 re.search(r'^#define PEER_RESOLVE_AFTER.*?\n(?=static void peer_refresh)', wg_loop_src, re.S | re.M).group(0),
@@ -2255,3 +2329,13 @@ assert '@media (forced-colors:active){.seg input:checked+span{forced-color-adjus
 assert reached == set(GROUPS), f'groups in GROUPS with no test: {sorted(set(GROUPS) - reached)}'
 if only is not None:
     print(partial_run(only, len(skipped)))
+
+# DHCP address range of the NAT networks (SYS_NETn_POOL): the same index in the three places, never in the group package
+pool_ids_h = (router / 'include/cfg_id.h').read_text(errors='replace')
+pool_cfg = (router / 'cfg/cfg_data.c').read_text(errors='replace')
+pool_profile = (router / 'config/ap_router/outline/profile.txt').read_text(errors='replace')
+for n in range(1, 8):
+    assert re.search(rf'^#define CFG_SYS_NET{n}_POOL\s+CFG_SYS_\({229 + n},CFG_TYPE_STR\)', pool_ids_h, re.M), f'SYS_NET{n}_POOL index'
+    assert len(re.findall(rf'CFG_SYS_\({229 + n},', pool_ids_h)) == 1, f'index {229 + n} used once'
+    assert f'CFG_STR_ENTRY_( SYS_NET{n}_POOL ),' in pool_cfg and re.search(rf'^SYS_NET{n}_POOL=$', pool_profile, re.M)
+assert '_POOL' not in (router / 'init/group.c').read_bytes().decode('latin1'), 'the address range is local to each unit'

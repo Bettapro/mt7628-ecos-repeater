@@ -385,7 +385,7 @@ function renderStatus() {
   if (!wg.enabled) { wgEl.textContent = 'Off'; wgEl.className = ''; }
   else {
     wgEl.textContent = (wg.status || wg.state || '–') + (wg.handshake_age >= 0 ? ' · handshake ' + wg.handshake_age + ' s ago' : '') +
-      (wg.state === 'connected' ? ' · ↓ ' + bytes(wg.rx_bytes) + ' ↑ ' + bytes(wg.tx_bytes) : '');
+      (wg.state === 'connected' ? ' · ↓ ' + bytes(devTotal(wg.rx_total, wg.rx_bytes)) + ' ↑ ' + bytes(devTotal(wg.tx_total, wg.tx_bytes)) : '');
     wgEl.className = wg.state === 'connected' ? 'ok' : wg.state === 'error' ? 'bad' : '';
   }
   $('wg-public').textContent = wg.public_key || 'Generating… reload in a few seconds.';
@@ -515,7 +515,7 @@ function saveRestart(out, btn, url, body, o) {
   return fin(devUptime().then(function (b) {
     base = b;
     return postOK(url, body, o.ms || 5000).then(function () { sent = true; }, function (err) {
-      if (!netError(err)) { msg(out, err.message || 'Could not save.', 'bad'); return 'stop'; }
+      if (!netError(err)) { msg(out, err.message || 'Could not save.', 'bad'); if (o.failed) o.failed(err.message); return 'stop'; }
     });
   }).then(function (stop) {
     if (stop === 'stop') return false;
@@ -941,6 +941,8 @@ function devBytes(n) {
   return (i ? n.toFixed(n < 10 ? 1 : 0) : String(Math.round(n))) + ' ' + u[i];
 }
 function devRate(b) { return b == null ? '–' : devBytes(b) + '/s'; }
+/* total sent as [high, low] 32-bit halves; low32 when the firmware does not send it */
+function devTotal(pair, low32) { return pair ? pair[0] * 4294967296 + pair[1] : low32; }
 function devDelta(now, old) { var d = now - old; return d < 0 ? d + 4294967296 : d; }
 /* the user has the focus inside the table, or text selected in it: rebuilding the rows would lose both */
 function tableInUse(box) {
@@ -1010,7 +1012,7 @@ function devLoad() {
       var now = old && dt > 0;
       [ifCode(x), (x.net && x.ssid || ifName(x)) + (x.up || x.net ? '' : ' (down)'),
        now ? devSpeed(x.rx, old.rx, dt) : '–', now ? devSpeed(x.tx, old.tx, dt) : '–',
-       devBytes(x.rx_total ? x.rx_total[0] * 4294967296 + x.rx_total[1] : x.rx), devBytes(x.tx_total ? x.tx_total[0] * 4294967296 + x.tx_total[1] : x.tx)].forEach(function (v, i) {
+       devBytes(devTotal(x.rx_total, x.rx)), devBytes(devTotal(x.tx_total, x.tx))].forEach(function (v, i) {
         var td = document.createElement('td');
         if (i === 1) {	/* the name: cut with an ellipsis, whole in the tooltip (SSID: text only) */
           var nm = document.createElement('span');
@@ -1248,7 +1250,7 @@ function grpLockNets(shared, limits) {
     if (!body) return;
     /* network 1: its address settings are never shared, only the fields with a lock of their own are */
     if (n === 1) ['guest', 'ssid', 'security', 'password', 'isolate'].forEach(function (f) { $('net1-lock-' + f).disabled = lock; });
-    else body.disabled = lock;
+    else $('net' + n + '-lock-top').disabled = $('net' + n + '-lock-bottom').disabled = lock;
     /* the switch is outside the box; left alone otherwise (a switch being applied is disabled) */
     if (lock || on.grpLocked) on.disabled = on.grpLocked = lock;
     rssi.disabled = limits;
@@ -1298,7 +1300,7 @@ function grpGuard(url, body) {
   var cat = GRP_SAVES[url] || (url === '/system_apply.html' && body && typeof body.get === 'function' ? GRP_ACTIONS[body.get('ACTION')] : '');
   var g = grpParse(state.group_managed);
   if (!cat || !(cat === 'wifi' ? g.wifi.length : g[cat])) return true;
-  return window.confirm('From the group: ' + (cat === 'wifi' ? grpNets(g.wifi) : GRP_NAMES[cat]) + '. The controller replaces a change made here at its next sync (within about a minute): change it on the controller instead. Save here anyway?');
+  return window.confirm('From the group: ' + (cat === 'wifi' ? grpNets(g.wifi) : GRP_NAMES[cat]) + '. The controller replaces a change made here at its next sync (within about a minute): change it on the controller instead.' + (url === '/setup_apply.html' ? ' The address range stays on this device.' : '') + ' Save here anyway?');
 }
 function grpTab() {
   if (grp) return grp.tab();
@@ -1391,7 +1393,7 @@ function clLoad(periodic) {
         var down = dTx / dt, up = dRx / dt;
         act = down + up >= 1 ? '↓ ' + devRate(down) + '  ↑ ' + devRate(up) : (c.idle >= 60 ? 'idle ' + clDuration(c.idle) : 'quiet');
       } else act = c.idle >= 60 ? 'idle ' + clDuration(c.idle) : '…';
-      var actTd = clCell(tr, act, '↓ ' + devBytes(c.tx) + ' / ↑ ' + devBytes(c.rx));
+      var actTd = clCell(tr, act, '↓ ' + devBytes(devTotal(c.tx_total, c.tx)) + ' / ↑ ' + devBytes(devTotal(c.rx_total, c.rx)));
       actTd.className = 'c-act'; actTd.setAttribute('data-label', 'Traffic total');
       /* speed limit reached since the last poll: frames dropped in that direction */
       var ld = (c.limit_drops_down || 0) - (old ? old.limit_drops_down || 0 : 0), lu = (c.limit_drops_up || 0) - (old ? old.limit_drops_up || 0 : 0);

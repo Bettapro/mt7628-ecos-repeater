@@ -2120,7 +2120,6 @@ INT RTMPAPSetInformation(
     				else if (pAd->ApCfg.MBSSID[apidx].GroupKeyWepStatus == Ndis802_11AESEnable)
         				pAd->SharedKey[apidx][pMbss->DefaultKeyId].CipherAlg = CIPHER_AES;
 
-				hex_dump("Key.ik_keydata,", (unsigned char*) Key.ik_keydata, 32);
 
 				AsicAddSharedKeyEntry(
 					pAd,

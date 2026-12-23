@@ -127,6 +127,7 @@ static void controller(struct store *c)
 	st_put(c, "SYS_NAME", "ctl");
 	st_put(c, "SYS_PFWD1", "on;nas;tcp;8080;10.0.2.5;80");
 	st_put(c, "SYS_NET3_VLAN", "30");
+	st_put(c, "SYS_NET3_POOL", "10.0.3.20-10.0.3.60");
 	st_put(c, "SYS_LED1", "37;low;uplink");
 	st_put(c, "SYS_BTN1", "");
 	st_put(c, "SYS_LOG_SERVER", "10.0.0.2");
@@ -245,6 +246,8 @@ static void test_build(void)
 	assert(!strstr(blob, "ApCli") && !strstr(blob, "SYS_NAME") && !strstr(blob, "SYS_PFWD") && !strstr(blob, "SYS_GROUP"));
 	assert(!strstr(blob, "SYS_NET1_") && !strstr(blob, "WG_") && !strstr(blob, "Channel") && !strstr(blob, "SYS_RESTART"));
 	assert(strstr(blob, "\nSYS_ADMPASS=controllerpw\n"));
+	/* the DHCP address range stays each unit's own */
+	assert(!strstr(blob, "_POOL"));
 	/* VLAN of networks 2-7 with the Wi-Fi networks (never network 1); LEDs and buttons with the time */
 	assert(strstr(blob, "\nSYS_NET3_VLAN=30\n") && strstr(blob, "\nSYS_NET7_VLAN=\n"));
 	assert(strstr(blob, "\nSYS_LED1=37;low;uplink\n") && strstr(blob, "\nSYS_BTN_RST=\n") && strstr(blob, "\nSYS_BTN2=\n"));

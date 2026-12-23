@@ -160,6 +160,50 @@ int	tcp_maxpersistidle;
 int	tcp_maxidle;
 
 /*
+ * A connection the application has closed still holds a socket, and a peer
+ * that goes away, stops reading or never sends its FIN can keep it for many
+ * minutes or for good.  Give up after a time without new data acked.
+ */
+static void
+tcp_reap_orphans(void)
+{
+	struct inpcb *inp, *next;
+	struct tcpcb *tp;
+	u_int now, limit;
+
+	now = (u_int)ticks;
+	for (inp = LIST_FIRST(tcbinfo.listhead); inp != NULL; inp = next) {
+		next = LIST_NEXT(inp, inp_list);
+		tp = intotcpcb(inp);
+		if (tp == NULL || inp->inp_socket == NULL ||
+		    (inp->inp_socket->so_state & SS_NOFDREF) == 0)
+			continue;
+		if (tp->t_state == TCPS_FIN_WAIT_2)
+			limit = TCPTV_ORPHAN_FINWAIT2;
+		else if (tp->t_state == TCPS_FIN_WAIT_1 ||
+		    tp->t_state == TCPS_CLOSING ||
+		    tp->t_state == TCPS_LAST_ACK)
+			limit = TCPTV_ORPHAN_STALL;
+		else
+			continue;
+
+		if (tp->t_orphan_since == 0 || tp->snd_una != tp->t_orphan_una) {
+			tp->t_orphan_una = tp->snd_una;
+			tp->t_orphan_since = now;
+		} else if (now - tp->t_orphan_since >= limit) {
+			/*
+			 * In FIN_WAIT_2 everything was delivered: a reset could
+			 * make the peer discard data it has not read yet.
+			 */
+			if (tp->t_state == TCPS_FIN_WAIT_2)
+				(void) tcp_close(tp);
+			else
+				(void) tcp_drop(tp, ETIMEDOUT);
+		}
+	}
+}
+
+/*
  * Tcp protocol timeout routine called every 500 ms.
  * Updates timestamps used for TCP
  * causes finite state machine actions if timers expire.
@@ -172,6 +216,7 @@ tcp_slowtimo()
 	s = splnet();
 
 	tcp_maxidle = tcp_keepcnt * tcp_keepintvl;
+	tcp_reap_orphans();
 
 	splx(s);
 }

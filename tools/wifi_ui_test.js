@@ -322,6 +322,9 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   await f.els['wg-form'].listeners.submit({preventDefault() {}}); assert.strictEqual(f.posts().length, 0); assert(f.els['wg-msg'].textContent.includes('admin password'));
   f = await fixture(withWg({enabled: 1, state: 'connected', status: 'Connected to 164.163.10.88:51820', handshake_age: 12, rx_bytes: 2048, tx_bytes: 512}));
   assert.strictEqual(f.els['st-wg'].className, 'ok'); assert(f.els['st-wg'].textContent.includes('handshake 12 s ago')); assert(f.els['st-wg'].textContent.includes('2.0 KB'));
+  /* totals past 4 GB come in the pair fields, the 32-bit ones are the fallback above */
+  f = await fixture(withWg({enabled: 1, state: 'connected', status: 'Connected', handshake_age: 12, rx_bytes: 2048, tx_bytes: 512, rx_total: [1, 2048], tx_total: [2, 512]}));
+  assert(f.els['st-wg'].textContent.includes('4096.0 MB') && f.els['st-wg'].textContent.includes('8192.0 MB'));
 
   /* Watchdog, device name, restore */
   f = await fixture(withWg({enabled: 1, address: '10.8.0.30/24', peer_public_key: WGK, endpoint: 'br.example', watchdog: 0}));
@@ -615,6 +618,51 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   [1, 2, 3].forEach(n => f.els['net' + n + '-head'].listeners.click());
   await submit(f); assert.strictEqual(f.posts()[0].options.body.toString(), closedBody, 'collapsing does not change the request');
   assert(/COUNT=3/.test(closedBody) && /SSID2=WIFI-N-GUEST/.test(closedBody) && /ADDRESS2=10\.0\.2\.1%2F24/.test(closedBody));
+
+  /* Address range of a NAT network: shown when the network's own DHCP server is used, sent only when edited */
+  {
+    const nets = fnets.map(x => Object.assign({}, x));
+    nets[1] = {id: 2, enabled: 1, ssid: 'guest', security: 'open', isolate: 0, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan', pool: '10.0.2.20-10.0.2.60'};
+    const st = Object.assign({}, fbase, {networks: nets});
+    const saved = async g => { await submit(g); return g.posts()[0].options.body; };
+    f = await fixture(st);
+    assert.strictEqual(f.els['net2-pool'].value, '10.0.2.20-10.0.2.60');
+    assert(f.els['net1-pool-box'].hidden && f.els['net1-pool'].disabled, 'every network NAT: network 1 is the LAN, no range');
+    assert(!f.els['net2-pool-box'].hidden && !f.els['net2-pool'].disabled);
+    f.els['net1-ssid'].value = 'main'; f.els['setup-form'].listeners.change();
+    let p = await saved(f);
+    assert(!p.has('POOL1') && !p.has('POOL2'), 'not edited: not sent');
+    f = await fixture(st); f.els['net2-pool'].value = ' 10.0.2.30-10.0.2.40 '; f.els['setup-form'].listeners.change();
+    assert.strictEqual((await saved(f)).get('POOL2'), '10.0.2.30-10.0.2.40');
+    f = await fixture(st); f.els['net2-pool'].value = ''; f.els['setup-form'].listeners.change();
+    assert.strictEqual((await saved(f)).get('POOL2'), '', 'emptied: cleared');
+    f = await fixture(st); f.els['net2-type'].value = 'bridge'; f.els['net2-pool'].value = 'x'; f.els['setup-form'].listeners.change();
+    assert(f.els['net2-pool-box'].hidden && f.els['net2-pool'].disabled, 'bridge: no range');
+    assert(!f.els['net1-pool-box'].hidden, 'a bridged network: network 1 is served like the others');
+    f.els['net1-pool'].value = '192.168.11.10-192.168.11.20';
+    p = await saved(f);
+    assert(!p.has('POOL2') && p.get('POOL1') === '192.168.11.10-192.168.11.20');
+    f = await fixture(st); f.els['net2-address'].value = '10.0.5.1/24'; f.els['setup-form'].listeners.change();
+    assert.strictEqual((await saved(f)).get('POOL2'), '10.0.2.20-10.0.2.60', 'new address: the range is checked against it');
+    f = await fixture(st); f.els['net2-pool'].value = '10.0.2.30'; f.els['setup-form'].listeners.change(); await submit(f);
+    assert(!f.posts().length && /Network 2: address range first-last/.test(f.els['setup-msg'].textContent) && f.els['net2-pool'].focused);
+    f = await fixture(st, {reply: 'ERROR: POOL2 must be first-last inside the network\n'});
+    f.els['net2-pool'].value = '10.0.3.1-10.0.3.9'; f.els['setup-form'].listeners.change(); await submit(f);
+    assert(/POOL2 must be first-last inside the network/.test(f.els['setup-msg'].textContent), f.els['setup-msg'].textContent);
+    assert(f.els['net2-pool'].focused, 'a refused range: its field');
+    /* a group member: the range is outside the locks and is saved */
+    f = await fixture(Object.assign({}, st, {group_role: 'member', group_managed: 'wifi:2', admin_password_set: 1}));
+    assert(f.els['net2-lock-top'].disabled && f.els['net2-lock-bottom'].disabled);
+    assert(f.els['net2-lock-top'].contains(f.els['net2-address']) && f.els['net2-lock-bottom'].contains(f.els['net2-sched']));
+    assert(!f.els['net2-lock-top'].contains(f.els['net2-pool']) && !f.els['net2-lock-bottom'].contains(f.els['net2-pool']) && !f.els['net2-pool'].disabled);
+    f.els['net2-pool'].value = '10.0.2.90-10.0.2.99'; f.els['setup-form'].listeners.change();
+    p = await saved(f);
+    assert(p.get('POOL2') === '10.0.2.90-10.0.2.99' && p.get('ADDRESS2') === '10.0.2.1/24' && p.get('SSID2') === 'guest');
+    const asked = [];
+    f = await fixture(Object.assign({}, st, {group_role: 'member', group_managed: 'wifi:2', admin_password_set: 1}), {confirms: asked});
+    await submit(f);
+    assert(asked.some(t => /^From the group: Wi-Fi network 2\..* The address range stays on this device\. Save here anyway\?$/.test(t)), asked.join('|'));
+  }
 
   /* Network box: header row (name, summary, switch, chevron) and body, the switch in the header, the guest preset */
   {
@@ -1393,6 +1441,12 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const rows = () => f.els['cl-list'].children, acts = i => rows()[i].children[rows()[i].children.length - 1].children[0];
     const btns = i => acts(i).children.map(x => x.textContent);
     assert.strictEqual(rows().length, 3);
+    const total = i => rows()[i].children.filter(x => x.className === 'c-act')[0];
+    const shown = i => total(i).textContent + total(i).children.map(x => x.textContent).join(' ');
+    assert(shown(0).includes('1000 B') && shown(0).includes('2.0 KB'), 'no pair fields: the 32-bit counters: ' + shown(0));
+    c1.tx_total = [1, 1000]; c1.rx_total = [2, 2000]; await refreshNow();
+    assert(shown(0).includes('4.0 GB') && shown(0).includes('8.0 GB'), 'client totals past 4 GB: ' + shown(0));
+    delete c1.tx_total; delete c1.rx_total; await refreshNow();
     assert.strictEqual(rows()[0].children[1].textContent, 'TV', 'the saved name first'); assert.strictEqual(rows()[1].children[1].textContent, 'Learned Phone', 'the learned name as fallback');
     assert.strictEqual(rows()[2].children[1].textContent, '10.0.1.7');
     assert.deepStrictEqual(btns(0), ['Disconnect', 'Default', 'Block', 'Name', 'Fix IP'], 'already allowed: Default instead of Allow');
@@ -1991,7 +2045,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       const netLocks = g => {
         const one = net1Locks.filter(k => g.els['net1-lock-' + k].disabled).length;
         assert(!g.els['net1-body'].disabled && (one === 0 || one === net1Locks.length), 'network 1: the shared fields together, never the box');
-        return [1, 2, 3].filter(n => n === 1 ? one : g.els['net' + n + '-body'].disabled);
+        return [1, 2, 3].filter(n => n === 1 ? one : g.els['net' + n + '-lock-top'].disabled && g.els['net' + n + '-lock-bottom'].disabled);
       };
       panes.forEach(k => {
         assert(page.includes('id="grp-e-' + k + '" aria-describedby="grp-m-' + k + '" hidden>Edit anyway</button>'), k);

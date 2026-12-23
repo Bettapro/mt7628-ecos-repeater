@@ -113,6 +113,10 @@
 #define	TCPTV_KEEPCNT	4			/* max probes before drop */
 //#define	TCPTV_KEEPCNT	8			/* max probes before drop */
 
+/* limits without progress once the application has closed the connection */
+#define	TCPTV_ORPHAN_FINWAIT2	(20*hz)		/* waiting for the peer's FIN */
+#define	TCPTV_ORPHAN_STALL	(60*hz)		/* data or FIN not acked */
+
 #define	TCPTV_MIN	(  1*hz)		/* minimum allowable value */
 #define	TCPTV_REXMTMAX	( 64*hz)		/* max allowable REXMT value */
 

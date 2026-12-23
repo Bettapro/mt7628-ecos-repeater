@@ -27,6 +27,7 @@
  */
 
 #include "rt_config.h"
+#include <wifi_clients.h>
 
 
 char const *pEventText[EVENT_MAX_EVENT_TYPE] = {
@@ -1097,6 +1098,12 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 
 		if (!IS_ENTRY_CLIENT(pEntry))
 			continue;
+
+		/* once a second: far more often than 4 GB can pass */
+		NdisAcquireSpinLock(&pAd->MacTabLock);
+		wifi_ui_bytes_fold((unsigned int)pEntry->TxBytes, &pEntry->TxBytesHi, &pEntry->TxBytesSeen);
+		wifi_ui_bytes_fold((unsigned int)pEntry->RxBytes, &pEntry->RxBytesHi, &pEntry->RxBytesSeen);
+		NdisReleaseSpinLock(&pAd->MacTabLock);
 
 #ifdef MT_PS
 		CheckSkipTX(pAd, pEntry);

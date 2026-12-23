@@ -126,11 +126,15 @@ static volatile unsigned telnet_conn;
 /* thread of get_cmd(), the only one allowed to wait for the client */
 static cyg_handle_t telnet_console;
 static int telnet_console_writing;
+/* threads inside send() on the client socket */
+static volatile int telnet_senders;
+/* waits left to the current command, so a very slow client cannot hold the console */
+static int telnet_cmd_waits = TELNET_SEND_CMD_WAITS;
 
 /* never sleeps: SS_NBIO covers a full buffer, MSG_DONTWAIT a busy one */
 static int telnet_send_once(void *ctx, const char *msg, int len)
 {
-	int n = send(fd_client, msg, len, MSG_DONTWAIT);
+	int n = send(*(int *)ctx, msg, len, MSG_DONTWAIT);
 
 	if (n >= 0)
 		return n;
@@ -139,6 +143,7 @@ static int telnet_send_once(void *ctx, const char *msg, int len)
 
 static void telnet_send_wait(void *ctx)
 {
+	telnet_cmd_waits--;
 	cyg_thread_delay(TELNET_SEND_WAIT_TICKS);
 }
 
@@ -146,25 +151,42 @@ static void telnet_send_wait(void *ctx)
  * since any thread may be here: it marks the connection lost instead. */
 static void telnet_write(const void *message, int messagelen)
 {
-	unsigned conn = telnet_conn;
+	unsigned conn;
 	int console = cyg_thread_self() == telnet_console;
 	/* some commands print with the scheduler locked: sleeping there never returns */
 	int may_wait = console && cyg_scheduler_read_lock() == 0;
-	int waits, result;
+	int waits, result, fd;
 
 	/* a diag_printf from inside send() on the console thread is dropped */
-	if (fd_client < 0 || telnet_lost || (console && telnet_console_writing))
+	/* checked and counted in one step: only the console writes before the login,
+	 * and telnet_close_client() keeps the socket while a sender is counted,
+	 * so fd stays ours even if fd_client changes */
+	cyg_scheduler_lock();
+	if (fd_client < 0 || telnet_lost || (console && telnet_console_writing)
+	    || (!console && haveAuth != TELNET_PASS_AUTH))
+	{
+		cyg_scheduler_unlock();
 		return;
+	}
+	conn = telnet_conn;
+	fd = fd_client;
+	telnet_senders++;
+	cyg_scheduler_unlock();
 	waits = may_wait && haveAuth == TELNET_PASS_AUTH ? TELNET_SEND_WAITS : 0;
+	if (waits > telnet_cmd_waits)
+		waits = telnet_cmd_waits;
 	if (console)
 		telnet_console_writing = 1;
-	result = telnet_send_all(NULL, telnet_send_once, telnet_send_wait, message, messagelen, waits);
+	result = telnet_send_all(&fd, telnet_send_once, telnet_send_wait, message, messagelen, waits);
 	if (console)
 		telnet_console_writing = 0;
 	/* text that cannot wait for a full buffer is dropped, the client stays */
+	cyg_scheduler_lock();
 	if ((result == TELNET_SEND_ERROR || (result == TELNET_SEND_FULL && may_wait))
 	    && conn == telnet_conn)
 		telnet_lost = 1;
+	telnet_senders--;
+	cyg_scheduler_unlock();
 }
 
 void telnet_printf(char *message, int messagelen)
@@ -245,20 +267,47 @@ static cyg_tick_count_t telnet_last_rx;
 /* last check that the open session is still allowed */
 static unsigned long long telnet_last_check;
 
+/* descriptor of a closed client still used by a sender, -1 if none */
+static int telnet_held_fd = -1;
+
+/* No client is accepted while a descriptor is held, so no new sender is counted
+ * and there is never a second one to hold */
+static void telnet_close_held(void)
+{
+	if (telnet_held_fd < 0 || telnet_senders)
+		return;
+	close(telnet_held_fd);
+	telnet_held_fd = -1;
+	FD_SET(fd_telnet, &fd_rd);
+}
+
 /* Close the telnet client and go back to accepting connections */
 static void telnet_close_client(void)
 {
-	close(fd_client);
+	int waits;
+
+	/* no other thread starts a send from here on; those already in send() must
+	 * leave it before the descriptor number can be reused */
+	cyg_scheduler_lock();
+	haveAuth = TELNET_WITHOUT_AUTH;
+	telnet_conn++;
+	cyg_scheduler_unlock();
+	for (waits = 0; telnet_senders && waits < TELNET_CLOSE_WAITS; waits++)
+		cyg_thread_delay(1);
+	/* a late sender keeps the descriptor: telnet_close_held() closes it */
+	if (telnet_senders)
+		telnet_held_fd = fd_client;
+	else
+		close(fd_client);
 	telnet_conn_fails = 0;
 	tn_cr = 0;
 	telnet_login_len = 0;
 	telnet_iac_reset(&telnet_iac);
 	select_timeout.tv_sec = DEFAULT_TIMEOUT_VALUE;
-	haveAuth = TELNET_WITHOUT_AUTH;
 	FD_CLR(fd_client, &fd_rd);
-	FD_SET(fd_telnet, &fd_rd);
+	if (telnet_held_fd < 0)
+		FD_SET(fd_telnet, &fd_rd);
 	fd_client = -1;
-	telnet_conn++;
 	telnet_lost = 0;
 }
 
@@ -295,6 +344,7 @@ static void get_cmd(char *buf, char *promt)
 
 #ifdef MODULE_TELNET
 	telnet_console = cyg_thread_self();
+	telnet_cmd_waits = TELNET_SEND_CMD_WAITS;
 #endif
 	while(1)
     {
@@ -330,6 +380,8 @@ static void get_cmd(char *buf, char *promt)
             size = 0;
             telnet_close_client();
         }
+
+        telnet_close_held();
 #endif
         struct timeval wait_timeout = select_timeout;
         fd_set rd_res = fd_rd;
@@ -337,7 +389,7 @@ static void get_cmd(char *buf, char *promt)
 #ifdef MODULE_TELNET
         if (fd_telnet > maxfd)
             maxfd = fd_telnet;
-        if (fd_telnet < 0) {
+        if (fd_telnet < 0 || telnet_held_fd >= 0) {
             wait_timeout.tv_sec = 1;
             wait_timeout.tv_usec = 0;
         }

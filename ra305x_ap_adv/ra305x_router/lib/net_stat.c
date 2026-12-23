@@ -522,7 +522,7 @@ unsigned long netif_bytes(void *ifp)
  * are 32-bit and wrap at 4 GB; adding the difference every 30 s (health_tick) and at every
  * page request gives totals that do not wrap (at most ~20 MB/s here: a wrap needs over
  * 3 minutes). Zeroed from the page (netif_totals_reset); a restart zeroes them too. */
-#define NETIF64_MAX	10	/* eth0, eth1, apcli0, ra0..ra6 */
+#define NETIF64_MAX	11	/* eth0, eth1, apcli0, ra0..ra6, wg0 */
 static struct netif64 {
 	char name[8];
 	unsigned long rx, tx;		/* stack counters at the last fold */
@@ -581,7 +581,7 @@ int netif_totals(const char *name, unsigned long *rx_hi, unsigned long *rx_lo,
 void netif_totals_update(void)
 {
 	static const char *names[] = { "eth0", "eth1", "apcli0",
-		"ra0", "ra1", "ra2", "ra3", "ra4", "ra5", "ra6" };
+		"ra0", "ra1", "ra2", "ra3", "ra4", "ra5", "ra6", "wg0" };
 	unsigned long a, b, c, d;
 	int i;
 

@@ -132,6 +132,7 @@ int netif_totals(const char *name, unsigned long *rh, unsigned long *rl, unsigne
 {
     int n = name[0] == 'r' ? name[2] - '0' : -1;
     if (n >= 0 && (test_if_missing >> n & 1)) return -1;
+    if (!strcmp(name, "wg0")) { *rh = 1; *rl = 436; *th = 2; *tl = 380; return 0; }
     *rh = *rl = *th = *tl = 4294967295UL;
     return 0;
 }
@@ -189,6 +190,7 @@ static char drv_log[16][48];
 void wlan_apply_runtime(void) { applies++; }
 void DHCPD_reservations_reload(void) { reloads++; }
 int wlan_drv_set(const char *ifn, const char *cmd) { if (drv_n < 16) snprintf(drv_log[drv_n], sizeof drv_log[0], "%s %s", ifn, cmd); drv_n++; return 0; }
+/* POOL_PARSE */
 /* IMPLEMENTATION */
 static int wifi_ui_restart(void) { return 0; }
 static int uplink_up=1;
@@ -290,7 +292,7 @@ int main(void) {
  WG("1","10.8.0.30/24",WGK,"br.example","51820","9999","");CGI_wg_apply(&post);assert(strstr(output,"keepalive"));assert(sets==0);
  WG("1","10.8.0.30/24",WGK,"br.example","51820","25","bad");CGI_wg_apply(&post);assert(strstr(output,"preshared"));assert(sets==0);
  WG("1","10.8.0.30/24",WGK,"br.example","51820","25","");CGI_wg_apply(&get);assert(strstr(output,"POST required"));assert(sets==0);
- setup("ap");strcpy(cfg[CFG_SYS_WG_EN],"1");strcpy(cfg[CFG_SYS_WG_PSK],"secret-psk");CGI_wifi_state(&post);assert(strstr(output,"\"wireguard\":{\"enabled\":1"));assert(strstr(output,"\"state\":\"connected\""));assert(strstr(output,"\"preshared_key_set\":1"));assert(strstr(output,"\"handshake_age\":12"));assert(!strstr(output,"secret-psk"));
+ setup("ap");strcpy(cfg[CFG_SYS_WG_EN],"1");strcpy(cfg[CFG_SYS_WG_PSK],"secret-psk");CGI_wifi_state(&post);assert(strstr(output,"\"wireguard\":{\"enabled\":1"));assert(strstr(output,"\"state\":\"connected\""));assert(strstr(output,"\"preshared_key_set\":1"));assert(strstr(output,"\"handshake_age\":12"));assert(strstr(output,"\"rx_bytes\":436,\"tx_bytes\":380,\"rx_total\":[1,436],\"tx_total\":[2,380]}"));assert(!strstr(output,"secret-psk"));
  /* Startup script */
 #define SU(a,b) do{setup("ap");for(i=0;i<32;i++)names[i]=NULL;names[0]="COMMAND1";values[0]=(a);names[1]="COMMAND3";values[1]=(b);}while(0)
  SU("net route add 10.9.0.0 255.255.0.0 192.168.1.2","");strcpy(cfg[201],"keep me");CGI_startup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[200],"net route add 10.9.0.0 255.255.0.0 192.168.1.2"));assert(!strcmp(cfg[202],""));assert(!strcmp(cfg[201],"keep me"));assert(reboots==0);
@@ -355,6 +357,17 @@ int main(void) {
  CGI_wifi_state(&post);assert(strstr(output,"\"mode\":\"router\""));assert(strstr(output,"\"lan\":{\"address\":\"10.0.1.1/24\",\"dhcp\":1}"));
  assert(strstr(output,"{\"id\":2,\"enabled\":1,\"ssid\":\"guest\",\"security\":\"open\",\"isolate\":0,\"type\":\"nat\",\"address\":\"10.0.2.1/24\""));assert(strstr(output,"{\"id\":3,\"enabled\":0"));assert(strstr(output,"\"via\":\"wan\""));assert(!strstr(output,"secret-net-key"));
   setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"firmware\":{\"busy\":0,\"state\":\"idle\",\"error\":\"none\",\"incomplete\":0}"));
+ /* DHCP address range POOLn of a NAT network: absent keeps it, empty clears it, checked against the address sent with it */
+#define POOL_ERR "ERROR: POOL2 must be first-last inside the network"
+#define NET2(addr) do{NETSETUP();strcpy(cfg[CFG_SYS_NET2_POOL],"10.0.2.20-10.0.2.60");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("ADDRESS2",addr);}while(0)
+ NET2("10.0.2.1/24");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_POOL],"10.0.2.20-10.0.2.60"));
+ NET2("10.0.2.1/24");Q("POOL2","");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!cfg[CFG_SYS_NET2_POOL][0]);
+ NET2("10.0.6.1/24");Q("POOL2","10.0.6.1-10.0.6.9");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_POOL],"10.0.6.1-10.0.6.9"));
+ NET2("10.0.6.1/24");Q("POOL2","10.0.2.30-10.0.2.40");CGI_networks_apply(&post);assert(!strcmp(output,POOL_ERR));assert(sets==0);
+ NET2("10.0.6.1/24");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_POOL],"10.0.2.20-10.0.2.60"));
+ NET2("");Q("POOL2","junk");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_POOL],"10.0.2.20-10.0.2.60"));
+ NET2("10.0.2.1/24");strcpy(cfg[CFG_WLN_BssidNum],"2");CGI_wifi_state(&post);assert(strstr(output,"\"pool\":\"10.0.2.20-10.0.2.60\""));
+#undef NET2
  puts("PASS: router mode, per-SSID list preservation, networks validation/overlaps/apply and state");
  /* unified setup: uplink cable|wifi, each network nat|bridge */
 #define S1(up) do{NETSETUP();Q("UPLINK",up);Q("CHANNEL","6");Q("COUNT","1");Q("SSID1","home");Q("SECURITY1","wpa2");Q("PASSWORD1","12345678");}while(0)
@@ -400,6 +413,17 @@ int main(void) {
  values[2]="2";Q("SSID2","house");Q("SECURITY2","open");Q("TYPE2","bridge");Q("VLAN2","10");CGI_setup_apply(&post);assert(strstr(output,"VLAN2 needs UPLINK=cable"));assert(sets==0);
  /* past COUNT: ignored and cleared */
  V3("bridge","bridge");values[2]="2";Q("VLAN2","10");Q("VLAN3","1");strcpy(cfg[CFG_SYS_NET3_VLAN],"30");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_VLAN],"10"));assert(!strcmp(cfg[CFG_SYS_NET3_VLAN],""));
+ /* address range in the unified setup; a group member saves it and nothing of the group changes */
+#define SNET2() do{S1("cable");strcpy(cfg[CFG_SYS_NET2_POOL],"10.0.2.20-10.0.2.60");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");values[2]="2";Q("SSID2","guest");Q("SECURITY2","open");Q("TYPE2","nat");Q("ADDRESS2","10.0.2.1/24");}while(0)
+ SNET2();CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_POOL],"10.0.2.20-10.0.2.60"));
+ SNET2();Q("POOL2","");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!cfg[CFG_SYS_NET2_POOL][0]);
+ SNET2();Q("POOL2","10.0.2.0-10.0.2.9");CGI_setup_apply(&post);assert(!strcmp(output,POOL_ERR));assert(sets==0);
+ SNET2();Q("POOL1","192.168.11.50-192.168.11.40");CGI_setup_apply(&post);assert(!strcmp(output,"ERROR: POOL1 must be first-last inside the network"));assert(sets==0);
+ SNET2();strcpy(cfg[CFG_SYS_GROUP_ROLE],"member");strcpy(cfg[CFG_SYS_GROUP_MANAGED],"wifi:2");
+ Q("POOL2","10.0.2.90-10.0.2.99");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_POOL],"10.0.2.90-10.0.2.99"));
+ assert(!strcmp(cfg[CFG_SYS_GROUP_ROLE],"member")&&!strcmp(cfg[CFG_SYS_GROUP_MANAGED],"wifi:2"));
+ assert(!strcmp(cfg[CFG_SYS_NET2_IP],"10.0.2.1/24")&&!strcmp(cfg[CFG_WLN_SSID2],"guest"));
+#undef SNET2
  /* seven networks with passwords and a VLAN: about 70 changed items, all in the rollback list
   * (32 query fields at most here: one VLAN) */
  {static char kv[8][4][12];int k;S1("cable");values[2]="7";Q("TYPE1","bridge");

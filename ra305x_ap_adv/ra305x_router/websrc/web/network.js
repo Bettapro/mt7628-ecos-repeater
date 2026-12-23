@@ -33,7 +33,7 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
   for (var n = 1; n <= NET_MAX; n++) {
     var whole = document.createElement('div'), hdr = document.createElement('div');
     var hd = document.createElement('button'), hn = document.createElement('span'), hs = document.createElement('span'), tog = document.createElement('input');
-    var body = document.createElement('fieldset'), fs = body;	/* a fieldset: locked on a group member */
+    var body = document.createElement(n === 1 ? 'fieldset' : 'div'), fs = body, top = body, bottom = body;
     whole.id = 'net' + n + '-box'; whole.className = 'net-box'; hdr.className = 'net-hd';
     /* the header row is a button that opens and closes the box (name, then a summary when closed, chevron at the
      * right); the on/off switch sits in the row, outside the button, so it does not toggle the box */
@@ -50,8 +50,13 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
       tog.addEventListener('change', function () { return netSwitch(n, tog); });
     })(n, tog);
     function add(el) { fs.appendChild(el); return el; }
+    /* networks 2-7 are locked on a group member as two blocks around the address range, which stays this device's */
+    function lockBox(name) {
+      var el = document.createElement('fieldset'); el.id = 'net' + n + '-lock-' + name; el.className = 'lock'; return el;
+    }
+    if (n > 1) { top = fs = add(lockBox('top')); bottom = lockBox('bottom'); }
     /* network 1 shares only some of its fields with a group (grpLockNets): each of them gets a lock of its own,
-     * the address settings stay outside; the other networks are locked as a whole box */
+     * the address settings stay outside; the other networks are locked as whole blocks */
     function shared(name, tag) {
       var el = document.createElement(n === 1 ? 'fieldset' : tag);
       if (n === 1) { el.id = 'net1-lock-' + name; el.className = 'lock'; }
@@ -122,7 +127,7 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     pr.appendChild(pi); pr.appendChild(pb); add(pr);
     fs = g2b;
     typeButtons(n);
-    fs = body;
+    fs = top;
     var nat = document.createElement('div'); nat.id = 'net' + n + '-nat'; nat.className = 'net-nat'; add(nat);
     var keep = fs; fs = nat;
     input('net' + n + '-address', 'Address/prefix', {maxLength: 18, spellcheck: false, autocomplete: 'off', placeholder: n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24'});
@@ -137,15 +142,23 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
       t.id = 'net' + n + '-reach-txt-' + rr[0]; t.textContent = rr[1];
       l.appendChild(c); l.appendChild(document.createTextNode(' ')); l.appendChild(t); box.appendChild(l);
     });
-    fs = keep;
+    fs = body;
+    var pool = document.createElement('div'); pool.id = 'net' + n + '-pool-box'; add(pool);
+    fs = pool;
+    var po = input('net' + n + '-pool', 'Address range (optional)', {maxLength: 31, pattern: '\\s*(\\d{1,3}\\.){3}\\d{1,3}-(\\d{1,3}\\.){3}\\d{1,3}\\s*', spellcheck: false, autocomplete: 'off',
+      placeholder: n === 1 ? '192.168.11.100-192.168.11.199' : '10.0.' + n + '.100-10.0.' + n + '.199'});
+    var poh = document.createElement('small'); poh.id = 'net' + n + '-pool-hint'; po.setAttribute('aria-describedby', poh.id); poh.textContent = 'Empty: automatic. Stays on this device, also in a group.'; add(poh);
+    fs = body;
+    if (n > 1) add(bottom);
+    fs = bottom;
     var il = shared('isolate', 'div'); add(il); fs = il;
     check('net' + n + '-isolate', 'Clients cannot see each other');
-    fs = body;
+    fs = bottom;
     /* the group may manage the minimum signal of a network it does not share: a lock of its own */
     var rl = document.createElement('fieldset'); rl.id = 'net' + n + '-rssi-lock'; rl.className = 'lock'; add(rl); fs = rl;
     var rs = select('net' + n + '-rssi', 'Refuse clients weaker than', [['0', 'Off']].concat(RSSI_STEPS.map(function (v) { return [String(v), v + ' dBm']; })));
     var rh = document.createElement('small'); rh.id = 'net' + n + '-rssi-hint'; rs.setAttribute('aria-describedby', rh.id); rh.textContent = 'New connections below this signal are refused; a connected client is disconnected 5 dB below it, so it can move to the main router. Saved with the network.'; add(rh);
-    fs = body;
+    fs = bottom;
     if (n > 1) {
       var si = input('net' + n + '-sched', 'On only between (local time, optional)', {maxLength: 11, spellcheck: false, autocomplete: 'off', placeholder: '08:00-22:00'});
       var sh = document.createElement('small'); sh.id = 'net' + n + '-sched-hint'; si.setAttribute('aria-describedby', sh.id); add(sh);
@@ -302,6 +315,7 @@ function fillNetwork() {
     $('net' + n + '-security').value = x.security === 'open' || (n === 1 && !x.security && state.device_security === 'open') ? 'open' : 'wpa2';
     $('net' + n + '-type').value = x.type === 'bridge' ? 'bridge' : 'nat';
     $('net' + n + '-address').value = x.address || (n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24');
+    $('net' + n + '-pool').value = x.pool || '';
     $('net' + n + '-inet').value = netInetMode(x);
     var reach = (x.reach || (n === 1 ? 'device' : '')).split(',');
     REACH.forEach(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); if (c) c.checked = reach.indexOf(rr[0]) >= 0; });
@@ -327,8 +341,14 @@ function update() {
   $('uplink-password-hint').hidden = upOpen;
   $('channel').disabled = rep;
   $('channel-hint').textContent = rep ? 'With a Wi-Fi uplink the channel follows the selected network.' : '2.4 GHz channel for all networks.';
+  /* with every network NAT, network 1 is the main LAN: its DHCP server has no range setting */
+  var bridged = rep && $('ethernet').value === 'internet';
+  for (var m = 1; m <= count; m++) if ($('net' + m + '-type').value === 'bridge') bridged = true;
   for (var n = 1; n <= NET_MAX; n++) {
     var nat = $('net' + n + '-type').value === 'nat';
+    var range = nat && (n > 1 || bridged);
+    $('net' + n + '-pool-box').hidden = !range;
+    $('net' + n + '-pool').disabled = !range;
     if (netCount && n > netCount && n <= count) netShow(n, true);
     $('net' + n + '-box').hidden = n > count;
     $('net' + n + '-nat').hidden = !nat;
@@ -525,6 +545,12 @@ setupForm.addEventListener('submit', function (e) {
     body.set('TYPE' + n, nat ? 'nat' : 'bridge');
     if (nat) {
       body.set('ADDRESS' + n, addr);
+      /* sent when edited, or with a new address: the device then refuses a range left outside it */
+      var pool = $('net' + n + '-pool').value.trim();
+      if (!$('net' + n + '-pool-box').hidden && (pool !== (x.pool || '') || (pool && addr !== x.address))) {
+        if (pool && !/^(\d{1,3}\.){3}\d{1,3}-(\d{1,3}\.){3}\d{1,3}$/.test(pool)) return bad('net' + n + '-pool', 'Network ' + n + ': address range first-last, for example 10.0.' + n + '.100-10.0.' + n + '.199, or empty.');
+        body.set('POOL' + n, pool);
+      }
       var inet = $('net' + n + '-inet').value;
       body.set('INTERNET' + n, inet === 'none' ? '0' : '1');
       body.set('VIA' + n, inet === 'wg' || (inet === 'none' && x.via === 'wg') ? 'wg' : 'wan');
@@ -556,6 +582,10 @@ setupForm.addEventListener('submit', function (e) {
   return saveRestart(out, $('apply'), '/setup_apply.html', body, {
     text: 'Saved. Restarting…',
     moved: moved ? (nat1 ? 'The address changes: reconnect, then open http://' + ipOf(body.get('ADDRESS1')) + '/ in about a minute.' : 'The address changes: reconnect, find the device on the main router and open it in about a minute.') : '',
+    failed: function (text) {
+      var p = /^POOL([1-7])\b/.exec(text);
+      if (p) bad('net' + p[1] + '-pool', text);
+    },
     after: function () {
       $('uplink-password').value = '';
       for (var k = 1; k <= NET_MAX; k++) { $('net' + k + '-password').value = ''; pwShow(k, false); }

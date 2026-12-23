@@ -25,7 +25,7 @@ extern void fw_rules_load(void (*set)(char *));
 /* port forwarding (init/port_fwd.c): the targets accept the forwarded connections */
 extern void pf_fw_load(void (*set)(char *));
 extern cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp);
-extern int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns);
+extern int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns, const char *range);
 extern int DHCPS_net_add_port(const char *ifname, const char *port);
 extern void FW_setrule(char *cmdbuf);
 /* rescue address in use (init/lan_start.c, SYS_RESCUE_IP, 192.168.11.1 by default) */
@@ -35,6 +35,8 @@ static const int ip_ids[NET_EXTRA_MAX] = { CFG_SYS_NET1_IP, CFG_SYS_NET2_IP, CFG
 static const int reach_ids[NET_EXTRA_MAX] = { CFG_SYS_NET1_REACH, CFG_SYS_NET2_REACH, CFG_SYS_NET3_REACH, CFG_SYS_NET4_REACH, CFG_SYS_NET5_REACH, CFG_SYS_NET6_REACH, CFG_SYS_NET7_REACH };
 static const int internet_ids[NET_EXTRA_MAX] = { CFG_SYS_NET1_INTERNET, CFG_SYS_NET2_INTERNET, CFG_SYS_NET3_INTERNET, CFG_SYS_NET4_INTERNET, CFG_SYS_NET5_INTERNET, CFG_SYS_NET6_INTERNET, CFG_SYS_NET7_INTERNET };
 static const int via_ids[NET_EXTRA_MAX] = { CFG_SYS_NET1_VIA, CFG_SYS_NET2_VIA, CFG_SYS_NET3_VIA, CFG_SYS_NET4_VIA, CFG_SYS_NET5_VIA, CFG_SYS_NET6_VIA, CFG_SYS_NET7_VIA };
+
+static const int pool_ids[NET_EXTRA_MAX] = { CFG_SYS_NET1_POOL, CFG_SYS_NET2_POOL, CFG_SYS_NET3_POOL, CFG_SYS_NET4_POOL, CFG_SYS_NET5_POOL, CFG_SYS_NET6_POOL, CFG_SYS_NET7_POOL };
 
 /* Network n (1..7) sends its Internet traffic through wg0. */
 int net_extra_via_wg(int n)
@@ -61,6 +63,28 @@ int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask)
 	*ip = in.s_addr;
 	*mask = htonl(~(0xffffffffUL >> bits));
 	if (((*ip) & ~(*mask)) == 0 || ((*ip) | (*mask)) == 0xffffffffUL) return -1; /* network or broadcast */
+	return 0;
+}
+
+/* DHCP address range "first-last" of the network ip/mask (network order): both inside it, neither its
+ * network nor its broadcast address, and not the gateway (ip) alone. first and last in host order,
+ * set only if valid (0) */
+int net_extra_pool_parse(const char *s, unsigned long ip, unsigned long mask, unsigned long *first, unsigned long *last)
+{
+	char a[16];
+	const char *dash = strchr(s, '-');
+	struct in_addr in;
+	unsigned long f, l;
+	if (!dash || dash - s >= (int)sizeof a) return -1;
+	memcpy(a, s, dash - s);
+	a[dash - s] = 0;
+	if (!ipv4_aton_strict(a, &in)) return -1;
+	f = ntohl(in.s_addr);
+	if (!ipv4_aton_strict(dash + 1, &in)) return -1;
+	l = ntohl(in.s_addr);
+	if (f <= ntohl(ip & mask) || l >= ntohl(ip | ~mask) || f > l || (f == l && f == ntohl(ip))) return -1;
+	*first = f;
+	*last = l;
 	return 0;
 }
 
@@ -287,7 +311,10 @@ void net_extra_apply(void)
 	for (i = 0; i < count; i++) {
 		struct ip_set set;
 		unsigned long ip, mask;
+		char range[40];
 		net_extra_routed(names[i][2] - '0' + 1, &ip, &mask);
+		range[0] = 0;
+		CFG_get_strn(pool_ids[names[i][2] - '0'], range, sizeof range);
 		memset(&set, 0, sizeof set);
 		set.ip = ip;
 		set.netmask = mask;
@@ -295,7 +322,7 @@ void net_extra_apply(void)
 		/* dns 0: offer the upstream DNS current at each reply (reachable through
 		 * NAT); through the tunnel the home router's DNS is not reachable, so
 		 * those networks get SYS_WG_DNS (default 1.1.1.1) */
-		DHCPS_net_start(names[i], ip, mask, net_extra_via_wg(names[i][2] - '0' + 1) ? wg_dns() : 0);
+		DHCPS_net_start(names[i], ip, mask, net_extra_via_wg(names[i][2] - '0' + 1) ? wg_dns() : 0, range);
 		if (net_extra_eth_net() == names[i][2] - '0' + 1)
 			DHCPS_net_add_port(names[i], NET_EXTRA_ETH);
 	}

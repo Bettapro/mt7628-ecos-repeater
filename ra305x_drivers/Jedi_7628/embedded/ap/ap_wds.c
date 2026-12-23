@@ -830,8 +830,6 @@ INT Show_WdsTable_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 								GetEncryptType(pAd->WdsTab.WdsEntry[i].wdev.WepStatus), 
 								pAd->WdsTab.WdsEntry[i].KeyIdx));
 
-		if (pAd->WdsTab.WdsEntry[i].WdsKey.KeyLen > 0)
-			hex_dump("Wds Key", pAd->WdsTab.WdsEntry[i].WdsKey.Key, pAd->WdsTab.WdsEntry[i].WdsKey.KeyLen);
 	}
 	
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\n%-19s%-4s%-4s%-4s%-7s%-7s%-7s%-10s%-6s%-6s%-6s%-6s\n",

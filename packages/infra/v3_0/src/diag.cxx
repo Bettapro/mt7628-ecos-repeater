@@ -66,8 +66,8 @@
 CYG_HAL_DIAG_LOCK_DATA_DEFN;
 #endif
 
-#define TELNET_BUF_LENGTH	512
-static char telnetBuf[TELNET_BUF_LENGTH + 10] = {0};
+/* size of one Telnet chunk; the buffer is on the caller's stack, keep it small */
+#define TELNET_BUF_LENGTH	128
 externC void telnet_printf(char * message, int messagelen); 
 
 /*----------------------------------------------------------------------*/
@@ -298,6 +298,8 @@ _vprintf(void (*putc)(char c, void **param), void **param, int telnet, const cha
         i, islong, islonglong;
     long long val = 0;
     int res = 0, length = 0;
+    // one per call: a chunk up to its size is not mixed with the text of other threads
+    char telnetBuf[TELNET_BUF_LENGTH + 10];
     char *pTelnetBuf = &telnetBuf[0];
     // The printable-string checks protect the console only; a buffer gets the bytes as they are
     int console = (putc != _sputc);

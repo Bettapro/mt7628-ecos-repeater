@@ -2674,6 +2674,9 @@ typedef struct _MAC_TABLE_ENTRY {
 	LARGE_INTEGER RxPackets;
 	ULONG TxBytes;
 	ULONG RxBytes;
+	/* above 4 GB, for the web page (include/wifi_clients.h) */
+	unsigned int TxBytesHi, RxBytesHi;
+	unsigned int TxBytesSeen, RxBytesSeen;
 #endif /* CONFIG_AP_SUPPORT */
 
 #if defined(DOT11Z_TDLS_SUPPORT) || defined(CFG_TDLS_SUPPORT)

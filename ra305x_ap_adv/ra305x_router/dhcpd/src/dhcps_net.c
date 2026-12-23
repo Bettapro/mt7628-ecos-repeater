@@ -2,7 +2,8 @@
  * interface (ra0..ra6); the main dhcpd keeps serving the LAN. Reuses the
  * dhcpd packet layer: per-interface packet sockets (UDP to port 67),
  * checksum checks, option helpers and raw Ethernet replies.
- * Pool: .100-.199 of the interface network, 1 h leases, 64 per network. */
+ * Pool: the configured range (SYS_NETn_POOL), else .100-.199 of the interface
+ * network. 1 h leases, 64 per network. */
 #include <cyg/kernel/kapi.h>
 #include <unistd.h>
 #include <network.h>
@@ -39,6 +40,7 @@ struct net {
 	char ifname[8];
 	struct ifnet *ifp;
 	unsigned long ip, mask, dns; /* network byte order */
+	unsigned long first, last; /* configured range, host order; first 0: automatic */
 	int sock;
 	/* the Ethernet port when it is part of this network (same pool and
 	 * leases; replies go out on the port the request came in on) */
@@ -64,12 +66,38 @@ static char *thread_stack;
 
 static long now(void) { return (long)(cyg_current_time() / 100); }
 
+/* a host address of the network other than the gateway */
+static int host_addr(const struct net *n, unsigned long ip)
+{
+	unsigned long h = ntohl(ip);
+
+	return (ip & n->mask) == (n->ip & n->mask) && ip != n->ip &&
+	       h != ntohl(n->ip & n->mask) && h != ntohl(n->ip | ~n->mask);
+}
+
+/* first and last address of the pool, host byte order (first > last: no pool) */
+static void pool_range(const struct net *n, unsigned long *first, unsigned long *last)
+{
+	unsigned long base = ntohl(n->ip & n->mask), top = ntohl(n->ip | ~n->mask) - 1;
+
+	if (n->first) {
+		*first = n->first;
+		*last = n->last;
+		return;
+	}
+	*first = base + POOL_FIRST;
+	*last = top;
+	/* too small for the usual start: all of it; larger than a /24: up to its end */
+	if (*first > top) *first = base + 1;
+	else if (ntohl(n->mask) >= 0xffffff00UL && base + POOL_LAST < top) *last = base + POOL_LAST;
+}
+
 static int in_pool(struct net *n, unsigned long ip)
 {
-	unsigned long h = ntohl(ip), base = ntohl(n->ip & n->mask), last = ntohl(n->ip | ~n->mask) - 1;
-	unsigned long first = base + POOL_FIRST, end = base + POOL_LAST;
-	if (end > last) end = last;
-	return (ip & n->mask) == (n->ip & n->mask) && h >= first && h <= end && ip != n->ip;
+	unsigned long h = ntohl(ip), first, last;
+
+	pool_range(n, &first, &last);
+	return h >= first && h <= last && host_addr(n, ip);
 }
 
 static struct lease *by_mac(struct net *n, const unsigned char *mac)
@@ -152,6 +180,23 @@ static int ip_taken(struct net *n, unsigned long ip, const unsigned char *mac)
 	return 0;
 }
 
+/* may be given to mac: not leased to another, not quarantined, not reserved for another */
+static int is_free(struct net *n, const struct res_tab *res, unsigned long ip, const unsigned char *mac)
+{
+	return host_addr(n, ip) && !ip_taken(n, ip, mac) && !res_other(res, ip, mac);
+}
+
+/* FNV-1a, 32 bit: every unit of a group starts at the same address for a client */
+static unsigned int mac_hash(const unsigned char *mac)
+{
+	unsigned int h = 2166136261U;
+	int i;
+
+	for (i = 0; i < 6; i++)
+		h = (h ^ mac[i]) * 16777619U;
+	return h;
+}
+
 /* a full list gives up its oldest entry */
 static void quarantine(struct net *n, unsigned long ip)
 {
@@ -164,11 +209,13 @@ static void quarantine(struct net *n, unsigned long ip)
 	n->bad[slot].until = now() + QUARANTINE_SECS;
 }
 
-/* Lease for mac: existing one, else the requested address, else the first free. */
-static struct lease *assign(struct net *n, const unsigned char *mac, unsigned long want)
+/* Lease for mac: existing one, else the requested address, else the first free one from a
+ * position of the pool given by the MAC. confirm: the client asks to keep using want
+ * (REQUEST without a server id), so any free address of the network will do. */
+static struct lease *assign(struct net *n, const unsigned char *mac, unsigned long want, int confirm)
 {
 	struct lease *l = by_mac(n, mac), *slot = 0;
-	unsigned long h, base, end, ip, rip;
+	unsigned long first, last, ip, rip;
 	struct res_tab res;	/* read once per request, not once per address tried */
 	int i;
 	res_load(&res);
@@ -186,16 +233,28 @@ static struct lease *assign(struct net *n, const unsigned char *mac, unsigned lo
 	if (l && res_other(&res, l->ip, mac)) { l->ip = 0; l = 0; }
 	/* an expired lease whose address another device holds now: pick a new one */
 	if (l && l->expires <= now() && ip_taken(n, l->ip, mac)) { l->ip = 0; l = 0; }
-	if (l) return l;
+	if (l) {
+		if (confirm && want && l->ip != want && is_free(n, &res, want, mac)) {
+			l->ip = want;
+			l->expires = now() + 60;
+		}
+		return l;
+	}
 	for (i = 0; i < LEASES; i++)
 		if (!n->leases[i].ip || n->leases[i].expires <= now()) { slot = &n->leases[i]; break; }
 	if (!slot) return 0;
 	ip = 0;
-	if (want && in_pool(n, want) && !ip_taken(n, want, mac) && !res_other(&res, want, mac)) ip = want;
-	base = ntohl(n->ip & n->mask);
-	end = base + POOL_LAST;
-	for (h = base + POOL_FIRST; !ip && h <= end; h++)
-		if (in_pool(n, htonl(h)) && !ip_taken(n, htonl(h), mac) && !res_other(&res, htonl(h), mac)) ip = htonl(h);
+	if (want && (confirm || in_pool(n, want)) && is_free(n, &res, want, mac)) ip = want;
+	pool_range(n, &first, &last);
+	if (!ip && first <= last) {
+		/* bounded: a large pool cannot have more addresses in use than this */
+		unsigned long size = last - first + 1, off = mac_hash(mac) % size;
+		unsigned long tries = LEASES + DEV_MAX + QUARANTINE + 1;
+
+		if (tries > size) tries = size;
+		for (; !ip && tries; tries--, off = (off + 1) % size)
+			if (is_free(n, &res, htonl(first + off), mac)) ip = htonl(first + off);
+	}
 	if (!ip) return 0;
 	memcpy(slot->mac, mac, 6);
 	slot->ip = ip;
@@ -267,14 +326,14 @@ static void handle(struct net *n, struct dhcpd *req, struct ifnet *out)
 	dhcpd_pickup_opt(req, DHCP_SERVER_ID, sizeof server, &server);
 	switch (type) {
 	case DHCPDISCOVER:
-		if ((l = assign(n, req->chaddr, want))) reply(n, req, DHCPOFFER, l->ip, out);
+		if ((l = assign(n, req->chaddr, want, 0))) reply(n, req, DHCPOFFER, l->ip, out);
 		else diag_printf("dhcps %s: %02x:%02x:%02x:%02x:%02x:%02x no free address\n", n->ifname, req->chaddr[0], req->chaddr[1],
 		                 req->chaddr[2], req->chaddr[3], req->chaddr[4], req->chaddr[5]);
 		break;
 	case DHCPREQUEST:
 		if (server && server != n->ip) { l = by_mac(n, req->chaddr); if (l) l->ip = 0; break; } /* chose another server */
 		if (!want) want = req->ciaddr; /* renewing */
-		l = assign(n, req->chaddr, want);
+		l = assign(n, req->chaddr, want, !server);
 		if (!l || l->ip != want) {
 			diag_printf("dhcps %s: %02x:%02x:%02x:%02x:%02x:%02x -> %s (NAK)\n", n->ifname, req->chaddr[0], req->chaddr[1],
 			            req->chaddr[2], req->chaddr[3], req->chaddr[4], req->chaddr[5], inet_ntoa(*(struct in_addr *)&want));
@@ -374,9 +433,17 @@ static void server_thread(cyg_addrword_t arg)
 	}
 }
 
+/* the configured range ("first-last"; empty or unusable: the automatic pool) */
+static void set_range(struct net *n, const char *range)
+{
+	n->first = n->last = 0;
+	if (range[0] && net_extra_pool_parse(range, n->ip, n->mask, &n->first, &n->last))
+		diag_printf("dhcps %s: address range outside the network, using the default\n", n->ifname);
+}
+
 /* Serve ifname (already configured with ip/mask). dns: offered DNS server,
- * 0 for none. Calling again for the same interface updates it. */
-int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns)
+ * 0 for none; range: see set_range. Calling again for the same interface updates it. */
+int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns, const char *range)
 {
 	struct net *n = 0;
 	int i;
@@ -405,6 +472,7 @@ int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, un
 		n->ip = ip;
 		n->mask = mask;
 		n->dns = dns;
+		set_range(n, range);
 	}
 	cyg_mutex_unlock(&lock);
 	if (!n || !n->ifp) { diag_printf("dhcps %s: not started\n", ifname); return -1; }

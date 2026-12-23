@@ -5,6 +5,7 @@
 #define NET_EXTRA_MAX 7 /* networks 1..7 on ra0..ra6 (1 only in bridge-based setups) */
 
 int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
+int net_extra_pool_parse(const char *s, unsigned long ip, unsigned long mask, unsigned long *first, unsigned long *last);
 int net_extra_routed(int n, unsigned long *ip, unsigned long *mask);
 int net_extra_ifnames(char names[][8], int max);
 void net_extra_apply(void);

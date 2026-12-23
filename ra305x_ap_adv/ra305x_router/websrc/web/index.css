@@ -160,7 +160,7 @@ legend{font-weight:600;padding:0 4px}
 .net-body{margin:0;min-width:0;border:0;border-radius:0;border-top:1px solid var(--line);padding:4px 14px 12px}
 .net-grid>div{min-width:0}@media (min-width:900px){.net-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}}
 .net-switch{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:8px 0 6px}.net-switch small{margin:0}.net-switch>:last-child{margin:0 0 0 auto}.net-switch button{margin:0}
-.net-box.net-off .net-name,.net-box.net-off .net-sum{opacity:.6}.net-box.net-off .net-body>:not(.net-switch){opacity:.5}
+.net-box.net-off .net-name,.net-box.net-off .net-sum{opacity:.6}.net-box.net-off .net-body>:not(.net-switch):not(.lock),.net-box.net-off .net-body>.lock>:not(.net-switch){opacity:.5}
 /* two-way choice as side-by-side buttons: the radios stay focusable, their labels are drawn */
 .seg{display:flex}.seg label{display:flex;flex:1;position:relative;margin:0;font-weight:500;cursor:pointer}
 .seg input{position:absolute;width:1px;height:1px;margin:0;padding:0;opacity:0}

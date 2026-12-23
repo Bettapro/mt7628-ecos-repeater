@@ -338,6 +338,8 @@ int wifi_ui_get_clients(void *dev, struct wifi_ui_client *out, int max)
 		c->idle = (unsigned int)pEntry->NoDataIdleCount;
 		c->tx_bytes = (unsigned int)pEntry->TxBytes;
 		c->rx_bytes = (unsigned int)pEntry->RxBytes;
+		c->tx_bytes_hi = wifi_ui_bytes_hi(c->tx_bytes, pEntry->TxBytesHi, pEntry->TxBytesSeen);
+		c->rx_bytes_hi = wifi_ui_bytes_hi(c->rx_bytes, pEntry->RxBytesHi, pEntry->RxBytesSeen);
 		c->power_save = pEntry->PsMode ? 1 : 0;
 		c->tx_phy = pEntry->HTPhyMode.word;
 		/* last frame received from the client: same format as HTPhyMode */
