@@ -4,7 +4,7 @@ Updated 23/12/2026, after development on a branch: changes not released and not 
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 131. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 133. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
@@ -14,13 +14,12 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 |---|---|---|---|---|
 | [VW003](VW003.md) | Refusals | Client events (done in 3.6.22, driver event; what is left) | P3 | to test |
 | [IW005](IW005.md) | What the client-event listener should feed | Client events (done in 3.6.22, driver event; what is left) | P4 | partly done |
-| [BU007](BU007.md) | Submit guard and Traffic rules | Built, not yet tested | P3 | to do |
 | [BS008](BS008.md) | Leftovers of the 3.6.18 review | Built, not yet tested | P3 | to test |
 | [BS124](BS124.md) | Configuration list in RAM grows without a size check | Built, not yet tested | P2 | to test |
 | [BN125](BN125.md) | DHCP server: unchecked message type and host name written over a literal | Built, not yet tested | P2 | to test |
 | [BW126](BW126.md) | Networks 2+ can stay without beacons after a DMA reset | Built, not yet tested | P2 | to test |
 | [BU127](BU127.md) | Every networks save erases UPLINK_BSSID | Built, not yet tested | P2 | to test |
-| [BS101](BS101.md) | Telnet and log leftovers of the console review | Light | P4 | partly done |
+| [BS101](BS101.md) | Telnet and log leftovers of the console review | Light | P4 | to test |
 | [BS017](BS017.md) | From the survey: `sched_net_apply` without a lock between... | Light | P2 | to test |
 | [VN018](VN018.md) | Tests still to do on the device: B8/B9 (a drop rule on an... | Light | P3 | to test |
 | [BW019](BW019.md) | Network 1 key mismatch after saving with a second network... | Light | P2 | observe |
@@ -67,26 +66,24 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BN128](BN128.md) | Saved DHCP leases can fill the settings window in router mode | Light | P3 | to test |
 | [BS129](BS129.md) | CFG_set2 appends to the factory block without a size check | Light | P4 | to test |
 | [BN130](BN130.md) | DHCP option parsing reads past the options and skips wrongly | Light | P4 | to test |
-| [BN131](BN131.md) | WireGuard: the wg0 interface can be attached twice | Light | P4 | to do |
+| [BN131](BN131.md) | WireGuard: the wg0 interface can be attached twice | Light | P4 | to test |
+| [BN132](BN132.md) | PPPoE dial-on-demand compares the DNS port without byte-order conversion | Light | P4 | to do |
+| [BN133](BN133.md) | WireGuard: no watchdog restart if the wg0 address cannot be set | Light | P4 | to do |
 | [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 | to do |
 | [EG062](EG062.md) | Group member restart (owner request 10/12/2026): a member... | Medium | P3 | to do |
-| [ES063](ES063.md) | Behaviour tests instead of source assertions, most valuable... | Medium | P2 | partly done |
 | [BS065](BS065.md) | Network buffers event is blind to peaks: `health_resources`... | Medium | P2 | to test |
 | [IW066](IW066.md) | Upload through the repeater and buffers vs uptime (hand... | Medium | P2 | to do |
 | [EU067](EU067.md) | Repeater name (owner request 10/12/2026, accepted as... | Page (UI) | P2 | to test |
 | [EU068](EU068.md) | Network box: Type as two side-by-side buttons (Bridge /... | Page (UI) | P4 | to test |
 | [EU069](EU069.md) | `window.confirm` -> `<dialog>` with clear risk text and... | Page (UI) | P3 | partly done |
-| [EU070](EU070.md) | Forms: `aria-describedby` for help, `label for=`... | Page (UI) | P4 | partly done |
+| [EU070](EU070.md) | Forms: `aria-describedby` for help, `label for=`... | Page (UI) | P4 | to test |
 | [BU071](BU071.md) | Repaint: client rows rebuilt every 10 s can move a button... | Page (UI) | P3 | to test |
 | [EU097](EU097.md) | Graphic state of networks that are off in the traffic table | Page (UI) | P4 | to test |
 | [IU099](IU099.md) | Forced colours: selected button of the network Type control... | Page (UI) | P4 | to test |
 | [IU072](IU072.md) | Polling: Status does 3 fetches every 10 s (`device_state`... | Performance (measure first) | P3 | partly done |
-| [EU073](EU073.md) | Payload: minify JS/CSS in the build and lazy-load rarely... | Performance (measure first) | P3 | to do |
-| [IS074](IS074.md) | Wi-Fi driver built with `-DDBG`... | Performance (measure first) | P3 | to do |
+| [EU073](EU073.md) | Payload: minify JS/CSS in the build and lazy-load rarely... | Performance (measure first) | P3 | partly done |
 | [IS075](IS075.md) | UART putc waits for THRE twice per char with interrupts off... | Performance (measure first) | P2 | to do |
-| [IS077](IS077.md) | Router modules pre-linked with `-Wl,-r` may defeat... | Performance (measure first) | P4 | to do |
-| [IS078](IS078.md) | Thread stacks over-provisioned (sched 3.2/8 KB, monitor... | Performance (measure first) | P3 | to do |
-| [EN116](EN116.md) | Two configuration lookups per packet check in fil.c | Performance (measure first) | P4 | to do |
+| [EN116](EN116.md) | Two configuration lookups per packet check in fil.c | Performance (measure first) | P4 | to test |
 | [EW123](EW123.md) | TX diagnostics cost 10 KB of RAM and reads on every frame | Performance (measure first) | P4 | to do |
 | [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing | Wi-Fi behaviour | P1 | to do |
 | [EW081](EW081.md) | After an uplink drop all AP clients are disassociated and... | Wi-Fi behaviour | P2 | to test |
