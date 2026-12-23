@@ -26,7 +26,7 @@
 #include <options.h>
 #include <packet.h>
 
-void DHCPC_inform_mon_change( char *intf);
+int DHCPC_inform_mon_change( char *intf);
 void DHCPC_inform_mon_stop( char *intf);
 
 #define DHCPC_DEBUG
@@ -45,6 +45,8 @@ void DHCPC_inform_mon_stop( char *intf);
 
 #define DHCPC_MIN_LEASE_TIME        30
 #define DHCPC_MIN_RENEW_LEASE_TIME  1
+/* DNS servers of the applied lease that are remembered, of the num received */
+#define DHCPC_DNS_KEPT(num) ((num) < DHCPC_DNS_MAX ? (num) : DHCPC_DNS_MAX)
 
 
 static void reset_countdown(dhcpc_if *difp)
@@ -376,6 +378,23 @@ static void free_dhcpc(dhcpc_if *ifp)
 
 /* chk_link tracks WAN_NAME; each DHCP client must check its own interface. */
 extern int ifr_link_check(char *ifn);
+
+/* In a bridge with a Wi-Fi uplink the server is not behind the Ethernet port: a missing
+ * cable must not stop the client (the receive timeouts handle a server that is not there) */
+static int dhcpc_link_check(char *ifn)
+{
+    int opmode = 0, apcli = 0;
+
+    if (!strcmp(ifn, LAN_NAME))
+    {
+        CFG_get(CFG_SYS_OPMODE, &opmode);
+        CFG_get(CFG_WLN_ApCliEnable, &apcli);
+        if (opmode == 3 && apcli)
+            return 1;
+    }
+    return ifr_link_check(ifn);
+}
+
 void do_dhcpc(dhcpc_if *difp)
 {
     cyg_uint8 *msgtype;
@@ -384,7 +403,13 @@ void do_dhcpc(dhcpc_if *difp)
     struct ip_set *setp = difp->setp;
     int rc;
     int cmd = 0;
+    int confirm = 0;	/* the ACK answers a renewal or a rebind */
     cyg_uint32 val;
+
+    /* a command that left the client bound (a late timer, a rebind without link) has no
+     * new answer to apply: rxpkt may hold the packet of another host */
+    if (difp->state == DHCPSTATE_BOUND)
+        return;
 
     difp->listen_socket = 0;
     if ((difp->listen_socket = LIB_pktsocket_create(intf, dhcpc_check)) == 0)
@@ -420,7 +445,7 @@ void do_dhcpc(dhcpc_if *difp)
 
             case DHCPSTATE_SELECTING:
 
-				if (!ifr_link_check(intf))
+				if (!dhcpc_link_check(intf))
 				{
 					difp->state = DHCPSTATE_FREE;
 					break;
@@ -481,7 +506,7 @@ void do_dhcpc(dhcpc_if *difp)
 
                 difp->state = DHCPSTATE_REQUEST_RECV;
 				
-				if (!ifr_link_check(intf))
+				if (!dhcpc_link_check(intf))
 				{
 					difp->state = DHCPSTATE_FREE;
 					break;
@@ -491,7 +516,7 @@ void do_dhcpc(dhcpc_if *difp)
 
             case DHCPSTATE_REQUEST_RECV:
 				
-				if (!ifr_link_check(intf))
+				if (!dhcpc_link_check(intf))
 				{
 					difp->state = DHCPSTATE_FREE;
 					break;
@@ -566,9 +591,10 @@ void do_dhcpc(dhcpc_if *difp)
                 unsigned int mask, gw, i;
                 unsigned short mtu;
                 char domain[256]= {0};
-                char *dns;
+                char *dns = NULL;
                 int cmd=0;
                 int flag1=0, flag2=0;
+                int num=0;	/* DNS servers to apply */
 				
 				if(difp->countdown !=0)
 				{
@@ -581,24 +607,11 @@ void do_dhcpc(dhcpc_if *difp)
                 if(!mtu && (0== CFG_get( CFG_WAN_DHCP_MTU, &i)) )
                     mtu=(unsigned short)i;
 
-                if(strcmp(domain, setp->domain))
-                {
-                    if( !strcmp(intf, LAN_NAME) )
-                        cmd |= MOD_LAN|MOD_DNS;
-                    else if( !strcmp(intf, WAN_NAME) )
-                        cmd |= MOD_WAN|MOD_DNS;
-                }
-
                 if (!(difp->flags & DHCPC_IFFG_NODNS_UPDATE) &&
                     ((dns = dhcpc_get_option(&difp->rxpkt, DHCP_DNS_SERVER, 0, NULL)) != 0))
                 {
-                    int num = (int)*(dns-1);
-
-                    if ((num % 4) == 0 && (num = num/4) != 0)
-                    {
-                        DNS_CFG_autodns_update(num, dns);
-                        cmd |= MOD_DNS;
-                    }
+                    num = (int)*(unsigned char *)(dns-1);
+                    num = (num % 4) == 0 ? num/4 : 0;
                 }
 
                 if (setp->server_ip != difp->server ||
@@ -608,26 +621,44 @@ void do_dhcpc(dhcpc_if *difp)
                     flag1 = 1;
                 }
 
-#if 0
-                /* Temporal fixed the dhcpc bugs by Eddy */
-                if ((strcmp(setp->ifname, intf)) || (setp->ip != difp->rxpkt.yiaddr) ||
-                    (setp->mode != DHCPMODE) || (setp->gw_ip != gw) || (setp->netmask != mask))
-#endif
+                /* a renewal or a rebind that confirms what is applied must not restart the
+                 * network: the cable would drop and NAT and firewall would be reloaded */
+                if (!confirm || difp->unapplied || flag1 ||
+                    setp->ip != difp->rxpkt.yiaddr || setp->netmask != mask || setp->gw_ip != gw ||
+                    (!(difp->flags & DHCPC_IFFG_NODNS_UPDATE) &&
+                     (DHCPC_DNS_KEPT(num) != difp->dns_num ||
+                      (num && memcmp(difp->dns, dns, DHCPC_DNS_KEPT(num) * 4)))))
                 {
                     flag2 = 1;
                 }
 
-                if (flag1 || flag2)
+                if (flag2)
                 {
+                    if(strcmp(domain, setp->domain))
+                    {
+                        if( !strcmp(intf, LAN_NAME) )
+                            cmd |= MOD_LAN|MOD_DNS;
+                        else if( !strcmp(intf, WAN_NAME) )
+                            cmd |= MOD_WAN|MOD_DNS;
+                    }
+
+                    if (num)
+                    {
+                        DNS_CFG_autodns_update(num, dns);
+                        difp->dns_num = DHCPC_DNS_KEPT(num);
+                        memcpy(difp->dns, dns, difp->dns_num * 4);
+                        cmd |= MOD_DNS;
+                    }
+
                     buid_ip_set(setp, intf, difp->rxpkt.yiaddr, mask, 0, gw,
                                 difp->server, (int)mtu, DHCPMODE, domain, NULL);
+
+                    if (cmd)
+                        mon_snd_cmd(cmd);
+
+                    /* a command lost on a full mailbox is sent again at the next renewal */
+                    difp->unapplied = DHCPC_inform_mon_change(intf) != 0;
                 }
-
-                if (cmd)
-                    mon_snd_cmd(cmd);
-
-                if (flag2)
-                    DHCPC_inform_mon_change(intf);
 				}
             }
 
@@ -639,14 +670,14 @@ void do_dhcpc(dhcpc_if *difp)
 
                 difp->state = DHCPSTATE_RENEW_RECV;
 				
-				if (!ifr_link_check(intf))
+				if (!dhcpc_link_check(intf))
 					difp->state = DHCPSTATE_FREE;
 				
                 break;
 
             case DHCPSTATE_RENEW_RECV:
 				
-				if (!ifr_link_check(intf))
+				if (!dhcpc_link_check(intf))
 				{
 					difp->state = DHCPSTATE_FREE;
 					break;
@@ -679,6 +710,7 @@ void do_dhcpc(dhcpc_if *difp)
 
                         new_lease(difp);
                         difp->state = DHCPSTATE_BOUND;
+                        confirm = 1;
                         break;
                     }
                     if ( DHCPNAK == *msgtype )
@@ -695,7 +727,7 @@ void do_dhcpc(dhcpc_if *difp)
 
                 difp->state = DHCPSTATE_REBIND_RECV;
 				
-				if (!ifr_link_check(intf))
+				if (!dhcpc_link_check(intf))
 				{
 					difp->state = DHCPSTATE_FREE;
 					break;
@@ -706,7 +738,7 @@ void do_dhcpc(dhcpc_if *difp)
 
             case DHCPSTATE_REBIND_RECV:
 				
-				if (!ifr_link_check(intf))
+				if (!dhcpc_link_check(intf))
 				{
 					difp->state = DHCPSTATE_FREE;
 					break;
@@ -739,6 +771,7 @@ void do_dhcpc(dhcpc_if *difp)
 
                         new_lease(difp);
                         difp->state = DHCPSTATE_BOUND;
+                        confirm = 1;
                         break;
                     }
                     else if ( DHCPNAK == *msgtype )
@@ -826,6 +859,13 @@ void DHCPC_daemon( cyg_addrword_t data)
 
                 // Do clear old lease anyway!
                 no_lease(ifp);
+                break;
+
+            case CMD_DO_REBIND:
+                /* unlike a renewal the lease and its timers stay: the address is kept
+                 * until a server answers (a NAK drops it, as at T2) */
+                if (ifp->state == DHCPSTATE_BOUND && dhcpc_link_check(ifp->ifname))
+                    ifp->state = DHCPSTATE_REBINDING;
                 break;
 
             case CMD_TIMEOUT:

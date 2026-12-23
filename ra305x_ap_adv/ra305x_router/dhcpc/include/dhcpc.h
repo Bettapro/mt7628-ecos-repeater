@@ -83,6 +83,7 @@ struct udp_dhcpc_packet
 #define CMD_DO_RENEW                3
 #define CMD_TIMEOUT             4
 #define CMD_CHANGE_STATE            5
+#define CMD_DO_REBIND           6
 
 #define STACK_SIZE (CYGNUM_HAL_STACK_SIZE_TYPICAL)*2
 
@@ -96,6 +97,8 @@ struct dhcp_lease
     volatile int curr;
     volatile int next;
 };
+
+#define DHCPC_DNS_MAX           4
 
 typedef struct t_dhcpc_if
 {
@@ -127,6 +130,11 @@ typedef struct t_dhcpc_if
     int countdown;
     int secs;
     struct dhcp_lease lease;
+
+    /* what the last applied lease gave, besides setp */
+    unsigned char dns[DHCPC_DNS_MAX * 4];
+    int dns_num;
+    int unapplied;	/* the command to the monitor was not accepted */
 } dhcpc_if;
 
 #define DHCPC_IFFG_NODNS_UPDATE         0x0001

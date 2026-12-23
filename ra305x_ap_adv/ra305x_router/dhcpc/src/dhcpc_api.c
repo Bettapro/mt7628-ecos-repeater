@@ -28,7 +28,8 @@ void DHCPC_daemon( cyg_addrword_t data);
 
 dhcpc_if *dhcpc_interface = NULL;
 
-void DHCPC_inform_mon_change( char *intf)
+/* 0 when the command was accepted */
+int DHCPC_inform_mon_change( char *intf)
 {
     int cmd;
 
@@ -37,9 +38,9 @@ void DHCPC_inform_mon_change( char *intf)
     else if( !strcmp(intf, WAN_NAME) )
         cmd = MON_CMD_WAN_INIT;
     else
-        return;
+        return 0;
 
-    mon_snd_cmd( cmd );
+    return mon_snd_cmd( cmd );
 }
 
 void DHCPC_inform_mon_stop( char *intf)
@@ -107,6 +108,25 @@ void DHCPC_renew(char *intf )
     }
 
     cyg_mbox_tryput(ifp->mbox_id, (void *)CMD_DO_RENEW);
+}
+
+/* The uplink is back, maybe on another router: ask the server on the link to confirm each
+ * dynamic address. Interfaces with a fixed address have no lease and are left alone */
+void DHCPC_uplink_up(void)
+{
+    char *intf[] = { LAN_NAME, WAN_NAME };
+    dhcpc_if *ifp;
+    int i;
+
+    /* not find_ifp(): an interface without a client is normal here, no message for it */
+    for (i = 0; i < 2; i++)
+    {
+        for (ifp = dhcpc_interface; ifp; ifp = ifp->next)
+            if (!strcmp(ifp->ifname, intf[i]))
+                break;
+        if (ifp && ifp->state == DHCPSTATE_BOUND)
+            cyg_mbox_tryput(ifp->mbox_id, (void *)CMD_DO_REBIND);
+    }
 }
 
 cyg_uint8 DHCPC_state(char *intf)

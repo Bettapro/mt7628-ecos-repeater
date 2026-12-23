@@ -121,6 +121,7 @@ static bool if_ra305x_init(struct cyg_netdevtab_entry *pnde);
 
 static cyg_uint32 ra305x_isr(cyg_vector_t vec, cyg_addrword_t data);
 static void ra305x_dsr(cyg_vector_t vec, cyg_ucount32 count, cyg_addrword_t data);
+static void ra305x_fe_reset(void);
 
 static cyg_uint32 ra305x_esw_isr(cyg_vector_t vec, cyg_addrword_t data);
 static void ra305x_esw_dsr(cyg_vector_t vec, cyg_ucount32 count, cyg_addrword_t data);
@@ -535,9 +536,24 @@ void ra305x_close(void)
 
 diag_printf("[%s]====>\n",__FUNCTION__);
 	struct ifnet *ifp = NULL;
+	int i;
 
 	if (pra305x == NULL)
 			return;
+
+	/* the receive DMA writes into the buffers freed below: a frame from the cable must
+	 * not arrive in freed memory. The reset is done again by ra305x_init() */
+	RAFE_REG(RAFE_FE_INT_ENABLE) = RAFE_INT_NONE;
+	RAFE_REG(RAFE_PDMA_GLO_CFG) &= ~(RAFE_PDMA_TX_DMA_EN | RAFE_PDMA_RX_DMA_EN);
+	for (i = 0; i < 1000; i++) {
+		if (!(RAFE_REG(RAFE_PDMA_GLO_CFG) & (RAFE_PDMA_RX_DMA_BUSY | RAFE_PDMA_TX_DMA_BUSY)))
+			break;
+		HAL_DELAY_US(10);
+	}
+	if (i == 1000) {
+		diag_printf("[%s] DMA still busy, resetting the frame engine\n", __FUNCTION__);
+		ra305x_fe_reset();
+	}
 
 	rxctrl_free(&pra305x->rx0);
 
