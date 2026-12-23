@@ -1,6 +1,6 @@
 # Open items (backlog)
 
-Updated 23/12/2026, after development on a branch: changes not released and not tested on a device.
+Updated 23/12/2026: 3.6.24 released, so far installed only on the test unit.
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
@@ -49,7 +49,6 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BG098](BG098.md) | Generation N+1 kept only in RAM after a failed save or with `SAVE=0`... | Light | P3 | to test |
 | [BS102](BS102.md) | HTTP: slow or never-closing clients can hold the only worker or the sockets | Light | P2 | to test |
 | [BU104](BU104.md) | Per-client and WireGuard traffic totals are 32 bit and restart past 4 GB | Light | P4 | to test |
-| [BS106](BS106.md) | Settings restore accepts a truncated file, backup can be short | Light | P2 | to test |
 | [BS107](BS107.md) | One failed settings save after a power loss between two records | Light | P4 | to test |
 | [BN108](BN108.md) | WireGuard WSS mode: the watchdog is not reached while DNS fails | Light | P2 | to test |
 | [BN109](BN109.md) | WireGuard UDP: the peer name is resolved once per boot | Light | P2 | to test |
