@@ -2,19 +2,21 @@
  * Loaded by index.js the first time the tab is shown. ES5 only. */
 (function (glob) {
 'use strict';
-(glob.lvwrMods = glob.lvwrMods || {}).system = {api: 1, init: function (P) {
+(glob.lvwrMods = glob.lvwrMods || {}).system = {api: 2, init: function (P) {
 var $ = P.$, delay = P.delay, msg = P.msg, postOK = P.postOK, refresh = P.refresh;
 var saveRestart = P.saveRestart, confirmRisk = P.confirmRisk;
+var badField = P.badField, unbad = P.unbad, replyField = P.replyField;
 var state = {};
 P.watchState(function (s) { state = s; });
 var adminForm = $('admin-form');
 adminForm.addEventListener('submit', function (e) {
   e.preventDefault();
   var out = $('admin-msg');
+  unbad(out);
   var user = $('admin-user').value, pw = $('admin-password').value, confirmPw = $('admin-confirm').value;
-  if (!/^[\x21-\x39\x3b-\x7e]{1,31}$/.test(user)) return msg(out, 'User name: 1–31 printable ASCII characters, no spaces or colons.', 'bad');
-  if (pw && !/^[\x21-\x7e]{8,63}$/.test(pw)) return msg(out, 'Password: 8–63 printable ASCII characters, no spaces.', 'bad');
-  if (pw !== confirmPw) return msg(out, 'The new passwords do not match.', 'bad');
+  if (!/^[\x21-\x39\x3b-\x7e]{1,31}$/.test(user)) return badField(out, $('admin-user'), 'User name: 1–31 printable ASCII characters, no spaces or colons.');
+  if (pw && !/^[\x21-\x7e]{8,63}$/.test(pw)) return badField(out, $('admin-password'), 'Password: 8–63 printable ASCII characters, no spaces.');
+  if (pw !== confirmPw) return badField(out, $('admin-confirm'), 'The new passwords do not match.');
   var body = new URLSearchParams();
   body.set('USER', user); body.set('PASSWORD', pw); body.set('CONFIRM', confirmPw); body.set('CURRENT', $('admin-current').value);
   if (!pw && state.admin_password_set) return confirmRisk({title: 'Remove the admin password?', text: 'Anyone on the network will be able to change settings, and Telnet will be disabled.',
@@ -48,12 +50,13 @@ function fillStartup() {
 $('startup-form').addEventListener('submit', function (e) {
   e.preventDefault();
   var out = $('startup-msg'), body = new URLSearchParams();
+  unbad(out);
   var lines = $('startup-script').value.replace(/\r/g, '').split('\n').map(function (v) { return v.trim(); });
   while (lines.length && !lines[lines.length - 1]) lines.pop();
-  if (lines.length > BOOT_LINES) return msg(out, 'Up to ' + BOOT_LINES + ' lines.', 'bad');
+  if (lines.length > BOOT_LINES) return badField(out, $('startup-script'), 'Up to ' + BOOT_LINES + ' lines.');
   for (var i = 0; i < lines.length; i++) {
-    if (!/^[\x20-\x7e]{0,200}$/.test(lines[i])) return msg(out, 'Line ' + (i + 1) + ': printable ASCII, up to 200 characters.', 'bad');
-    if (/^reboot\b/.test(lines[i])) return msg(out, 'Line ' + (i + 1) + ': reboot is not allowed in the startup script.', 'bad');
+    if (!/^[\x20-\x7e]{0,200}$/.test(lines[i])) return badField(out, $('startup-script'), 'Line ' + (i + 1) + ': printable ASCII, up to 200 characters.');
+    if (/^reboot\b/.test(lines[i])) return badField(out, $('startup-script'), 'Line ' + (i + 1) + ': reboot is not allowed in the startup script.');
   }
   body.set('SCRIPT', lines.join('\n'));
   return postOK('/startup_apply.html', body).then(function () {
@@ -100,7 +103,7 @@ function tzSelect(v) {
 }
 $('tz-save').addEventListener('click', function () {
   var out = $('mdns-msg'), tz = $('tz-offset').value, body = new URLSearchParams();
-  if (!/^(EU:(0|60|120)|-?\d{1,3})$/.test(tz)) return msg(out, 'Choose a time zone.', 'bad');
+  if (!/^(EU:(0|60|120)|-?\d{1,3})$/.test(tz)) return badField(out, $('tz-offset'), 'Choose a time zone.');
   body.set('ACTION', 'time'); body.set('TZ', tz);
   return postOK('/system_apply.html', body).then(function () {
     msg(out, 'Saved.', 'good');
@@ -108,12 +111,17 @@ $('tz-save').addEventListener('click', function () {
 });
 $('mdns-save').addEventListener('click', function () {
   var out = $('mdns-msg'), name = $('device-name').value.trim(), body = new URLSearchParams();
-  if (!/^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(name)) return msg(out, 'Name: 1-63 letters, digits or “-” (not at the ends).', 'bad');
+  unbad(out);
+  if (!/^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(name)) return badField(out, $('device-name'), 'Name: 1-63 letters, digits or “-” (not at the ends).');
   body.set('ACTION', 'name'); body.set('NAME', name);
   /* opened by the old .local name: after the restart the device answers only as the new one */
   var host = (location.hostname || '').toLowerCase(), moved = /\.local$/.test(host) && host !== name.toLowerCase() + '.local';
   return saveRestart(out, $('mdns-save'), '/system_apply.html', body, {text: 'Saved. The device restarts and answers as ' + name + '.local.',
-    moved: moved ? 'Open http://' + name + '.local/ in about a minute.' : ''});
+    moved: moved ? 'Open http://' + name + '.local/ in about a minute.' : '',
+    failed: function (text) {
+      var el = replyField(text, {NAME: 'device-name'});
+      if (el) badField(out, el, text);
+    }});
 });
 /* LEDs (System tab): on, off, or off during a window */
 function ledFill() {
@@ -175,13 +183,14 @@ $('led-add').addEventListener('click', function () {
 $('led-mode').addEventListener('change', function () { $('led-night').hidden = $('led-mode').value !== 'night'; });
 $('led-save').addEventListener('click', function () {
   var out = $('led-msg'), mode = $('led-mode').value, from = $('led-from').value, to = $('led-to').value, hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
+  unbad(out);
   var v = mode === 'night' ? from + '-' + to : mode, body = new URLSearchParams(), used = {}, n, pin;
-  if (mode === 'night' && (!hhmm.test(from) || !hhmm.test(to))) return msg(out, 'Times: HH:MM, for example 22:00 and 07:00.', 'bad');
-  if (mode === 'night' && from === to) return msg(out, 'Choose two different times.', 'bad');
+  if (mode === 'night' && (!hhmm.test(from) || !hhmm.test(to))) return badField(out, $(hhmm.test(from) ? 'led-to' : 'led-from'), 'Times: HH:MM, for example 22:00 and 07:00.');
+  if (mode === 'night' && from === to) return badField(out, $('led-to'), 'Choose two different times.');
   for (n = 1; n <= ledCount; n++) {
     pin = $('led' + n + '-pin').value;
-    if (pin === '') return msg(out, 'LED ' + n + ': choose a GPIO pin, or remove the LED.', 'bad');
-    if (used[pin]) return msg(out, 'LED ' + n + ': GPIO' + pin + ' is already used by LED ' + used[pin] + '.', 'bad');
+    if (pin === '') return badField(out, $('led' + n + '-pin'), 'LED ' + n + ': choose a GPIO pin, or remove the LED.');
+    if (used[pin]) return badField(out, $('led' + n + '-pin'), 'LED ' + n + ': GPIO' + pin + ' is already used by LED ' + used[pin] + '.');
     used[pin] = n;
   }
   body.set('ACTION', 'led'); body.set('LED', v);
@@ -247,12 +256,13 @@ $('btn-add').addEventListener('click', function () {
 });
 $('btn-save').addEventListener('click', function () {
   var out = $('btn-msg'), body = new URLSearchParams(), used = {}, ledPins = {}, n, pin;
+  unbad(out);
   (state.leds || []).forEach(function (l, i) { if (l && l.pin != null) ledPins[l.pin] = i + 1; });
   for (n = 1; n <= btnCount; n++) {
     pin = $('btn' + n + '-pin').value;
-    if (pin === '') return msg(out, 'Button ' + n + ': choose a GPIO pin, or remove the button.', 'bad');
-    if (used[pin]) return msg(out, 'Button ' + n + ': GPIO' + pin + ' is already used by button ' + used[pin] + '.', 'bad');
-    if (ledPins[pin]) return msg(out, 'Button ' + n + ': GPIO' + pin + ' is used by LED ' + ledPins[pin] + '.', 'bad');
+    if (pin === '') return badField(out, $('btn' + n + '-pin'), 'Button ' + n + ': choose a GPIO pin, or remove the button.');
+    if (used[pin]) return badField(out, $('btn' + n + '-pin'), 'Button ' + n + ': GPIO' + pin + ' is already used by button ' + used[pin] + '.');
+    if (ledPins[pin]) return badField(out, $('btn' + n + '-pin'), 'Button ' + n + ': GPIO' + pin + ' is used by LED ' + ledPins[pin] + '.');
     used[pin] = n;
   }
   body.set('ACTION', 'button'); body.set('BTN_RST', $('btn-rst').value);

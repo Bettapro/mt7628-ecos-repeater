@@ -2,17 +2,19 @@
  * Loaded by index.js the first time the tab is shown. ES5 only. */
 (function (glob) {
 'use strict';
-(glob.lvwrMods = glob.lvwrMods || {}).maint = {api: 1, init: function (P) {
+(glob.lvwrMods = glob.lvwrMods || {}).maint = {api: 2, init: function (P) {
 var $ = P.$, delay = P.delay, devUptime = P.devUptime, fetchState = P.fetchState, fin = P.fin;
 var msg = P.msg, netError = P.netError, post = P.post, postOK = P.postOK, restartDone = P.restartDone;
 var saveRestart = P.saveRestart, confirmRisk = P.confirmRisk;
+var badField = P.badField, unbad = P.unbad, replyField = P.replyField;
 var state = {};
 P.watchState(function (s) { state = s; });
 function firmware(action) {
   var out = $('fw-msg'), f = $('fw-file').files && $('fw-file').files[0];
+  unbad(out);
   if (!state.admin_password_set) return msg(out, 'Set an admin password first (System → Access).', 'bad');
-  if (!f) return msg(out, 'Choose a firmware image (.img).', 'bad');
-  if (f.size < 192 || f.size > 1048640) return msg(out, 'This file is not a firmware image for this device.', 'bad');
+  if (!f) return badField(out, $('fw-file'), 'Choose a firmware image (.img).');
+  if (f.size < 192 || f.size > 1048640) return badField(out, $('fw-file'), 'This file is not a firmware image for this device.');
   if (action === 'install') return confirmRisk({title: 'Install ' + f.name + ' to flash and restart?', text: 'Do not unplug the device during installation.',
     action: 'Install', from: $('fw-install')}, function () { return upload(action, f, out); });
   if (action === 'test' && !window.confirm('Run ' + f.name + ' in RAM? A restart returns to the installed firmware.')) return;
@@ -124,16 +126,22 @@ $('log-download').addEventListener('click', function () {
 });
 $('log-save').addEventListener('click', function () {
   var out = $('log-msg'), srv = $('log-server').value.trim(), body = new URLSearchParams();
-  if (srv && !/^(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?$/.test(srv)) return msg(out, 'Server: an IPv4 address with an optional :port, or empty.', 'bad');
+  unbad(out);
+  if (srv && !/^(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?$/.test(srv)) return badField(out, $('log-server'), 'Server: an IPv4 address with an optional :port, or empty.');
   body.set('ACTION', 'log'); body.set('SERVER', srv);
   return postOK('/system_apply.html', body).then(function () {
     msg(out, srv ? 'Saved. Console lines now go to ' + srv + '.' : 'Saved. Remote syslog is off.', 'good');
-  }).then(null, function (err) { msg(out, err.message || 'Could not save the server.', 'bad'); });
+  }).then(null, function (err) {
+    var el = replyField(err.message, {SERVER: 'log-server'});
+    if (el) return badField(out, el, err.message);
+    msg(out, err.message || 'Could not save the server.', 'bad');
+  });
 });
 $('reboot-mode').addEventListener('change', function () { $('reboot-time-box').hidden = this.value !== 'on'; });
 $('reboot-save').addEventListener('click', function () {
   var out = $('reboot-msg'), body = new URLSearchParams(), on = $('reboot-mode').value === 'on', at = $('reboot-time').value;
-  if (on && !/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) return msg(out, 'Time: HH:MM, for example 04:00.', 'bad');
+  unbad(out);
+  if (on && !/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) return badField(out, $('reboot-time'), 'Time: HH:MM, for example 04:00.');
   body.set('ACTION', 'reboot_at'); body.set('AT', on ? at : '');
   return postOK('/system_apply.html', body).then(function () {
     state.reboot_at = on ? at : '';
@@ -195,7 +203,8 @@ $('trace-run').addEventListener('click', function () {
 });
 $('logging-save').addEventListener('click', function () {
   var out = $('logging-msg'), body = new URLSearchParams(), m = $('serial-quiet').value.trim(), lv = $('drv-log').value;
-  if (!/^\d{1,3}$/.test(m) || +m > 120) { msg(out, 'Minutes must be a whole number from 0 to 120.', 'bad'); return; }
+  unbad(out);
+  if (!/^\d{1,3}$/.test(m) || +m > 120) return badField(out, $('serial-quiet'), 'Minutes must be a whole number from 0 to 120.');
   if (lv === '3' && !window.confirm('At Trace level the Wi-Fi driver writes the Wi-Fi passwords in clear text to the log. Save anyway?')) return;
   body.set('ACTION', 'logging'); body.set('SERIAL', String(+m)); body.set('DRIVER', lv);
   return postOK('/system_apply.html', body).then(function () {
@@ -218,9 +227,10 @@ $('backup').addEventListener('click', function () {
 });
 $('restore').addEventListener('click', function () {
   var out = $('backup-msg'), f = ($('restore-file').files || [])[0];
+  unbad(out);
   if (!state.admin_password_set) return msg(out, 'Set an admin password first (System → Access).', 'bad');
-  if (!f) return msg(out, 'Choose a settings file first.', 'bad');
-  if (f.size > 32000) return msg(out, 'That file is too large to be a settings file.', 'bad');
+  if (!f) return badField(out, $('restore-file'), 'Choose a settings file first.');
+  if (f.size > 32000) return badField(out, $('restore-file'), 'That file is too large to be a settings file.');
   return confirmRisk({title: 'Replace the settings with “' + f.name + '” and restart the device?', text: 'The current settings are overwritten.',
     action: 'Restore', from: $('restore')}, function () { return restore(f, out); });
 });

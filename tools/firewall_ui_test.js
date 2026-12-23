@@ -38,7 +38,7 @@ function element(tag, id) {
     appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
     removeChild(c) { this.children = this.children.filter(x => x !== c); c.parentNode = null; return c; },
     addEventListener(name, fn) { this.listeners[name] = fn; },
-    setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+    setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }, removeAttribute(k) { delete this.attrs[k]; },
     focus() { this.focused = true; }};
   Object.defineProperty(el, 'textContent', {get() { return el._text || ''; }, set(v) { el._text = String(v); if (v === '') el.children = []; }});
   return el;
@@ -304,6 +304,16 @@ function fill(f, v) {
     assert.strictEqual(f.posts().length, 0, JSON.stringify(v));
     assert(f.els['fwr-edit-msg'].textContent.includes(text) && f.els['fwr-edit-msg'].className.includes('bad'), JSON.stringify(v) + ': ' + f.els['fwr-edit-msg'].textContent);
   }
+  /* the field the check is about is marked */
+  f = await fixture(sample); f.els['fwr-add'].listeners.click();
+  fill(f, {name: 'Rule', proto: 'tcp', src: 'net2', dest: 'any', action: 'reject', 'dest-port': '0'});
+  await submit(f);
+  assert.strictEqual(f.els['fwr-dest-port'].attrs['aria-invalid'], 'true');
+  assert(f.els['fwr-dest-port'].attrs['aria-describedby'].split(' ').includes('fwr-dest-port-err'));
+  fill(f, {'dest-port': '80'});
+  await submit(f);
+  assert(!('aria-invalid' in f.els['fwr-dest-port'].attrs));
+
   /* accept towards this device is fine, crossing midnight too */
   f = await fixture(sample); f.els['fwr-add'].listeners.click();
   fill(f, {name: 'Dev ok', proto: 'tcp', src: '*', dest: 'device', 'dest-port': '23', action: 'accept', from: '22:30', to: '06:15', days: '67'});

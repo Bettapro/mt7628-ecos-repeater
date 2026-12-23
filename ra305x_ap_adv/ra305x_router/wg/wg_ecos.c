@@ -56,7 +56,8 @@ static long sess_time = -1, init_time = -1, last_tx;
 static uint64_t last_tai_ns;
 static unsigned long clock_base_unix;
 static long clock_base_up; /* unix = base_unix + (uptime - base_up), modulo 2^32 */
-static int if_ready; /* wg0 attached and addressed */
+static int if_attached; /* wg0 is in the interface list: it cannot be attached again */
+static int if_ready; /* wg0 has its address */
 
 static cyg_handle_t rx_handle, tx_handle;
 static cyg_thread rx_obj, tx_obj;
@@ -657,6 +658,19 @@ static void seed_renew(void)
 	group_cfg_unlock();
 }
 
+/* attaches wg0 once, then sets its address until that succeeds */
+static int if_setup(struct ip_set *addr)
+{
+	if (!if_attached) {
+		cyg_mutex_init(&lock);
+		cyg_semaphore_init(&tx_wake, 0);
+		wg_if_attach(&tx_wake);
+		if_attached = 1;
+	}
+	if (!if_ready && netif_alias_cfg("wg0", addr)) if_ready = 1;
+	return if_ready;
+}
+
 /* device key and settings; with the tunnel enabled, starts the rx and tx threads */
 static void boot(void)
 {
@@ -752,13 +766,7 @@ static void boot(void)
 	memset(psk, 0, sizeof psk);
 
 	/* interface first, so the address and route exist even before the peer answers */
-	if (!if_ready) {
-		cyg_mutex_init(&lock);
-		cyg_semaphore_init(&tx_wake, 0);
-		wg_if_attach(&tx_wake);
-		if (!netif_alias_cfg("wg0", &addr)) { set_status(WG_ERROR, "Could not configure wg0"); return; }
-		if_ready = 1;
-	}
+	if (!if_setup(&addr)) { set_status(WG_ERROR, "Could not configure wg0"); return; }
 
 	set_status(WG_CLOCK, "Waiting for network time (SNTP) and the endpoint address");
 	for (tries = 0; ; tries++) {
@@ -844,10 +852,7 @@ static void early_interface(void)
 	val[0] = 0;
 	CFG_get_strn(CFG_SYS_WG_ADDR, val, sizeof val);
 	if (parse_cidr(val, &addr)) return;
-	cyg_mutex_init(&lock);
-	cyg_semaphore_init(&tx_wake, 0);
-	wg_if_attach(&tx_wake);
-	if (netif_alias_cfg("wg0", &addr)) if_ready = 1;
+	if_setup(&addr);
 }
 
 void wg_ecos_start(void)

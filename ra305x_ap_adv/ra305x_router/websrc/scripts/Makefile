@@ -51,6 +51,8 @@ WEBPAGE_SRC =
 endif
 
 WEB_DIR	= web_html
+# comments and indentation are removed from the copied .js and .css files
+MINIFY	= $(TOPDIR)/../../tools/minify_web.py
 ALL_OBJS= web_c/web_c.o ./webpage.o
 
 #ifndef	CONFIG_ZWEB
@@ -102,9 +104,10 @@ web_c/web_c.d: $(WEBPAGE_SRC) $(TOPDIR)/include/autoconf.h
 		$(MAKE) web -C $(TOPDIR)/config/$(shell cat $(TOPDIR)/.prjname) ; \
 	fi
 
-web_c/web_c.o: webcomp_sin webcomp.sh webcomp_sin.c $(WEB_DIR)/* $(TOPDIR)/include/autoconf.h
+web_c/web_c.o: webcomp_sin webcomp.sh webcomp_sin.c $(MINIFY) $(WEB_DIR)/* $(TOPDIR)/include/autoconf.h
 	echo "make web pages library"
 	cd $(WEB_DIR) ; $(DOS2UNIX) *.* ; cd ..
+	python3 $(MINIFY) $(WEB_DIR)
 	find $(WEB_DIR) -name "*.*" | sort > web_list
 	rm -rf webpage.c webpage.h 
 	if [ ! -e web_c ] ; then mkdir web_c ; else find web_c -type f ! -name web_c.d -exec rm -f {} + ; fi

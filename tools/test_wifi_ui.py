@@ -26,9 +26,9 @@ GROUPS = (
     'cmd_boot', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'static_rt', 'group', 'cfg_restore',
     'cfg_state', 'cfg_list', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'health_peak', 'health_brief', 'health_flow',
-    'health_event', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link',
+    'health_event', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'apcli_link', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
-    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd',
+    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'fcrecheck', 'group_member', 'minify_web',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -170,6 +170,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-wifi-tests-') as temp:
     run('wifi_ui', [str(binary)], check=True)
 run('wifi_ui', ['node', str(repo / 'tools/wifi_ui_test.js'), str(web / 'index.html')], check=True)
 run('firewall_ui', ['node', str(repo / 'tools/firewall_ui_test.js'), str(web / 'index.html')], check=True)
+run('minify_web', [sys.executable, str(repo / 'tools/minify_web_test.py')], check=True)
 run('ui_layout', ['node', str(repo / 'tools/ui_layout_test.js'), str(web)], check=True)
 # a name left behind in the other file by the split of index.js is a ReferenceError only when the code runs: find them by parsing
 run('js_scope', ['node', '--expose-internals', str(repo / 'tools/js_scope_check.js'), '--self-test'], check=True)
@@ -206,11 +207,11 @@ assert "s.src = '/' + n + '.js'" in parts['index.js'] and not any(m in page for 
 assert page.count('<script') == 1, 'index.js is the only script tag of the page'
 tab_mod = re.search(r'\bTAB_MOD = \{([^}]*)\}', parts['index.js'])
 assert tab_mod and dict(re.findall(r"(\w+): '(\w+)'", tab_mod.group(1))) == {'network': 'network', 'vpn': 'vpn', 'system': 'system', 'maintenance': 'maint'}, 'TAB_MOD: one module per tab (not Status, Group)'
-assert re.search(r'\bUI_API = 1\b', parts['index.js']) and 'modOpen();' in parts['index.js'], 'the core knows the module API version and opens modules'
+assert re.search(r'\bUI_API = 2\b', parts['index.js']) and 'modOpen();' in parts['index.js'], 'the core knows the module API version and opens modules'
 assert re.search(r'<p id="mod-msg" class="msg"[^>]*role="status"></p>', page), '#mod-msg: Loading and load errors of a tab module'
 for m in modules:
     stem = m[:-3]
-    assert re.search(r"\.lvwrMods = glob\.lvwrMods \|\| \{\}\)\.%s = \{api: 1, init: function \(P\)" % stem, parts[m]), f'{m}: registers glob.lvwrMods.{stem} = {{api: 1, init(P)}}'
+    assert re.search(r"\.lvwrMods = glob\.lvwrMods \|\| \{\}\)\.%s = \{api: 2, init: function \(P\)" % stem, parts[m]), f'{m}: registers glob.lvwrMods.{stem} = {{api: 2, init(P)}}'
     assert "'use strict'" in parts[m] and 'index.js' in parts[m], f'{m}: strict mode, header names the loader'
     assert not re.search(r'\bTAB_MOD\b|\bmodOpen\b', parts[m]), f'{m}: the loader stays in the core'
 assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of the Network tab of the main page'
@@ -562,6 +563,8 @@ assert get101.index('telnet_close_held();') < get101.index('struct timeval wait_
 assert 'if (fd_telnet < 0 || telnet_held_fd >= 0) {' in get101, 'the console wakes up to close a held descriptor'
 print('PASS: source assertions, no Wi-Fi key hex dumps at Debug=3')
 
+subprocess.run([sys.executable, str(repo / 'tools/log_secrets_test.py')], check=True)
+
 # Telnet login: attempt limit and discard of queued input (cli/telnet_auth.h)
 with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     binary = Path(temp) / 'telnet_auth_test'
@@ -721,6 +724,24 @@ with tempfile.TemporaryDirectory(prefix='tomada-http-unescape-') as temp:
 def c_function(text, signature):
     begin = text.index(signature)
     return text[begin:text.index('\n}\n', begin) + 3]
+
+# a fragment of a function for a host test: a changed shape must say which cut to update
+def cut_between(text, begin, end, what):
+    assert text.count(begin) == 1, f'{what}: {begin.strip()!r} found {text.count(begin)} times, update the cut in tools/test_wifi_ui.py'
+    start = text.index(begin)
+    stop = text.find(end, start)
+    assert stop >= 0, f'{what}: {end.strip()!r} not found after {begin.strip()!r}, update the cut in tools/test_wifi_ui.py'
+    return text[start:stop]
+
+# from a line to the brace that closes the block holding it, whatever follows
+def cut_to_block_end(text, begin, what):
+    assert text.count(begin) == 1, f'{what}: {begin.strip()!r} found {text.count(begin)} times, update the cut in tools/test_wifi_ui.py'
+    start, depth = text.index(begin), 0
+    for pos in range(start, len(text)):
+        depth += {'{': 1, '}': -1}.get(text[pos], 0)
+        if depth < 0:
+            return text[start:text.rindex('\n', 0, pos) + 1]
+    raise AssertionError(f'{what}: the block holding {begin.strip()!r} does not close, update the cut in tools/test_wifi_ui.py')
 
 def source_of(rel):
     return (router / rel).read_bytes().decode('latin1').replace('\r\n', '\n')
@@ -943,6 +964,29 @@ assert 'if (feed_wd)' in c_function(wg_ecos_src, 'static int sntp_sync(int feed_
 assert 'sntp_sync(1)' in wg_ecos_src and 'sntp_sync(0)' in wg_ecos_src, 'only the sched path (wg_ecos_unix_time) feeds WD_SCHED, the WireGuard thread does not'
 assert 'wg_sntp_rcv_timeout(' in c_function(wg_ecos_src, 'static int sntp_ask('), 'sntp_ask bounds the receive wait'
 
+# wg0 attached once (wg/wg_ecos.c)
+wg_if_setup = '\n'.join(['static int if_attached;', 'static int if_ready;',
+                         c_function(wg_ecos_src, 'static int if_setup('),
+                         c_function(wg_ecos_src, 'static void early_interface(void)'),
+                         'static void boot_interface(struct ip_set addr)\n{\n' + cfg_cut(wg_ecos_src, '/* interface first', 'set_status(WG_CLOCK') + '}\n',
+                         '#define RESET (if_ready = if_attached = 0)'])
+with tempfile.TemporaryDirectory(prefix='tomada-wg-if-tests-') as temp:
+    cfile = Path(temp) / 'wg_if_setup_test.c'
+    binary = Path(temp) / 'wg_if_setup_test'
+    cfile.write_text((repo / 'tools/wg_if_setup_test.c').read_text().replace('/* IMPLEMENTATION */', wg_if_setup))
+    run('wg', ['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(cfile)], check=True)
+    run('wg', [str(binary)], check=True)
+
+# PPPoE dial-on-demand trigger (ipfilter/fil.c): no settings lookup for packets that cannot use it
+dialup = cfg_cut(source_of('ipfilter/fil.c'), '// 2009-08-28: fix connect-on-demand', '/* 19/02/04 Roger')
+with tempfile.TemporaryDirectory(prefix='tomada-dialup-tests-') as temp:
+    cfile = Path(temp) / 'dialup_test.c'
+    binary = Path(temp) / 'dialup_test'
+    cfile.write_text((repo / 'tools/dialup_test.c').read_text().replace('/* IMPLEMENTATION */', dialup))
+    for flags in ([], ['-DCONFIG_PPTP_PPPOE']):
+        run('dialup', ['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(cfile)] + flags, check=True)
+        run('dialup', [str(binary)], check=True)
+
 # HTTP Date format (httpd/include/http_date.h): 1970, 2038, 2100 and 2106 with an unsigned time
 with tempfile.TemporaryDirectory(prefix='tomada-httpd-date-tests-') as temp:
     binary = Path(temp) / 'httpd_date_test'
@@ -1107,7 +1151,7 @@ assert 'if (t < 0)' not in c_function(source_of('init/fw_rules.c'), 'void fw_loc
 refused = sched_src.index('sched: scheduled restart refused')
 assert sched_src.index('ramboot_fw_incomplete()') < refused < sched_src.index('sched_reboot_mark_sent();'), 'a refused scheduled restart is logged and not marked as sent (tried again the next day)'
 print('PASS: 3.6.15 UNIX time unsigned (2038), SNTP reply validation, refused scheduled restart tried again')
-assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 150)' in group_src_new and 'memset(row[k].a.cmd_mac, 0, 6);' in group_src_new and 'grp_undo_end(1);' in group_src_new
+assert 'grp_read_all(s, req, sizeof req, cyg_current_time() + 150)' in group_src_new and 'grp_undo_end(1);' in group_src_new
 assert 'group_peer_heard(g_peers, &a, ip, now, &joined);' in group_src_new, 'every address of a device is kept apart: none shuts out another'
 assert 'is_block_ifp(ip_fwd_ifp(dst))' in source_of('ipfilter/ip_state.c'), 'no light state entry for traffic to the Internet side'
 fnat = source_of('ipfilter/ip_fastnat.c')
@@ -1137,8 +1181,12 @@ with tempfile.TemporaryDirectory(prefix='tomada-login-limit-') as temp:
 
 # The life of a group command, the two ends possibly on different firmware
 cmd_src = source_of('init/group.c')
-cmd_serve = cmd_src[cmd_src.index('\t\tcmd = grp_cmd_find(mac, from.sin_addr.s_addr);'):]
-cmd_serve = cmd_serve[:cmd_serve.index('\t}\n\tclose(s);')].replace('from.sin_addr.s_addr', 'ip')
+cmd_serve = cut_to_block_end(c_function(cmd_src, 'static void grp_serve(int ls, char *buf)'),
+                             '\t\tcmd = grp_cmd_find(mac, from.sin_addr.s_addr);', 'group_cmd, reply part of grp_serve')
+for call in ('group_reply_seal(', 'grp_write_by(', 'g_cmds['):
+    assert call in cmd_serve, f'group_cmd: {call} is no longer in the cut of grp_serve, update the cut in tools/test_wifi_ui.py'
+cmd_serve = cmd_serve.replace('from.sin_addr.s_addr', 'ip')
+assert 'from.' not in cmd_serve, 'group_cmd: the cut of grp_serve reads more of the peer address, update serve_reply in tools/test_wifi_ui.py'
 cmd_code = ''.join(c_function(cmd_src, sig) for sig in (
     'static const char *grp_cmd_name(int cmd)', 'static const char *grp_peer_name(const unsigned char mac[6])',
     'static void grp_who(const unsigned char mac[6], char *out, int size)', 'int group_command(const unsigned char mac[6], int cmd)',
@@ -1152,6 +1200,21 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-cmd-') as temp:
     run('group_cmd', ['gcc', '-std=gnu99', '-w', '-DGROUP_HOST_TEST', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/init', f'-I{router}/include',
                       f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
     run('group_cmd', [str(binary)], check=True)
+
+# A command seen by its member: from the announcement to the fetch of the group thread
+member_code = ''.join(c_function(cmd_src, sig) for sig in (
+    'static void grp_heard(const unsigned char *in, int n, unsigned long ip)',
+    'static struct grp_peer *grp_controller(int *count)'))
+member_loop = cut_between(cmd_src, '\t\t\tint c, local;\n\t\t\tunsigned char mac[6];', '\t\t}\n\t}\n}\n\nvoid group_start(void)',
+                          'group_member, member part of the group thread')
+with tempfile.TemporaryDirectory(prefix='tomada-group-member-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    code = (repo / 'tools/group_member_test.c').read_text().replace('/* HEARD */', member_code).replace('/* MEMBER_LOOP */', member_loop)
+    cfile.write_bytes(code.encode('latin1'))
+    run('group_member', ['gcc', '-std=gnu99', '-w', '-DGROUP_HOST_TEST', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/init', f'-I{router}/include',
+                         f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
+    run('group_member', [str(binary)], check=True)
 
 assert "return auth_host_is_local(req->host) ? 0 : HTTP_FORBIDDEN;" in c_function(auth_src, 'int auth_check( http_req *req)'), 'without a password only an address or a .local name opens the page'
 mon_src = source_of('init/mon_task.c')
@@ -1171,12 +1234,23 @@ bcheck = c_function(eth_src, 'fw_bridged_check(struct ifnet *ifp, struct mbuf **
 assert bcheck.index('s = splnet();') < bcheck.index('(*fr_checkp)(ip, hl, ifp, 0, &m)') < bcheck.index('splx(s);'), 'the bridged filter runs under the network lock'
 fnat_src = source_of('ipfilter/ip_fastnat.c')
 nat_src = source_of('ipfilter/ip_nat.c')
-outc = c_function(nat_src, 'int ip_natout_change(ip, fin)')
-assert outc.index('nat->nat_flags &= ~IPN_FCRECHECK;') < outc.index('nat_check_fcache(nat, tcp);'), 'the fast path comes back after the in and out rules'
-for name in ('int ip_natin(ip, fin)', 'int ip_natout(ip, fin)'):
-    assert 'IPN_FCRECHECK' not in c_function(nat_src, name), name
-assert re.search(r'#define\s+IPN_FCRECHECK\s+0x00800000', source_of('ipfilter/include/ip_nat.h'))
-print('PASS: 3.6.10 restart waits for flash writes, console spi wr/er refused, Host check without a password (DNS rebinding), bridged filter under splnet, NAT fast path only after the reloaded rules')
+
+# NAT fast path across a rule change: the translations of ip_nat.c and the block of fil.c that calls the outgoing one
+fc_nat = ''.join(c_function(nat_src, sig) for sig in ('int ip_natout_change(ip, fin)', 'int ip_natin(ip, fin)'))
+fc_fast = ''.join(c_function(fnat_src, sig) for sig in ('void flush_fcache(void)', 'static int fcache_routes(nat_t *nat)',
+                  'static int fcache_noif(nat_t *nat)', 'void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)'))
+fc_pass = cut_between(source_of('ipfilter/fil.c'), '\tif (out && (pass & FR_PASS)) {\n#ifdef\tUSE_INET6', '\t// 080409', 'fcrecheck, outgoing translation in fil.c')
+with tempfile.TemporaryDirectory(prefix='tomada-fcrecheck-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    fc_defs = '\n'.join([cfg_define('ipfilter/include/ip_nat.h', 'IPN_FASTCACHE'), cfg_define('ipfilter/include/ip_nat.h', 'IPN_FCRECHECK'),
+                         cfg_define('ipfilter/ip_fastnat.c', 'FASTPATH_NOIF_MAX')])
+    code = (repo / 'tools/fcrecheck_test.c').read_text().replace('/* FASTPATH_DEFINES */', fc_defs)
+    code = code.replace('/* FASTPATH */', fc_fast).replace('/* NAT */', fc_nat).replace('/* PASS_OUT */', fc_pass)
+    cfile.write_bytes(code.encode('latin1'))
+    run('fcrecheck', ['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('fcrecheck', [str(binary)], check=True)
+print('PASS: 3.6.10 restart waits for flash writes, console spi wr/er refused, Host check without a password (DNS rebinding), bridged filter under splnet')
 
 # ---- 3.6.11 ----
 # 3.6.11 packet path (fork A): paste into tools/test_wifi_ui.py (uses source_of, c_function, re)

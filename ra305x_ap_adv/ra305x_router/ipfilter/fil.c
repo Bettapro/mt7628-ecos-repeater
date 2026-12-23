@@ -1285,25 +1285,24 @@ logit:
 		mc = m_copym(m, 0, M_COPYALL, M_DONTWAIT);
 	
 	// 2009-08-28: fix connect-on-demand for ping DNS
-	CFG_get(CFG_POE_AUTO, &pppoe_mode);
-	CFG_get(CFG_WAN_IP_MODE, &wan_mode);
-	#ifdef	CONFIG_PPTP_PPPOE
-	//Added by haitao,for pppoe-->pptp vpn case.
-	int pptp_wanif = 0;
-	CFG_get(CFG_PTP_WANIF, &pptp_wanif);
-	if(wan_mode == PPTPMODE && pptp_wanif == 2)wan_mode=PPPOEMODE;
-	#endif
-	if (wan_mode == PPPOEMODE || wan_mode == DUALWAN_PPPOEMODE)
+	/* the settings are read only for a packet that can start the dialling:
+	 * each CFG_get locks the scheduler and searches the list */
+	if (need_dialup_flag == 0 && fin->fin_p == IPPROTO_UDP)
 	{
-		if (need_dialup_flag == 0 && pppoe_mode == 1)
+		tcp = (tcphdr_t *)fin->fin_dp;
+		dport = tcp->th_dport;
+		if (dport == 53)
 		{
-			if (fin->fin_p == IPPROTO_UDP)
-			{
-				tcp = (tcphdr_t *)fin->fin_dp;
-				dport = tcp->th_dport;
-				if (dport == 53)
-					need_dialup_flag = 1;
-			}
+			CFG_get(CFG_POE_AUTO, &pppoe_mode);
+			CFG_get(CFG_WAN_IP_MODE, &wan_mode);
+			#ifdef	CONFIG_PPTP_PPPOE
+			//Added by haitao,for pppoe-->pptp vpn case.
+			int pptp_wanif = 0;
+			CFG_get(CFG_PTP_WANIF, &pptp_wanif);
+			if(wan_mode == PPTPMODE && pptp_wanif == 2)wan_mode=PPPOEMODE;
+			#endif
+			if (pppoe_mode == 1 && (wan_mode == PPPOEMODE || wan_mode == DUALWAN_PPPOEMODE))
+				need_dialup_flag = 1;
 		}
 	}
 	

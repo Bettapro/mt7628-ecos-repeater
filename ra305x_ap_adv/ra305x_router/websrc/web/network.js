@@ -2,11 +2,12 @@
  * Loaded by index.js the first time the tab is shown. ES5 only. */
 (function (glob) {
 'use strict';
-(glob.lvwrMods = glob.lvwrMods || {}).network = {api: 1, init: function (P) {
+(glob.lvwrMods = glob.lvwrMods || {}).network = {api: 2, init: function (P) {
 var $ = P.$, IPV4 = P.IPV4, asciiKey = P.asciiKey, dvNameOK = P.dvNameOK, dvOne = P.dvOne;
 var fin = P.fin, getJSON = P.getJSON, listEmpty = P.listEmpty, listItem = P.listItem, modeText = P.modeText;
-var msg = P.msg, pane = P.pane, postOK = P.postOK, renderStatus = P.renderStatus, reveal = P.reveal;
+var msg = P.msg, pane = P.pane, postOK = P.postOK, renderStatus = P.renderStatus;
 var saveRestart = P.saveRestart, securityName = P.securityName, ssidOK = P.ssidOK;
+var badField = P.badField, unbad = P.unbad, replyField = P.replyField;
 var state = {};
 P.watchState(function (s) { state = s; });
 var setupForm = $('setup-form');
@@ -517,11 +518,12 @@ setupForm.addEventListener('submit', function (e) {
   /* Uplink and Wi-Fi networks: one save, its button and message at the end of the networks;
    * a wrong field opens its pane and gets the focus */
   var out = $('setup-msg'), rep = isRepeater(), count = +$('net-count').value, body = new URLSearchParams();
-  function say(text, kind) { msg(out, text, kind); }
   function bad(field, text) {
     var nb = /^net(\d)-/.exec(field);
-    say(text, 'bad'); if (nb) netShow(+nb[1], true); reveal($(field));
+    if (nb) netShow(+nb[1], true);
+    badField(out, $(field), text);
   }
+  unbad(out);
   var uplink = $('uplink').value, upOpen = $('uplink-security').value === 'open', upPw = $('uplink-password').value, bssid = $('uplink-bssid').value.trim();
   var cidr = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/, bridged = rep && $('ethernet').value === 'internet';
   if (rep && !ssidOK(uplink)) return bad('uplink', 'Uplink: network name must be 1–32 bytes without control characters.');
@@ -583,8 +585,10 @@ setupForm.addEventListener('submit', function (e) {
     text: 'Saved. Restarting…',
     moved: moved ? (nat1 ? 'The address changes: reconnect, then open http://' + ipOf(body.get('ADDRESS1')) + '/ in about a minute.' : 'The address changes: reconnect, find the device on the main router and open it in about a minute.') : '',
     failed: function (text) {
-      var p = /^POOL([1-7])\b/.exec(text);
-      if (p) bad('net' + p[1] + '-pool', text);
+      var el = replyField(text, {SSID: 'net#-ssid', SECURITY: 'net#-security', PASSWORD: 'net#-password', ADDRESS: 'net#-address', POOL: 'net#-pool',
+        RSSI: 'net#-rssi', SCHED: 'net#-sched', VLAN: 'net#-vlan', UPLINK_SSID: 'uplink', UPLINK_PASSWORD: 'uplink-password', UPLINK_BSSID: 'uplink-bssid',
+        ETHERNET: 'ethernet'});
+      if (el) bad(el.id, text);
     },
     after: function () {
       $('uplink-password').value = '';
@@ -617,27 +621,37 @@ $('addr-save').addEventListener('click', function () {
   var out = $('addr-msg'), body = new URLSearchParams(), mode = $('addr-mode').value;
   var ip4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
   var ip = $('addr-ip').value.trim(), mask = $('addr-mask').value.trim(), gw = $('addr-gw').value.trim(), dns = $('addr-dns').value.trim();
+  unbad(out);
   body.set('ACTION', 'address'); body.set('MODE', mode);
   if (mode === 'static') {
-    if (!ip4.test(ip)) return msg(out, 'IP address: four numbers 0–255 separated by dots.', 'bad');
-    if (!ip4.test(mask)) return msg(out, 'Netmask: for example 255.255.255.0.', 'bad');
-    if (!ip4.test(gw)) return msg(out, 'Gateway: the address of the main router.', 'bad');
-    if (dns && !ip4.test(dns)) return msg(out, 'DNS server: an IPv4 address, or empty.', 'bad');
+    if (!ip4.test(ip)) return badField(out, $('addr-ip'), 'IP address: four numbers 0–255 separated by dots.');
+    if (!ip4.test(mask)) return badField(out, $('addr-mask'), 'Netmask: for example 255.255.255.0.');
+    if (!ip4.test(gw)) return badField(out, $('addr-gw'), 'Gateway: the address of the main router.');
+    if (dns && !ip4.test(dns)) return badField(out, $('addr-dns'), 'DNS server: an IPv4 address, or empty.');
     body.set('IP', ip); body.set('MASK', mask); body.set('GW', gw); body.set('DNS', dns);
   }
   if (!window.confirm(mode === 'static' ? 'Save the fixed address ' + ip + ' and restart? Open http://' + ip + '/ afterwards.' : 'Use an automatic address and restart?')) return;
   /* the address changes: no automatic reload */
   return saveRestart(out, $('addr-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…',
-    moved: mode === 'static' ? 'Open http://' + ip + '/ in about a minute.' : 'It will ask the main router for an address: find it there and open it in about a minute.'});
+    moved: mode === 'static' ? 'Open http://' + ip + '/ in about a minute.' : 'It will ask the main router for an address: find it there and open it in about a minute.',
+    failed: function (text) {
+      var el = replyField(text, {IP: 'addr-ip', MASK: 'addr-mask', GW: 'addr-gw', DNS: 'addr-dns'});
+      if (el) badField(out, el, text);
+    }});
 });
 $('rescue-save').addEventListener('click', function () {
   var out = $('rescue-msg'), body = new URLSearchParams(), addr = $('rescue-addr').value.trim();
   var cidr = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}\/([89]|[12]\d|30)$/;
-  if (addr && !cidr.test(addr)) return msg(out, 'Rescue address: address/prefix, for example 192.168.11.1/24, or empty.', 'bad');
+  unbad(out);
+  if (addr && !cidr.test(addr)) return badField(out, $('rescue-addr'), 'Rescue address: address/prefix, for example 192.168.11.1/24, or empty.');
   var ip = (addr || '192.168.11.1/24').replace(/\/.*/, '');
   if (!window.confirm('Use ' + ip + ' as the rescue address and restart?')) return;
   body.set('ACTION', 'rescue'); body.set('ADDRESS', addr); body.set('WAIT', $('rescue-wait').value);
-  return saveRestart(out, $('rescue-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting; the rescue address will be ' + ip + '.'});
+  return saveRestart(out, $('rescue-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting; the rescue address will be ' + ip + '.',
+    failed: function (text) {
+      var el = replyField(text, {ADDRESS: 'rescue-addr'});
+      if (el) badField(out, el, text);
+    }});
 });
 /* Wi-Fi network on/off (ACTION=netoff with the numbers of the networks that are off) */
 function netSwitch(n, c) {
@@ -645,7 +659,7 @@ function netSwitch(n, c) {
   for (k = 1; k <= NET_MAX; k++) if (!$('net' + k + '-on').checked) off.push(k);
   if (on || n !== 1) return netSwitchSend(n, c, off);
   return P.confirmRisk({title: 'Switch off network 1?', text: 'It becomes hidden and nobody can join it; a device connected through it loses the connection. The page stays reachable through the main router\'s network, the Ethernet port and the rescue address ' + ((state.rescue_address || '192.168.11.1/24').replace(/\/.*/, '')) + '.',
-    action: 'Switch off', from: c}, function () { c.checked = false; return netSwitchSend(n, c, off); }, function () { c.checked = true; });
+    action: 'Switch off', from: c}, function () { c.checked = false; return netSwitchSend(n, c, off); }, function () { c.checked = true; netSums(); });
 }
 function netSwitchSend(n, c, off) {
   var out = $('setup-msg'), body = new URLSearchParams(), focused = document.activeElement === c;
@@ -700,14 +714,14 @@ $('pf-add').addEventListener('click', function () {
   var out = $('pf-msg'), r = {on: true, name: $('pf-name').value.trim(), proto: $('pf-proto').value, ext: $('pf-ext').value.trim(), ip: $('pf-ip').value.trim(), int: $('pf-int').value.trim()};
   var e = pfPorts(r.ext), tcp = r.proto !== 'udp', udp = r.proto !== 'tcp';
   if (!pfLoaded) return msg(out, 'The rules are not loaded yet.', 'bad');
-  if (!/^[\x20-\x3a\x3c-\x7e]{0,32}$/.test(r.name)) return msg(out, 'Name: up to 32 printable ASCII characters, without “;”.', 'bad');
-  if (!e) return msg(out, 'External port: 1–65535, or a range such as 6000-6010.', 'bad');
-  if (!IPV4.test(r.ip)) return msg(out, 'Device address: four numbers 0-255, for example 10.0.1.50.', 'bad');
-  if (r.int && (!/^\d{1,5}$/.test(r.int) || +r.int < 1 || +r.int + e[1] - e[0] > 65535)) return msg(out, 'Device port: 1–65535 (the range must fit), or empty for the external port.', 'bad');
+  if (!/^[\x20-\x3a\x3c-\x7e]{0,32}$/.test(r.name)) return badField(out, $('pf-name'), 'Name: up to 32 printable ASCII characters, without “;”.');
+  if (!e) return badField(out, $('pf-ext'), 'External port: 1–65535, or a range such as 6000-6010.');
+  if (!IPV4.test(r.ip)) return badField(out, $('pf-ip'), 'Device address: four numbers 0-255, for example 10.0.1.50.');
+  if (r.int && (!/^\d{1,5}$/.test(r.int) || +r.int < 1 || +r.int + e[1] - e[0] > 65535)) return badField(out, $('pf-int'), 'Device port: 1–65535 (the range must fit), or empty for the external port.');
   if (+r.int === e[0]) r.int = '';
-  if ((tcp && e[0] <= 80 && e[1] >= 80) || (tcp && e[0] <= 23 && e[1] >= 23) || (udp && e[0] <= 68 && e[1] >= 67)) return msg(out, 'TCP 80 (web page), TCP 23 (Telnet) and UDP 67-68 (DHCP) stay with this device.', 'bad');
+  if ((tcp && e[0] <= 80 && e[1] >= 80) || (tcp && e[0] <= 23 && e[1] >= 23) || (udp && e[0] <= 68 && e[1] >= 67)) return badField(out, $('pf-ext'), 'TCP 80 (web page), TCP 23 (Telnet) and UDP 67-68 (DHCP) stay with this device.');
   if (pfRules.length >= 16) return msg(out, 'At most 16 rules.', 'bad');
-  if (pfRules.some(function (x) { return pfOverlap(x, r); })) return msg(out, 'That external port is already forwarded.', 'bad');
+  if (pfRules.some(function (x) { return pfOverlap(x, r); })) return badField(out, $('pf-ext'), 'That external port is already forwarded.');
   pfRules.push(r); pfDirty = true;
   ['pf-name', 'pf-ext', 'pf-ip', 'pf-int'].forEach(function (id) { $(id).value = ''; });
   pfRender(); msg(out, 'Added to the list: press Save to apply.');
@@ -744,14 +758,14 @@ function rtLoad() {
 $('rt-add').addEventListener('click', function () {
   var out = $('rt-msg'), dest = $('rt-dest').value.trim(), gw = $('rt-gw').value.trim(), m = /^([\d.]+)\/(\d{1,2})$/.exec(dest);
   if (!rtLoaded) return msg(out, 'The routes are not loaded yet.', 'bad');
-  if (!m || !IPV4.test(m[1]) || +m[2] < 1 || +m[2] > 32) return msg(out, 'Destination: network/prefix, for example 10.9.0.0/16.', 'bad');
-  if (!IPV4.test(gw)) return msg(out, 'Gateway: four numbers 0-255, for example 192.168.1.2.', 'bad');
+  if (!m || !IPV4.test(m[1]) || +m[2] < 1 || +m[2] > 32) return badField(out, $('rt-dest'), 'Destination: network/prefix, for example 10.9.0.0/16.');
+  if (!IPV4.test(gw)) return badField(out, $('rt-gw'), 'Gateway: four numbers 0-255, for example 192.168.1.2.');
   /* the network address of the destination (as the device stores it) */
   var bits = +m[2], n = m[1].split('.').reduce(function (a, o) { return a * 256 + +o; }, 0), size = Math.pow(2, 32 - bits);
   n = n - n % size;
   dest = [n >>> 24 & 255, n >>> 16 & 255, n >>> 8 & 255, n & 255].join('.') + '/' + bits;
   if (rtRoutes.length >= 16) return msg(out, 'At most 16 routes.', 'bad');
-  if (rtRoutes.some(function (r) { return r.dest === dest; })) return msg(out, dest + ' is already in the list.', 'bad');
+  if (rtRoutes.some(function (r) { return r.dest === dest; })) return badField(out, $('rt-dest'), dest + ' is already in the list.');
   rtRoutes.push({on: true, dest: dest, gateway: gw}); rtDirty = true;
   $('rt-dest').value = ''; $('rt-gw').value = '';
   rtRender(); msg(out, 'Added to the list: press Save to apply.');
@@ -866,7 +880,7 @@ P.on('devices', function (op, mac, name, ip) {
 $('dv-add').addEventListener('click', function () {
   var out = $('dv-msg'), item = dvNorm({mac: $('dv-mac').value, name: $('dv-name').value, ip: $('dv-ip').value, access: $('dv-access').value, nets: dvNew.nets});
   var err = dvCheck(dvList.concat([item]));
-  if (err && err.i === dvList.length) { msg(out, err.text, 'bad'); return reveal($('dv-' + err.f)); }
+  if (err && err.i === dvList.length) return badField(out, $('dv-' + err.f), err.text);
   dvList.push(item); delete dvGone[item.mac];
   $('dv-mac').value = ''; $('dv-name').value = ''; $('dv-ip').value = ''; $('dv-access').value = 'default';
   dvNew = {nets: []}; dvNetBoxes($('dv-nets'), dvNew, 'dv-n', 'the new device');
@@ -875,8 +889,8 @@ $('dv-add').addEventListener('click', function () {
 $('dv-save').addEventListener('click', function () {
   var out = $('dv-msg'), list = dvList.map(dvNorm), body = new URLSearchParams(), err = dvCheck(list);
   if (err) {
+    if (err.i < list.length) return badField(out, $('dv-r' + err.i + '-' + (err.f === 'mac' ? 'name' : err.f)), err.text);
     msg(out, err.text, 'bad');
-    if (err.i < list.length) reveal($('dv-r' + err.i + '-' + (err.f === 'mac' ? 'name' : err.f)));
     return;
   }
   body.set('ACTION', 'devices');
@@ -955,8 +969,8 @@ function clientLimits(rssi, dn, up, out, done) {
 });
 $('climits-save').addEventListener('click', function () {
   var out = $('climits-msg'), dn = $('cl-down').value.trim() || '0', up = $('cl-up').value.trim() || '0';
-  if (!/^\d{1,3}$/.test(dn) || +dn > 200) { msg(out, 'Speed limits: whole numbers from 0 (none) to 200 Mbps.', 'bad'); return reveal($('cl-down')); }
-  if (!/^\d{1,3}$/.test(up) || +up > 200) { msg(out, 'Speed limits: whole numbers from 0 (none) to 200 Mbps.', 'bad'); return reveal($('cl-up')); }
+  if (!/^\d{1,3}$/.test(dn) || +dn > 200) return badField(out, $('cl-down'), 'Speed limits: whole numbers from 0 (none) to 200 Mbps.');
+  if (!/^\d{1,3}$/.test(up) || +up > 200) return badField(out, $('cl-up'), 'Speed limits: whole numbers from 0 (none) to 200 Mbps.');
   return clientLimits(rssiSaved(), +dn, +up, out, 'Saved and applied.' + (+dn || +up ? ' Limit per client: ↓ ' + (+dn ? +dn + ' Mbps' : 'none') + ', ↑ ' + (+up ? +up + ' Mbps' : 'none') + '.' : ' No speed limit.'));
 });
 return {fill: fillNetwork, show: null};

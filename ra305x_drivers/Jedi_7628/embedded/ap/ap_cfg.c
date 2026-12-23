@@ -1189,7 +1189,7 @@ INT RTMPAPPrivIoctlSet(
 		if(PRTMP_PRIVATE_SET_PROC->name == NULL)
 		{  /*Not found argument */
 			Status = -EINVAL;
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IOCTL::(iwpriv) Command not Support [%s=%s]\n", this_char, value));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IOCTL::(iwpriv) Command not Support [%s=(hidden, len=%d)]\n", this_char, (value == NULL ? 0 : (int)strlen(value))));
 			break;
 		}
 	}
@@ -3111,11 +3111,7 @@ INT RTMPAPQueryInformation(
 			wrq->u.data.length = sizeof(DefaultKeyIdxValue);
 
 			Status = copy_to_user(wrq->u.data.pointer, pKeyIdxValue, wrq->u.data.length);
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE,("DefaultKeyId = %d, total len = %d, str len=%d, KeyValue= %02x %02x %02x %02x \n", pAd->ApCfg.MBSSID[pObj->ioctl_if].DefaultKeyId, wrq->u.data.length, pAd->SharedKey[pObj->ioctl_if][pAd->ApCfg.MBSSID[pObj->ioctl_if].DefaultKeyId].KeyLen,
-			pAd->SharedKey[pObj->ioctl_if][0].Key[0],
-			pAd->SharedKey[pObj->ioctl_if][1].Key[0],
-			pAd->SharedKey[pObj->ioctl_if][2].Key[0],
-			pAd->SharedKey[pObj->ioctl_if][3].Key[0]));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("DefaultKeyId = %d, total len = %d, str len=%d, KeyValue=(hidden)\n", pAd->ApCfg.MBSSID[pObj->ioctl_if].DefaultKeyId, wrq->u.data.length, pAd->SharedKey[pObj->ioctl_if][pAd->ApCfg.MBSSID[pObj->ioctl_if].DefaultKeyId].KeyLen));
 			break;
 
 		case OID_802_11_WEPDEFAULTKEYID:
@@ -4991,7 +4987,7 @@ INT	Set_AP_Key1_Proc(
 		{
 			AsicAddSharedKeyEntry(pAd, apidx, 0, pSharedKey);
 		}
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d) Set_Key1_Proc::(Key1=%s) success!\n", apidx, arg));
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d) Set_Key1_Proc::(Key1=(hidden, len=%d)) success!\n", apidx, (int)strlen(arg)));
 	}
 
 	return retVal;
@@ -5028,7 +5024,7 @@ INT	Set_AP_Key2_Proc(
 		{
 			AsicAddSharedKeyEntry(pAd, apidx, 1, pSharedKey);
 		}
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d) Set_Key2_Proc::(Key2=%s) success!\n", apidx, arg));
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d) Set_Key2_Proc::(Key2=(hidden, len=%d)) success!\n", apidx, (int)strlen(arg)));
 	}
 
 	return retVal;
@@ -5065,7 +5061,7 @@ INT	Set_AP_Key3_Proc(
 		{
 			AsicAddSharedKeyEntry(pAd, apidx, 2, pSharedKey);
 		}
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d) Set_Key3_Proc::(Key3=%s) success!\n", apidx, arg));
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d) Set_Key3_Proc::(Key3=(hidden, len=%d)) success!\n", apidx, (int)strlen(arg)));
 	}
 
 	return retVal;
@@ -5103,7 +5099,7 @@ INT	Set_AP_Key4_Proc(
 		{
 			AsicAddSharedKeyEntry(pAd, apidx, 3, pSharedKey);
 		}
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d) Set_Key4_Proc::(Key4=%s) success!\n", apidx, arg));
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d) Set_Key4_Proc::(Key4=(hidden, len=%d)) success!\n", apidx, (int)strlen(arg)));
 	}
 
 	return retVal;
@@ -5595,7 +5591,7 @@ INT	Set_AP_WPAPSK_Proc(
 	INT	retval;
 	BSS_STRUCT *pMBSSStruct;
 
-	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Set_WPAPSK_Proc::(WPAPSK=%s)\n", arg));
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Set_WPAPSK_Proc::(WPAPSK=(hidden, len=%d))\n", (int)strlen(arg)));
 
 	pMBSSStruct = &pAd->ApCfg.MBSSID[apidx];
 	retval = RT_CfgSetWPAPSKKey(pAd, arg, strlen(arg), (PUCHAR)pMBSSStruct->Ssid, pMBSSStruct->SsidLen, pMBSSStruct->PMK);
@@ -6773,9 +6769,7 @@ VOID RTMPIoctlAddWPAKey(
 
 
 				NdisMoveMemory(pAd->ApCfg.MBSSID[apidx].PMK, pKey->KeyMaterial + k_offset, 32);
-    	        MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("RTMPIoctlAddWPAKey-IF(ra%d) : Add PMK=%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x....\n", apidx,
-            	pAd->ApCfg.MBSSID[apidx].PMK[0],pAd->ApCfg.MBSSID[apidx].PMK[1],pAd->ApCfg.MBSSID[apidx].PMK[2],pAd->ApCfg.MBSSID[apidx].PMK[3],
-            	pAd->ApCfg.MBSSID[apidx].PMK[4],pAd->ApCfg.MBSSID[apidx].PMK[5],pAd->ApCfg.MBSSID[apidx].PMK[6],pAd->ApCfg.MBSSID[apidx].PMK[7]));
+	        MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("RTMPIoctlAddWPAKey-IF(ra%d) : Add PMK=(hidden, len=%d)\n", apidx, LEN_PMK));
 			}
 		}
 	}
@@ -6910,10 +6904,8 @@ VOID RTMPIoctlAddPMKIDCache(
 			NdisMoveMemory(macaddr, pKey->addr, MAC_ADDR_LEN);
 			RTMPAddPMKIDCache(pAd, apidx, macaddr, digest, pKey->KeyMaterial);
 
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("WPA2(pre-auth):(%02x:%02x:%02x:%02x:%02x:%02x)Calc PMKID=%02x:%02x:%02x:%02x:%02x:%02x\n",
-				pKey->addr[0],pKey->addr[1],pKey->addr[2],pKey->addr[3],pKey->addr[4],pKey->addr[5],digest[0],digest[1],digest[2],digest[3],digest[4],digest[5]));
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("PMK =%02x:%02x:%02x:%02x-%02x:%02x:%02x:%02x\n",pKey->KeyMaterial[0],pKey->KeyMaterial[1],
-				pKey->KeyMaterial[2],pKey->KeyMaterial[3],pKey->KeyMaterial[4],pKey->KeyMaterial[5],pKey->KeyMaterial[6],pKey->KeyMaterial[7]));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("WPA2(pre-auth):(%02x:%02x:%02x:%02x:%02x:%02x)Calc PMKID=(hidden, len=%d)\n", pKey->addr[0], pKey->addr[1], pKey->addr[2], pKey->addr[3], pKey->addr[4], pKey->addr[5], LEN_PMKID));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("PMK =(hidden, len=%d)\n", LEN_PMK));
 		}
 		else
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("Set::RT_OID_802_11_WPA2_ADD_PMKID_CACHE ERROR or is wep key \n"));
@@ -8786,7 +8778,7 @@ INT	Set_ApCli_WPAPSK_Proc(
 	ifIndex = pObj->ioctl_if;
 	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
 
-	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Set_ApCli_WPAPSK_Proc::(WPAPSK=%s)\n", arg));
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Set_ApCli_WPAPSK_Proc::(WPAPSK=(hidden, len=%d))\n", (int)strlen(arg)));
 
 	retval = RT_CfgSetWPAPSKKey(pAd, arg, strlen(arg), (PUCHAR)pApCliEntry->CfgSsid, pApCliEntry->CfgSsidLen, pApCliEntry->PMK);
 	if (retval == FALSE)
@@ -8824,7 +8816,7 @@ INT	Set_ApCli_Key1_Proc(
 
 	retVal = RT_CfgSetWepKey(pAd, arg, &pApCliEntry->SharedKey[0], 0);
 	if(retVal == TRUE)
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(apcli%d) Set_ApCli_Key1_Proc::(Key1=%s) success!\n", ifIndex, arg));
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(apcli%d) Set_ApCli_Key1_Proc::(Key1=(hidden, len=%d)) success!\n", ifIndex, (int)strlen(arg)));
 
 	return retVal;
 
@@ -8857,7 +8849,7 @@ INT	Set_ApCli_Key2_Proc(
 
 	retVal = RT_CfgSetWepKey(pAd, arg, &pApCliEntry->SharedKey[1], 1);
 	if(retVal == TRUE)
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(apcli%d) Set_ApCli_Key2_Proc::(Key2=%s) success!\n", ifIndex, arg));
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(apcli%d) Set_ApCli_Key2_Proc::(Key2=(hidden, len=%d)) success!\n", ifIndex, (int)strlen(arg)));
 
 	return retVal;
 }
@@ -8889,7 +8881,7 @@ INT	Set_ApCli_Key3_Proc(
 
 	retVal = RT_CfgSetWepKey(pAd, arg, &pApCliEntry->SharedKey[2], 2);
 	if(retVal == TRUE)
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(apcli%d) Set_ApCli_Key3_Proc::(Key3=%s) success!\n", ifIndex, arg));
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(apcli%d) Set_ApCli_Key3_Proc::(Key3=(hidden, len=%d)) success!\n", ifIndex, (int)strlen(arg)));
 
 	return retVal;
 }
@@ -8921,7 +8913,7 @@ INT	Set_ApCli_Key4_Proc(
 
 	retVal = RT_CfgSetWepKey(pAd, arg, &pApCliEntry->SharedKey[3], 3);
 	if(retVal == TRUE)
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(apcli%d) Set_ApCli_Key4_Proc::(Key4=%s) success!\n", ifIndex, arg));
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(apcli%d) Set_ApCli_Key4_Proc::(Key4=(hidden, len=%d)) success!\n", ifIndex, (int)strlen(arg)));
 
 	return retVal;
 }
@@ -9686,7 +9678,7 @@ INT	Set_AP_WscPinCode_Proc(
             (PinCode == pWscControl->WscLastPinFromEnrollee))
         {
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("PIN authentication or communication error occurs!!\n"
-                                      "Registrar does NOT accept the same PIN again!(PIN:%s)\n", arg));
+									  "Registrar does NOT accept the same PIN again!(PIN:hidden)\n"));
             return FALSE;
         }
         else
@@ -9717,7 +9709,7 @@ INT	Set_AP_WscPinCode_Proc(
 	}
 	else
 	{
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Set failed!!(Set_WscPinCode_Proc=%s), PinCode Checksum invalid \n", arg));
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Set failed!!(Set_WscPinCode_Proc=(hidden, len=%d)), PinCode Checksum invalid \n", (int)strlen(arg)));
 		return FALSE;  /*Invalid argument */
 	}
 
@@ -9731,8 +9723,7 @@ INT	Set_AP_WscPinCode_Proc(
         memcpy(mac_addr, pAd->ApCfg.ApCliTab[apidx].wdev.if_addr, MAC_ADDR_LEN);
     }
 #endif /* defined(APCLI_SUPPORT) || defined(P2P_SUPPORT) */
-	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(%02X:%02X:%02X:%02X:%02X:%02X) Set_WscPinCode_Proc::(PinCode=%d)\n",
-					PRINT_MAC(mac_addr), pWscControl->WscPinCode));
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(%02X:%02X:%02X:%02X:%02X:%02X) Set_WscPinCode_Proc::(PinCode=(hidden))\n", PRINT_MAC(mac_addr)));
 
 	return TRUE;
 }
@@ -10980,10 +10971,7 @@ INT	Set_RADIUS_Key_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 			pSrvInfo->radius_key_len = strlen(macptr);
 			NdisMoveMemory(pSrvInfo->radius_key, macptr, pSrvInfo->radius_key_len);
 			srv_cnt ++;
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d), radius_key(seq-%d)=%s, len=%d\n",
-										apidx, srv_cnt,
-										pSrvInfo->radius_key,
-										pSrvInfo->radius_key_len));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d), radius_key(seq-%d)=(hidden, len=%d)\n", apidx, srv_cnt, pSrvInfo->radius_key_len));
 		}
 	}
 	return TRUE;

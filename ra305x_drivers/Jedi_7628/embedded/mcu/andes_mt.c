@@ -170,7 +170,7 @@ INT32 AndesMTPciKickOutCmdMsg2(PRTMP_ADAPTER pAd, struct cmd_msg *msg)
 	RTMPDescriptorEndianChange((PUCHAR)pTxD, TYPE_TXD);
 #endif /* RT_BIG_ENDIAN */
 
-    hex_dump("host 2 N9: Cmd:",GET_OS_PKT_DATAPTR(net_pkt),GET_OS_PKT_LEN(net_pkt));
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("host 2 N9: Cmd: (hidden, len=%d)\n", (int)GET_OS_PKT_LEN(net_pkt)));
 	pRing->Cell[SwIdx].pNdisPacket = net_pkt;
 	pRing->Cell[SwIdx].pNextNdisPacket = NULL;
  	pRing->Cell[SwIdx].PacketPa = PCI_MAP_SINGLE(pAd, (pSrcBufVA) , (SrcBufLen), 0, RTMP_PCI_DMA_TODEVICE);

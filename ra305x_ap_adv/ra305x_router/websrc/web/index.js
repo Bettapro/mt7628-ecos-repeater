@@ -106,7 +106,7 @@ function fwOpen() {
     if (typeof glob.firewallTab !== 'function') return failed();
     fwLoading = false;
     msg($('fwr-msg'), '');
-    fw = glob.firewallTab({$: $, msg: msg, post: post});
+    fw = glob.firewallTab({$: $, msg: msg, post: post, badField: badField, unbad: unbad});
     if (fwVisible()) fwShow();
   };
   s.onerror = failed;
@@ -119,7 +119,7 @@ pane('h-fwr-rules').addEventListener('toggle', fwOpen);
  * module registers itself as window.lvwrMods.<name> = {api, init}; init(P) gets the services of this
  * file below and returns {fill, show}: fill() puts the settings in its fields (once), show() runs at
  * each selection of the tab. UI_API changes when P or the hooks change in a way old modules cannot use. */
-var UI_API = 1, TAB_MOD = {network: 'network', vpn: 'vpn', system: 'system', maintenance: 'maint'};
+var UI_API = 2, TAB_MOD = {network: 'network', vpn: 'vpn', system: 'system', maintenance: 'maint'};
 var mods = {};	/* name -> {st: 'idle'|'loading'|'ready'|'dead', api, filled, tries, timer} */
 var stateWatchers = [], uiHooks = {};
 function setState(s) { state = s; stateWatchers.forEach(function (f) { f(s); }); }
@@ -262,7 +262,62 @@ if (document.addEventListener) document.addEventListener('click', function (e) {
   if (a && a.getAttribute('href') === location.hash) tabFromHash();
 });
 
-function msg(el, text, kind) { el.textContent = text; el.className = 'msg' + (kind ? ' ' + kind : ''); }
+var fieldErrs = [];	/* the form messages that have a field error now */
+function msg(el, text, kind) { unbad(el); el.textContent = text; el.className = 'msg' + (kind ? ' ' + kind : ''); }
+/* A field error: the text in the form message and on a line of its own after the field and its help,
+ * one per form, until a control of the same form (or card) is edited or the form writes another message. It is read out once: as
+ * the description of the field when the focus moves there, or by the (live) form message when the
+ * field already has the focus and nothing would announce the description. */
+function badField(out, el, text) {
+  if (!el) { msg(out, text, 'bad'); return; }
+  unbad(out);
+  if (el.errOut) unbad(el.errOut);
+  out.setAttribute('aria-live', document.activeElement === el ? 'polite' : 'off');
+  out.textContent = text; out.className = 'msg bad';
+  var line = document.createElement('p'), at = el, help, ids = el.getAttribute('aria-describedby');
+  line.id = el.id + '-err'; line.className = 'field-err'; line.textContent = text;
+  if (at.parentNode && (at.parentNode.className === 'inline' || at.parentNode.tagName === 'LABEL')) at = at.parentNode;
+  if (at.parentNode && at.parentNode.className === 'checks') at = at.parentNode;
+  help = at.nextElementSibling;
+  /* only the field's own help: other hints after it belong to what follows */
+  while (help && (help.tagName === 'SMALL' || (help.id && (ids || '').split(' ').indexOf(help.id) >= 0))) help = help.nextElementSibling;
+  if (at.parentNode) at.parentNode.insertBefore(line, help || null);
+  el.setAttribute('aria-invalid', 'true');
+  el.setAttribute('aria-describedby', (ids ? ids + ' ' : '') + line.id);
+  el.errOut = out; out.fieldErr = {el: el, line: line};
+  fieldErrs.push(out);
+  reveal(el);
+}
+function unbad(out) {
+  var f = out && out.fieldErr;
+  if (!f) return;
+  out.fieldErr = null; f.el.errOut = null;
+  fieldErrs.splice(fieldErrs.indexOf(out), 1);
+  out.setAttribute('aria-live', 'polite');
+  if (f.line.parentNode) f.line.parentNode.removeChild(f.line);
+  f.el.removeAttribute('aria-invalid');
+  var ids = (f.el.getAttribute('aria-describedby') || '').split(' ').filter(function (i) { return i && i !== f.line.id; }).join(' ');
+  if (ids) f.el.setAttribute('aria-describedby', ids); else f.el.removeAttribute('aria-describedby');
+}
+/* Another control of the form can solve the error too (network off, another mode). The change event of
+ * a text box is ignored: it comes when the box loses the focus, maybe after the error was shown. */
+function fieldEdited(e) {
+  var t = e.target;
+  if (!t || (e.type === 'change' && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && !/^(checkbox|radio|file)$/.test(t.type))))) return;
+  fieldErrs.slice().forEach(function (out) {
+    var el = out.fieldErr.el, text = out.fieldErr.line.textContent, box = el.closest && (el.closest('form') || el.closest('details.pane'));
+    if (t !== el && !(box && box.contains(t))) return;
+    unbad(out);
+    if (out.textContent === text) { out.textContent = ''; out.className = 'msg'; }
+  });
+}
+if (document.addEventListener) ['input', 'change'].forEach(function (type) { document.addEventListener(type, fieldEdited); });
+/* the field a device error starts with ("ADDRESS2 overlaps ..."): ids maps names to field ids, '#' for the number */
+function replyField(text, ids) {
+  var m = /^([A-Z_]+?)([1-7]?)(?![A-Za-z0-9_])/.exec(text || ''), id = m && ids.hasOwnProperty(m[1]) ? ids[m[1]] : '';
+  if (!id || (id.indexOf('#') >= 0 && !m[2])) return null;
+  return $(id.replace('#', m[2]));
+}
 /* Confirmation of a risky action, o = {title, text, action, from}: yes runs only from the button
  * named after the action, once; Cancel, Esc and closing run no. window.confirm where <dialog> is missing. */
 var riskOpen = null;
@@ -314,10 +369,6 @@ var RESTART_TEXT = {
 function uptime(s) {
   var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
   return (d ? d + ' d ' : '') + (d || h ? h + ' h ' : '') + m + ' min';
-}
-function bytes(n) {
-  n = n || 0;
-  return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 }
 /* Mode from the uplink (Wi-Fi or cable) and the types of the active networks ('nat' or
  * 'bridge'): the Mode row of the overview (saved state) and the line under the Uplink
@@ -385,7 +436,7 @@ function renderStatus() {
   if (!wg.enabled) { wgEl.textContent = 'Off'; wgEl.className = ''; }
   else {
     wgEl.textContent = (wg.status || wg.state || '–') + (wg.handshake_age >= 0 ? ' · handshake ' + wg.handshake_age + ' s ago' : '') +
-      (wg.state === 'connected' ? ' · ↓ ' + bytes(devTotal(wg.rx_total, wg.rx_bytes)) + ' ↑ ' + bytes(devTotal(wg.tx_total, wg.tx_bytes)) : '');
+      (wg.state === 'connected' ? ' · ↓ ' + devBytes(devTotal(wg.rx_total, wg.rx_bytes)) + ' ↑ ' + devBytes(devTotal(wg.tx_total, wg.tx_bytes)) : '');
     wgEl.className = wg.state === 'connected' ? 'ok' : wg.state === 'error' ? 'bad' : '';
   }
   $('wg-public').textContent = wg.public_key || 'Generating… reload in a few seconds.';
@@ -1315,7 +1366,7 @@ function grpTab() {
   s.onload = function () {
     if (typeof glob.groupTab !== 'function') return failed();
     grpLoading = false;
-    grp = glob.groupTab({$: $, msg: msg, post: post, getJSON: getJSON, delay: delay, asciiKey: asciiKey, copyText: copyText, pane: pane,
+    grp = glob.groupTab({$: $, msg: msg, badField: badField, unbad: unbad, post: post, getJSON: getJSON, delay: delay, asciiKey: asciiKey, copyText: copyText, pane: pane,
       parse: grpParse, nets: grpNets, describe: grpDescribe, banners: grpBanners, names: GRP_NAMES, cats: GRP_CATS,
       state: function () { return state; }, visible: function () { return currentTab === 'group' && stateReady; }});
     grp.tab();
@@ -1480,6 +1531,7 @@ var P = {
   devUptime: devUptime, dvNameOK: dvNameOK, dvOne: dvOne, fetchState: fetchState,
   fin: fin, getJSON: getJSON, listEmpty: listEmpty, listItem: listItem,
   modeText: modeText, msg: msg, netError: netError, pane: pane,
+  badField: badField, unbad: unbad, replyField: replyField,
   post: post, postOK: postOK, refresh: refresh, renderStatus: renderStatus,
   restartDone: restartDone, reveal: reveal, saveRestart: saveRestart, securityName: securityName,
   ssidOK: ssidOK

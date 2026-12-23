@@ -61,7 +61,7 @@ function element(id) {
     children: [], listeners: {}, focused: false,
     appendChild(c) { this.children.push(c); return c; },
     addEventListener(name, fn) { this.listeners[name] = fn; },
-    attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); }, select() {}, remove() {},
+    attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }, removeAttribute(k) { delete this.attrs[k]; }, select() {}, remove() {},
     /* contains(): itself or a descendant */
     contains(n) { const has = e => e === n || (e.children || []).some(has); return has(el); },
     focus() { this.focused = true; }};
@@ -152,6 +152,7 @@ async function fixture(state, opts = {}) {
   const fx = {ctx: context, els, radios, calls, pane, loc, copied, scripts, stateAt, body, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST' && !c.url.startsWith('/wifi_scan.html')),
     /* the user clicks the title of a pane: click (before), then the browser toggles it */
     toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); },
+    fireDoc(type, target) { (docL[type] || []).forEach(fn => fn({type, target})); },
     /* the user clicks a tab button (the page shows the tab, and loads its module the first time) */
     async tab(name) { navTabs.find(b => b.attrs['data-tab'] === name).listeners.click(); await settle(); await settle(); },
     /* a submit event as the browser sends it: the capture listeners of the document first (the page's guard),
@@ -324,7 +325,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert.strictEqual(f.els['st-wg'].className, 'ok'); assert(f.els['st-wg'].textContent.includes('handshake 12 s ago')); assert(f.els['st-wg'].textContent.includes('2.0 KB'));
   /* totals past 4 GB come in the pair fields, the 32-bit ones are the fallback above */
   f = await fixture(withWg({enabled: 1, state: 'connected', status: 'Connected', handshake_age: 12, rx_bytes: 2048, tx_bytes: 512, rx_total: [1, 2048], tx_total: [2, 512]}));
-  assert(f.els['st-wg'].textContent.includes('4096.0 MB') && f.els['st-wg'].textContent.includes('8192.0 MB'));
+  assert(f.els['st-wg'].textContent.includes('↓ 4.0 GB ↑ 8.0 GB'), f.els['st-wg'].textContent);
 
   /* Watchdog, device name, restore */
   f = await fixture(withWg({enabled: 1, address: '10.8.0.30/24', peer_public_key: WGK, endpoint: 'br.example', watchdog: 0}));
@@ -1029,7 +1030,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.els['mod-msg'].textContent, '', 'the message belongs to the tab that waits');
 
     /* (d) a module of another version than the core: message, nothing run */
-    f = await lz({modPatch: {'/vpn.js': s => { assert(/api: ?1\b/.test(s), 'api: 1 in vpn.js'); return s.replace(/api: ?1\b/, 'api: 99'); }}}, wgState);
+    f = await lz({modPatch: {'/vpn.js': s => { assert(/api: ?2\b/.test(s), 'api: 2 in vpn.js'); return s.replace(/api: ?2\b/, 'api: 1'); }}}, wgState);
     await f.tab('vpn');
     assert(/reload/i.test(f.els['mod-msg'].textContent) && f.els['mod-msg'].className.includes('bad'), f.els['mod-msg'].textContent);
     assert.deepStrictEqual(f.scripts, ['/vpn.js'], 'no retry for a page that is out of date'); assert.strictEqual(f.els['wg-port'].value, '', 'init and fill did not run');
@@ -1497,6 +1498,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     /* CSS: the header switch rule wins over input.fwr-switch; the print rules keep the network headers */
     const css = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.css'), 'utf8');
     assert(css.includes('.net-hd input.net-tog{position:absolute;right:46px;'), 'switch selector as specific as input.fwr-switch');
+    assert(/\ninput,select,textarea\{[^}]*scroll-margin-top:\d+px/.test(css), 'a focused field keeps its label in view');
     const pr = css.slice(css.indexOf('@media print'));
     assert(pr.includes('.refresh-bar,#session-banner,button:not(.net-head),') && !/[,{]button[,{]/.test(pr), 'print: the network headers stay');
   }
@@ -1569,6 +1571,15 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       const f = await fixture(fbase), c = f.els['net1-on'], d = dialog(f);
       c.checked = false; const p = c.listeners.change(); await press(f, 'risk-cancel'); await p;
       assert(c.checked && c.focused && !d.open, 'network 1 cancelled: switched on again, focus back');
+    }
+    {
+      const f = await fixture(fbase), c = f.els['net1-on'], sum = f.els['net1-sum'], d = dialog(f);
+      f.els['net1-head'].listeners.click();
+      /* the change bubbles to the form, which writes the summary while the dialog is open */
+      c.checked = false; const p = c.listeners.change(); f.els['setup-form'].listeners.change();
+      assert(/ off$/.test(sum.textContent), sum.textContent);
+      await press(f, 'risk-cancel'); await p;
+      assert(c.checked && !d.open && !/ off$/.test(sum.textContent), 'network 1 cancelled: summary back, ' + sum.textContent);
     }
     /* a browser drops the focus on the body when the focused switch is disabled */
     for (const [elsewhere, failed] of [[false, false], [false, true], [true, false]]) {
@@ -2219,6 +2230,8 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.els['grp-key'].value = 'abcdefghjkmnpq'; f.els['grp-key'].listeners.input();
     assert(f.els['grp-key-warn'].hidden);
     f.els['grp-key'].value = 'short';
+    await f.els['grp-share-save'].listeners.click();	/* its error is not in the message Generate writes to */
+    assert.strictEqual(f.els['grp-key'].attrs['aria-invalid'], 'true');
     f.ctx.window.crypto = undefined;
     f.els['grp-key-gen'].listeners.click();
     assert(/no secure random generator/.test(f.els['grp-msg'].textContent) && f.els['grp-key'].value === 'short');
@@ -2226,6 +2239,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.ctx.window.crypto = {getRandomValues(b) { b[0] = [230, 0, 55, 1][n++ % 4]; }};	/* 230: dropped, no bias */
     f.els['grp-key-gen'].listeners.click();
     assert.strictEqual(f.els['grp-key'].value, 'a9ba9ba9ba9ba9ba9ba9');
+    assert(!('aria-invalid' in f.els['grp-key'].attrs), 'a generated passphrase removes the error of the old one');
     assert(f.els['grp-key'].type === 'text' && f.els['grp-key-show'].textContent === 'Hide', 'a generated passphrase is shown');
     assert(f.els['grp-key-warn'].hidden, 'a generated passphrase is not weak');
     assert(/copy or note it, type it on the other devices/.test(f.els['grp-msg'].textContent));
@@ -2400,6 +2414,161 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     /* group.js is ES5 as the rest of the page's code: no async functions, arrow functions, template strings, let, const or globalThis */
     assert(!/\basync\b|\bawait\b|=>|`|\blet\b|\bconst\b|globalThis/.test(groupCode), 'group.js is ES5');
   }
+
+  /* Field errors: the text after the field and its help, aria-invalid and aria-describedby on the field */
+  {
+    /* puts the field and what follows it in a parent, as in the page: a newline text node after each element */
+    const wrap = (f, id, ...after) => {
+      const box = f.doc.createElement('div'), link = () => box.children.forEach((c, i) => {
+        c.parentNode = box; c.nextSibling = box.children[i + 1] || null;
+        c.nextElementSibling = box.children.slice(i + 1).find(n => !n.isText) || null;
+      });
+      box.children = [].concat(...[f.els[id], ...after].map(c => [c, {isText: true, textContent: '\n'}]));
+      box.insertBefore = (c, next) => { box.children.splice(next ? box.children.indexOf(next) : box.children.length, 0, c); link(); };
+      box.removeChild = c => { box.children = box.children.filter(x => x !== c); c.parentNode = null; link(); };
+      link();
+      return box;
+    };
+    const small = f => Object.assign(f.doc.createElement('small'), {tagName: 'SMALL'});
+    let f = await fixture(fbase);
+    const field = f.els['net1-address'], help = small(f), other = f.doc.createElement('div'), box = wrap(f, 'net1-address', help, other), out = f.els['setup-msg'];
+    const lines = () => box.children.filter(c => c.className === 'field-err');
+    field.setAttribute('aria-describedby', 'net1-address-help');
+    field.value = '<b>x';
+    await submit(f);
+    assert.strictEqual(lines().length, 1);
+    assert.deepStrictEqual(box.children.filter(c => !c.isText), [field, help, lines()[0], other], 'after the field and its help');
+    assert(lines()[0].textContent.startsWith('Network 1: address/prefix') && lines()[0].textContent === out.textContent);
+    assert.strictEqual(field.attrs['aria-invalid'], 'true');
+    assert.strictEqual(field.attrs['aria-describedby'], 'net1-address-help net1-address-err');
+    assert(field.focused && out.attrs['aria-live'] === 'off', 'read once: as the description of the focused field');
+    await submit(f);
+    assert.strictEqual(lines().length, 1, 'one line per field');
+    assert.strictEqual(field.attrs['aria-describedby'], 'net1-address-help net1-address-err');
+    f.doc.activeElement = field;
+    await submit(f);
+    assert.strictEqual(out.attrs['aria-live'], 'polite', 'the field already has the focus: the form message is read');
+    f.doc.activeElement = null;
+    f.fireDoc('input', field);
+    assert.strictEqual(lines().length, 0, 'removed when the field is edited');
+    assert(!('aria-invalid' in field.attrs));
+    assert.strictEqual(field.attrs['aria-describedby'], 'net1-address-help');
+    assert.strictEqual(out.attrs['aria-live'], 'polite');
+    /* saving again with the field right removes it too */
+    await submit(f);
+    field.value = '192.168.11.1/24';
+    await submit(f);
+    assert(!lines().length && !('aria-invalid' in field.attrs) && f.posts().length === 1);
+
+    /* the message under the button goes with the field error, another message stays */
+    field.value = '<b>x';
+    await submit(f);
+    f.fireDoc('input', field);
+    assert(out.textContent === '' && out.className === 'msg', 'form message removed with the field error');
+    await submit(f);
+    out.textContent = 'Something else.';
+    f.fireDoc('input', field);
+    assert(!lines().length && out.textContent === 'Something else.', 'another message stays');
+
+    /* only the field's own help is skipped, not a hint that heads what follows */
+    for (const own of [false, true]) {
+      f = await fixture(fbase);
+      const fld = f.els['net1-address'], mine = Object.assign(f.doc.createElement('p'), {tagName: 'P', className: 'hint', id: 'own-help'}),
+        title = Object.assign(f.doc.createElement('p'), {tagName: 'P', className: 'hint', id: 'next-title'});
+      const b = wrap(f, 'net1-address', ...(own ? [small(f), mine, title] : [title]));
+      if (own) fld.setAttribute('aria-describedby', 'own-help');
+      fld.value = '<b>x';
+      await submit(f);
+      const kids = b.children.filter(c => !c.isText);
+      assert.strictEqual(kids[kids.length - 2].className, 'field-err', 'before the next title');
+      assert.strictEqual(kids[kids.length - 1], title);
+    }
+
+    /* a device error naming a field */
+    f = await fixture(fbase, {reply: 'ERROR: ADDRESS1 overlaps the LAN'});
+    const b2 = wrap(f, 'net1-address');
+    await submit(f);
+    assert.strictEqual(b2.children.filter(c => !c.isText).length, 2);
+    assert.strictEqual(b2.children.filter(c => !c.isText)[1].textContent, 'ADDRESS1 overlaps the LAN');
+    assert.strictEqual(f.els['net1-address'].attrs['aria-invalid'], 'true');
+    assert(!('aria-describedby' in f.els['net2-address'].attrs));
+    /* one that names no field stays in the form message only */
+    f = await fixture(fbase, {reply: 'ERROR: COUNT must be 1-7'});
+    await submit(f);
+    assert.strictEqual(f.els['setup-msg'].textContent, 'COUNT must be 1-7');
+    assert(!Object.values(f.els).some(e => e.attrs && e.attrs['aria-invalid']));
+
+    /* a module other than the setup form, with the field in a row with its button */
+    f = await fixture(fbase);
+    const row = wrap(f, 'rescue-addr'), pane2 = f.doc.createElement('div');
+    row.className = 'inline';
+    pane2.children = [row];
+    pane2.insertBefore = c => pane2.children.push(c);
+    row.parentNode = pane2; row.nextSibling = null; row.nextElementSibling = null;
+    f.els['rescue-addr'].value = '1.2.3';
+    await f.els['rescue-save'].listeners.click();
+    assert.strictEqual(pane2.children.length, 2);
+    assert.strictEqual(pane2.children[1].id, 'rescue-addr-err');
+    assert.strictEqual(f.els['rescue-addr'].attrs['aria-describedby'], 'rescue-addr-err');
+
+    /* another control of the same form solves it: network off, another mode */
+    f = await fixture(fbase);
+    const bad = f.els['net1-address'], off = f.doc.createElement('input'), mode = f.doc.createElement('input'),
+      text = f.doc.createElement('input'), area = f.doc.createElement('textarea'), elsewhere = f.doc.createElement('input');
+    off.tagName = mode.tagName = text.tagName = elsewhere.tagName = bad.tagName = 'INPUT';
+    off.type = 'checkbox'; mode.type = 'radio'; area.tagName = 'TEXTAREA';
+    const form = f.doc.createElement('form'), card = bad.closest;
+    form.children = [bad, off, mode, text, area];
+    bad.closest = sel => sel === 'form' ? form : card(sel);
+    const shown = () => bad.attrs['aria-invalid'] === 'true';
+    bad.value = 'x';
+    for (const [type, target] of [['input', off], ['change', off], ['change', mode], ['input', text], ['input', area]]) {
+      await submit(f);
+      assert(shown());
+      f.fireDoc(type, target);
+      assert(!shown() && !('aria-describedby' in bad.attrs) && f.els['setup-msg'].attrs['aria-live'] === 'polite', type + ' of another control');
+    }
+    await submit(f);
+    f.fireDoc('input', elsewhere);
+    assert(shown(), 'a control of another form leaves it');
+    /* the change of a text box comes when it loses the focus, moved by the error itself */
+    for (const target of [text, area, bad]) f.fireDoc('change', target);
+    assert(shown(), 'it does not go away by itself');
+
+    /* WireGuard: the client checks, then the device errors */
+    const WK = 'YrZ7dX/8XFcP54QatyBWLDXipzhGnLWtvf1iPwG9bCA=';
+    const wgForm = async (values, o) => {
+      const g = await fixture(withWg({}), o);
+      const all = Object.assign({'wg-address': '10.8.0.30/24', 'wg-peer': WK, 'wg-endpoint': 'br.example'}, values);
+      for (const id in all) { if (id === 'wg-wss' || id === 'wg-enabled') g.els[id].checked = all[id]; else g.els[id].value = all[id]; }
+      await g.els['wg-form'].listeners.submit({preventDefault() {}});
+      return g;
+    };
+    const marked = g => Object.keys(g.els).filter(id => g.els[id] && g.els[id].attrs && g.els[id].attrs['aria-invalid']);
+    for (const [values, id] of [[{'wg-address': '10.8.0.30'}, 'wg-address'], [{'wg-peer': 'short'}, 'wg-peer'], [{'wg-endpoint': 'a b'}, 'wg-endpoint'],
+        [{'wg-port': '0'}, 'wg-port'], [{'wg-keepalive': '4000'}, 'wg-keepalive'], [{'wg-psk': 'short'}, 'wg-psk'], [{'wg-watchdog': '3'}, 'wg-watchdog'],
+        [{'wg-dns': 'dns'}, 'wg-dns'], [{'wg-enabled': true, 'wg-endpoint': ''}, 'wg-endpoint'], [{'wg-wss': true, 'wg-wss-path': 'x'}, 'wg-wss-path'],
+        [{'wg-wss': true, 'wg-wss-name': 'a b'}, 'wg-wss-name'], [{'wg-wss': true, 'wg-wss-key': 'ab'}, 'wg-wss-key']]) {
+      f = await wgForm(values);
+      assert.deepStrictEqual(marked(f), [id]);
+      assert.strictEqual(f.els[id].attrs['aria-describedby'], id + '-err');
+      assert(f.els['wg-msg'].textContent && f.posts().length === 0);
+    }
+    /* a hidden field cannot show its error */
+    f = await wgForm({'wg-wss': false, 'wg-wss-key': 'ab'});
+    assert.deepStrictEqual(marked(f), []);
+    assert(/Server TLS key/.test(f.els['wg-msg'].textContent));
+    for (const [error, id] of [['address must be IPv4/prefix', 'wg-address'], ['peer public key must be a WireGuard key', 'wg-peer'],
+        ['endpoint must be a host name', 'wg-endpoint'], ['port must be 1-65535', 'wg-port'], ['keepalive must be 0-3600 seconds', 'wg-keepalive'],
+        ['preshared key must be 44 base64 characters', 'wg-psk'], ['WATCHDOG must be 0 (off)', 'wg-watchdog'], ['DNS must be an IPv4 address', 'wg-dns'],
+        ['WSS path must start with /', 'wg-wss-path'], ['WSS needs a path', 'wg-wss-path'], ['WSS TLS name must be a host name', 'wg-wss-name'],
+        ["WSS key must be the server's key", 'wg-wss-key'], ["WSS needs the server's Ed25519 key", 'wg-wss-key'], ['saving to flash failed', null]]) {
+      f = await wgForm({'wg-wss': true, 'wg-wss-key': 'a'.repeat(64)}, {reply: 'ERROR: ' + error});
+      assert.deepStrictEqual(marked(f), id ? [id] : [], error);
+      assert.strictEqual(f.els['wg-msg'].textContent, error);
+    }
+  }
+  console.log('PASS: field errors next to the field (text, ARIA, removal, device errors)');
 
   console.log('PASS: channel occupancy, port forwarding, static routes and LED cards (night setting, LED functions)');
   console.log('PASS: Group tab (group.js loaded with the tab, banners and save confirmation on a member, role, passphrase shown, generated, copied and checked, what the controller shares and a member accepts, state, devices heard with their data and commands)');

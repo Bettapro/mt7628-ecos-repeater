@@ -9,7 +9,7 @@
 (function (glob) {
 'use strict';
 glob.groupTab = function (ui) {
-var $ = ui.$, msg = ui.msg, post = ui.post, parse = ui.parse, nets = ui.nets, describe = ui.describe;
+var $ = ui.$, msg = ui.msg, badField = ui.badField, unbad = ui.unbad, post = ui.post, parse = ui.parse, nets = ui.nets, describe = ui.describe;
 var CATS = ui.cats, NAMES = ui.names;
 var FULL = 'wifi:1,2,3,4,5,6,7;clients;fw;time;admin;maint';
 /* what a member accepts with no choice saved (empty ACCEPT): admin and maint are opted in */
@@ -117,6 +117,7 @@ $('grp-key').addEventListener('input', keyWarn);
 $('grp-key-gen').addEventListener('click', function () {
   var c = window.crypto || window.msCrypto;
   if (!c || !c.getRandomValues) return msg($('grp-msg'), 'This browser has no secure random generator: make a passphrase up.', 'bad');
+  if ($('grp-key').errOut) unbad($('grp-key').errOut);
   $('grp-key').value = grpKeyGenerate(function (b) { c.getRandomValues(b); });
   keyShow(true);
   keyWarn();
@@ -268,21 +269,22 @@ function tab() {
  * or ACCEPT on a member */
 function save(b, out) {
   var body = new URLSearchParams(), role = $('grp-role').value, key = $('grp-key').value, set = '', accept = null, s = ui.state();
+  unbad(out);
   if (role !== 'off' && !s.admin_password_set) return msg(out, 'Set an admin password first (System > Access): the group carries the Wi-Fi passwords.', 'bad');
-  if (role !== 'off' && key && !KEY_OK.test(key)) return msg(out, 'Passphrase: 12–63 printable ASCII characters.', 'bad');
-  if (role !== 'off' && !key && !(data && data.key)) return msg(out, 'Enter the group passphrase in Role and passphrase (make one up, the same on every device of the group).', 'bad');
+  if (role !== 'off' && key && !KEY_OK.test(key)) return badField(out, $('grp-key'), 'Passphrase: 12–63 printable ASCII characters.');
+  if (role !== 'off' && !key && !(data && data.key)) return badField(out, $('grp-key'), 'Enter the group passphrase in Role and passphrase (make one up, the same on every device of the group).');
   body.set('ROLE', role);
   if (key && role !== 'off') body.set('KEY', key);
   if (role === 'controller') {
     set = boxText('grp-c-', shareNets);
-    if ($('grp-c-wifi').checked && set.indexOf('wifi:') < 0) return msg(out, 'Choose at least one Wi-Fi network, or untick Wi-Fi networks.', 'bad');
+    if ($('grp-c-wifi').checked && set.indexOf('wifi:') < 0) return badField(out, $('grp-c-wifi'), 'Choose at least one Wi-Fi network, or untick Wi-Fi networks.');
     var more = data && data.role === 'controller' && (data.peers || []).length ? added(data.set, set) : '';
     if (more && !window.confirm('The members will replace their ' + more + ' with this device’s (each member only if it accepts them). Continue?')) return null;
     body.set('SET', set);
   }
   if (role === 'member') {
     accept = boxText('grp-a-', acceptNets);
-    if ($('grp-a-wifi').checked && accept.indexOf('wifi:') < 0) return msg(out, 'Choose at least one Wi-Fi network to accept, or untick Wi-Fi networks.', 'bad');
+    if ($('grp-a-wifi').checked && accept.indexOf('wifi:') < 0) return badField(out, $('grp-a-wifi'), 'Choose at least one Wi-Fi network to accept, or untick Wi-Fi networks.');
     if (accept === DEFAULT_ACCEPT) accept = '';
     var newly = data && data.role === 'member' && data.managed ? added(data.accept || DEFAULT_ACCEPT, accept || DEFAULT_ACCEPT) : '';
     if (newly && !window.confirm('This device will replace its ' + newly + ' with the controller’s, if the controller shares them. Continue?')) return null;

@@ -8,7 +8,7 @@
 'use strict';
 var glob = typeof globalThis !== 'undefined' ? globalThis : window;
 glob.firewallTab = function (ui) {
-var $ = ui.$, msg = ui.msg, post = ui.post;
+var $ = ui.$, msg = ui.msg, post = ui.post, badField = ui.badField, unbad = ui.unbad;
 var FIELDS = ['on', 'name', 'proto', 'src', 'src_ip', 'src_port', 'dest', 'dest_ip', 'dest_port', 'action', 'time', 'days'];
 var PROTO = {any: 'Any traffic', tcp: 'TCP', udp: 'UDP', tcpudp: 'TCP/UDP', icmp: 'ICMP'};
 var DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -97,6 +97,16 @@ function check(r, was) {
   }
   if (r.days && !/^1?2?3?4?5?6?7?$/.test(r.days)) return 'Days: invalid.';
   return '';
+}
+
+/* the field a message of check() is about, from the words before its colon */
+var ERR_FIELD = {'Name': 'name', 'Source': 'src', 'Source address': 'src-ip', 'Source port': 'src-port', 'Destination': 'dest',
+  'Destination address': 'dest-ip', 'Destination port': 'dest-port', 'Ports': 'proto', 'Days': 'day1'};
+function errField(err) {
+  var k = err.split(':')[0];
+  if (k === 'Time') return $('fwr-from').value ? 'fwr-to' : 'fwr-from';
+  if (/^Reject or drop/.test(err)) return 'fwr-action';
+  return ERR_FIELD[k] ? 'fwr-' + ERR_FIELD[k] : '';
 }
 
 function render() {
@@ -245,7 +255,11 @@ $('fwr-form').addEventListener('change', syncForm);
 $('fwr-save').addEventListener('click', function () {
   var r = fromForm(), out = $('fwr-edit-msg'), was = editing >= 0 ? rules[editing] : null;
   var err = !$('fwr-from').value !== !$('fwr-to').value ? 'Time: fill in both from and to, or neither.' : check(r, was);
-  if (err) return msg(out, err, 'bad');
+  unbad(out);
+  if (err) {
+    var id = errField(err);
+    return id ? badField(out, $(id), err) : msg(out, err, 'bad');
+  }
   var next = rules.slice();
   if (editing >= 0) next[editing] = r;
   else if (next.length >= max()) return msg(out, 'At most ' + max() + ' rules.', 'bad');

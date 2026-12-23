@@ -1024,8 +1024,7 @@ VOID rtmp_read_wds_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *tmpbuf, RTMP_STRING
 							CipherAlg = CIPHER_WEP128;	
 
 						pWdsEntry->WdsKey.CipherAlg = CipherAlg;
-						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF/wds%d Key=%s ,type=Ascii, CipherAlg(%s)\n",
-									i, tmpbuf, (CipherAlg == CIPHER_WEP64 ? "wep64" : "wep128")));
+						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF/wds%d Key=(hidden, len=%d) ,type=Ascii, CipherAlg(%s)\n", i, (int)strlen(tmpbuf), (CipherAlg == CIPHER_WEP64 ? "wep64" : "wep128")));
 					}
 					/* Hex type */
 					else if (strlen(tmpbuf) == 10 || strlen(tmpbuf) == 26)
@@ -1039,8 +1038,7 @@ VOID rtmp_read_wds_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *tmpbuf, RTMP_STRING
 							CipherAlg = CIPHER_WEP128;	
 
 						pWdsEntry->WdsKey.CipherAlg = CipherAlg;
-						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF/wds%d Key=%s ,type=Hex, CipherAlg(%s)\n",
-									i, tmpbuf, (CipherAlg == CIPHER_WEP64 ? "wep64" : "wep128")));
+						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF/wds%d Key=(hidden, len=%d) ,type=Hex, CipherAlg(%s)\n", i, (int)strlen(tmpbuf), (CipherAlg == CIPHER_WEP64 ? "wep64" : "wep128")));
 					}
 					/* Invalid type */
 					else
@@ -1065,7 +1063,7 @@ VOID rtmp_read_wds_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *tmpbuf, RTMP_STRING
 						pWdsEntry->WdsKey.KeyLen = 16;
 						NdisMoveMemory(&pWdsEntry->WdsKey.RxMic, keyMaterial+16, 8);
 						NdisMoveMemory(&pWdsEntry->WdsKey.TxMic, keyMaterial+16, 8);
-						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF/wds%d Key=%s, CipherAlg(%s)\n", i, tmpbuf, (CipherAlg == CIPHER_AES ? "AES" : "TKIP")));
+						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF/wds%d Key=(hidden, len=%d), CipherAlg(%s)\n", i, (int)strlen(tmpbuf), (CipherAlg == CIPHER_AES ? "AES" : "TKIP")));
 					}
 					else
 					{

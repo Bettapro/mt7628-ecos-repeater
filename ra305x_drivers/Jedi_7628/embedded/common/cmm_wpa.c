@@ -1789,7 +1789,7 @@ VOID PeerPairMsg4Action(
 				NdisMoveMemory(&PMK_key[14], pEntry->Addr, MAC_ADDR_LEN);
 				RT_HMAC_SHA1(pAd->ApCfg.MBSSID[pEntry->func_tb_idx].PMK, PMK_LEN, PMK_key, 20, digest, SHA1_DIGEST_SIZE);
 				RTMPAddPMKIDCache(pAd, pEntry->func_tb_idx, pEntry->Addr, digest, pAd->ApCfg.MBSSID[pEntry->func_tb_idx].PMK);
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Calc PMKID=%02x:%02x:%02x:%02x:%02x:%02x\n", digest[0],digest[1],digest[2],digest[3],digest[4],digest[5]));
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Calc PMKID=(hidden, len=%d)\n", LEN_PMKID));
         	}
 #endif /* DOT1X_SUPPORT */
 #endif /* CONFIG_AP_SUPPORT */
@@ -4803,7 +4803,7 @@ VOID WpaShowAllsuite(
 	/* PMKID*/
 	if ((pSuite = WPA_ExtractSuiteFromRSNIE(rsnie, rsnie_len, PMKID_LIST, &count)) != NULL)
 	{
-		hex_dump("PMKID", pSuite, LEN_PMKID);
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("PMKID=(hidden, len=%d)\n", LEN_PMKID));
 	}
 
 }

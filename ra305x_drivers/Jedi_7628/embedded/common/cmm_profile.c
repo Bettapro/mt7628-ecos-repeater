@@ -877,7 +877,7 @@ static void rtmp_read_ap_client_from_file(
 
 			NdisMoveMemory(pApCliEntry->PSK, macptr, strlen(macptr));
 			pApCliEntry->PSKLen = strlen(macptr);
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("I/F(apcli%d) APCli_WPAPSK_KEY=%s, Len=%d\n", i, pApCliEntry->PSK, pApCliEntry->PSKLen));
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("I/F(apcli%d) APCli_WPAPSK_KEY=(hidden), Len=%d\n", i, pApCliEntry->PSKLen));
 
 			if ((pApCliEntry->wdev.AuthMode != Ndis802_11AuthModeWPAPSK) &&
 				(pApCliEntry->wdev.AuthMode != Ndis802_11AuthModeWPA2PSK))
@@ -1499,10 +1499,7 @@ static void rtmp_read_radius_parms_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *tmp
 				pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key_len = strlen(macptr);
 				NdisMoveMemory(pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key, macptr, strlen(macptr));
 				count[i] ++;
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d), radius_key(seq-%d)=%s, len=%d\n", i,
-															count[i],
-															pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key,
-															pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key_len));
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d), radius_key(seq-%d)=(hidden, len=%d)\n", i, count[i], pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key_len));
 			}
 		}
 	}
@@ -1541,9 +1538,7 @@ static void rtmp_read_radius_parms_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *tmp
 				{
 					pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key_len = strlen(tmpbuf);
 					NdisMoveMemory(pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key, tmpbuf, strlen(tmpbuf));
-					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d), update radius_key(seq-%d)=%s, len=%d\n", i, srv_idx+1,
-																pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key,
-																pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key_len));
+					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IF(ra%d), update radius_key(seq-%d)=(hidden, len=%d)\n", i, srv_idx+1, pAd->ApCfg.MBSSID[i].radius_srv_info[srv_idx].radius_key_len));
 					srv_idx ++;
 				}
 			}
@@ -1560,7 +1555,7 @@ static int rtmp_parse_wpapsk_buffer_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *bu
 	ULONG		len = strlen(tmpbuf);
 	int         ret = 0;
 
-	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("I/F(ra%d) WPAPSK_KEY=%s\n", i, tmpbuf));
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("I/F(ra%d) WPAPSK_KEY=(hidden, len=%d)\n", i, (int)strlen(tmpbuf)));
 
 	ret = RT_CfgSetWPAPSKKey(pAd, tmpbuf, len, (PUCHAR)pAd->ApCfg.MBSSID[i].Ssid, pAd->ApCfg.MBSSID[i].SsidLen, pAd->ApCfg.MBSSID[i].PMK);
 	if (ret == FALSE)
@@ -3613,7 +3608,7 @@ NDIS_STATUS	RTMPSetProfileParameters(
 					if (bSetOk)
 						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s - WscVendorPinCode= (%d)\n", __FUNCTION__, bSetOk));
 						else
-							MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s - WscVendorPinCode: invalid pin code(%s)\n", __FUNCTION__, tmpbuf));
+							MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s - WscVendorPinCode: invalid pin code(hidden, len=%d)\n", __FUNCTION__, (int)strlen(tmpbuf)));
 				}
 #ifdef WSC_V2_SUPPORT
 				if (RTMPGetKeyParameter("WscV2Support", tmpbuf, 32, pBuffer, TRUE))

@@ -50,7 +50,7 @@ dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
 .cols2{display:grid;grid-template-columns:1fr 1fr;gap:12px 24px}.cols2 h3{margin:0 0 8px;font-size:.8rem;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
 @media (max-width:560px){.cols2{grid-template-columns:1fr}}
 label{display:block;font-weight:600;font-size:.95rem;margin:14px 0 5px}
-input,select,textarea{font:inherit;width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+input,select,textarea{font:inherit;width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);scroll-margin-top:64px}
 input:focus,select:focus,button:focus{outline:2px solid var(--accent);outline-offset:1px}
 /* tab bar: the ring only for the keyboard (a browser without :focus-visible drops these rules and keeps the ring above) */
 nav.tabs button:focus:not(:focus-visible){outline:none}
@@ -82,6 +82,8 @@ fieldset:disabled input:not([type=radio]),fieldset:disabled select,fieldset:disa
 pre.diag{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:.85rem;white-space:pre-wrap;margin:10px 0 0}
 #session-banner button{margin-left:8px;padding:4px 10px}
 .msg.bad,.bad{color:var(--bad)}.msg.good,.ok{color:var(--good)}.msg.warn{color:var(--warn-text)}
+.field-err{flex-basis:100%;color:var(--bad);font-size:.83rem;font-weight:400;margin:5px 0 0;overflow-wrap:anywhere}
+[aria-invalid=true]{border-color:var(--bad)}
 meter{width:140px;height:14px;vertical-align:middle}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:6px}
 .tile{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;min-width:0}
