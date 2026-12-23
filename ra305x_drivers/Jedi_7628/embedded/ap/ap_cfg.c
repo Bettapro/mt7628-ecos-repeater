@@ -8568,6 +8568,7 @@ INT Set_ApCli_Bssid_Proc(
 	}
 
 	NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid, MAC_ADDR_LEN);
+	NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].WantedBssid, MAC_ADDR_LEN);
 
 	if(strlen(arg) == 17)  /* Mac address acceptable format 01:02:03:04:05:06 length 17 */
 	{
@@ -8581,6 +8582,8 @@ INT Set_ApCli_Bssid_Proc(
 
 		if(i != 6)
 			return FALSE;  /* Invalid */
+		COPY_MAC_ADDR(pAd->ApCfg.ApCliTab[ifIndex].WantedBssid,
+			pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid);
 	}
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Set_ApCli_Bssid_Proc (%2X:%2X:%2X:%2X:%2X:%2X)\n",
@@ -9025,7 +9028,12 @@ INT Set_ApCli_AutoConnect_Proc(
 	if (scan_mode == 0)
 	{
 		pApCfg->ApCliTab[ifIndex].AutoConnectFlag = FALSE;
-		pApCfg->ApCliAutoConnectRunning = FALSE;
+		/* ApCliAutoConnectStart turned the uplink off and no scan result will turn it on again */
+		if (pApCfg->ApCliAutoConnectRunning == TRUE)
+		{
+			pApCfg->ApCliAutoConnectRunning = FALSE;
+			ApCliSetIfState(pAd, ifIndex, TRUE);
+		}
 		return TRUE;
 	}
 

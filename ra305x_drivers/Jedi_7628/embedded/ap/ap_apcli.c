@@ -1172,6 +1172,10 @@ static BOOLEAN apcli_ap_restart_needed(UCHAR channel, UCHAR extcha,
 
 /* end of uplink link decisions */
 
+#ifdef APCLI_AUTO_CONNECT_SUPPORT
+static VOID apcli_auto_watchdog(IN PRTMP_ADAPTER pAd);
+#endif /* APCLI_AUTO_CONNECT_SUPPORT */
+
 VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 {
 	UCHAR index;
@@ -1190,6 +1194,10 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 	/* sanity check whether the interface is initialized. */
 	if (pAd->flg_apcli_init != TRUE)
 		return;
+
+#ifdef APCLI_AUTO_CONNECT_SUPPORT
+	apcli_auto_watchdog(pAd);
+#endif /* APCLI_AUTO_CONNECT_SUPPORT */
 
 	for(index = 0; index < MAX_APCLI_NUM; index++)
 	{
@@ -2926,6 +2934,49 @@ BOOLEAN ApCliSetIfState(
 	return TRUE;
 }
 
+/* The auto connect runs from the scan and the control state machine, with no ioctl in
+   progress: OS_Cookie still names the interface of the last command (ra0, ra3...). The driver
+   has one uplink interface, so it is named here and the Set_ApCli_*_Proc commands, which
+   work on the cookie, are not used. */
+#define APCLI_AUTO_IF	0
+
+static VOID apcli_auto_bssid(
+	IN PRTMP_ADAPTER pAd,
+	IN PUCHAR pBssid)
+{
+	BOOLEAN enabled = pAd->ApCfg.ApCliTab[APCLI_AUTO_IF].Enable;
+
+	if (enabled)
+		ApCliSetIfState(pAd, APCLI_AUTO_IF, FALSE);
+	COPY_MAC_ADDR(pAd->ApCfg.ApCliTab[APCLI_AUTO_IF].CfgApCliBssid, pBssid);
+	pAd->ApCfg.ApCliTab[APCLI_AUTO_IF].Enable = enabled;
+}
+
+/* ApCliAutoConnectStart turns the uplink off until its scan ends. A scan request that is lost
+   (full MLME queue, halted radio) never ends: give the uplink back, so that its probes find
+   the router or start a new scan. Called every second; with candidates the control state
+   machine has its own timeouts. */
+#define APCLI_SCAN_TIMEOUT_S	60
+
+static VOID apcli_auto_watchdog(
+	IN PRTMP_ADAPTER pAd)
+{
+	static UCHAR waited;
+
+	if (pAd->ApCfg.ApCliAutoConnectRunning == FALSE ||
+		pAd->ApCfg.ApCliTab[APCLI_AUTO_IF].MlmeAux.SsidBssTab.BssNr != 0)
+	{
+		waited = 0;
+		return;
+	}
+	if (++waited < APCLI_SCAN_TIMEOUT_S)
+		return;
+	waited = 0;
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("uplink: the scan did not end, uplink enabled again\n"));
+	pAd->ApCfg.ApCliAutoConnectRunning = FALSE;
+	ApCliSetIfState(pAd, APCLI_AUTO_IF, TRUE);
+}
+
 BOOLEAN ApCliAutoConnectStart(
 	IN PRTMP_ADAPTER pAd,
 	IN UCHAR ifIndex)
@@ -2949,10 +3000,16 @@ BOOLEAN ApCliAutoConnectStart(
 		return TRUE;
 	}
 
+	/* no candidate until this scan ends: the list of the previous one is stale */
+	pApCfg->ApCliTab[ifIndex].MlmeAux.SsidBssTab.BssNr = 0;
+
 	/*
 		use site survey function to trigger auto connecting (when pAd->ApCfg.ApAutoConnectRunning == TRUE)
 	*/
 	NdisZeroMemory(&Ssid, sizeof(NDIS_802_11_SSID));
+	/* a hidden main router answers only a probe with its name */
+	Ssid.SsidLength = pApCfg->ApCliTab[ifIndex].CfgSsidLen;
+	NdisMoveMemory(Ssid.Ssid, pApCfg->ApCliTab[ifIndex].CfgSsid, Ssid.SsidLength);
 	ApSiteSurvey(pAd, &Ssid, SCAN_ACTIVE, FALSE);
 
 	return TRUE;
@@ -2978,14 +3035,13 @@ BOOLEAN ApCliAutoConnectStart(
 BOOLEAN ApCliAutoConnectExec(
 	IN  PRTMP_ADAPTER   pAd)
 {
-	POS_COOKIE  	pObj = (POS_COOKIE) pAd->OS_Cookie;
-	UCHAR			ifIdx, CfgSsidLen, entryIdx;
+	UCHAR			ifIdx = APCLI_AUTO_IF, CfgSsidLen, entryIdx;
+	PUCHAR			pWantedBssid = pAd->ApCfg.ApCliTab[APCLI_AUTO_IF].WantedBssid;
 	RTMP_STRING *pCfgSsid;
 	BSS_TABLE		*pScanTab, *pSsidBssTab;
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("---> ApCliAutoConnectExec()\n"));
 
-	ifIdx = pObj->ioctl_if;
 	CfgSsidLen = pAd->ApCfg.ApCliTab[ifIdx].CfgSsidLen;
 	pCfgSsid = pAd->ApCfg.ApCliTab[ifIdx].CfgSsid;
 	pScanTab = &pAd->ScanTab;
@@ -3002,7 +3058,12 @@ BOOLEAN ApCliAutoConnectExec(
 		if ( pBssEntry->Channel == 0)
 			break;
 
-		if (NdisEqualMemory(pCfgSsid, pBssEntry->Ssid, CfgSsidLen) &&
+		/* with an access point set by the user, only that one is a candidate */
+		if (!MAC_ADDR_EQUAL(pWantedBssid, ZERO_MAC_ADDR) &&
+			!MAC_ADDR_EQUAL(pWantedBssid, pBssEntry->Bssid))
+			continue;
+
+		if (SSID_EQUAL(pCfgSsid, CfgSsidLen, pBssEntry->Ssid, pBssEntry->SsidLen) &&
 							(pBssEntry->SsidLen) &&
 							(pSsidBssTab->BssNr < MAX_LEN_OF_BSS_TABLE))
 		{
@@ -3033,7 +3094,9 @@ BOOLEAN ApCliAutoConnectExec(
 		}
 	}
 
-	NdisZeroMemory(&pSsidBssTab->BssEntry[pSsidBssTab->BssNr], sizeof(BSS_ENTRY));
+	/* with a full table there is no entry past the last one */
+	if (pSsidBssTab->BssNr < MAX_LEN_OF_BSS_TABLE)
+		NdisZeroMemory(&pSsidBssTab->BssEntry[pSsidBssTab->BssNr], sizeof(BSS_ENTRY));
 
 	/*
 		Sort by Rssi in the increasing order, and connect to
@@ -3078,25 +3141,18 @@ BOOLEAN ApCliAutoConnectExec(
 #endif /* APCLI_AUTO_BW_TMP */
 			Set_Channel_Proc(pAd, tempBuf);
 		}
-			sprintf(tempBuf, "%02X:%02X:%02X:%02X:%02X:%02X",
-					pBssEntry->Bssid[0],
-					pBssEntry->Bssid[1],
-					pBssEntry->Bssid[2],
-					pBssEntry->Bssid[3],
-					pBssEntry->Bssid[4],
-					pBssEntry->Bssid[5]);
-			Set_ApCli_Bssid_Proc(pAd, tempBuf);
+			apcli_auto_bssid(pAd, pBssEntry->Bssid);
 	}
 	else
 	{
 		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("Error! Out of table range: (BssNr=%d).\n", pSsidBssTab->BssNr) );
-		Set_ApCli_Enable_Proc(pAd, "1");
+		ApCliSetIfState(pAd, ifIdx, TRUE);
 		pAd->ApCfg.ApCliAutoConnectRunning = FALSE;
 		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("<--- ApCliAutoConnectExec()\n"));
 		return FALSE;
 	}
 
-	Set_ApCli_Enable_Proc(pAd, "1");
+	ApCliSetIfState(pAd, ifIdx, TRUE);
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("<--- ApCliAutoConnectExec()\n"));
 	return TRUE;
 
@@ -3121,10 +3177,9 @@ BOOLEAN ApCliAutoConnectExec(
 VOID ApCliSwitchCandidateAP(
 	IN PRTMP_ADAPTER pAd)
 {
-	POS_COOKIE  	pObj = (POS_COOKIE) pAd->OS_Cookie;
 	BSS_TABLE 		*pSsidBssTab;
 	PAPCLI_STRUCT	pApCliEntry;
-	UCHAR			lastEntryIdx, ifIdx = pObj->ioctl_if;
+	UCHAR			lastEntryIdx, ifIdx = APCLI_AUTO_IF;
 
 	if (pAd->ScanCtrl.PartialScan.bScanning == TRUE)
 		return;
@@ -3132,6 +3187,10 @@ VOID ApCliSwitchCandidateAP(
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("---> ApCliSwitchCandidateAP()\n"));
 	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIdx];
 	pSsidBssTab = &pApCliEntry->MlmeAux.SsidBssTab;
+
+	/* the scan has not ended yet: ApCliAutoConnectExec chooses when it does */
+	if (pSsidBssTab->BssNr == 0)
+		return;
 
 	/*
 		delete (zero) the previous connected-failled entry and always
@@ -3144,17 +3203,10 @@ VOID ApCliSwitchCandidateAP(
 	{
 		UCHAR	tempBuf[20];
 
-		sprintf(tempBuf, "%02X:%02X:%02X:%02X:%02X:%02X",
-				pSsidBssTab->BssEntry[lastEntryIdx].Bssid[0],
-				pSsidBssTab->BssEntry[lastEntryIdx].Bssid[1],
-				pSsidBssTab->BssEntry[lastEntryIdx].Bssid[2],
-				pSsidBssTab->BssEntry[lastEntryIdx].Bssid[3],
-				pSsidBssTab->BssEntry[lastEntryIdx].Bssid[4],
-				pSsidBssTab->BssEntry[lastEntryIdx].Bssid[5]);
-		Set_ApCli_Bssid_Proc(pAd, tempBuf);
+		apcli_auto_bssid(pAd, pSsidBssTab->BssEntry[lastEntryIdx].Bssid);
 		if (pAd->CommonCfg.Channel != pSsidBssTab->BssEntry[lastEntryIdx].Channel)
 		{
-			Set_ApCli_Enable_Proc(pAd, "0");
+			ApCliSetIfState(pAd, ifIdx, FALSE);
 			sprintf(tempBuf, "%d", pSsidBssTab->BssEntry[lastEntryIdx].Channel);
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Switch to channel :%s\n", tempBuf));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("uplink: restarting the AP: channel %d -> %s (next candidate)\n",
@@ -3168,7 +3220,7 @@ VOID ApCliSwitchCandidateAP(
 		pAd->ApCfg.ApCliAutoConnectRunning = FALSE;
 	}
 
-	Set_ApCli_Enable_Proc(pAd, "1");
+	ApCliSetIfState(pAd, ifIdx, TRUE);
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("---> ApCliSwitchCandidateAP()\n"));
 
 }

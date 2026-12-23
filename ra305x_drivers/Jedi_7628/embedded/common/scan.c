@@ -430,6 +430,31 @@ static INT scan_active(RTMP_ADAPTER *pAd, UCHAR OpMode, UCHAR ScanType)
 	return TRUE;
 }
 
+/* uplink scan probes (host tested by tools/apcli_auto_test.c) */
+static INT scan_probe(RTMP_ADAPTER *pAd, UCHAR OpMode, UCHAR ScanType)
+{
+#if defined(APCLI_SUPPORT) && defined(APCLI_AUTO_CONNECT_SUPPORT)
+	if ((OpMode == OPMODE_AP) && (pAd->ApCfg.ApCliAutoConnectRunning == TRUE))
+	{
+		UCHAR ssid_len = pAd->ScanCtrl.SsidLen;
+
+		/* A probe that cannot be sent must not end this scan: the uplink stays off until
+		   the scan completes. The first probe names the main router (it may be hidden),
+		   the second one is the broadcast probe the other networks answer. */
+		(VOID)scan_active(pAd, OpMode, ScanType);
+		if (ssid_len != 0)
+		{
+			pAd->ScanCtrl.SsidLen = 0;
+			(VOID)scan_active(pAd, OpMode, ScanType);
+			pAd->ScanCtrl.SsidLen = ssid_len;
+		}
+		return TRUE;
+	}
+#endif /* APCLI_SUPPORT && APCLI_AUTO_CONNECT_SUPPORT */
+	return scan_active(pAd, OpMode, ScanType);
+}
+/* end of uplink scan probes */
+
 
 /*
 	==========================================================================
@@ -536,7 +561,7 @@ VOID ScanNextChannel(RTMP_ADAPTER *pAd, UCHAR OpMode)
 			
 		if (SCAN_MODE_ACT(ScanType))
 		{
-			if (scan_active(pAd, OpMode, ScanType) == FALSE)
+			if (scan_probe(pAd, OpMode, ScanType) == FALSE)
 				return;
 		}
 

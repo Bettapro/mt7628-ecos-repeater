@@ -2380,6 +2380,8 @@ typedef struct _STA_TR_ENTRY{
 	UINT ps_retr_fail_cnt;	/* retrieve requests refused by the firmware mailbox */
 	UINT ps_to_cnt;		/* waits for the mailbox that timed out */
 	ULONG ps_cr_since;	/* time (ticks) the client entered APPS_RETRIEVE_CR_PADDING, 0 = not waiting */
+	UINT ps_stuck_since;	/* time (ticks) ps_stuck_state was first seen, 0 = not watched */
+	UCHAR ps_stuck_state;
 #endif /* MT_PS */
 }STA_TR_ENTRY;
 
@@ -2951,6 +2953,8 @@ typedef struct _APCLI_STRUCT {
 	UCHAR CfgSsidLen;
 	CHAR CfgSsid[MAX_LEN_OF_SSID];
 	UCHAR CfgApCliBssid[MAC_ADDR_LEN];
+	/* the access point set by the user (zero: any); CfgApCliBssid is the one being joined */
+	UCHAR WantedBssid[MAC_ADDR_LEN];
 
 	ULONG ApCliRcvBeaconTime;
 	ULONG ApCliLinkUpTime;
@@ -9111,6 +9115,7 @@ BOOLEAN MtPsIndicate(RTMP_ADAPTER *pAd, UCHAR *pAddr, UCHAR wcid, UCHAR Psm);
 VOID MtPsRedirectDisableCheck(RTMP_ADAPTER *pAd, UCHAR wcid);
 VOID MtPsSendToken(RTMP_ADAPTER *pAd, UINT32 WlanIdx);
 VOID MtPsRecovery(RTMP_ADAPTER *pAd);
+VOID MtPsStuckCheck(RTMP_ADAPTER *pAd, UINT wcid, ULONG now);
 VOID MtSetIgnorePsm(RTMP_ADAPTER *pAd, MAC_TABLE_ENTRY *pEntry, UCHAR value);
 VOID MtEnqTxSwqFromPsQueue(RTMP_ADAPTER *pAd, UCHAR qidx, STA_TR_ENTRY *tr_entry);
 VOID CheckSkipTX(RTMP_ADAPTER *pAd, MAC_TABLE_ENTRY *pEntry);

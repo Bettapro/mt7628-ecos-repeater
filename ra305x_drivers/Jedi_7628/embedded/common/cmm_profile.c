@@ -748,30 +748,33 @@ static void rtmp_read_ap_client_from_file(
 	}
 #endif /* APCLI_CONNECTION_TRIAL */
 
+	/* uplink profile settings (host tested by tools/apcli_profile_test.c) */
+	/* The values read here replace what was set before: a pin removed from the settings does
+	   not survive a new start of the interface (ApCliBssid is then sent as a command). */
+	for (i = 0; i < MAX_APCLI_NUM; i++)
+	{
+		NdisZeroMemory(pAd->ApCfg.ApCliTab[i].CfgApCliBssid, MAC_ADDR_LEN);
+		NdisZeroMemory(pAd->ApCfg.ApCliTab[i].WantedBssid, MAC_ADDR_LEN);
+	}
+
 	/*ApCliSsid*/
 	if(RTMPGetKeyParameter("ApCliSsid", tmpbuf, MAX_PARAM_BUFFER_SIZE, buffer, FALSE))
 	{
-		for (i=0, macptr = rstrtok(tmpbuf,";"); (macptr && i < MAX_APCLI_NUM); macptr = rstrtok(NULL,";"), i++)
-		{
-			pApCliEntry = &pAd->ApCfg.ApCliTab[i];
+		/* one uplink interface: the whole value is its name, ';' included */
+		size_t len = strlen(tmpbuf);
 
-			/*Ssid acceptable strlen must be less than 32 and bigger than 0.*/
-			pApCliEntry->CfgSsidLen = (UCHAR)strlen(macptr);
-			if (pApCliEntry->CfgSsidLen > 32)
-			{
-				pApCliEntry->CfgSsidLen = 0;
-				continue;
-			}
-			if(pApCliEntry->CfgSsidLen > 0)
-			{
-				memcpy(&pApCliEntry->CfgSsid, macptr, pApCliEntry->CfgSsidLen);
-				pApCliEntry->Valid = FALSE;/* it should be set when successfuley association*/
-			} else
-			{
-				NdisZeroMemory(&(pApCliEntry->CfgSsid), MAX_LEN_OF_SSID);
-				continue;
-			}
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("ApCliEntry[%d].CfgSsidLen=%d, CfgSsid=%s\n", i, pApCliEntry->CfgSsidLen, pApCliEntry->CfgSsid));
+		pApCliEntry = &pAd->ApCfg.ApCliTab[0];
+
+		/*Ssid acceptable strlen must be less than 32 and bigger than 0.*/
+		if (len > MAX_LEN_OF_SSID)
+			pApCliEntry->CfgSsidLen = 0;
+		else if (len > 0)
+		{
+			NdisZeroMemory(&(pApCliEntry->CfgSsid), MAX_LEN_OF_SSID);
+			memcpy(&pApCliEntry->CfgSsid, tmpbuf, len);
+			pApCliEntry->CfgSsidLen = (UCHAR)len;
+			pApCliEntry->Valid = FALSE;/* it should be set when successfuley association*/
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("ApCliEntry[0].CfgSsidLen=%d\n", pApCliEntry->CfgSsidLen));
 		}
 	}
 
@@ -792,6 +795,7 @@ static void rtmp_read_ap_client_from_file(
 				macptr=macptr+3;
 			}
 			memcpy(pApCliEntry->CfgApCliBssid, &macAddress, MAC_ADDR_LEN);
+			memcpy(pApCliEntry->WantedBssid, &macAddress, MAC_ADDR_LEN);
 			pApCliEntry->Valid = FALSE;/* it should be set when successfuley association*/
 		}
 	}
@@ -810,8 +814,8 @@ static void rtmp_read_ap_client_from_file(
 				wdev->AuthMode = Ndis802_11AuthModeShared;
 			else if (rtstrcasecmp(macptr, "WPAPSK") == TRUE)
 				wdev->AuthMode = Ndis802_11AuthModeWPAPSK;
-			else if (rtstrcasecmp(macptr, "WPA2PSK") == TRUE)
-				wdev->AuthMode = Ndis802_11AuthModeWPA2PSK;
+			else if ((rtstrcasecmp(macptr, "WPA2PSK") == TRUE) || (rtstrcasecmp(macptr, "WPAPSKWPA2PSK") == TRUE))
+				wdev->AuthMode = Ndis802_11AuthModeWPA2PSK;	/* mixed: as Set_ApCli_AuthMode_Proc */
 			else
 				wdev->AuthMode = Ndis802_11AuthModeOpen;
 
@@ -840,7 +844,7 @@ static void rtmp_read_ap_client_from_file(
 				if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
 					wdev->WepStatus = Ndis802_11TKIPEnable;
             }
-			else if (rtstrcasecmp(macptr, "AES") == TRUE)
+			else if ((rtstrcasecmp(macptr, "AES") == TRUE) || (rtstrcasecmp(macptr, "TKIPAES") == TRUE))
 			{
 				if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
 					wdev->WepStatus = Ndis802_11AESEnable;
@@ -863,7 +867,8 @@ static void rtmp_read_ap_client_from_file(
 	/*ApCliWPAPSK*/
 	if (RTMPGetKeyParameter("ApCliWPAPSK", tmpbuf, 255, buffer, FALSE))
 	{
-		for (i = 0, macptr = rstrtok(tmpbuf,";"); (macptr && i < MAX_APCLI_NUM); macptr = rstrtok(NULL,";"), i++)
+		/* one uplink interface: the whole value is its password, ';' included */
+		for (i = 0, macptr = tmpbuf; (*macptr && i < MAX_APCLI_NUM); i++)
 		{
 			int retval = TRUE;
 

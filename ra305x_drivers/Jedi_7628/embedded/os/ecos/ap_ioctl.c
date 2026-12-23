@@ -282,7 +282,20 @@ INT rt28xx_ap_ioctl(
 	return retVal;
 }
 
-/* Web UI: 1 when the repeater uplink (apcli0) is associated, 0 if not, -1 if unknown. */
+#ifdef APCLI_SUPPORT
+/* Data flows only with the port of the main router's entry open: at once on an open network,
+ * after the handshake with WPA (the periodic key renewals leave it open). Association alone
+ * also happens with a wrong password. */
+static int apcli_secured(RTMP_ADAPTER *pAd)
+{
+	UCHAR wcid = pAd->ApCfg.ApCliTab[0].MacTabWCID;
+
+	return wcid != 0 && wcid < MAX_LEN_OF_MAC_TABLE &&
+		pAd->MacTab.tr_entry[wcid].PortSecured == WPA_802_1X_PORT_SECURED;
+}
+#endif /* APCLI_SUPPORT */
+
+/* Web UI: 1 when the repeater uplink (apcli0) is connected, 0 if not, -1 if unknown. */
 int rt28xx_apcli_connected(PNET_DEV net_dev)
 {
 #ifdef APCLI_SUPPORT
@@ -297,7 +310,25 @@ int rt28xx_apcli_connected(PNET_DEV net_dev)
 	 * clients behind a Wi-Fi uplink) the control state can sit elsewhere while
 	 * the link works, so either one means connected. */
 	return ((pAd->ApCfg.ApCliTab[0].CtrlCurrState == APCLI_CTRL_CONNECTED) || pAd->ApCfg.ApCliTab[0].Valid)
-		&& (pAd->ApCfg.ApCliTab[0].SsidLen != 0);
+		&& (pAd->ApCfg.ApCliTab[0].SsidLen != 0) && apcli_secured(pAd);
+#else
+	return -1;
+#endif
+}
+
+/* Web UI: 1 when apcli0 is associated but the WPA handshake is not completed: it is in
+ * progress, or the password is wrong. 0 otherwise, -1 if unknown. */
+int rt28xx_apcli_auth_pending(PNET_DEV net_dev)
+{
+#ifdef APCLI_SUPPORT
+	RTMP_ADAPTER *pAd;
+
+	if (net_dev == NULL)
+		return -1;
+	pAd = RTMP_OS_NETDEV_GET_PRIV(net_dev);
+	if (pAd == NULL)
+		return -1;
+	return pAd->ApCfg.ApCliTab[0].Valid && !apcli_secured(pAd);
 #else
 	return -1;
 #endif
@@ -383,7 +414,7 @@ int wifi_ui_get_uplink(void *dev, struct wifi_ui_uplink *u)
 	ap = &pAd->ApCfg.ApCliTab[0];
 	NdisAcquireSpinLock(&pAd->MacTabLock);
 	wcid = ap->MacTabWCID;
-	if (!ap->Valid || wcid == 0 || wcid >= MAX_LEN_OF_MAC_TABLE) {
+	if (!ap->Valid || !apcli_secured(pAd)) {
 		NdisReleaseSpinLock(&pAd->MacTabLock);
 		return 0;
 	}
