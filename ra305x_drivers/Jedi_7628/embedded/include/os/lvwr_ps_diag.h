@@ -102,13 +102,21 @@ static inline int lvwr_ps_droppable(int uapsd, int mgmt, int eapol, int dhcp, in
 
 /* Above this share of network clusters in use a sleeping client gets the small limit */
 #define LVWR_PS_POOL_PCT		60
+/* Above this one the pool is almost full: only a few packets for each sleeping client, so that
+ * many of them cannot take the clusters that all the other traffic needs */
+#define LVWR_PS_POOL_FULL_PCT	80
+#define LVWR_PS_QUEUE_MIN		8
 
 /* Limit of that queue from the clusters in use: high while the pool has room, low when it is
- * scarce or unknown (total 0). The limit only refuses new packets: a queue already longer than
- * low stays as it is. */
+ * scarce or unknown (total 0), LVWR_PS_QUEUE_MIN when it is almost full. The limit only refuses
+ * new packets: a queue already longer stays as it is. */
 static inline unsigned int lvwr_ps_queue_cap(unsigned int used, unsigned int total, unsigned int low, unsigned int high)
 {
-	if (total == 0 || used * 100 >= total * LVWR_PS_POOL_PCT)
+	if (total == 0)
+		return low;
+	if (used * 100 >= total * LVWR_PS_POOL_FULL_PCT)
+		return LVWR_PS_QUEUE_MIN;
+	if (used * 100 >= total * LVWR_PS_POOL_PCT)
 		return low;
 	return high;
 }

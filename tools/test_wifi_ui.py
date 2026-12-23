@@ -2202,10 +2202,11 @@ ps_mt_c = drv_src('common/mt_ps.c')
 ps_andes_c = drv_src('mcu/andes_mt.c')
 # D: limit on the sum of tx_queue (the packets of a sleeping MT7628 client stay there); multicast keeps its own limit
 assert '#define LVWR_PS_QUEUE_MAX					48' in drv_src('include/rtmp_def.h')
-# the limit is 128 while the network cluster pool has room and 48 when it is scarce, read for every packet without lock
+# the limit is 128 while the network cluster pool has room, 48 when it is scarce and 8 when it is almost full, read for every packet without lock
 assert '#define MAX_PACKETS_IN_PS_QUEUE				128' in drv_src('include/rtmp_def.h')
 ps_diag_h = drv_src('include/os/lvwr_ps_diag.h')
 assert '#define LVWR_PS_POOL_PCT		60' in ps_diag_h
+assert '#define LVWR_PS_POOL_FULL_PCT	80' in ps_diag_h and '#define LVWR_PS_QUEUE_MIN		8' in ps_diag_h
 assert 'lvwr_ps_queue_cap(used, total, LVWR_PS_QUEUE_MAX, MAX_PACKETS_IN_PS_QUEUE)' in ps_diag_h
 ps_usage = c_function((repo / 'ra305x_ap_adv/ra305x_router/tcpip/os/support.c').read_text(errors='replace'), 'void net_cl_usage(unsigned int *used, unsigned int *total)')
 assert 'mbstat.m_clusters' in ps_usage and 'mbstat.m_clfree' in ps_usage and 'nmbclusters' in ps_usage

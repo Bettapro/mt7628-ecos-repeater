@@ -232,6 +232,7 @@ static void test_cap(void)
 #define REST	219
 #define LOW		48
 #define HIGH	128
+#define MIN		LVWR_PS_QUEUE_MIN
 #define CAP(used)	lvwr_ps_queue_cap(used, POOL, LOW, HIGH)
 
 static void test_pool_cap(void)
@@ -240,7 +241,9 @@ static void test_pool_cap(void)
 	CHECK(CAP(REST) == HIGH, "pool at rest");
 	CHECK(CAP(359) == HIGH, "just below 60%");
 	CHECK(CAP(360) == LOW, "at 60%");
-	CHECK(CAP(POOL) == LOW && CAP(POOL + 1) == LOW, "pool full");
+	CHECK(CAP(479) == LOW, "just below 80%");
+	CHECK(CAP(480) == MIN && MIN == 8, "at 80%");
+	CHECK(CAP(POOL) == MIN && CAP(POOL + 1) == MIN, "pool full");
 	CHECK(lvwr_ps_queue_cap(0, 0, LOW, HIGH) == LOW, "pool size unknown");
 	CHECK(lvwr_ps_queue_cap(REST, 0, LOW, HIGH) == LOW, "failed reading");
 }
@@ -258,6 +261,7 @@ static void test_pool_cap_shrinks(void)
 	q = 100;
 	CHECK(lvwr_ps_cap_hit(q, CAP(400)), "longer than 48 when the pool gets scarce: drop");
 	CHECK(lvwr_ps_cap_hit(LOW, CAP(400)) && !lvwr_ps_cap_hit(LOW - 1, CAP(400)), "scarce pool: limit 48");
+	CHECK(lvwr_ps_cap_hit(LOW, CAP(500)) && lvwr_ps_cap_hit(MIN, CAP(500)) && !lvwr_ps_cap_hit(MIN - 1, CAP(500)), "pool almost full: limit 8");
 	CHECK(!lvwr_ps_cap_hit(q, CAP(300)), "pool free again: the queue grows again");
 }
 
@@ -291,14 +295,17 @@ static void test_pool_cap_many_clients(void)
 		for (n = 1; n <= 16; n++) {
 			used = flood(n, turns, q);
 			for (i = 0; i < n; i++)
-				CHECK(q[i] >= LOW && q[i] <= HIGH, "every client gets at least 48, at most 128");
+				CHECK(q[i] >= MIN && q[i] <= HIGH, "every client gets at least 8, at most 128");
 			/* what the variable limit adds to a fixed 48 is at most one long queue */
 			CHECK(used <= REST + n * LOW + (HIGH - LOW), "at most 80 clusters more than with 48");
-			if (n <= 6)
-				CHECK(used < POOL, "six sleeping clients do not fill the pool");
+			/* above 80% (480 clusters) each client adds at most 8 */
+			CHECK(used <= 480 + n * MIN, "at most 8 clusters for each client above 80%");
+			CHECK(used < POOL, "sixteen sleeping clients do not fill the pool");
 		}
 	CHECK(flood(1, 0, q) == REST + HIGH, "one client: 128");
-	CHECK(flood(6, 0, q) == REST + HIGH + 5 * LOW, "the first client got 128, the others 48");
+	CHECK(flood(3, 0, q) == REST + HIGH + 2 * LOW, "the first client got 128, the others 48");
+	CHECK(flood(6, 0, q) == 480 + 2 * MIN, "the fourth one stops at 80%, the others get 8");
+	CHECK(q[3] == 480 - (REST + HIGH + 2 * LOW) && q[4] == MIN && q[5] == MIN, "queues of the last three clients");
 	flood(2, 1, q);
 	CHECK(q[0] == 71 && q[1] == 70, "two clients in turns share the room below 60%");
 }

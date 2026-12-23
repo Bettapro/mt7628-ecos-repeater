@@ -164,7 +164,7 @@
 /* LV-WR01M 3.6.23: packets queued in tx_queue for one sleeping client (sum of the 4 AC, ap_data.c and igmp_snoop.c).
    With 4 KB clusters and 600 of them (CONFIG_NET_CLUSTER_USAGE=2400), 128 packets (512 KB) from 5 clients empty the pool;
    48 packets from 8 clients use 384 clusters. MAX_PACKETS_IN_PS_QUEUE is
-   the limit while the cluster pool has room, 48 when it is scarce (lvwr_ps_diag.h). */
+   the limit while the cluster pool has room, 48 when it is scarce, 8 when it is almost full (lvwr_ps_diag.h). */
 #define LVWR_PS_QUEUE_MAX					48
 #define WMM_NUM_OF_AC                       4	/* AC0, AC1, AC2, and AC3 */
 
