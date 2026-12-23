@@ -86,6 +86,47 @@ static inline int lvwr_ps_cr_timeout_action(int padding, int active, unsigned in
 	return active ? LVWR_PS_TO_ACTIVE : LVWR_PS_TO_LEGACY;
 }
 
+/* The other retrieve states normally last milliseconds. A lost token, firmware event or clear
+ * command leaves the client there, and without downlink, until something acts again. */
+#define LVWR_PS_STUCK_TIMEOUT	1000
+#define LVWR_PS_STUCK_NONE		0	/* nothing: other state, or not timed out */
+#define LVWR_PS_STUCK_TOKENS	1	/* START_PS or GOING: send the tokens again */
+#define LVWR_PS_STUCK_CLEAR		2	/* WAIT_EVENT: send the clear command again */
+
+/*
+	One second watch of a client. kind is what its current state asks for when it lasts too long.
+	seen/since are the watch: the state found and when it was first found. They restart on any
+	change of state, and after an action, so that it is repeated only after another full limit.
+*/
+static inline int lvwr_ps_stuck_action(int kind, unsigned char state, unsigned char *seen, unsigned int *since,
+	unsigned int now, unsigned int limit)
+{
+	if (kind == LVWR_PS_STUCK_NONE) {
+		*since = 0;
+		return LVWR_PS_STUCK_NONE;
+	}
+	if (*since == 0 || *seen != state) {
+		*seen = state;
+		*since = lvwr_ps_stamp(now);
+		return LVWR_PS_STUCK_NONE;
+	}
+	if (!lvwr_ps_timed_out(now, *since, limit))
+		return LVWR_PS_STUCK_NONE;
+	*since = 0;
+	return kind;
+}
+
+/* A frame of the RX ring is dropped. in_reset: after a DMA reset the first frames are discarded,
+ * returns 1 once enough of them went by to start the recovery. Drops for lack of buffers are
+ * not counted: the DMA was not reset and no client has to be recovered. */
+static inline int lvwr_ps_rx_reset_drop(int in_reset, unsigned int *count)
+{
+	if (!in_reset || ++*count <= 10)
+		return 0;
+	*count = 0;
+	return 1;
+}
+
 /* The ps_queue of the client is at its limit: the packet has to be dropped */
 static inline int lvwr_ps_cap_hit(unsigned int number, unsigned int cap)
 {

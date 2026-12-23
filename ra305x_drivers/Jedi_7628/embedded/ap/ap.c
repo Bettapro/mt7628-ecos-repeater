@@ -28,6 +28,7 @@
 
 #include "rt_config.h"
 #include <wifi_clients.h>
+#include "os/lvwr_rept_age.h"
 
 
 char const *pEventText[EVENT_MAX_EVENT_TYPE] = {
@@ -1065,7 +1066,10 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 			{
 				pEntry->ReptCliIdleCount++;
 
-				if ((pEntry->bReptEthCli) && (pEntry->ReptCliIdleCount >= MAC_TABLE_AGEOUT_TIME))
+				/* BridgeAddress: LAN MAC (eth0, source of the unit's own packets), read when the uplink comes up */
+				if (lvwr_rept_aged_out(pEntry->bReptEthCli, pEntry->ReptCliIdleCount, MAC_TABLE_AGEOUT_TIME,
+						pAd->ApCfg.ApCliTab[pEntry->func_tb_idx].RepeaterCli[pEntry->MatchReptCliIdx].OriginalAddress,
+						pAd->ApCfg.BridgeAddress))
 				{
 					MlmeEnqueue(pAd, APCLI_CTRL_STATE_MACHINE, APCLI_CTRL_DISCONNECT_REQ, 0, NULL,
 									(64 + (MAX_EXT_MAC_ADDR_SIZE * pEntry->func_tb_idx) + pEntry->MatchReptCliIdx));
@@ -1427,6 +1431,7 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 #if defined(MT_PS) && (defined(MT7603) || defined(MT7628))
 		/* 2b. LV-WR01M 3.6.23: waiting too long for the retrieve mailbox (atomic check and transition in MtPsCrQTimeout) */
 		MtPsCrQTimeout(pAd, pEntry->wcid, cyg_current_time());
+		MtPsStuckCheck(pAd, pEntry->wcid, cyg_current_time());
 #endif
 
 		/* 3. garbage collect the ps_queue if the STA has being idle for a while */

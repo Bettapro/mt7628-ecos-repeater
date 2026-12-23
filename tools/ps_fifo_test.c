@@ -485,6 +485,68 @@ static void test_droppable(void)
 		&& !lvwr_ps_droppable(0, 0, 0, 0x02, 0) && !lvwr_ps_droppable(0, 0, 0, 0, 0x08), "flag bits");
 }
 
+/* one client watched once a second; returns the action of the last tick */
+static unsigned char seen;
+static unsigned int since;
+
+static int watch(int kind, unsigned char state, unsigned int now)
+{
+	return lvwr_ps_stuck_action(kind, state, &seen, &since, now, LVWR_PS_STUCK_TIMEOUT);
+}
+
+/* state values of the driver: any distinct numbers would do */
+#define ST_START	1
+#define ST_GOING	2
+#define ST_WAIT		3
+
+static void test_stuck_timeout(void)
+{
+	unsigned int t;
+
+	since = 0;
+	for (t = 100; t < 1100; t += 100)
+		CHECK(watch(LVWR_PS_STUCK_TOKENS, ST_GOING, t) == LVWR_PS_STUCK_NONE, "not before 10 s from the first sight");
+	CHECK(watch(LVWR_PS_STUCK_TOKENS, ST_GOING, 1100) == LVWR_PS_STUCK_TOKENS, "10 s: tokens again");
+	for (t = 1200; t < 2200; t += 100)
+		CHECK(watch(LVWR_PS_STUCK_TOKENS, ST_GOING, t) == LVWR_PS_STUCK_NONE, "not repeated at every tick");
+	CHECK(watch(LVWR_PS_STUCK_TOKENS, ST_GOING, 2200) == LVWR_PS_STUCK_TOKENS, "still stuck: again after 10 s");
+
+	since = 0;
+	watch(LVWR_PS_STUCK_CLEAR, ST_WAIT, 0);	/* tick 0: the stamp is not "not watched" */
+	CHECK(since == 1 && watch(LVWR_PS_STUCK_CLEAR, ST_WAIT, 1001) == LVWR_PS_STUCK_CLEAR, "WAIT_EVENT: clear again");
+
+	since = 0;
+	watch(LVWR_PS_STUCK_TOKENS, ST_START, 0xFFFFFF00u);
+	CHECK(watch(LVWR_PS_STUCK_TOKENS, ST_START, 700) == LVWR_PS_STUCK_NONE, "wraparound: 956 ticks");
+	CHECK(watch(LVWR_PS_STUCK_TOKENS, ST_START, 800) == LVWR_PS_STUCK_TOKENS, "wraparound: 1056 ticks");
+}
+
+static void test_stuck_state_change(void)
+{
+	since = 0;
+	watch(LVWR_PS_STUCK_TOKENS, ST_START, 100);
+	CHECK(watch(LVWR_PS_STUCK_TOKENS, ST_GOING, 1000) == LVWR_PS_STUCK_NONE && since == 1000, "new state: new watch");
+	CHECK(watch(LVWR_PS_STUCK_TOKENS, ST_GOING, 1100) == LVWR_PS_STUCK_NONE, "the old time does not count");
+	CHECK(watch(LVWR_PS_STUCK_CLEAR, ST_WAIT, 1900) == LVWR_PS_STUCK_NONE && since == 1900, "tokens back before the timeout");
+	CHECK(watch(LVWR_PS_STUCK_NONE, 0, 2500) == LVWR_PS_STUCK_NONE && since == 0, "idle: not watched");
+	CHECK(watch(LVWR_PS_STUCK_CLEAR, ST_WAIT, 9000) == LVWR_PS_STUCK_NONE && since == 9000, "back after idle: from zero");
+	since = 0;	/* the driver does this when a new retrieve starts */
+	CHECK(watch(LVWR_PS_STUCK_CLEAR, ST_WAIT, 20000) == LVWR_PS_STUCK_NONE, "new cycle: from zero");
+}
+
+static void test_rx_reset_drop(void)
+{
+	unsigned int n = 0;
+	int i, hits = 0;
+
+	for (i = 0; i < 1000; i++)
+		hits += lvwr_ps_rx_reset_drop(0, &n);
+	CHECK(hits == 0 && n == 0, "lack of buffers without a reset: nothing counted");
+	for (i = 0; i < 10; i++)
+		CHECK(lvwr_ps_rx_reset_drop(1, &n) == 0, "after a reset: first 10 frames");
+	CHECK(lvwr_ps_rx_reset_drop(1, &n) == 1 && n == 0, "11th frame: recovery, count cleared");
+}
+
 int main(void)
 {
 	test_head_pop();
@@ -505,6 +567,9 @@ int main(void)
 	test_timeout_remove();
 	test_disassoc();
 	test_full_hole_limit();
+	test_stuck_timeout();
+	test_stuck_state_change();
+	test_rx_reset_drop();
 	if (fails) {
 		printf("%d check(s) failed\n", fails);
 		return 1;

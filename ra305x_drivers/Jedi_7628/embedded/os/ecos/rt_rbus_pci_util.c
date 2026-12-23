@@ -579,6 +579,8 @@ exit:
  * (TxCoherent). Where they landed changed with every build. */
 static char DescMBuf[DescMBuf_SIZE][MGMT_RING_SIZE * TXD_SIZE] __attribute__((aligned(32)));
 //comment: should be care about MGMT_RING_SIZE/TX_RING_SIZE/RX_RING_SIZE value. set the biggest.
+/* each area is flushed on its own before use: it must not share a cache line with the next one */
+typedef char lvwr_desc_size_check[(sizeof(DescMBuf[0]) % 32) ? -1 : 1];
 
 static INT DescMBuf_Index = 0;
 
@@ -593,6 +595,11 @@ void RtmpAllocDescBuf(
 {
 	if(Length > MGMT_RING_SIZE * TXD_SIZE)	//comment: should be care about MGMT_RING_SIZE/TX_RING_SIZE/RX_RING_SIZE value. set the biggest.
 		panic("RtmpAllocDescBuf Length over TX_RING_SIZE * TXD_SIZE");
+
+	/* hal_zero_bss cleared the area through the cache: a dirty line written back later would
+	 * overwrite what is from now on written through the uncached address (as if_ra305x.c does) */
+	HAL_DCACHE_FLUSH(&DescMBuf[DescMBuf_Index][0], sizeof(DescMBuf[0]));
+	asm volatile ("sync" : : : "memory");
 	
 	if (Cached)
 		//*VirtualAddress = (PVOID) CYGARC_CACHED_ADDRESS(&DescMBuf[DescMBuf_Index][0]);
@@ -629,6 +636,7 @@ void RtmpFreeDescBuf(
 
 /* LV-WR01M: whole cache lines, as DescMBuf */
 static char FirstTx_SIZE[NUM_OF_FirstTxBuffer][TX_RING_SIZE * TX_DMA_1ST_BUFFER_SIZE] __attribute__((aligned(32)));
+typedef char lvwr_first_tx_size_check[(sizeof(FirstTx_SIZE[0]) % 32) ? -1 : 1];
 static INT FirstTx_Index = 0;
 void RTMP_AllocateFirstTxBuffer(
 	IN	PPCI_DEV pPciDev,
@@ -638,6 +646,10 @@ void RTMP_AllocateFirstTxBuffer(
 	OUT	PVOID	*VirtualAddress,
 	OUT	PNDIS_PHYSICAL_ADDRESS PhysicalAddress)
 {
+	/* as in RtmpAllocDescBuf */
+	HAL_DCACHE_FLUSH(&FirstTx_SIZE[FirstTx_Index][0], sizeof(FirstTx_SIZE[0]));
+	asm volatile ("sync" : : : "memory");
+
 	if (Cached)
 		//*VirtualAddress = (PVOID) CYGARC_CACHED_ADDRESS(&FirstTx_SIZE[FirstTx_Index][0]);
 		*VirtualAddress = (PVOID) CYGARC_UNCACHED_ADDRESS(&FirstTx_SIZE[FirstTx_Index][0]);

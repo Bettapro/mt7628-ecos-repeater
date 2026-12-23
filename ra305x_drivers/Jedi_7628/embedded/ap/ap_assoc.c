@@ -1050,6 +1050,7 @@ VOID ap_cmm_peer_assoc_req_action(
 	tr_entry->ps_retr_fail_cnt = 0;
 	tr_entry->ps_to_cnt = 0;
 	tr_entry->ps_cr_since = 0;
+	tr_entry->ps_stuck_since = 0;
 #endif /* MT_PS */
 
 #ifdef WSC_AP_SUPPORT

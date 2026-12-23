@@ -2243,12 +2243,9 @@ PNDIS_PACKET GetPacketFromRxRing(
 			RELEASE_NDIS_PACKET(pAd, pNewPacket, NDIS_STATUS_SUCCESS);
 		}
 
-		pAd->RxResetDropCount++;
-
-		if (pAd->RxResetDropCount > 10)
+		if (lvwr_ps_rx_reset_drop(pAd->RxReset, &pAd->RxResetDropCount))
 		{
 			pAd->RxReset = 0;
-			pAd->RxResetDropCount = 0;
 #ifdef MT_PS
 			MtPsRecovery(pAd);
 #endif /* MT_PS */

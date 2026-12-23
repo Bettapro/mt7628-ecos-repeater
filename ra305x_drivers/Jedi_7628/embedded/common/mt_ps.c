@@ -211,6 +211,7 @@ VOID MtPsCrQDrain(RTMP_ADAPTER *pAd)
 			lvwr_ps_fifo_pop(q->swq, TX_SWQ_FIFO_LEN, &q->deqIdx);
 			tr_entry->ps_state = APPS_RETRIEVE_START_PS;
 			tr_entry->ps_cr_since = 0;
+			tr_entry->ps_stuck_since = 0;
 			RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
 			break;
 		}
@@ -275,6 +276,68 @@ INT MtPsCrQTimeout(RTMP_ADAPTER *pAd, UINT wcid, ULONG now)
 	if (act == LVWR_PS_TO_ACTIVE)
 		MtHandleRxPsPoll(pAd, &pEntry->Addr[0], wcid, TRUE);
 	return act;
+}
+
+/*
+	Timer task: a client left too long in START_PS, GOING or WAIT_EVENT. Those states are left
+	only by what comes back from the firmware, and meanwhile the client gets no downlink.
+	State and time are checked under irq_lock; what takes other locks or prints runs after it.
+*/
+VOID MtPsStuckCheck(RTMP_ADAPTER *pAd, UINT wcid, ULONG now)
+{
+	MAC_TABLE_ENTRY *pEntry;
+	STA_TR_ENTRY *tr_entry;
+	ULONG irqflags;
+	BOOLEAN wake = FALSE;
+	INT kind = LVWR_PS_STUCK_NONE, act;
+
+	if (wcid >= MAX_LEN_OF_MAC_TABLE)
+		return;
+	pEntry = &pAd->MacTab.Content[wcid];
+	tr_entry = &pAd->MacTab.tr_entry[wcid];
+
+	RTMP_IRQ_LOCK(&pAd->irq_lock, irqflags);
+	if (tr_entry->ps_state == APPS_RETRIEVE_START_PS || tr_entry->ps_state == APPS_RETRIEVE_GOING)
+		kind = LVWR_PS_STUCK_TOKENS;
+	else if (tr_entry->ps_state == APPS_RETRIEVE_WAIT_EVENT)
+		kind = LVWR_PS_STUCK_CLEAR;
+	act = lvwr_ps_stuck_action(kind, tr_entry->ps_state, &tr_entry->ps_stuck_state,
+				&tr_entry->ps_stuck_since, (unsigned int)now, LVWR_PS_STUCK_TIMEOUT);
+	if (act != LVWR_PS_STUCK_NONE)
+		tr_entry->ps_to_cnt++;
+	RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+
+	if (act == LVWR_PS_STUCK_NONE)
+		return;
+	printk("lvwr: ps retrieve timeout wcid=%d %02X:%02X:%02X:%02X:%02X:%02X, %s\n",
+		wcid, PRINT_MAC(pEntry->Addr), act == LVWR_PS_STUCK_TOKENS ? "tokens sent again" : "clear sent again");
+
+	if (act == LVWR_PS_STUCK_CLEAR) {
+		/* the answer also moves to tx_queue what is still in ps_queue */
+		tr_entry->token_enq_all_fail = TRUE;
+		RTEnqueueInternalCmd(pAd, CMDTHREAD_PS_CLEAR, (VOID *)&wcid, sizeof(UINT32));
+		return;
+	}
+
+	MtPsSendToken(pAd, wcid);
+
+	RTMP_IRQ_LOCK(&pAd->irq_lock, irqflags);
+	if (tr_entry->ps_state == APPS_RETRIEVE_IDLE) {
+		/* the redirect was off: no token and no answer will come */
+		if (tr_entry->ps_queue.Number)
+			MtEnqTxSwqFromPsQueue(pAd, QID_AC_BE, tr_entry);
+		if (pEntry->PsMode == PWR_ACTIVE)
+			wake = TRUE;
+		else
+			tr_entry->ps_state = APPS_RETRIEVE_DONE;
+	} else if (tr_entry->ps_state == APPS_RETRIEVE_WAIT_EVENT) {
+		/* no token could be queued: the clear answer has to move ps_queue */
+		tr_entry->token_enq_all_fail = TRUE;
+	}
+	RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+
+	if (wake)
+		MtHandleRxPsPoll(pAd, &pEntry->Addr[0], wcid, TRUE);
 }
 #endif /* MT_PS */
 #endif /*MT7603 || MT7628 */
@@ -588,6 +651,7 @@ BOOLEAN MtPsIndicate(RTMP_ADAPTER *pAd, UCHAR *pAddr, UCHAR wcid, UCHAR Psm)
 			RTMP_IRQ_LOCK(&pAd->irq_lock, irqflags);
 			if (MtStartPSRetrieve(pAd, wcid) == TRUE) {
 			tr_entry->ps_state = APPS_RETRIEVE_START_PS;
+			tr_entry->ps_stuck_since = 0;
 			} else {
 				struct tx_swq_fifo *ps_fifo_swq;
 				INT enq_idx;
