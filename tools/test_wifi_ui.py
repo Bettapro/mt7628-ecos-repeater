@@ -2009,20 +2009,48 @@ assert rl_eth.index('lvwr_rl_nat_drop(ifp, eh->ether_shost, 1,') < rl_eth.index(
 assert '#include <lvwr_ratelimit.h>' in rl_bdg and rl_bdg.count('lvwr_rl_account(') == 1 and re.search(r'^int\nlvwr_rl_nat_drop\(', rl_bdg, re.M)
 assert 'do_bridge && BDG_USED(ifp)' in rl_bdg[rl_bdg.index('lvwr_rl_nat_drop(struct'):]
 # 3.6.23: power save retrieve queue (apps_cr_q): host test of the pure helpers, and the places that use them
+ps_data_path = drv_src('ap/ap_data.c')
+ps_replace = c_function(ps_data_path, 'BOOLEAN lvwr_ps_replace_oldest(RTMP_ADAPTER *pAd')
 with tempfile.TemporaryDirectory(prefix='tomada-ps-fifo-') as temp:
     binary = Path(temp) / 'ps_fifo_test'
-    run('ps_fifo', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_PS_HOST_TEST', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/ps_fifo_test.c')], check=True)
+    # the test compiles the driver function that drops the oldest packet
+    (Path(temp) / 'ps_oldest_gen.h').write_text('static ' + ps_replace)
+    run('ps_fifo', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_PS_HOST_TEST', f'-I{drv}/include/os', f'-I{temp}', '-o', str(binary), str(repo / 'tools/ps_fifo_test.c')], check=True)
     run('ps_fifo', [str(binary)], check=True)
-ps_data_path = drv_src('ap/ap_data.c')
 ps_igmp = drv_src('common/igmp_snoop.c')
 ps_mt_c = drv_src('common/mt_ps.c')
 ps_andes_c = drv_src('mcu/andes_mt.c')
 # D: limit on the sum of tx_queue (the packets of a sleeping MT7628 client stay there); multicast keeps its own limit
 assert '#define LVWR_PS_QUEUE_MAX					48' in drv_src('include/rtmp_def.h')
+# the limit is 128 while the network cluster pool has room and 48 when it is scarce, read for every packet without lock
+assert '#define MAX_PACKETS_IN_PS_QUEUE				128' in drv_src('include/rtmp_def.h')
+ps_diag_h = drv_src('include/os/lvwr_ps_diag.h')
+assert '#define LVWR_PS_POOL_PCT		60' in ps_diag_h
+assert 'lvwr_ps_queue_cap(used, total, LVWR_PS_QUEUE_MAX, MAX_PACKETS_IN_PS_QUEUE)' in ps_diag_h
+ps_usage = c_function((repo / 'ra305x_ap_adv/ra305x_router/tcpip/os/support.c').read_text(errors='replace'), 'void net_cl_usage(unsigned int *used, unsigned int *total)')
+assert 'mbstat.m_clusters' in ps_usage and 'mbstat.m_clfree' in ps_usage and 'nmbclusters' in ps_usage
+assert not any(call in ps_usage for call in ('splimp', 'cyg_mempool', 'cyg_scheduler_lock', 'for (', 'while ('))
 for src in (ps_data_path, ps_igmp):
-    assert 'QID_AC_VO].Number, LVWR_PS_QUEUE_MAX)' in src and '> MAX_PACKETS_IN_PS_QUEUE' not in src
+    assert 'QID_AC_VO].Number, lvwr_ps_queue_limit())' in src and '> MAX_PACKETS_IN_PS_QUEUE' not in src
     assert 'tr_entry->ps_drop_cnt++;' in src
 assert 'MAX_PACKETS_IN_MCAST_PS_QUEUE' in ps_data_path
+# at the limit the oldest packet of the AC is replaced by the new one, in both places
+assert 'ps_queued = lvwr_ps_replace_oldest(pAd, tr_entry, QueIdx, pPacket, uapsd);' in ps_data_path
+assert 'uapsd = IS_ENTRY_CLIENT(tr_entry) && UAPSD_MR_IS_UAPSD_AC(&pAd->MacTab.Content[wcid], QueIdx);' in ps_data_path
+ps_send = c_function(ps_data_path, 'INT APSendPacket(RTMP_ADAPTER *pAd, PNDIS_PACKET pPacket)\n{')
+ps_after = ps_send[ps_send.index('if (ps_queued)'):]
+assert ps_send.index('ps_queued = lvwr_ps_replace_oldest(') < ps_send.index('if (ps_queued)') and ps_after.index('UAPSD_PacketEnqueue(') < ps_after.index('rtmp_enq_req(')
+assert ps_igmp.index('RTMP_SET_PACKET_UP(pSkbClone, UserPriority);') < ps_igmp.index('ps_queued = lvwr_ps_replace_oldest(pAd, tr_entry, QueIdx, pSkbClone, FALSE);')
+assert 'if (!ps_queued && rtmp_enq_req(pAd, pSkbClone,' in ps_igmp
+# no tx_swq slot is added and no counter changes, so the shared ring cannot fill from these drops
+assert not any(word in ps_replace for word in ('rtmp_enq_req', 'tx_swq[', 'swq[', 'enqCount--', 'enqCount++', 'TR_ENQ_COUNT', 'TokenCount['))
+assert ps_replace.index('RTMP_IRQ_LOCK(') < ps_replace.index('pQueue->Head != NULL') < ps_replace.index('RemoveHeadQueue(') < ps_replace.index('InsertTailQueueAc(') < ps_replace.index('RTMP_IRQ_UNLOCK(') < ps_replace.index('RELEASE_NDIS_PACKET(')
+# the PS-Poll handler marks the head: under the same lock, since the head can now be dropped
+ps_poll = c_function(ps_mt_c, 'VOID MtHandleRxPsPoll(RTMP_ADAPTER *pAd')
+assert ps_poll.count('RTMP_IRQ_LOCK(') == 1 and ps_poll.count('RTMP_IRQ_UNLOCK(') == 1
+ps_lock, ps_unlock = ps_poll.index('RTMP_IRQ_LOCK('), ps_poll.index('RTMP_IRQ_UNLOCK(')
+assert ps_lock < ps_poll.index('if (tr_entry->tx_queue[i].Head)') < ps_poll.index('RTMP_SET_PACKET_MOREDATA(') < ps_poll.index('RTMP_SET_PACKET_TXTYPE(') < ps_unlock < ps_poll.index('RTMPDeQueuePacket(')
+assert not any(word in ps_poll[ps_lock:ps_unlock] for word in ('return', 'goto', 'MTWF_LOG', 'printk'))
 assert 'ps_drop_cnt' not in drv_src('common/ps.c') and 'ps_drop_cnt' not in drv_src('common/cmm_data.c')
 # A: counters, shown by stainfo=all, cleared at association; the failed retrieve message is rate limited
 rtmp_h = drv_src('include/rtmp.h')

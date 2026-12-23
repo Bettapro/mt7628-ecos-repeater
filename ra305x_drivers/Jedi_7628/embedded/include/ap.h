@@ -88,6 +88,7 @@ INT ap_rx_ps_handle(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk);
 INT ap_rx_foward_handle(RTMP_ADAPTER *pAd, struct wifi_dev *wdev, PNDIS_PACKET pPacket);
 
 INT APSendPacket(RTMP_ADAPTER *pAd, PNDIS_PACKET pPacket);
+BOOLEAN lvwr_ps_replace_oldest(RTMP_ADAPTER *pAd, STA_TR_ENTRY *tr_entry, UCHAR QueIdx, PNDIS_PACKET pPacket, BOOLEAN uapsd);
 
 NDIS_STATUS APInsertPsQueue(
 	IN RTMP_ADAPTER *pAd,

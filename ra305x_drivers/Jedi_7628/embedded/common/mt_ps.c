@@ -319,9 +319,13 @@ VOID MtHandleRxPsPoll(RTMP_ADAPTER *pAd, UCHAR *pAddr, USHORT wcid, BOOLEAN isAc
 			if (Total_Packet_Number > 0)
 			{
 				{
+					ULONG IrqFlags = 0;
+
 					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE | DBG_FUNC_PS, ("RtmpHandleRxPsPoll fetch tx queue tr_entry->ps_queue.Number= %x tr_entry->tx_queue[0].Number=%x Total_Packet_Number=%x\n",
 						tr_entry->ps_queue.Number, tr_entry->tx_queue[QID_AC_BE].Number, Total_Packet_Number));
 
+					/* LV-WR01M: at the PS queue limit another thread drops the head (lvwr_ps_replace_oldest) */
+					RTMP_IRQ_LOCK(&pAd->irq_lock, IrqFlags);
 					for (i = WMM_QUE_NUM - 1; i >=0; i--)
 					{
 						if (tr_entry->tx_queue[i].Head)
@@ -339,6 +343,7 @@ VOID MtHandleRxPsPoll(RTMP_ADAPTER *pAd, UCHAR *pAddr, USHORT wcid, BOOLEAN isAc
 							break;
 						}
 					}               
+					RTMP_IRQ_UNLOCK(&pAd->irq_lock, IrqFlags);
 				}
 			}
 			else /* Recieve ps_poll but no packet==>send NULL Packet */

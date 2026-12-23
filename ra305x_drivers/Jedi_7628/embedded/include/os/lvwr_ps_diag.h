@@ -92,4 +92,38 @@ static inline int lvwr_ps_cap_hit(unsigned int number, unsigned int cap)
 	return number >= cap;
 }
 
+/* At the limit the oldest packet of the same AC is dropped to take the new one (as Linux
+ * mac80211 does). uapsd: the new one belongs to the U-APSD queues, left as they are; the other
+ * arguments are the flags of the oldest packet: those frames are never dropped. */
+static inline int lvwr_ps_droppable(int uapsd, int mgmt, int eapol, int dhcp, int wai)
+{
+	return !uapsd && !mgmt && !eapol && !dhcp && !wai;
+}
+
+/* Above this share of network clusters in use a sleeping client gets the small limit */
+#define LVWR_PS_POOL_PCT		60
+
+/* Limit of that queue from the clusters in use: high while the pool has room, low when it is
+ * scarce or unknown (total 0). The limit only refuses new packets: a queue already longer than
+ * low stays as it is. */
+static inline unsigned int lvwr_ps_queue_cap(unsigned int used, unsigned int total, unsigned int low, unsigned int high)
+{
+	if (total == 0 || used * 100 >= total * LVWR_PS_POOL_PCT)
+		return low;
+	return high;
+}
+
+#ifndef LVWR_PS_HOST_TEST
+/* tcpip/os/support.c: constant time and no lock, it is called for every packet */
+extern void net_cl_usage(unsigned int *used, unsigned int *total);
+
+static inline unsigned int lvwr_ps_queue_limit(void)
+{
+	unsigned int used, total;
+
+	net_cl_usage(&used, &total);
+	return lvwr_ps_queue_cap(used, total, LVWR_PS_QUEUE_MAX, MAX_PACKETS_IN_PS_QUEUE);
+}
+#endif
+
 #endif /* __LVWR_PS_DIAG_H__ */
