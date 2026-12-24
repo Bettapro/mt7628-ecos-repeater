@@ -83,6 +83,7 @@ Publishing a version adds `_misc/notes/<version>.md` and one row here.
 | [3.6.22](3.6.22.md) | 18/12/2026 | client join/leave events from the driver, minimum signal per network, single device name, desktop sidebar, reboot saves only explicit changes, devices list limit 48 (open: TCP hang seen on the test unit, do not install on production) |
 | [3.6.23](3.6.23.md) | 18/12/2026 | power-save queue hardening in the Wi-Fi driver, per-client speed limit on the NAT networks (built, not tried on the device) |
 | [3.6.24](3.6.24.md) | 23/12/2026 | variable power-save queue, web server and Telnet hardening, checked settings restore, DHCP address ranges |
+| [3.6.25](3.6.25.md) | 24/12/2026 | 3.6.25 (24/12/2026): uplink fixes, devices list per network, WireGuard, DHCP and power-save recovery, group restarts |
 
 ## Sections not tied to a version
 
