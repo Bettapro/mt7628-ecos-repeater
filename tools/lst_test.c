@@ -102,6 +102,10 @@ static int nat_inside_session(int p, u_32_t src, u_short sp, u_32_t dst, u_short
 	return src == inside_session_src;
 }
 
+/* eth1 is the Ethernet port of the guest network (ip_nat.c, tested by port_fwd_nat_test.c) */
+static struct ifnet eth1;
+void *nat_side_ifp(void *ifp) { return ifp == &eth1 ? &guest : ifp; }
+
 /* STATE */
 
 /* ---- fast path ---- */
@@ -509,8 +513,22 @@ static void test_fastpath(void)
 	assert(freed == 3);		/* the found half, then the two old ones */
 }
 
+/* a wired host of the guest network: sent to on the Wi-Fi interface, it answers on the port */
+static void test_port(void)
+{
+	empty();
+	reload(FR_PASS, FR_PASS | FR_KEEPSTATE);
+	add(packet(IPPROTO_TCP, 1, &guest, CLIENT, SERVER, 40000, 80));
+	assert(fr_lstate_num == 1);
+	assert(check(packet(IPPROTO_TCP, 0, &eth1, SERVER, CLIENT, 80, 40000)));
+	assert(check(packet(IPPROTO_TCP, 0, &guest, SERVER, CLIENT, 80, 40000)));
+	assert(!check(packet(IPPROTO_TCP, 0, &vpn, SERVER, CLIENT, 80, 40000)));
+	empty();
+}
+
 int main(void)
 {
+	test_port();
 	test_add();
 	test_recheck();
 	test_reclaim();

@@ -18,6 +18,12 @@ void net_extra_lan_changed(void);
 unsigned long net_extra_dns(void);
 unsigned long net_extra_dns2(void);
 int net_extra_eth_net(void);
+int net_extra_upstream(unsigned long *ip, unsigned long *mask);
+int net_extra_same_range(unsigned long ip, unsigned long mask, unsigned long ip2, unsigned long mask2);
+unsigned net_extra_upstream_overlap(void);
+void net_extra_upstream_check(void);
+int net_extra_rescue_net_in(int bridge, unsigned long ip, unsigned long mask);
+int net_extra_rescue_net(unsigned long ip, unsigned long mask);
 #define NET_EXTRA_ETH "eth1" /* the physical Ethernet port (all switch ports) */
 
 #endif

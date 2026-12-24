@@ -615,6 +615,8 @@ VOID UAPSD_SP_PacketCheck(
 					{
 						/* May need to reschedule the EOSP if enq fail */
 						RELEASE_NDIS_PACKET(pAd, QUEUE_ENTRY_TO_PACKET(pEntry->pUAPSDEOSPFrame), NDIS_STATUS_FAILURE);
+						pEntry->pUAPSDEOSPFrame = NULL;
+						pEntry->UAPSDTxNum = 0;
 						pEntry->bAPSDFlagEOSPOK = 0;
 						pEntry->bAPSDFlagLegacySent = 0;
 						UAPSD_SP_END(pAd, pEntry);
@@ -928,6 +930,8 @@ VOID UAPSD_QoSNullTxMgmtTxDoneHandle(
 						if (rtmp_enq_req(pAd, QUEUE_ENTRY_TO_PACKET(pEntry->pUAPSDEOSPFrame), QueId, tr_entry, FlgIsLocked, NULL) == FALSE)
 						{
 							RELEASE_NDIS_PACKET(pAd, QUEUE_ENTRY_TO_PACKET(pEntry->pUAPSDEOSPFrame), NDIS_STATUS_FAILURE);
+							pEntry->pUAPSDEOSPFrame = NULL;
+							pEntry->UAPSDTxNum = 0;
 							pEntry->bAPSDFlagEOSPOK = 0;
 							pEntry->bAPSDFlagLegacySent = 0;
 							UAPSD_SP_END(pAd, pEntry);
@@ -1321,6 +1325,8 @@ VOID UAPSD_SP_AUE_Handle(
 					if (rtmp_enq_req(pAd, QUEUE_ENTRY_TO_PACKET(pEntry->pUAPSDEOSPFrame), QueId, tr_entry, TRUE, NULL) == FALSE)
 					{
 						RELEASE_NDIS_PACKET(pAd, QUEUE_ENTRY_TO_PACKET(pEntry->pUAPSDEOSPFrame), NDIS_STATUS_FAILURE);
+						pEntry->pUAPSDEOSPFrame = NULL;
+						pEntry->UAPSDTxNum = 0;
 
 						if (pAd->bAPSDFlagSPSuspend == 1)
 						{

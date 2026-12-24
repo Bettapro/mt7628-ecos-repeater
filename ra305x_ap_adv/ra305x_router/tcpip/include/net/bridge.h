@@ -43,6 +43,7 @@ int do_bridge;
 #define IFF_BDG_PROMISC 0x0001  /* set promisc mode on this if.	*/
 #define IFF_MUTE        0x0002  /* mute this if for bridging.   */
 #define IFF_USED        0x0004  /* use this if for bridging.    */
+#define IFF_CABLE_LOOP  0x0008  /* same network as the Wi-Fi uplink: not forwarded */
 
 struct cluster_softc;	/* opaque here, defined in bridge.c */
 
@@ -122,6 +123,7 @@ struct bdg_stats {
 
 #ifdef _KERNEL
 int bdginit(void);
+int bdg_cable_loop(void);
 struct ifnet *bridge_in(struct ifnet *, struct ether_header *);
 /* bdg_forward frees the mbuf if necessary, returning null */
 struct mbuf *bdg_forward(struct mbuf *, struct ether_header *const, struct ifnet *);

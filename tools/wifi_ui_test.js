@@ -94,7 +94,7 @@ async function fixture(state, opts = {}) {
   els['uplink-bssid'].closest = sel => sel === 'details.adv' ? uplinkAdv : bssidClosest(sel);
   const reg = c => { if (c.id) els[c.id] = c; if (!c.closest) c.closest = els['net-list'].closest; (c.children || []).forEach(reg); return c; };
   els['net-list'].appendChild = reg;
-  ['acl-nets', 'dv-list'].forEach(id => { els[id].appendChild = c => { els[id].children.push(c); return reg(c); }; });
+  ['acl-nets', 'dv-list', 'dv-new'].forEach(id => { els[id].appendChild = c => { els[id].children.push(c); return reg(c); }; });
   els['scan-table'].tBodies = [element('tbody')];
   const calls = [], loc = {hash: opts.hash || '', hostname: opts.hostname || '', reloads: 0, reload() { loc.reloads++; }}, copied = [], scripts = [];
   /* scripts index.js appends to the body: group.js and the tab modules, run in the page's context.
@@ -192,6 +192,13 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert(f.radios.cable.checked && f.els['uplink-fields'].hidden);
   assert.strictEqual(f.els.uplink.value, '', 'driver placeholder uplink is hidden');
   assert(!f.els['admin-banner'].hidden && f.els['current-field'].hidden);
+  /* conflicts with the main router's network: what to do, on the Status tab */
+  assert.strictEqual(f.els['st-apply'].textContent, '');
+  {
+    const w = await fixture(Object.assign({}, fbase, {cable_loop: 1, net_overlap: 1}));
+    assert(/cable is connected to the same network as the Wi-Fi uplink\. Unplug it or set the uplink to Ethernet\./.test(w.els['st-apply'].textContent) && w.els['st-apply'].className.includes('bad'));
+    assert(/Network 1 \(Extender-A03E9C1D0E54\) uses the same addresses as the main router.*choose another address range/.test(w.els['st-apply'].textContent));
+  }
   assert(!f.els['admin-open-warn'].hidden && /download the settings backup/.test(page) && /Wi-Fi, uplink and admin passwords/.test(page), 'no admin password: warning in Access about the backup');
   assert(f.els['st-telnet'].textContent.startsWith('Disabled'));
   assert.strictEqual(f.els['st-uptime'].textContent, '1 h 1 min');
@@ -232,6 +239,15 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert.strictEqual(f.els['net1-password'].value, '', 'password field cleared');
   f = await fixture(fbase); f.els['net1-ssid'].value = 'é'.repeat(17); await submit(f); assert.strictEqual(f.posts().length, 0);
   f = await fixture(fbase); f.els['net1-address'].value = '10.0.1.1'; await submit(f); assert.strictEqual(f.posts().length, 0); assert(f.els['setup-msg'].textContent.includes('address/prefix'));
+
+  /* a full scan table: 64 networks with 32-character names */
+  {
+    const full = [survey.split('\n')[0]].concat(Array.from({length: 64}, (_, i) => String(1 + i % 13).padEnd(4) + ('n' + String(i).padStart(2, '0')).padEnd(32, 'x').padEnd(65) +
+      '02:00:00:00:00:' + (i + 16).toString(16) + '   ' + 'WPA1PSKWPA2PSK/TKIPAES'.padEnd(23) + '50'.padEnd(9) + '11b/g/n NONE   In')).join('\n') + '\n';
+    f = await fixture(fbase, {survey: full});
+    await f.els.scan.listeners.click.call(f.els.scan);
+    assert(f.els['scan-msg'].textContent.startsWith('64 networks found'), f.els['scan-msg'].textContent);
+  }
 
   /* Wi-Fi uplink: scan, parse and choose */
   f = await fixture(fbase); f.radios.cable.checked = false; f.radios.wifi.checked = true; f.els['setup-form'].listeners.change();
@@ -331,6 +347,14 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(withWg({preshared_key_set: 1, enabled: 1, address: '10.8.0.30/24', peer_public_key: WGK, endpoint: 'br.example'}));
   assert(f.els['wg-psk-hint'].textContent.includes('keep'));
   await f.els['wg-form'].listeners.submit({preventDefault() {}}); assert.strictEqual(f.posts()[0].options.body.get('PRESHARED_KEY'), 'keep');
+  /* removing a saved preshared key: offered only when there is one */
+  assert(!f.els['wg-psk-remove-box'].hidden && !f.els['wg-psk-remove'].checked && !f.els['wg-psk'].disabled);
+  f = await fixture(withWg({preshared_key_set: 1, enabled: 1, address: '10.8.0.30/24', peer_public_key: WGK, endpoint: 'br.example'}));
+  f.els['wg-psk'].value = 'half a key'; f.els['wg-psk-remove'].checked = true; f.els['wg-psk-remove'].listeners.change.call(f.els['wg-psk-remove']);
+  assert(f.els['wg-psk'].disabled);
+  await f.els['wg-form'].listeners.submit({preventDefault() {}}); assert.strictEqual(f.posts()[0].options.body.get('PRESHARED_KEY'), '');
+  f.els['wg-psk-remove'].checked = false; f.els['wg-psk-remove'].listeners.change.call(f.els['wg-psk-remove']); assert(!f.els['wg-psk'].disabled);
+  f = await fixture(withWg({})); assert(f.els['wg-psk-remove-box'].hidden);
   f = await fixture(Object.assign(withWg({}), {admin_password_set: 0}));
   f.els['wg-enabled'].checked = true; f.els['wg-address'].value = '10.8.0.30/24'; f.els['wg-peer'].value = WGK; f.els['wg-endpoint'].value = 'br.example';
   await f.els['wg-form'].listeners.submit({preventDefault() {}}); assert.strictEqual(f.posts().length, 0); assert(f.els['wg-msg'].textContent.includes('admin password'));
@@ -927,7 +951,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   {
     const help = {'uplink-password-hint': ['uplink-password'], 'uplink-bssid-hint': ['uplink-bssid'], 'uplink-mat-hint': ['uplink-mat'], 'ethernet-hint': ['ethernet'],
       'cl-limit-hint': ['cl-down', 'cl-up'], 'channel-hint': ['channel'], 'radio-mode-hint': ['radio-mode'], 'radio-prot-hint': ['radio-prot', 'radio-gi'],
-      'addr-hint': ['addr-ip'], 'rescue-addr-hint': ['rescue-addr'], 'rescue-wait-hint': ['rescue-wait'], 'dv-ip-hint': ['dv-ip'], 'fwr-name-hint': ['fwr-name'],
+      'addr-hint': ['addr-ip'], 'rescue-addr-hint': ['rescue-addr'], 'rescue-wait-hint': ['rescue-wait'], 'dv-ip-hint': ['dv-ip'], 'dv-scope-hint': ['dv-scope'], 'fwr-name-hint': ['fwr-name'],
       'fwr-action-hint': ['fwr-action'], 'fwr-src-note': ['fwr-src'], 'fwr-port-hint': ['fwr-src-port', 'fwr-dest-port'], 'fwr-time-hint': ['fwr-from', 'fwr-to'],
       'pf-ip-hint': ['pf-ip'], 'rt-gw-hint': ['rt-gw'], 'wg-address-hint': ['wg-address'], 'wg-timers-hint': ['wg-keepalive', 'wg-watchdog'], 'wg-psk-hint': ['wg-psk'],
       'wg-wss-hint': ['wg-wss'], 'wg-wss-key-hint': ['wg-wss-key'], 'grp-key-hint': ['grp-key'], 'grp-restart-hint': ['grp-restart-when'], 'reboot-hint': ['reboot-mode', 'reboot-time'], 'uplink-wd-hint': ['uplink-wd'],
@@ -1237,6 +1261,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(f.els['pf-msg'].textContent.startsWith('Device port'));
     f.els['pf-int'].value = '7000'; f.els['pf-name'].value = 'a;b'; add();
     assert(f.els['pf-msg'].textContent.startsWith('Name'));
+    /* the two choices: off at the start, port 53 refused with either */
+    assert(!f.els['pf-wg'].checked && !f.els['pf-nets'].checked);
+    f.els['pf-name'].value = 'Names'; f.els['pf-int'].value = ''; f.els['pf-ext'].value = '53'; f.els['pf-nets'].checked = true; add();
+    assert(f.els['pf-msg'].textContent.includes('Port 53') && items().length === 1);
+    f.els['pf-nets'].checked = false; f.els['pf-ext'].value = '6000-6009'; f.els['pf-int'].value = '7000';
     f.els['pf-name'].value = 'Game'; add();
     assert.strictEqual(items().length, 2); assert.strictEqual(f.els['pf-ext'].value, '', 'fields cleared');
     assert.strictEqual(items()[1].children[0].textContent, 'Game: UDP 6000-6009 → 10.0.1.30:7000-7009 ');
@@ -1249,6 +1278,22 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(p.options.body.get('RULES'), '0;NAS;tcp;8080;10.0.2.50;80\n1;Game;udp;6000-6009;10.0.1.30;7000');
     assert(f.els['pf-msg'].textContent.includes('2 rules'));
     items()[0].children[3].listeners.click(); assert.strictEqual(items()[0].textContent, 'None.');
+  }
+  /* rules open to the tunnel and to the other networks: read, shown, added and saved */
+  f = await fixture(fbase, {json: {'/port_fwd.html': Object.assign({}, pfData, {wg_address: '10.8.0.30', rules: [Object.assign({}, pfData.rules[0], {from: 'wg,nets'})]})}});
+  f.toggle('h-pfwd'); await tick();
+  {
+    const items = () => f.els['pf-list'].children;
+    assert(f.els['pf-where'].textContent.includes('WireGuard address: 10.8.0.30.'));
+    assert.strictEqual(items()[0].children[0].textContent, 'NAS: TCP 8080 → 10.0.2.50:80 (also from WireGuard and the other NAT networks) ');
+    f.els['pf-proto'].value = 'tcp';
+    for (const [id, port] of [['pf-wg', '8081'], ['pf-nets', '8082'], [null, '8083']]) {
+      f.els['pf-ext'].value = port; f.els['pf-ip'].value = '10.0.1.5'; if (id) f.els[id].checked = true;
+      f.els['pf-add'].listeners.click();
+      assert(!f.els['pf-wg'].checked && !f.els['pf-nets'].checked, 'back to off for the next rule');
+    }
+    await f.els['pf-save'].listeners.click();
+    assert.strictEqual(f.posts()[0].options.body.get('RULES'), '1;NAS;tcp;8080;10.0.2.50;80;wg,nets\n1;;tcp;8081;10.0.1.5;;wg\n1;;tcp;8082;10.0.1.5;;nets\n1;;tcp;8083;10.0.1.5;');
   }
   f = await fixture(fbase, {json: {'/port_fwd.html': {max: 16, available: 0, address: '', networks: [], rules: []}}, reply: 'ERROR: rule 1: protocol must be tcp, udp or tcpudp'});
   f.toggle('h-pfwd'); await tick();
@@ -1581,6 +1626,112 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().length, 0); assert(f.els['dv-r0-ip?'].focused, 'the refusal leads to the field');
     lost = f.els['dv-r0-ip?']; lost.value = '10.0.1.7'; lost.listeners.change();
     await f.els['dv-save'].listeners.click(); assert.strictEqual(f.posts().pop().options.body.get('LIST'), 'aa:bb:cc:dd:ee:01|NAS|default|1=10.0.1.7,2=10.0.2.9');
+    /* Add a device, per network: the choice exists with two or more active networks */
+    const nets2 = [{id: 1, enabled: 1, ssid: 'Home'}, {id: 2, enabled: 1, ssid: 'Guests'}, {id: 3, enabled: 0, ssid: 'Off'}];
+    const nat2 = [{n: 1, subnet: '10.0.1.0/24'}, {n: 2, subnet: '10.0.2.0/24'}];
+    f = await fixture(Object.assign({}, base, {networks: [nets2[0]], devices: [], addr_nets: nat2, devices_max: DEVICES_MAX}));
+    assert.strictEqual(f.els['dv-scope-box'].hidden, true, 'one network: no choice');
+    assert.deepStrictEqual(['dv-new', 'dv-ip-box', 'dv-access-box'].map(i => f.els[i].hidden), [true, false, false]);
+    const fresh = async (addr) => {
+      const x = await fixture(Object.assign({}, base, {networks: nets2, devices: [], addr_nets: addr || nat2, devices_max: DEVICES_MAX}));
+      x.scope = v => { x.els['dv-scope'].value = v; x.els['dv-scope'].listeners.change(); };
+      x.set = (id, v, type) => { x.els[id].value = v; x.els[id].listeners[type || 'input'](); };
+      x.add = () => x.els['dv-add'].listeners.click();
+      x.sent = async () => { await x.els['dv-save'].listeners.click(); return x.posts().pop().options.body.get('LIST'); };
+      x.els['dv-mac'].value = 'aa:bb:cc:dd:ee:05'; x.els['dv-name'].value = 'Cam'; x.els['dv-access'].value = 'default';
+      return x;
+    };
+    f = await fresh();
+    assert.strictEqual(f.els['dv-scope-box'].hidden, false); assert.strictEqual(f.els['dv-scope'].value, 'all');
+    /* All to Per network: what was typed reaches every line, the address the line of its network */
+    f.els['dv-access'].value = 'block'; f.els['dv-ip'].value = '10.0.2.7'; f.scope('per');
+    assert.deepStrictEqual(['dv-new', 'dv-ip-box', 'dv-access-box'].map(i => f.els[i].hidden), [false, true, true]);
+    assert.strictEqual(f.els['dv-new'].children.length, 2, 'the active networks');
+    assert.strictEqual(f.els['dv-new'].children[1].children[0].textContent, 'Network 2 (Guests)');
+    assert.deepStrictEqual([1, 2].map(n => [f.els['dv-new-access' + n].value, f.els['dv-new-ip' + n].value]), [['block', ''], ['block', '10.0.2.7']]);
+    assert.strictEqual(f.els['dv-new-access1'].attrs['aria-label'], 'Access of the new device on network 1');
+    assert.strictEqual(f.els['dv-new-ip1'].attrs['aria-label'], 'Fixed address of the new device on network 1');
+    /* back to All with equal values: nothing to warn about */
+    f.scope('all'); assert.strictEqual(f.els['dv-mixed'].textContent, ''); assert.deepStrictEqual([f.els['dv-access'].value, f.els['dv-ip'].value], ['block', '10.0.2.7']);
+    /* different values: warned, and kept until Add */
+    f.scope('per'); f.set('dv-new-access1', 'allow', 'change'); f.set('dv-new-ip1', '10.0.1.7'); f.scope('all');
+    assert(f.els['dv-mixed'].textContent.includes('to all of them'), f.els['dv-mixed'].textContent);
+    f.scope('per'); assert.strictEqual(f.els['dv-mixed'].textContent, '');
+    assert.deepStrictEqual([1, 2].map(n => [f.els['dv-new-access' + n].value, f.els['dv-new-ip' + n].value]), [['allow', '10.0.1.7'], ['block', '10.0.2.7']]);
+    /* a field edited under All replaces that setting on every network */
+    f.scope('all'); f.els['dv-access'].value = 'allow'; f.scope('per');
+    assert.deepStrictEqual([1, 2].map(n => [f.els['dv-new-access' + n].value, f.els['dv-new-ip' + n].value]), [['allow', '10.0.1.7'], ['allow', '10.0.2.7']]);
+    /* an error on one network only: its field gets the focus and nothing is added */
+    f.set('dv-new-ip2', '10.0.1.8'); f.add();
+    assert.strictEqual(f.els['dv-list'].children.length, 1); assert(f.els['dv-list'].children[0].children[0].textContent === 'No devices.');
+    assert(f.els['dv-msg'].className.includes('bad') && f.els['dv-msg'].textContent.includes('is not in network 2'), f.els['dv-msg'].textContent);
+    assert(f.els['dv-new-ip2'].focused); assert(!f.els['dv-new-ip1'].focused);
+    /* Add with values per network: the row opens, the form is empty and back on All */
+    f.set('dv-new-ip2', '10.0.2.8'); f.set('dv-new-access2', 'block', 'change'); f.add();
+    assert.strictEqual(f.els['dv-list'].children.length, 2, 'the row and its lines'); assert.strictEqual(f.els['dv-r0-more'].attrs['aria-expanded'], 'true');
+    assert.deepStrictEqual(['dv-mac', 'dv-name', 'dv-ip', 'dv-access', 'dv-scope'].map(i => f.els[i].value), ['', '', '', 'default', 'all']);
+    assert.strictEqual(f.els['dv-new'].hidden, true); assert.strictEqual(f.els['dv-mixed'].textContent, '');
+    assert.strictEqual(await f.sent(), 'aa:bb:cc:dd:ee:05|Cam|ABAAAAA|1=10.0.1.7,2=10.0.2.8');
+    /* Add under All after a warning: the values shown, on every network; the row stays closed */
+    f = await fresh(); f.scope('per'); f.set('dv-new-access1', 'block', 'change'); f.set('dv-new-ip2', '10.0.2.9'); f.scope('all');
+    assert(f.els['dv-mixed'].textContent); f.add();
+    assert.strictEqual(f.els['dv-list'].children.length, 1);
+    assert.strictEqual(await f.sent(), 'aa:bb:cc:dd:ee:05|Cam|default|2=10.0.2.9');
+    /* an address where no line takes one: refused on the single field */
+    f = await fresh([]); f.els['dv-ip'].value = '10.0.1.7'; f.scope('per'); f.add();
+    assert.strictEqual(f.els['dv-scope'].value, 'all'); assert(f.els['dv-ip'].focused && f.els['dv-msg'].textContent.includes('in no network'));
+
+    /* the form is closed until its button: open, Cancel, Escape */
+    assert(/<button[^>]* id="dv-open"[^>]* aria-expanded="false" aria-controls="dv-form">Add a device<\/button><button type="button" id="dv-save">/.test(page), 'both buttons outside the form');
+    assert(/<div class="net-box add-form" id="dv-form"[^>]* hidden>/.test(page), 'closed in the page');
+    const formHtml = page.slice(page.indexOf('id="dv-form"'), page.indexOf('id="dv-msg"'));
+    ['dv-mac', 'dv-name', 'dv-scope', 'dv-ip', 'dv-access', 'dv-new', 'dv-mixed', 'dv-add', 'dv-cancel'].forEach(id => assert(formHtml.includes('id="' + id + '"'), id));
+    const openForm = async devices => {
+      const x = await fixture(Object.assign({}, base, {networks: nets2, devices: devices || [], addr_nets: nat2, devices_max: DEVICES_MAX}));
+      x.els['dv-form'].hidden = true;	/* as in the page */
+      x.click = id => x.els[id].listeners.click();
+      x.closed = why => {
+        assert.deepStrictEqual([x.els['dv-form'].hidden, x.els['dv-open'].attrs['aria-expanded'], x.els['dv-open'].focused], [true, 'false', true], why);
+        assert.deepStrictEqual(['dv-mac', 'dv-name', 'dv-ip', 'dv-access', 'dv-scope'].map(i => x.els[i].value), ['', '', '', 'default', 'all'], why);
+        assert.strictEqual(x.els['dv-new'].hidden, true, why); x.els['dv-open'].focused = false;
+      };
+      x.click('dv-open');
+      assert.deepStrictEqual([x.els['dv-form'].hidden, x.els['dv-open'].attrs['aria-expanded'], x.els['dv-mac'].focused], [false, 'true', true]);
+      return x;
+    };
+    const key = (x, k) => { let stopped = false; x.els['dv-form'].listeners.keydown({key: k, preventDefault() { stopped = true; }}); return stopped; };
+    f = await openForm();
+    assert.strictEqual(f.els['dv-use'].textContent, '0 of at most ' + DEVICES_MAX + ' devices.');
+    f.click('dv-open'); f.closed('the button closes an empty form');
+    f.click('dv-open'); f.els['dv-mac'].value = 'aa:bb'; f.els['dv-name'].value = 'Cam'; f.els['dv-access'].value = 'block'; f.click('dv-add');
+    assert(!f.els['dv-form'].hidden && f.els['dv-msg'].className.includes('bad'), 'an error leaves the form open');
+    assert.deepStrictEqual(['dv-mac', 'dv-name', 'dv-access'].map(i => f.els[i].value), ['aa:bb', 'Cam', 'block']);
+    f.els['dv-scope'].value = 'per'; f.els['dv-scope'].listeners.change();
+    f.click('dv-cancel'); f.closed('Cancel'); assert.strictEqual(f.els['dv-msg'].textContent, '', 'its error goes too');
+    f.click('dv-open'); f.els['dv-name'].value = 'Cam'; assert(!key(f, 'a') && !f.els['dv-form'].hidden);
+    assert(key(f, 'Escape')); f.closed('Escape');
+    f.click('dv-open'); f.els['dv-scope'].value = 'per'; f.els['dv-scope'].listeners.change();
+    assert.deepStrictEqual([1, 2].map(n => f.els['dv-new-access' + n].value), ['default', 'default'], 'nothing left of the discarded device');
+    /* Add: in the list, the form closes, the message stays and Cancel does not take it away */
+    f = await openForm([{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', acc: 'DDDDDDD', ip: {}, off: {}}]);
+    assert.strictEqual(f.els['dv-use'].textContent, '1 of at most ' + DEVICES_MAX + ' devices.');
+    f.els['dv-mac'].value = 'aa:bb:cc:dd:ee:05'; f.els['dv-name'].value = 'Cam';
+    /* Save, or the button of the form, with a device typed and not added: said, nothing sent, nothing lost */
+    for (const id of ['dv-save', 'dv-open']) {
+      f.els['dv-add'].focused = false; await f.click(id);
+      assert.strictEqual(f.posts().length, 0, id); assert(!f.els['dv-form'].hidden && f.els['dv-add'].focused, id); assert.strictEqual(f.els['dv-mac'].value, 'aa:bb:cc:dd:ee:05', id);
+      assert(f.els['dv-msg'].className.includes('bad') && f.els['dv-msg'].textContent.includes('press Add to include it or Cancel'), id);
+    }
+    f.click('dv-add'); f.closed('Add'); assert.strictEqual(f.els['dv-list'].children.length, 2);
+    assert.strictEqual(f.els['dv-msg'].textContent, 'Added to the list: press Save to apply.');
+    f.click('dv-open'); f.click('dv-cancel'); assert(f.els['dv-msg'].textContent.includes('press Save'), 'Cancel keeps the reminder');
+    /* settings per network alone count as typed; an empty open form does not stop Save */
+    f.click('dv-open'); f.els['dv-scope'].value = 'per'; f.els['dv-scope'].listeners.change();
+    f.els['dv-new-access2'].value = 'block'; f.els['dv-new-access2'].listeners.change();
+    await f.click('dv-save'); assert.strictEqual(f.posts().length, 0);
+    f.click('dv-cancel'); f.click('dv-open'); await f.click('dv-save');
+    assert.strictEqual(f.posts().pop().options.body.get('LIST'), 'aa:bb:cc:dd:ee:01|TV|default|;aa:bb:cc:dd:ee:05|Cam|default|');
+
     /* CSS: the header switch rule wins over input.fwr-switch; the print rules keep the network headers */
     const css = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.css'), 'utf8');
     assert(css.includes('.net-hd input.net-tog{position:absolute;right:46px;'), 'switch selector as specific as input.fwr-switch');
@@ -2092,6 +2243,24 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(rates(), [['–', '–']], 'after Reset counters: no rate');
   }
 
+  /* the rescue address next to the device's own; empty when a NAT network has its range */
+  {
+    const d = {uptime: 100, interfaces: [], ip: '10.1.1.37', netmask: '255.255.255.0', ip_source: 'dhcp', rescue_ip: '192.168.11.1'};
+    f = await fixture(fbase, {json: {'/device_state.html': () => JSON.parse(JSON.stringify(d))}});
+    const line = async () => { await f.els['refresh-now'].listeners.click(); await tick(); return f.els['dev-ip'].textContent; };
+    assert((await line()).endsWith('; also reachable at 192.168.11.1'));
+    d.rescue_ip = '';
+    assert((await line()).endsWith('from the main router (DHCP)'), 'no rescue address: not shown');
+    /* Network tab: the address in use, not the saved one; the saved one only until the device state is known */
+    const shown = [{textContent: ''}, {textContent: ''}], qsa = f.doc.querySelectorAll;
+    f.doc.querySelectorAll = s => s === '.rescue-now' ? shown : qsa(s);
+    const now = async v => { d.rescue_ip = v; await line(); assert.strictEqual(shown[0].textContent, shown[1].textContent); return shown[0].textContent; };
+    assert.strictEqual(await now('192.168.21.1'), '192.168.21.1');
+    assert.strictEqual(await now(''), 'not in use');
+    assert.strictEqual(await now(undefined), '192.168.11.1', 'not told by the device: the saved or default one');
+    f.doc.querySelectorAll = qsa;
+  }
+
   /* radio recoveries: one line in the Device card, only when the device sends them */
   {
     const d = {uptime: 100, interfaces: []};
@@ -2202,6 +2371,52 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     /* a touch leaves no hover behind */
     first = await reset();
     on('pointerenter', {pointerType: 'touch'}); await periodic(); assert.strictEqual(rows().length, 2, 'touch: not blocked');
+  }
+
+  /* the forms of the two lists are closed until their button, like "Add a device": open, Cancel, Escape, Add, error, Save */
+  for (const t of [
+    {k: 'pf', pane: 'h-pfwd', open: 'Add a rule', head: 'New rule', what: 'rule', first: 'pf-name', url: '/port_fwd_apply.html', key: 'RULES',
+      fill: {'pf-name': 'Cam', 'pf-proto': 'udp', 'pf-ext': '9000', 'pf-ip': '10.0.1.9', 'pf-int': '90'}, checks: ['pf-wg', 'pf-nets'], bad: ['pf-ip', '10.0.1.300'], empty: {'pf-proto': 'tcp'},
+      inside: ['pf-ip-hint', 'pf-from-hint'], sent: '1;NAS;tcp;8080;10.0.2.50;80\n1;Cam;udp;9000;10.0.1.9;90;wg,nets'},
+    {k: 'rt', pane: 'h-routes', open: 'Add a route', head: 'New route', what: 'route', first: 'rt-dest', url: '/routes_apply.html', key: 'ROUTES',
+      fill: {'rt-dest': '10.7.0.0/16', 'rt-gw': '10.0.1.254'}, checks: [], bad: ['rt-gw', 'gw'], empty: {}, inside: ['rt-gw-hint'],
+      sent: '1;10.9.0.0/16;192.168.1.2\n1;10.7.0.0/16;10.0.1.254'}]) {
+    const id = s => t.k + '-' + s, ids = Object.keys(t.fill);
+    assert(page.includes('id="' + id('open') + '" class="secondary" aria-expanded="false" aria-controls="' + id('form') + '">' + t.open + '</button><button type="button" id="' + id('save') + '">Save</button>'), t.k);
+    assert(new RegExp('<div class="net-box add-form" id="' + id('form') + '"[^>]* hidden>').test(page) && page.includes('id="' + id('form-h') + '">' + t.head + '<'), 'closed in the page');
+    const html = page.slice(page.indexOf('id="' + id('form') + '"'), page.indexOf('id="' + id('msg') + '"'));
+    ids.concat(t.checks, t.inside, id('add'), id('cancel')).forEach(i => assert(html.includes('id="' + i + '"'), i));
+    f = await fixture(fbase, {json}); const el = i => f.els[i], click = i => el(i).listeners.click();
+    el(id('form')).hidden = true;	/* as in the page */
+    f.toggle(t.pane); await tick();
+    const fill = () => { ids.forEach(i => { el(i).value = t.fill[i]; }); t.checks.forEach(i => { el(i).checked = true; }); };
+    const kept = () => ids.every(i => el(i).value === t.fill[i]) && t.checks.every(i => el(i).checked);
+    const opened = () => { el(t.first).focused = false; click(id('open')); assert.deepStrictEqual([el(id('form')).hidden, el(id('open')).attrs['aria-expanded'], el(t.first).focused], [false, 'true', true]); };
+    const closed = why => {
+      assert.deepStrictEqual([el(id('form')).hidden, el(id('open')).attrs['aria-expanded'], el(id('open')).focused], [true, 'false', true], why); el(id('open')).focused = false;
+      ids.forEach(i => assert.strictEqual(el(i).value, t.empty[i] || '', why + ' ' + i)); t.checks.forEach(i => assert(!el(i).checked, why + ' ' + i));
+    };
+    const key = k => { let stopped = false; el(id('form')).listeners.keydown({key: k, preventDefault() { stopped = true; }}); return stopped; };
+    const lines = () => el(id('list')).children.length, text = () => el(id('msg')).textContent;
+    opened(); click(id('open')); closed('the button closes an empty form');
+    opened(); fill(); assert(!key('a') && kept()); assert(key('Escape')); closed('Escape');
+    /* an error leaves the form open with its values; Cancel takes both away */
+    opened(); fill(); el(t.bad[0]).value = t.bad[1]; click(id('add'));
+    assert(!el(id('form')).hidden && el(id('msg')).className.includes('bad') && lines() === 1); assert.strictEqual(el(t.bad[0]).value, t.bad[1]); assert.strictEqual(el(t.first).value, t.fill[t.first]);
+    click(id('cancel')); closed('Cancel'); assert.strictEqual(text(), ''); assert.strictEqual(lines(), 1);
+    /* Save, or the button of the form, with something typed: said, nothing sent, nothing lost */
+    opened(); fill();
+    for (const b of ['save', 'open']) {
+      el(id('add')).focused = false; await click(id(b));
+      assert.strictEqual(f.posts().length, 0, b); assert(kept() && !el(id('form')).hidden && el(id('add')).focused, b);
+      assert(el(id('msg')).className.includes('bad') && text() === 'The new ' + t.what + ' is not in the list yet: press Add to include it or Cancel to discard it.', b);
+    }
+    click(id('add')); closed('Add'); assert.strictEqual(lines(), 2); assert.strictEqual(text(), 'Added to the list: press Save to apply.');
+    opened(); click(id('cancel')); assert(text().includes('press Save'), 'Cancel keeps the reminder');
+    /* each choice alone counts as typed; an empty open form does not stop Save */
+    for (const i of t.checks) { opened(); el(i).checked = true; await click(id('save')); assert.strictEqual(f.posts().length, 0, i); click(id('cancel')); }
+    opened(); await click(id('save'));
+    assert.strictEqual(f.posts()[0].url, t.url); assert.strictEqual(f.posts()[0].options.body.get(t.key), t.sent);
   }
 
   /* port forwarding and routes: reopening a card does not drop changes not saved yet */
@@ -2349,7 +2564,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       assert.deepStrictEqual([locked(f), netLocks(f)], [panes.slice(1), [1, 3]]);
       f.els['grp-e-devices'].listeners.click();
       assert(!f.els['grp-f-devices'].disabled && f.els['grp-e-devices'].hidden && !f.els['grp-m-devices'].hidden, 'unlocked, the banner stays');
-      assert(f.els['dv-mac'].focused && f.els['grp-f-clients'].disabled);
+      assert(f.els['dv-open'].focused && f.els['grp-f-clients'].disabled);
       f.els['grp-e-networks'].listeners.click();
       assert.deepStrictEqual(netLocks(f), []); assert(!f.els['net1-on'].disabled && f.els['net1-head'].focused);
       assert([1, 2, 3].every(n => !f.els['net' + n + '-rssi-lock'].disabled) && f.els['grp-f-clients'].disabled, 'the minimum signal opens with the networks, the speed limit does not');

@@ -2512,7 +2512,8 @@ RTMP_STRING *GetAuthMode(CHAR auth)
         		3.) UI needs to prepare at least 4096bytes to get the results
     ==========================================================================
 */
-#define	LINE_LEN	(4+33+20+23+9+7+7+3)	/* Channel+SSID+Bssid+Security+Signal+WiressMode+ExtCh+NetworkType*/
+#define	LINE_LEN	(4+65+20+23+9+7+7+3+1)	/* Channel+SSID+Bssid+Security+Signal+WiressMode+ExtCh+NetworkType+"\n", as printed by RTMPCommSiteSurveyData */
+#define	WPS_COLS_LEN	(4+5)	/* WPS+DPID */
 #ifdef AIRPLAY_SUPPORT
 #define IS_UNICODE_SSID_LEN  (4)
 #endif /* AIRPLAY_SUPPORT */
@@ -2742,8 +2743,12 @@ VOID RTMPIoctlGetSiteSurvey(
 #ifdef AIRPLAY_SUPPORT
 	max_len += IS_UNICODE_SSID_LEN;
 #endif /* AIRPLAY_SUPPORT */	
+#ifdef WSC_INCLUDED
+	max_len += WPS_COLS_LEN;
+#endif /* WSC_INCLUDED */
 
-	TotalLen = sizeof(CHAR)*((MAX_LEN_OF_BSS_TABLE)*max_len) + 100;
+	/* the column titles take a line too */
+	TotalLen = sizeof(CHAR)*((MAX_LEN_OF_BSS_TABLE + 1)*max_len) + 100;
 
 #ifdef AIRPLAY_SUPPORT
 	if (wrq->u.data.length > MAX_LEN_OF_SSID)
@@ -2804,7 +2809,8 @@ VOID RTMPIoctlGetSiteSurvey(
 		if( pBss->Channel==0)
 			break;
 
-		if((strlen(msg)+100 ) >= BufLen)
+		/* only whole lines, within both this buffer and the caller's */
+		if((strlen(msg)+max_len ) >= min(BufLen, TotalLen))
 			break;
 			
 #ifdef AIRPLAY_SUPPORT

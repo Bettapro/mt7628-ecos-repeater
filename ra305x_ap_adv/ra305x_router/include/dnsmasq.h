@@ -107,6 +107,7 @@ extern int DNSDebugLevel;
 int dnsMasqstart(int port);
 int dnsMasqstop(void);
 void dnsMasqforwarddump(void);
+int dnsMasqtruncate(DNSHEADER *dnsheader, int plen);
 DNSSERVER *dnsMasqprocessreply(int fd, char *packet, int plen, time_t now);
 DNSSERVER *dnsMasqprocessquery(int queryfd, MYSOCKADDR *queryaddr, DNSHEADER *dnsheader, 
 							int plen, DNSSERVER *activeserver, time_t now);

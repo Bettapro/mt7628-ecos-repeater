@@ -436,6 +436,36 @@ int wifi_ui_get_uplink(void *dev, struct wifi_ui_uplink *u)
 #endif
 }
 
+/* Supervision (init/health.c): received frames waiting for a missing one, and aggregation of
+ * the traffic towards the main router. */
+int wifi_ui_get_reorder(void *dev, struct wifi_ui_reorder *r)
+{
+#ifdef DOT11_N_SUPPORT
+	RTMP_ADAPTER *pAd;
+	PNET_DEV net_dev = (PNET_DEV)dev;
+
+	if (net_dev == NULL || r == NULL)
+		return 0;
+	pAd = RTMP_OS_NETDEV_GET_PRIV(net_dev);
+	if (pAd == NULL)
+		return 0;
+	NdisZeroMemory(r, sizeof(*r));
+	r->held = BaReorderHeld(pAd);
+	r->free = MAX_REORDERING_MPDU_NUM - r->held;
+	r->timeout = BaReorderTimeoutFrames();
+	r->uplink_ba = -1;
+#ifdef APCLI_SUPPORT
+	NdisAcquireSpinLock(&pAd->MacTabLock);
+	if (pAd->ApCfg.ApCliTab[0].Valid && apcli_secured(pAd))
+		r->uplink_ba = pAd->MacTab.Content[pAd->ApCfg.ApCliTab[0].MacTabWCID].TXBAbitmap & 1;
+	NdisReleaseSpinLock(&pAd->MacTabLock);
+#endif
+	return 1;
+#else
+	return 0;
+#endif
+}
+
 /* Web UI and supervision (init/health.c): recoveries of the radio since the interface was set
  * up. Only reads aligned counters: no lock, no driver state touched. */
 int wifi_ui_get_radio(void *dev, struct wifi_ui_radio *r)

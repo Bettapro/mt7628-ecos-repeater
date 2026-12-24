@@ -86,6 +86,8 @@ VOID dumpIPMacTb(
 {
 	IPMacMappingTable *pIPMacTable;
 	IPMacMappingEntry *pHead;
+	IPMacMappingEntry Entry;
+	int n;
 	int startIdx, endIdx;
 
 	pIPMacTable = (IPMacMappingTable *)pMatCfg->MatTableSet.IPMacTable;
@@ -112,15 +114,16 @@ VOID dumpIPMacTb(
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s():\n", __FUNCTION__));
 	for(; startIdx<= endIdx; startIdx++)
 	{
-		pHead = pIPMacTable->hash[startIdx];
-		while(pHead)
+		for (n = 0; ; n++)
 		{
+			MAT_ENTRY_COPY(pMatCfg, pIPMacTable->hash[startIdx], n, pHead, Entry);
+			if (!pHead)
+				break;
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("IPMac[%d]:\n", startIdx));
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\t:IP=0x%x,Mac=%02x:%02x:%02x:%02x:%02x:%02x, lastTime=0x%lx, next=%p\n", 
-								pHead->ipAddr, pHead->macAddr[0],pHead->macAddr[1],pHead->macAddr[2],
-								pHead->macAddr[3],pHead->macAddr[4],pHead->macAddr[5], pHead->lastTime,
-								pHead->pNext));
-			pHead = pHead->pNext;
+								Entry.ipAddr, Entry.macAddr[0],Entry.macAddr[1],Entry.macAddr[2],
+								Entry.macAddr[3],Entry.macAddr[4],Entry.macAddr[5], Entry.lastTime,
+								Entry.pNext));
 		}
 	}
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\t----EndOfDump!\n"));
@@ -164,7 +167,7 @@ static NDIS_STATUS IPMacTableUpdate(
 {
 	UINT 				hashIdx;
 	IPMacMappingTable *pIPMacTable;
-	IPMacMappingEntry	*pEntry = NULL, *pPrev = NULL, *pNewEntry =NULL;
+	IPMacMappingEntry	*pEntry = NULL, **ppLink, *pNewEntry =NULL;
 	ULONG			now;
 
 	pIPMacTable = (IPMacMappingTable *)pMatCfg->MatTableSet.IPMacTable;
@@ -179,50 +182,25 @@ static NDIS_STATUS IPMacTableUpdate(
 
 	/* against the sweep and the other users of the table */
 	NdisAcquireSpinLock(&pMatCfg->MATDBLock);
-	pEntry = pPrev = pIPMacTable->hash[hashIdx];
-	while(pEntry)
+	NdisGetSystemUpTime(&now);
+	ppLink = &pIPMacTable->hash[hashIdx];
+	while ((pEntry = *ppLink) != NULL)
 	{
-		NdisGetSystemUpTime(&now);
-		
 		/* Find a existed IP-MAC Mapping entry */
 		if (ipAddr == pEntry->ipAddr)
 		{
-			/*	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(): Got the Mac(%02x:%02x:%02x:%02x:%02x:%02x) of mapped IP(%d.%d.%d.%d)\n",
-						__FUNCTION__, pEntry->macAddr[0],pEntry->macAddr[1],pEntry->macAddr[2], pEntry->macAddr[3],pEntry->macAddr[4],
-						pEntry->macAddr[5], (ipAddr>>24) & 0xff, (ipAddr>>16) & 0xff, (ipAddr>>8) & 0xff, ipAddr & 0xff)); 
-			*/
-			/* compare is useless. So we directly copy it into the entry. */
+			/* the last device that sends from the address owns it */
 			NdisMoveMemory(pEntry->macAddr, pMacAddr, 6);
 			pEntry->lastTime = now;
 			NdisReleaseSpinLock(&pMatCfg->MATDBLock);
 			return TRUE;
 		}
-		else
-		{	/* handle the age-out situation */
-			/*if ((Now - pEntry->lastTime) > MAT_TB_ENTRY_AGEOUT_TIME) */
-			if (RTMP_TIME_AFTER(now, pEntry->lastTime + MAT_TB_ENTRY_AGEOUT_TIME))
-			{
-				/* Remove the aged entry */
-				if (pEntry == pIPMacTable->hash[hashIdx])
-				{
-					pIPMacTable->hash[hashIdx]= pEntry->pNext;
-					pPrev = pIPMacTable->hash[hashIdx];
-				}
-				else 
-				{	
-					pPrev->pNext = pEntry->pNext;
-				}
-				MATDBEntryFree(pMatCfg, (PUCHAR)pEntry);
 
-				pEntry = (pPrev == NULL ? NULL: pPrev->pNext);
-				pMatCfg->nodeCount--;
-			} 
-			else
-			{
-				pPrev = pEntry;
-				pEntry = pEntry->pNext;
-			}
-		}
+		/* handle the age-out situation */
+		if (RTMP_TIME_AFTER(now, pEntry->lastTime + MAT_IP_ENTRY_AGEOUT_TIME))
+			IPMacEntryRemove(pMatCfg, ppLink);
+		else
+			ppLink = &pEntry->pNext;
 	}
 
 
@@ -259,15 +237,27 @@ static NDIS_STATUS IPMacTableUpdate(
 }
 
 
-VOID IPMacTableSweep(MAT_STRUCT *pMatCfg, ULONG now)
+/* pLink: address of the pointer to the entry (hash slot or pNext) */
+VOID IPMacEntryRemove(MAT_STRUCT *pMatCfg, VOID *pLink)
+{
+	IPMacMappingEntry **ppLink = (IPMacMappingEntry **)pLink;
+	IPMacMappingEntry *pEntry = *ppLink;
+
+	*ppLink = pEntry->pNext;
+	MATDBEntryFree(pMatCfg, (PUCHAR)pEntry);
+	pMatCfg->nodeCount--;
+}
+
+
+VOID *IPMacTableSweep(MAT_STRUCT *pMatCfg, ULONG now, ULONG *pIdle)
 {
 	IPMacMappingTable *pTable;
-	IPMacMappingEntry *pEntry, **ppLink;
+	IPMacMappingEntry *pEntry, **ppLink, **ppOldest = NULL;
 	INT i;
 
 	pTable = (IPMacMappingTable *)pMatCfg->MatTableSet.IPMacTable;
 	if ((!pTable) || (!pTable->valid))
-		return;
+		return NULL;
 
 	/* the last bucket holds the broadcast entry, which never ages */
 	for (i = 0; i < MAT_MAX_HASH_ENTRY_SUPPORT; i++)
@@ -275,21 +265,27 @@ VOID IPMacTableSweep(MAT_STRUCT *pMatCfg, ULONG now)
 		ppLink = &pTable->hash[i];
 		while ((pEntry = *ppLink) != NULL)
 		{
-			if (RTMP_TIME_AFTER(now, pEntry->lastTime + MAT_TB_ENTRY_AGEOUT_TIME))
+			if (RTMP_TIME_AFTER(now, pEntry->lastTime + MAT_IP_ENTRY_AGEOUT_TIME))
 			{
-				*ppLink = pEntry->pNext;
-				MATDBEntryFree(pMatCfg, (PUCHAR)pEntry);
-				pMatCfg->nodeCount--;
+				IPMacEntryRemove(pMatCfg, ppLink);
+				continue;
 			}
-			else
-				ppLink = &pEntry->pNext;
+			if (ppOldest == NULL || now - pEntry->lastTime > *pIdle)
+			{
+				ppOldest = ppLink;
+				*pIdle = now - pEntry->lastTime;
+			}
+			ppLink = &pEntry->pNext;
 		}
 	}
+
+	return ppOldest;
 }
 
 
 static PUCHAR IPMacTableLookUp(
 	IN MAT_STRUCT	*pMatCfg,
+	IN PNDIS_PACKET	pSkb,
 	IN UINT			ipAddr)
 {
 	IPMacMappingTable *pIPMacTable;
@@ -338,12 +334,7 @@ static PUCHAR IPMacTableLookUp(
 			pEntry = pEntry->pNext;
 	}
 	
-	/*
-		We didn't find any matched Mac address, our policy is treat it as
-		broadcast packet and send to all.
-	*/
-	return pIPMacTable->hash[IPMAC_TB_HASH_INDEX_OF_BCAST]->macAddr;
-	
+	return MATMissMacAddr(pMatCfg, pSkb);
 }
 
 
@@ -471,7 +462,7 @@ static PUCHAR MATProto_ARP_Rx(
 	
 		
 	if (isUcastMac && isGoodIP)
-		pRealMac = IPMacTableLookUp(pMatCfg, *(UINT *)tgtIP);
+		pRealMac = IPMacTableLookUp(pMatCfg, pSkb, *(UINT *)tgtIP);
 		
 	/*
 		For need replaced mac, we need to replace the targetMAC as correct one to make
@@ -575,6 +566,20 @@ static NDIS_STATUS MATProto_IP_Exit(
 }
 
 
+/* A DHCP reply to a client that has no address yet (ciaddr 0) is sent to the address
+ * it is being given: the table may still have the device that used it before. */
+static BOOLEAN isDHCPNewLeaseReply(
+	IN PUCHAR pIpHdr)
+{
+	PUCHAR pUdpHdr = pIpHdr + 20;
+
+	return (*(pIpHdr + 9) == 0x11) &&
+		(OS_NTOHS(get_unaligned((PUINT16)(pUdpHdr))) == 67) &&
+		(OS_NTOHS(get_unaligned((PUINT16)(pUdpHdr + 2))) == 68) &&
+		(get_unaligned32((PUINT)(pUdpHdr + 8 + 12)) == 0);
+}
+
+
 static PUCHAR MATProto_IP_Rx(
 	IN MAT_STRUCT 		*pMatCfg, 
 	IN PNDIS_PACKET		pSkb,
@@ -589,7 +594,10 @@ static PUCHAR MATProto_IP_Rx(
 	
 	/* Fetch the IP addres from the packet header. */
 	getDstIPFromIpPkt(pLayerHdr, &dstIP);
-	pMacAddr = IPMacTableLookUp(pMatCfg, dstIP); 
+	if (isDHCPNewLeaseReply(pLayerHdr))
+		pMacAddr = MATMissMacAddr(pMatCfg, pSkb);
+	else
+		pMacAddr = IPMacTableLookUp(pMatCfg, pSkb, dstIP);
 	
 #ifdef MAC_REPEATER_SUPPORT
 	if (pAd == NULL)
@@ -705,6 +713,15 @@ static PUCHAR MATProto_IP_Tx(
 			PUCHAR bootpHdr;
 			UINT16 bootpFlag;	
 			PUCHAR dhcpHdr;
+			BOOLEAN bSharedMac = TRUE;	/* sent with the address shared by the clients */
+#ifdef MAC_REPEATER_SUPPORT
+			REPEATER_CLIENT_ENTRY *pReptEntry = NULL;
+
+			if (pMatCfg->bMACRepeaterEn)
+				pReptEntry = RTMPLookupRepeaterCliEntry(pMatCfg->pPriv, FALSE, pDevMacAdr);
+			if (pReptEntry != NULL)
+				bSharedMac = FALSE;
+#endif /* MAC_REPEATER_SUPPORT */
 			
 			bootpHdr = udpHdr + 8;
 			bootpFlag = OS_NTOHS(get_unaligned((PUINT16)(bootpHdr+10)));
@@ -718,11 +735,12 @@ static PUCHAR MATProto_IP_Tx(
 				/* Modified by Lea:
 				 *	While searching down with some modern mobiles' DHCP packets, it seems that this magic won't work any more.
 				 */
-				/* LV-WR01M: back on without MAC repeater. With one MAC address for every client
+				/* LV-WR01M: back on for the shared MAC address. With one MAC address for every client
 				 * (MAT) a unicast reply goes to the client's own MAC, which the main router has
 				 * never seen, and is lost; a broadcast reply reaches the client through the bridge.
-				 * With MAC repeater each client has its own station, so unicast is kept there. */
-				if (!pMatCfg->bMACRepeaterEn && NdisEqualMemory(dhcpHdr, DHCP_MAGIC, 4))
+				 * With MAC repeater a client with its own station keeps unicast; the clients past
+				 * the limit of the repeater entries have none and use the shared address. */
+				if (bSharedMac && NdisEqualMemory(dhcpHdr, DHCP_MAGIC, 4))
 				{	
 					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("dhcp magic macthed!\n"));	
 					bootpFlag = OS_HTONS(0x8000);
@@ -731,12 +749,7 @@ static PUCHAR MATProto_IP_Tx(
 				}
 			}	
 #ifdef MAC_REPEATER_SUPPORT
-			if (pMatCfg->bMACRepeaterEn)
 			{
-				REPEATER_CLIENT_ENTRY *pReptEntry = NULL;
-
-				pReptEntry = RTMPLookupRepeaterCliEntry(pMatCfg->pPriv, FALSE, pDevMacAdr);
-
 				if (pReptEntry != NULL)
 				{
 					ASSERT(pReptEntry->CliValid == TRUE);

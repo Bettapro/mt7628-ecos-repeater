@@ -512,8 +512,8 @@ static int translate_client_port(fr_info_t *fin, ip_t *ip, rtspmsg_t *pmsg, rtpp
 	/*  Copy translated client_port and anything behind to mbuf chain  */
 	m_copyback(m, off+(pcport - pmsg->method), cplen+newlen, lbuf);
 	
-	/*  Fix ip length and some firewall data  */
-	ip->ip_len = htons(ntohs(ip->ip_len) + inc);
+	/*  Fix ip length (host order here) and some firewall data  */
+	ip->ip_len += inc;
 	fin->fin_dlen += inc;
 	fin->fin_plen += inc;
 
@@ -729,6 +729,8 @@ nat_t *nat;
 			if (port.cport_l == pinfo->ports[i].mport_l)
 				goto in_transcport;
 		}
+		/*  Not a port of this connection: ports[i] is not in use, or past the end  */
+		return 0;
 		
 in_transcport:
 		if ((port.sport_l != 0) && pinfo->ports[i].sport_l == 0) {

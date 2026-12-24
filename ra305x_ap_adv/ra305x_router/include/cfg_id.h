@@ -295,7 +295,7 @@
 #define CFG_SYS_RESTART	CFG_SYS_(130,CFG_TYPE_STR)
 /* scheduled restart every day at "HH:MM" (local time); empty = off */
 #define CFG_SYS_REBOOT_AT	CFG_SYS_(131,CFG_TYPE_STR)
-/* rescue address "a.b.c.d/prefix" in bridged mode; empty = 192.168.11.1/24 */
+/* rescue address "a.b.c.d/prefix", next to the LAN address; empty = 192.168.11.1/24 */
 #define CFG_SYS_RESCUE_IP	CFG_SYS_(132,CFG_TYPE_STR)
 /* minutes without the main router before a restart; empty = 10, "0" = never */
 #define CFG_SYS_UPLINK_WD	CFG_SYS_(133,CFG_TYPE_STR)

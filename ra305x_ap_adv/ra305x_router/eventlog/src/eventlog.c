@@ -683,7 +683,7 @@ static void syslogd_fn(cyg_addrword_t data)
 }
 
 
-#define	CYGNUM_SYSLOGD_STACK_SIZE	4096
+#define	CYGNUM_SYSLOGD_STACK_SIZE	6144	/* EventSendMail needs about 4.4 KB */
 static char syslogd_stack[CYGNUM_SYSLOGD_STACK_SIZE];
 static cyg_thread syslogd_thread_data;
 static cyg_handle_t syslogd_handle;

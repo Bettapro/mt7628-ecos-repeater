@@ -108,7 +108,7 @@ typedef struct _RTMP_OS_TASK_ {
 #endif
 #ifdef __ECOS
 	cyg_thread thread_obj;
-	char stack[4096];	/* 4K space */
+	char stack[6144];	/* a print costs about 2.5 KB more with a Telnet session open */
 	cyg_handle_t threadID;
 #endif				/* __ECOS */
 } OS_TASK;

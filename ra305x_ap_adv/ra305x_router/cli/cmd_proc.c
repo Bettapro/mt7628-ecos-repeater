@@ -147,15 +147,30 @@ static void telnet_send_wait(void *ctx)
 	cyg_thread_delay(TELNET_SEND_WAIT_TICKS);
 }
 
+/* An ISR or a DSR runs on the interrupt stack, and there cyg_thread_self() is the thread
+ * it interrupted, which can be the console: the stack in use tells them apart. */
+static int telnet_in_thread(cyg_handle_t thread)
+{
+	char here;
+
+	return (cyg_addrword_t)&here - cyg_thread_get_stack_base(thread) < cyg_thread_get_stack_size(thread);
+}
+
 /* The only path that writes to the telnet client. It never closes the socket,
  * since any thread may be here: it marks the connection lost instead. */
 static void telnet_write(const void *message, int messagelen)
 {
 	unsigned conn;
-	int console = cyg_thread_self() == telnet_console;
+	cyg_handle_t self = cyg_thread_self();
+	int console = self == telnet_console && telnet_in_thread(self);
 	/* some commands print with the scheduler locked: sleeping there never returns */
 	int may_wait = console && cyg_scheduler_read_lock() == 0;
 	int waits, result, fd;
+
+	/* send() takes the network mutex: never from an ISR or a DSR, both run with the scheduler
+	 * locked, nor from a thread that locked it. The serial port and the log have the line. */
+	if (!console && cyg_scheduler_read_lock() != 0)
+		return;
 
 	/* a diag_printf from inside send() on the console thread is dropped */
 	/* checked and counted in one step: only the console writes before the login,

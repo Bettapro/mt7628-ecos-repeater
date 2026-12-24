@@ -14,7 +14,7 @@ long   ws_request(char *out, size_t cap, const char *path, const char *host, con
 /* quadro do cliente; out precisa de n + 14 bytes */
 size_t ws_frame(uint8_t *out, int opcode, const uint8_t *p, size_t n);
 /* quadro do servidor em b[0..len]: tamanho total se completo, 0 se falta,
- * -1 se invalido (mascarado ou maior que cap) */
+ * -1 se invalido (mascarado, maior que cap, or a control frame fragmented or over 125 bytes) */
 long   ws_parse(const uint8_t *b, size_t len, size_t cap, int *op, size_t *off, size_t *plen);
 
 #endif

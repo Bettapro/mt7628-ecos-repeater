@@ -18,7 +18,7 @@
 #define TELNET_SEND_CMD_WAITS	600
 #endif
 
-typedef unsigned long cyg_handle_t;
+typedef unsigned long cyg_handle_t, cyg_addrword_t;
 #define TELNET_WITHOUT_AUTH	0
 #define TELNET_PASS_AUTH	2
 #define DEFAULT_TIMEOUT_VALUE	3600
@@ -41,7 +41,14 @@ static char sent[256];
 static void cyg_scheduler_lock(void) { pthread_mutex_lock(&sched); }
 static void run_once(void (**hook)(void));
 static void cyg_scheduler_unlock(void) { pthread_mutex_unlock(&sched); run_once(&on_unlock); }
-static int cyg_scheduler_read_lock(void) { return 0; }
+static int sched_depth;		/* locks held by the caller */
+static int on_int_stack;	/* the caller is a DSR: it runs over the thread named by self */
+static int cyg_scheduler_read_lock(void) { return sched_depth; }
+static cyg_addrword_t cyg_thread_get_stack_base(cyg_handle_t t)
+{
+	return on_int_stack ? 4096 : (cyg_addrword_t)__builtin_frame_address(0) - 65536;
+}
+static unsigned cyg_thread_get_stack_size(cyg_handle_t t) { return on_int_stack ? 8192 : 131072; }
 static void run_once(void (**hook)(void))
 {
 	void (*h)(void) = *hook;
@@ -152,6 +159,27 @@ int main(void)
 	self = 2;
 	telnet_printf(line, strlen(line));
 	CHECK(!strcmp(sent, line), "a log line of another thread reaches the logged in client");
+
+	/* DSR over another thread, over the console, and a thread that locked the scheduler: send()
+	 * would take the network mutex */
+	sends = 0;
+	sched_depth = on_int_stack = 1;
+	telnet_printf(line, strlen(line));
+	self = 1;
+	telnet_printf(line, strlen(line));
+	CHECK(sends == 0, "nothing sent from a DSR");
+	on_int_stack = 0;
+	self = 2;
+	telnet_printf(line, strlen(line));
+	CHECK(sends == 0, "nothing sent by a thread with the scheduler locked");
+	/* the console commands that lock it still reach the client */
+	self = 1;
+	telnet_printf(line, strlen(line));
+	CHECK(sends == 1 && !telnet_lost, "console output with the scheduler locked");
+	sched_depth = 0;
+	self = 2;
+	telnet_printf(line, strlen(line));
+	CHECK(sends == 2, "the next line of a thread is sent");
 
 	/* preempted after the login check, before the write */
 	sent[0] = 0;

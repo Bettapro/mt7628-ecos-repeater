@@ -318,7 +318,6 @@ function fillNetwork() {
   }
   $('rescue-addr').value = state.rescue_address || '';
   $('rescue-wait').value = ['30', '120', 'off'].indexOf(state.rescue_wait) >= 0 ? state.rescue_wait : 'now';
-  document.querySelectorAll('.rescue-now').forEach(function (el) { el.textContent = (state.rescue_address || '192.168.11.1/24').replace(/\/.*/, ''); });
   var nets = state.networks || [];
   $('net-count').value = String(Math.max(1, nets.filter(function (x) { return x.enabled; }).length));
   for (var n = 1; n <= NET_MAX; n++) {
@@ -692,6 +691,33 @@ function netSwitchSend(n, c, off) {
     if (focused && (!at || at === document.body || at === c)) c.focus();
   });
 }
+/* The form that adds a line to a list (devices, forwarding rules, routes): closed until its button; closing it,
+ * also after Add, empties it. Ids: <id>-open, -form, -add, -cancel, -msg. o.what names the new line, o.first is
+ * the field that takes the focus, o.typed() tells if something is filled in, o.reset() empties the fields. */
+function addForm(id, o) {
+  var form = $(id + '-form'), open = $(id + '-open'), out = $(id + '-msg');
+  function show(on) { form.hidden = !on; open.setAttribute('aria-expanded', on ? 'true' : 'false'); }
+  function close() { o.reset(); show(false); open.focus(); }
+  function cancel() {
+    if (/ bad/.test(out.className)) msg(out, '');
+    close();
+  }
+  /* something typed and not added yet: neither Save nor the button that opens the form may lose it */
+  function pending() {
+    if (!o.typed()) return false;
+    msg(out, 'The new ' + o.what + ' is not in the list yet: press Add to include it or Cancel to discard it.', 'bad');
+    $(id + '-add').focus();
+    return true;
+  }
+  open.addEventListener('click', function () {
+    if (form.hidden) { show(true); $(o.first).focus(); } else if (!pending()) close();
+  });
+  $(id + '-cancel').addEventListener('click', cancel);
+  form.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.preventDefault(); cancel(); } });
+  return {close: close, pending: pending};
+}
+function anyTyped(ids) { return ids.some(function (id) { return $(id).value.trim(); }); }
+function emptyFields(ids) { ids.forEach(function (id) { $(id).value = ''; }); }
 /* Port forwarding and static routes (panes of the Network tab): read from the device when
  * the pane opens (and after a save, for the status of each line); edited as a list, saved
  * whole with one request. */
@@ -699,7 +725,8 @@ var pfRules = [], pfLoaded = false, pfDirty = false, PF_PROTO = {tcp: 'TCP', udp
 function pfPorts(s) { var m = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(s); if (!m) return null; var a = +m[1], b = m[2] ? +m[2] : a; return a >= 1 && b <= 65535 && a <= b ? [a, b] : null; }
 function pfText(r) {
   var e = pfPorts(r.ext) || [0, 0], i = r.int ? +r.int : e[0];
-  return (r.name ? r.name + ': ' : '') + PF_PROTO[r.proto] + ' ' + r.ext + ' → ' + r.ip + ':' + (e[1] > e[0] ? i + '-' + (i + e[1] - e[0]) : i);
+  return (r.name ? r.name + ': ' : '') + PF_PROTO[r.proto] + ' ' + r.ext + ' → ' + r.ip + ':' + (e[1] > e[0] ? i + '-' + (i + e[1] - e[0]) : i) +
+    (r.from ? ' (also from ' + {wg: 'WireGuard', nets: 'the other NAT networks', 'wg,nets': 'WireGuard and the other NAT networks'}[r.from] + ')' : '');
 }
 function pfOverlap(a, b) {
   var x = pfPorts(a.ext), y = pfPorts(b.ext);
@@ -717,16 +744,22 @@ function pfRender() {
 }
 function pfLoad() {
   return getJSON('/port_fwd.html').then(function (d) {
-    pfRules = (d.rules || []).map(function (r) { return {on: !!r.on, name: r.name || '', proto: r.proto, ext: r.ext, ip: r.ip, int: r.int || '', status: r.status}; });
+    pfRules = (d.rules || []).map(function (r) { return {on: !!r.on, name: r.name || '', proto: r.proto, ext: r.ext, ip: r.ip, int: r.int || '', from: r.from || '', status: r.status}; });
     pfLoaded = true; pfDirty = false;
     $('pf-where').textContent = d.available
-      ? 'Forwarded from ' + (d.address || 'the Internet-side address (not known yet)') + ' to NAT network' + ((d.networks || []).length > 1 ? 's ' : ' ') + (d.networks || []).join(', ') + '.'
+      ? 'Forwarded from ' + (d.address || 'the Internet-side address (not known yet)') + ' to NAT network' + ((d.networks || []).length > 1 ? 's ' : ' ') + (d.networks || []).join(', ') + '.' + (d.wg_address ? ' WireGuard address: ' + d.wg_address + '.' : '')
       : 'Not available now: forwarding needs a NAT network behind this device (a router mode, or a NAT network next to bridged ones).';
     pfRender();
   }).then(null, function () { msg($('pf-msg'), 'Could not read the forwarding rules.', 'bad'); });
 }
+var PF_FIELDS = ['pf-name', 'pf-ext', 'pf-ip', 'pf-int'];
+var pfForm = addForm('pf', {what: 'rule', first: 'pf-name',
+  typed: function () { return anyTyped(PF_FIELDS) || ($('pf-proto').value || 'tcp') !== 'tcp' || $('pf-wg').checked || $('pf-nets').checked; },
+  reset: function () { emptyFields(PF_FIELDS); $('pf-proto').value = 'tcp'; $('pf-wg').checked = $('pf-nets').checked = false; }
+});
 $('pf-add').addEventListener('click', function () {
-  var out = $('pf-msg'), r = {on: true, name: $('pf-name').value.trim(), proto: $('pf-proto').value, ext: $('pf-ext').value.trim(), ip: $('pf-ip').value.trim(), int: $('pf-int').value.trim()};
+  var out = $('pf-msg'), r = {on: true, name: $('pf-name').value.trim(), proto: $('pf-proto').value, ext: $('pf-ext').value.trim(), ip: $('pf-ip').value.trim(), int: $('pf-int').value.trim(),
+    from: [$('pf-wg').checked ? 'wg' : '', $('pf-nets').checked ? 'nets' : ''].filter(Boolean).join(',')};
   var e = pfPorts(r.ext), tcp = r.proto !== 'udp', udp = r.proto !== 'tcp';
   if (!pfLoaded) return msg(out, 'The rules are not loaded yet.', 'bad');
   if (!/^[\x20-\x3a\x3c-\x7e]{0,32}$/.test(r.name)) return badField(out, $('pf-name'), 'Name: up to 32 printable ASCII characters, without “;”.');
@@ -735,16 +768,17 @@ $('pf-add').addEventListener('click', function () {
   if (r.int && (!/^\d{1,5}$/.test(r.int) || +r.int < 1 || +r.int + e[1] - e[0] > 65535)) return badField(out, $('pf-int'), 'Device port: 1–65535 (the range must fit), or empty for the external port.');
   if (+r.int === e[0]) r.int = '';
   if ((tcp && e[0] <= 80 && e[1] >= 80) || (tcp && e[0] <= 23 && e[1] >= 23) || (udp && e[0] <= 68 && e[1] >= 67)) return badField(out, $('pf-ext'), 'TCP 80 (web page), TCP 23 (Telnet) and UDP 67-68 (DHCP) stay with this device.');
+  if (r.from && e[0] <= 53 && e[1] >= 53) return badField(out, $('pf-ext'), 'Port 53 stays with this device (DNS) for WireGuard and the NAT networks.');
   if (pfRules.length >= 16) return msg(out, 'At most 16 rules.', 'bad');
   if (pfRules.some(function (x) { return pfOverlap(x, r); })) return badField(out, $('pf-ext'), 'That external port is already forwarded.');
   pfRules.push(r); pfDirty = true;
-  ['pf-name', 'pf-ext', 'pf-ip', 'pf-int'].forEach(function (id) { $(id).value = ''; });
-  pfRender(); msg(out, 'Added to the list: press Save to apply.');
+  pfForm.close(); pfRender(); msg(out, 'Added to the list: press Save to apply.');
 });
 $('pf-save').addEventListener('click', function () {
+  if (pfForm.pending()) return;
   var out = $('pf-msg'), body = new URLSearchParams();
   if (!pfLoaded) return msg(out, 'The rules are not loaded yet.', 'bad');
-  body.set('RULES', pfRules.map(function (r) { return [r.on ? 1 : 0, r.name, r.proto, r.ext, r.ip, r.int].join(';'); }).join('\n'));
+  body.set('RULES', pfRules.map(function (r) { return [r.on ? 1 : 0, r.name, r.proto, r.ext, r.ip, r.int].concat(r.from || []).join(';'); }).join('\n'));
   return postOK('/port_fwd_apply.html', body).then(function () {
     msg(out, pfRules.length ? 'Saved and applied: ' + pfRules.length + (pfRules.length === 1 ? ' rule.' : ' rules.') : 'Saved: no forwarding.', 'good');
     pfDirty = false;
@@ -770,6 +804,10 @@ function rtLoad() {
     rtRender();
   }).then(null, function () { msg($('rt-msg'), 'Could not read the routes.', 'bad'); });
 }
+var RT_FIELDS = ['rt-dest', 'rt-gw'];
+var rtForm = addForm('rt', {what: 'route', first: 'rt-dest',
+  typed: function () { return anyTyped(RT_FIELDS); }, reset: function () { emptyFields(RT_FIELDS); }
+});
 $('rt-add').addEventListener('click', function () {
   var out = $('rt-msg'), dest = $('rt-dest').value.trim(), gw = $('rt-gw').value.trim(), m = /^([\d.]+)\/(\d{1,2})$/.exec(dest);
   if (!rtLoaded) return msg(out, 'The routes are not loaded yet.', 'bad');
@@ -782,10 +820,10 @@ $('rt-add').addEventListener('click', function () {
   if (rtRoutes.length >= 16) return msg(out, 'At most 16 routes.', 'bad');
   if (rtRoutes.some(function (r) { return r.dest === dest; })) return badField(out, $('rt-dest'), dest + ' is already in the list.');
   rtRoutes.push({on: true, dest: dest, gateway: gw}); rtDirty = true;
-  $('rt-dest').value = ''; $('rt-gw').value = '';
-  rtRender(); msg(out, 'Added to the list: press Save to apply.');
+  rtForm.close(); rtRender(); msg(out, 'Added to the list: press Save to apply.');
 });
 $('rt-save').addEventListener('click', function () {
+  if (rtForm.pending()) return;
   var out = $('rt-msg'), body = new URLSearchParams();
   if (!rtLoaded) return msg(out, 'The routes are not loaded yet.', 'bad');
   body.set('ROUTES', rtRoutes.map(function (r) { return [r.on ? 1 : 0, r.dest, r.gateway].join(';'); }).join('\n'));
@@ -883,37 +921,85 @@ function dvSummary(d) {
   if (dvKeys(d.ip).length > 1) out.push(dvKeys(d.ip).map(function (n) { return d.ip[n]; }).join(', '));
   return out.join(' · ');
 }
+function dvNats() { var nat = {}; (state.addr_nets || []).forEach(function (x) { nat[x.n] = x.subnet; }); return nat; }
+/* the settings of one network, for the row of a listed device and for the form that adds one */
+function dvLine(d, n, id, nat, title, who, redraw, changed) {
+  var letter = d.acc.charAt(n - 1), line = document.createElement('div'), lab = document.createElement('span');
+  var ac = dvSelect(id + 'access' + n, letter === 'A' ? 'allow' : letter === 'B' ? 'block' : 'default', 'Access' + who);
+  line.className = 'dv-line'; lab.textContent = title; line.appendChild(lab); line.appendChild(ac);
+  ac.addEventListener('change', function () { d.acc = d.acc.slice(0, n - 1) + DV_LETTER[ac.value] + d.acc.slice(n); redraw(id + 'access' + n); });
+  if (nat[n]) {
+    var ip = dvInput(id + 'ip' + n, d.ip[n] || '', 15, 'Fixed address' + who);
+    ip.placeholder = nat[n];
+    ip.addEventListener('input', function () {
+      if (ip.value.trim()) { d.ip[n] = ip.value.trim(); delete d.off[n]; } else delete d.ip[n];
+    });
+    ip.addEventListener('change', changed);
+    line.appendChild(ip);
+  } else dvNote(line, 'addresses from the main router');
+  if (d.off[n]) {
+    var drop = document.createElement('button');
+    drop.type = 'button'; drop.id = id + 'drop' + n; drop.className = 'mini secondary'; drop.textContent = 'Forget address';
+    drop.addEventListener('click', function () { delete d.off[n]; redraw(id + 'access' + n); });
+    dvNote(line, dvOffText(n, d.off[n]), 'sub warn-text'); line.appendChild(drop);
+  }
+  return line;
+}
 /* the row with one line per network: the active ones and those the entry has settings for */
 function dvDetail(d, i, changed) {
-  var tr = document.createElement('tr'), td = document.createElement('td'), id = 'dv-r' + i + '-', nat = {}, act = dvActive(), n;
-  (state.addr_nets || []).forEach(function (x) { nat[x.n] = x.subnet; });
+  var tr = document.createElement('tr'), td = document.createElement('td'), id = 'dv-r' + i + '-', nat = dvNats(), act = dvActive(), n;
   tr.id = id + 'detail'; td.colSpan = 6; td.className = 'dv-detail'; tr.appendChild(td);
-  for (n = 1; n <= 7; n++) (function (n) {
-    var letter = d.acc.charAt(n - 1);
-    if (act.indexOf(n) < 0 && !nat[n] && letter === 'D' && !d.ip[n] && !d.off[n]) return;
-    var line = document.createElement('div'), lab = document.createElement('span'), who = ' of ' + (d.name || d.mac) + ' on network ' + n;
-    var ac = dvSelect(id + 'access' + n, letter === 'A' ? 'allow' : letter === 'B' ? 'block' : 'default', 'Access' + who);
-    line.className = 'dv-line'; lab.textContent = 'Network ' + n; line.appendChild(lab); line.appendChild(ac);
-    ac.addEventListener('change', function () { d.acc = d.acc.slice(0, n - 1) + DV_LETTER[ac.value] + d.acc.slice(n); dvRender(id + 'access' + n); });
-    if (nat[n]) {
-      var ip = dvInput(id + 'ip' + n, d.ip[n] || '', 15, 'Fixed address' + who);
-      ip.placeholder = nat[n];
-      ip.addEventListener('input', function () {
-        if (ip.value.trim()) { d.ip[n] = ip.value.trim(); delete d.off[n]; } else delete d.ip[n];
-      });
-      ip.addEventListener('change', changed);
-      line.appendChild(ip);
-    } else dvNote(line, 'addresses from the main router');
-    if (d.off[n]) {
-      var drop = document.createElement('button');
-      drop.type = 'button'; drop.id = id + 'drop' + n; drop.className = 'mini secondary'; drop.textContent = 'Forget address';
-      drop.addEventListener('click', function () { delete d.off[n]; dvRender(id + 'access' + n); });
-      dvNote(line, dvOffText(n, d.off[n]), 'sub warn-text'); line.appendChild(drop);
-    }
-    td.appendChild(line);
-  })(n);
+  for (n = 1; n <= 7; n++) {
+    if (act.indexOf(n) < 0 && !nat[n] && d.acc.charAt(n - 1) === 'D' && !d.ip[n] && !d.off[n]) continue;
+    td.appendChild(dvLine(d, n, id, nat, 'Network ' + n, ' of ' + (d.name || d.mac) + ' on network ' + n, dvRender, changed));
+  }
   return tr;
 }
+/* The form that adds a device. dvNew is what its lines per network edit. dvShown is what the fields for all networks
+ * held when they last took over: only a field edited since then replaces the values per network. */
+var dvNew, dvShown;
+function dvNewReset() {
+  dvNew = {acc: 'DDDDDDD', ip: {}, off: {}}; dvShown = {acc: 'default', ip: ''};
+  $('dv-scope').value = 'all'; $('dv-mixed').textContent = '';
+}
+function dvToPer() {
+  var acc = $('dv-access').value || 'default', ip = $('dv-ip').value.trim(), nat = dvNats();
+  if (acc !== dvShown.acc) dvNew.acc = new Array(8).join(DV_LETTER[acc]);
+  if (ip !== dvShown.ip) {
+    dvNew.ip = {};
+    /* an address belongs to one network; a wrong one goes to the first line that takes one, to be refused there */
+    if (ip) dvNew.ip[dvNetOf(ip) || dvActive().filter(function (n) { return nat[n]; })[0] || '?'] = ip;
+  }
+  $('dv-mixed').textContent = '';
+}
+function dvToAll() {
+  var act = dvActive(), keys = dvKeys(dvNew.ip), first = dvNew.acc.charAt((act[0] || 1) - 1);
+  var same = act.every(function (n) { return dvNew.acc.charAt(n - 1) === first; });
+  dvShown = {acc: !same || first === 'D' ? 'default' : first === 'A' ? 'allow' : 'block', ip: keys.length ? dvNew.ip[keys[0]] : ''};
+  $('dv-access').value = dvShown.acc; $('dv-ip').value = dvShown.ip;
+  $('dv-mixed').textContent = same && keys.length < 2 ? '' :
+    'The networks had different settings: Add now applies the Access and Fixed address shown here to all of them. Choose Per network to get the others back.';
+}
+/* the choice exists with two or more active networks */
+function dvScope() {
+  var act = dvActive(), sel = $('dv-scope'), box = $('dv-new'), nat = dvNats(), per;
+  if (act.length < 2) {
+    if (sel.value === 'per') dvToAll();
+    sel.value = 'all'; $('dv-mixed').textContent = '';
+  }
+  per = sel.value === 'per';
+  $('dv-scope-box').hidden = act.length < 2; $('dv-ip-box').hidden = per; $('dv-access-box').hidden = per; box.hidden = !per;
+  box.textContent = '';
+  if (per) act.forEach(function (n) {
+    var ssid = state.networks[n - 1].ssid;
+    var line = dvLine(dvNew, n, 'dv-new-', nat, 'Network ' + n + (ssid ? ' (' + ssid + ')' : ''), ' of the new device on network ' + n, function () {}, function () {});
+    box.appendChild(line);
+  });
+}
+var dvForm = addForm('dv', {what: 'device', first: 'dv-mac',
+  typed: function () { return anyTyped(['dv-mac', 'dv-name', 'dv-ip']) || ($('dv-access').value || 'default') !== 'default' || dvNew.acc !== 'DDDDDDD' || dvKeys(dvNew.ip).length > 0; },
+  reset: function () { emptyFields(['dv-mac', 'dv-name', 'dv-ip']); $('dv-access').value = 'default'; dvNewReset(); dvScope(); }
+});
 /* the address column of the compact row */
 function dvIpCell(cell, d, id) {
   var ips = dvKeys(d.ip);
@@ -985,7 +1071,7 @@ function dvRender(focus) {
 /* how much of the list is used: the number of devices and, from the device, the room in the settings */
 function dvUse() {
   var space = state.devices_space;
-  $('dv-use').textContent = dvList.length + (dvMax() ? ' of at most ' + dvMax() : '') + (dvList.length === 1 ? ' device' : ' devices') +
+  $('dv-use').textContent = dvList.length + (dvMax() ? ' of at most ' + dvMax() : '') + ((dvMax() || dvList.length) === 1 ? ' device' : ' devices') +
     (space === undefined ? '' : ', ' + space + '% of the settings space used by the saved list') +
     (state.devices_full ? ' (' + state.devices_full + ' devices always fit).' : '.');
 }
@@ -993,27 +1079,41 @@ function dvFill() {
   dvList = (state.devices || []).map(dvNorm);
   dvGone = {}; dvOpen = {};
   dvRender();
+  if (!dvNew) dvNewReset();
+  dvScope();
 }
 /* one device changed by the Status tab: the core has merged it in state.devices (dvMergeState); the list being edited gets the same change */
 P.on('devices', function (op, mac, name, ip, net, acc) {
   dvOne(dvList, !dvGone[mac], op, mac, name, ip, net, acc);
   dvRender();
 });
-$('dv-add').addEventListener('click', function () {
-  var out = $('dv-msg'), item = dvNorm({mac: $('dv-mac').value, name: $('dv-name').value, acc: new Array(8).join(DV_LETTER[$('dv-access').value || 'default'])});
-  dvSetIp(item, $('dv-ip').value);
-  var err = dvCheck(dvList.concat([item]));
-  if (err && err.i === dvList.length) return badField(out, $('dv-' + err.f), err.text);
-  dvList.push(item); delete dvGone[item.mac];
-  $('dv-mac').value = ''; $('dv-name').value = ''; $('dv-ip').value = ''; $('dv-access').value = 'default';
-  dvRender(); msg(out, 'Added to the list: press Save to apply.');
+$('dv-scope').addEventListener('change', function () {
+  if ($('dv-scope').value === 'per') dvToPer(); else dvToAll();
+  dvScope();
 });
-/* one entry of ACTION=devices: mac|name|access|addresses ("n=*" keeps a stored address not in use) */
+$('dv-add').addEventListener('click', function () {
+  var out = $('dv-msg'), per = $('dv-scope').value === 'per';
+  var item = dvNorm({mac: $('dv-mac').value, name: $('dv-name').value,
+    acc: per ? dvNew.acc : new Array(8).join(DV_LETTER[$('dv-access').value || 'default']), ip: per ? dvNew.ip : {}});
+  if (!per) dvSetIp(item, $('dv-ip').value);
+  var err = dvCheck(dvList.concat([item]));
+  if (err && err.i === dvList.length) {
+    var field = $(per && err.f === 'ip' ? 'dv-new-ip' + err.n : 'dv-' + err.f);
+    if (!field) {	/* an address and no line that takes one: back to the single field */
+      $('dv-scope').value = 'all'; dvToAll(); dvScope(); field = $('dv-ip');
+    }
+    return badField(out, field, err.text);
+  }
+  dvList.push(item); delete dvGone[item.mac];
+  if (dvAll(item.acc) === 'mixed' || dvKeys(item.ip).length > 1) dvOpen[item.mac] = true;
+  dvForm.close(); dvRender(); msg(out, 'Added to the list: press Save to apply.');
+});
 function dvItem(d) {
   var addr = dvKeys(d.ip).map(function (n) { return n + '=' + d.ip[n]; }).concat(dvKeys(d.off).map(function (n) { return n + '=*'; }));
   return [d.mac, d.name, dvAll(d.acc) === 'mixed' ? d.acc : dvAll(d.acc), addr.join(',')].join('|');
 }
 $('dv-save').addEventListener('click', function () {
+  if (dvForm.pending()) return;
   var out = $('dv-msg'), list = dvList.map(dvNorm), body = new URLSearchParams(), err = dvCheck(list);
   if (err) {
     if (err.i < list.length) {

@@ -116,7 +116,9 @@ meter{width:140px;height:14px;vertical-align:middle}
 #cl-table td.c-rate::before,#cl-table td.c-act::before,#cl-table td.c-conn::before{content:attr(data-label);display:block;font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
 #cl-table td.c-btn{text-align:left}#cl-table .acts{justify-content:flex-start}
 }
-#dv-list tr{cursor:default}#dv-list td{vertical-align:middle}#dv-list input:not([type=checkbox]),#dv-list select{padding:5px 8px;min-width:7em}#dv-list .check{margin:0}#dv-list .dv-line{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0}#dv-list td.dv-nets{white-space:nowrap}#dv-list td.dv-nets .check{display:inline-flex;margin:0 8px 0 0;font-weight:400}
+#dv-list tr{cursor:default}#dv-list td{vertical-align:middle}#dv-list input:not([type=checkbox]),#dv-list select{padding:5px 8px;min-width:7em}#dv-list .check{margin:0}.dv-line{display:grid;grid-template-columns:6em 9em minmax(0,1fr);gap:6px 10px;align-items:center;margin:4px 0}.dv-line small{margin:0}.dv-line>input{max-width:13em}.dv-line .warn-text,.dv-line>button{grid-column:2/-1;justify-self:start}.dv-line .field-err{grid-column:1/-1}
+.add-form .net-hd{padding:12px 14px}#dv-new .dv-line{grid-template-columns:minmax(0,14em) 9em minmax(0,1fr);margin:10px 0}#dv-new .dv-line>span{font-weight:600;overflow-wrap:anywhere}@media (max-width:560px){#dv-new .dv-line{grid-template-columns:1fr 1fr}#dv-new .dv-line>span{grid-column:1/-1}}
+#dv-list td.dv-nets{white-space:nowrap}#dv-list td.dv-nets .check{display:inline-flex;margin:0 8px 0 0;font-weight:400}
 button.mini{padding:3px 8px;font-size:.8rem;font-weight:500;margin:0 4px 4px 0}
 a.mini-link{display:inline-block;padding:3px 8px;font-size:.8rem;font-weight:500;border:1px solid var(--accent);border-radius:6px;color:var(--accent);text-decoration:none;margin:0 4px 4px 0}
 #grp-table td{vertical-align:middle}#grp-table .sub{font-family:inherit}.grp-acts{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}.grp-acts button.mini,.grp-acts a.mini-link{margin:0}

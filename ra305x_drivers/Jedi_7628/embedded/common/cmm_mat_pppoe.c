@@ -174,6 +174,8 @@ NDIS_STATUS dumpSesMacTb(
 {
 	SesMacMappingTable *pSesMacTable;
 	SesMacMappingEntry *pHead;
+	SesMacMappingEntry Entry;
+	int n;
 	int startIdx, endIdx;
 
 
@@ -197,13 +199,14 @@ NDIS_STATUS dumpSesMacTb(
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s():\n", __FUNCTION__));
 	for (; startIdx<= endIdx; startIdx++)
 	{
-		pHead = pSesMacTable->sesHash[startIdx];
-		while(pHead)
+		for (n = 0; ; n++)
 		{
+			MAT_ENTRY_COPY(pMatCfg, pSesMacTable->sesHash[startIdx], n, pHead, Entry);
+			if (!pHead)
+				break;
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("SesMac[%d]:\n", startIdx));
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\tsesID=%d,inMac=%02x:%02x:%02x:%02x:%02x:%02x,outMac=%02x:%02x:%02x:%02x:%02x:%02x,lastTime=0x%lx, pNext=%p\n",
-								pHead->sessionID, PRINT_MAC(pHead->inMacAddr), PRINT_MAC(pHead->outMacAddr), pHead->lastTime, pHead->pNext));
-			pHead = pHead->pNext;
+								Entry.sessionID, PRINT_MAC(Entry.inMacAddr), PRINT_MAC(Entry.outMacAddr), Entry.lastTime, Entry.pNext));
 		}
 	}
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\t----EndOfDump!\n"));
@@ -217,6 +220,8 @@ NDIS_STATUS dumpUidMacTb(MAT_STRUCT *pMatCfg, int hashIdx)
 {
 	UidMacMappingTable *pUidMacTable;
 	UidMacMappingEntry *pHead;
+	UidMacMappingEntry Entry;
+	int n;
 	int i;
 	int startIdx, endIdx;
 	
@@ -241,17 +246,18 @@ NDIS_STATUS dumpUidMacTb(MAT_STRUCT *pMatCfg, int hashIdx)
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s():\n", __FUNCTION__));
 	for (; startIdx<= endIdx; startIdx++)
 	{
-		pHead = pUidMacTable->uidHash[startIdx];
-		while(pHead)
+		for (n = 0; ; n++)
 		{
+			MAT_ENTRY_COPY(pMatCfg, pUidMacTable->uidHash[startIdx], n, pHead, Entry);
+			if (!pHead)
+				break;
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("UidMac[%d]:\n", startIdx));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\tisSrv=%d, uIDAddbyUs=%d, Mac=%02x:%02x:%02x:%02x:%02x:%02x, lastTime=0x%lx, pNext=%p\n", 
-									pHead->isServer, pHead->uIDAddByUs, PRINT_MAC(pHead->macAddr), pHead->lastTime, pHead->pNext));
+									Entry.isServer, Entry.uIDAddByUs, PRINT_MAC(Entry.macAddr), Entry.lastTime, Entry.pNext));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\tuIDStr="));
 			for(i=0; i< PPPOE_DIS_UID_LEN; i++)
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%02x", pHead->uIDStr[i]));
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%02x", Entry.uIDStr[i]));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\n"));
-			pHead = pHead->pNext;
 		}
 	}
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\t----EndOfDump!\n"));

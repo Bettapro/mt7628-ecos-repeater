@@ -203,7 +203,7 @@
 <select id="net-count" class="short"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select>
 <div id="net-list"></div>
 <div class="row actions"><button type="submit" id="apply">Save &amp; restart</button></div>
-<small>Saves the uplink settings above and the Wi-Fi networks, then restarts (about one minute). Keep a way back: a NAT network's address, the rescue address <span class="rescue-now">192.168.11.1</span>, or WireGuard.</small>
+<small>Saves the uplink settings above and the Wi-Fi networks, then restarts (about one minute). Keep a way back: a NAT network's address, the rescue address (<span class="rescue-now">192.168.11.1</span>), or WireGuard.</small>
 <p id="setup-msg" class="msg" role="status" aria-live="polite"></p>
 <small>Filter traffic between the NAT networks: <a href="#firewall">Traffic rules</a> below.</small>
 <h3>Speed limit per client</h3>
@@ -303,7 +303,7 @@
 <h3>Rescue address</h3>
 <label for="rescue-addr">Address/prefix</label>
 <input id="rescue-addr" aria-describedby="rescue-addr-hint" maxlength="18" autocomplete="off" spellcheck="false" placeholder="192.168.11.1/24">
-<small id="rescue-addr-hint">Always present next to the address above (currently <span class="rescue-now">192.168.11.1</span>): set a client to a fixed address in that range to reach the page. Empty: 192.168.11.1/24.</small>
+<small id="rescue-addr-hint">Present next to the address above, unless a NAT network has its range (currently <span class="rescue-now">192.168.11.1</span>): set a client to a fixed address in that range to reach the page. Empty: 192.168.11.1/24.</small>
 <label for="rescue-wait">Without a DHCP lease</label>
 <select id="rescue-wait" aria-describedby="rescue-wait-hint">
 <option value="now">Use the rescue address at once</option>
@@ -334,19 +334,29 @@
 <tbody id="dv-list"><tr><td colspan="6">No devices.</td></tr></tbody>
 </table>
 </div>
-<h3>Add a device</h3>
+<small id="dv-ip-hint">Fixed address: used only where this device hands out addresses (router and gateway modes, NAT networks); the address must be in one of those networks. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Block: refused on the networks open to everyone. Allow: counts on the “Only the allowed devices” networks. Also from the client list in the Status tab.</small>
+<div class="row actions"><button type="button" id="dv-open" class="secondary" aria-expanded="false" aria-controls="dv-form">Add a device</button><button type="button" id="dv-save">Save devices</button></div>
+<div class="net-box add-form" id="dv-form" role="group" aria-labelledby="dv-form-h" hidden>
+<div class="net-hd"><span class="net-name" id="dv-form-h">New device</span></div>
+<div class="net-body">
 <div class="grid2">
 <div><label for="dv-mac">Device MAC</label>
 <input id="dv-mac" maxlength="17" autocomplete="off" spellcheck="false" placeholder="aa:bb:cc:dd:ee:ff"></div>
 <div><label for="dv-name">Name (optional)</label>
 <input id="dv-name" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Living room TV"></div>
-<div><label for="dv-ip">Fixed address (optional)</label>
+<div id="dv-scope-box" hidden><label for="dv-scope">Networks</label>
+<select id="dv-scope" aria-describedby="dv-scope-hint"><option value="all">All networks</option><option value="per">Per network</option></select>
+<small id="dv-scope-hint">All networks: one access and one address for the device. Per network: set them one by one, here or later on the device in the list.</small></div>
+<div id="dv-ip-box"><label for="dv-ip">Fixed address (optional)</label>
 <input id="dv-ip" aria-describedby="dv-ip-hint" maxlength="15" autocomplete="off" spellcheck="false" placeholder="10.0.1.50"></div>
-<div><label for="dv-access">Access</label>
+<div id="dv-access-box"><label for="dv-access">Access</label>
 <select id="dv-access"><option value="default">Default</option><option value="allow">Allow</option><option value="block">Block</option></select></div>
 </div>
-<div class="row actions"><button type="button" id="dv-add" class="secondary">Add</button><button type="button" id="dv-save">Save devices</button></div>
-<small id="dv-ip-hint">Fixed address: used only where this device hands out addresses (router and gateway modes, NAT networks); the address must be in one of those networks. With a bridged (repeated) network the main router hands out the addresses: reserve them there. Block: refused on the networks open to everyone. Allow: counts on the “Only the allowed devices” networks. Access and address apply to every network; Per network sets them one by one. Also from the client list in the Status tab.</small>
+<div id="dv-new" hidden></div>
+<small id="dv-mixed" class="warn-text" role="status"></small>
+<div class="row actions"><button type="button" id="dv-add">Add</button><button type="button" id="dv-cancel" class="secondary">Cancel</button></div>
+</div>
+</div>
 <p id="dv-msg" class="msg" role="status" aria-live="polite"></p>
 </fieldset>
 </details>
@@ -420,6 +430,10 @@
 <p class="lead">Connections from the Internet side to a port of this device go to a device in one of its NAT networks. Applied at once and saved, without a restart.</p>
 <p id="pf-where" class="hint"></p>
 <ul id="pf-list" class="plain"><li>Loading…</li></ul>
+<div class="row actions"><button type="button" id="pf-open" class="secondary" aria-expanded="false" aria-controls="pf-form">Add a rule</button><button type="button" id="pf-save">Save</button></div>
+<div class="net-box add-form" id="pf-form" role="group" aria-labelledby="pf-form-h" hidden>
+<div class="net-hd"><span class="net-name" id="pf-form-h">New rule</span></div>
+<div class="net-body">
 <div class="grid2">
 <div><label for="pf-name">Name (optional)</label>
 <input id="pf-name" maxlength="32" autocomplete="off" spellcheck="false" placeholder="NAS"></div>
@@ -432,14 +446,25 @@
 <div><label for="pf-int">Device port (optional)</label>
 <input id="pf-int" pattern="\s*\d{1,5}\s*" maxlength="5" autocomplete="off" inputmode="numeric" placeholder="the external port"></div>
 </div>
-<small id="pf-ip-hint">The device must be in a NAT network of this device: give it a fixed address with a DHCP reservation. A port range keeps its length (6000-6010 to port 7000 is 7000-7010). TCP 80 and 23 and UDP 67-68 stay with this device. Up to 16 rules.</small>
-<div class="row actions"><button type="button" id="pf-add" class="secondary">Add</button><button type="button" id="pf-save">Save</button></div>
+<small id="pf-ip-hint">The device must be in a NAT network of this device: give it a fixed address in the Devices section. A port range keeps its length (6000-6010 to port 7000 is 7000-7010). TCP 80 and 23 and UDP 67-68 stay with this device. Up to 16 rules.</small>
+<fieldset aria-describedby="pf-from-hint"><legend>Also accept connections from</legend>
+<label class="check"><input type="checkbox" id="pf-wg"> WireGuard</label>
+<label class="check"><input type="checkbox" id="pf-nets"> The other NAT networks</label>
+<small id="pf-from-hint">WireGuard: connect to this device's WireGuard address. The other NAT networks: for devices in a different NAT network than the target; connect to this device's address in their own network or on the Internet side. Two devices in the same network do not use the rule: connect directly to the target's address, which works unless that network isolates its clients. Port 53 cannot be used with these choices.</small>
+</fieldset>
+<div class="row actions"><button type="button" id="pf-add">Add</button><button type="button" id="pf-cancel" class="secondary">Cancel</button></div>
+</div>
+</div>
 <p id="pf-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 
 <details class="pane" aria-labelledby="h-routes" id="routes"><summary><h2 id="h-routes">Static routes</h2></summary>
 <p class="lead">Networks reached through another router on a network this device is connected to. Applied at once and saved, without a restart.</p>
 <ul id="rt-list" class="plain"><li>Loading…</li></ul>
+<div class="row actions"><button type="button" id="rt-open" class="secondary" aria-expanded="false" aria-controls="rt-form">Add a route</button><button type="button" id="rt-save">Save</button></div>
+<div class="net-box add-form" id="rt-form" role="group" aria-labelledby="rt-form-h" hidden>
+<div class="net-hd"><span class="net-name" id="rt-form-h">New route</span></div>
+<div class="net-body">
 <div class="grid2">
 <div><label for="rt-dest">Destination network</label>
 <input id="rt-dest" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.9.0.0/16"></div>
@@ -447,7 +472,9 @@
 <input id="rt-gw" aria-describedby="rt-gw-hint" maxlength="15" autocomplete="off" spellcheck="false" placeholder="192.168.1.2"></div>
 </div>
 <small id="rt-gw-hint">The gateway must be on a network this device is directly connected to; a route waits until it is reachable. Up to 16 routes.</small>
-<div class="row actions"><button type="button" id="rt-add" class="secondary">Add</button><button type="button" id="rt-save">Save</button></div>
+<div class="row actions"><button type="button" id="rt-add">Add</button><button type="button" id="rt-cancel" class="secondary">Cancel</button></div>
+</div>
+</div>
 <p id="rt-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 </div>
@@ -490,6 +517,7 @@
 <label for="wg-psk">Preshared key (optional)</label>
 <input id="wg-psk" aria-describedby="wg-psk-hint" type="password" maxlength="44" autocomplete="off" spellcheck="false">
 <small id="wg-psk-hint">Leave empty for none.</small>
+<label class="check" id="wg-psk-remove-box" hidden><input type="checkbox" id="wg-psk-remove"> Remove the preshared key</label>
 <label class="check"><input type="checkbox" id="wg-wss" aria-describedby="wg-wss-hint"> Carry WireGuard over HTTPS (wstunnel, TCP 443)</label>
 <small id="wg-wss-hint">For networks that block UDP. The server must run wstunnel and forward to the server port above. Without a session for 3 minutes, UDP and HTTPS are tried in turn.</small>
 <div id="wg-wss-fields">

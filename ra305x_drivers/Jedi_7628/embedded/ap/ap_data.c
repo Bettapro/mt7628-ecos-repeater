@@ -3486,9 +3486,9 @@ INT ap_rx_foward_handle(RTMP_ADAPTER *pAd, struct wifi_dev *wdev, PNDIS_PACKET p
 
 	if (pHeader802_3[0] & 0x01) 
 	{
-		if ((pMbss->StaCount > 1)
-		) {
-			/* forward the M/Bcast packet back to air if connected STA > 1 */
+		if ((pMbss->StaCount > 1) && (pMbss->IsolateInterStaTraffic != 1)) {
+			/* forward the M/Bcast packet back to air if connected STA > 1; not between
+			 * isolated clients, it carries names and lets one fake ARP or DHCP answers */
 			to_air = TRUE;
 		}
 	}

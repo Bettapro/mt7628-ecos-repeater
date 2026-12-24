@@ -7,6 +7,7 @@
 
 #define WSS_GIVE_UP	180
 #define UDP_GIVE_UP	180
+#define WSS_STABLE	60	/* seconds: a WSS connection that lasted this long was a good one */
 
 enum { WG_T_STAY, WG_T_TO_UDP, WG_T_TO_WSS };
 
@@ -39,6 +40,15 @@ static inline int wg_transport_step(wg_transport *t, long now, int wss, int sess
 		return WG_T_STAY;
 	t->idle = 0; /* also when the change fails: it is tried again only after as long */
 	return wss ? WG_T_TO_UDP : WG_T_TO_WSS;
+}
+
+/* seconds before the next WSS attempt: 5, 10, 20, 40, then 60. fails: attempts failed, or
+ * connections dropped soon and without a handshake, since the last good connection */
+static inline int wg_wss_wait(int *fails)
+{
+	int s = *fails < 4 ? 5 << *fails : 60;
+	(*fails)++;
+	return s;
 }
 
 #endif

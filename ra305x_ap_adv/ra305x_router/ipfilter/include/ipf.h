@@ -102,7 +102,7 @@ extern	void	printbuf __P((char *, int, int));
 extern	char	*iphostname __P((int, void *));
 extern	struct ipstate *printstate __P((struct ipstate *, int));
 extern	void	printnat __P((struct ipnat *, int));
-extern	void	printactivenat __P((struct nat *, int));
+extern	void	printactivenat __P((struct nat *, int, int));
 
 #if SOLARIS
 extern	int	inet_aton __P((const char *, struct in_addr *));

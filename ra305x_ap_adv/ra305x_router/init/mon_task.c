@@ -383,6 +383,12 @@ static void mon_main(void)
 			if (cmd2 & MOD_NAT)
 			{
 				NAT_flush(wancmd);
+				{
+					/* port forwarding from the tunnel and between the NAT networks
+					 * does not need the uplink (init/port_fwd.c) */
+					extern void pf_nat_resync(void);
+					pf_nat_resync();
+				}
 			}
 #endif
 #if (MODULE_FW == 1)

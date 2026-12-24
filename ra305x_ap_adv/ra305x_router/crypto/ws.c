@@ -65,6 +65,8 @@ long ws_parse(const uint8_t *b, size_t len, size_t cap, int *op, size_t *off, si
 {
 	if (len < 2) return 0;
 	if (b[1] & 0x80) return -1; /* servidor nao mascara */
+	/* control frame (RFC 6455, 5.5): never fragmented, 125 bytes at most; the pong is built in a small buffer */
+	if ((b[0] & 8) && (!(b[0] & 0x80) || b[1] > 125)) return -1;
 	uint64_t n = b[1] & 0x7f;
 	size_t o = 2;
 	if (n == 126) {

@@ -44,6 +44,14 @@ volatile int cfg_user_unsaved;	/* as cfg/cfg_prof.c: set by a save that fails, c
 static int saves;
 static int CFG_save_user(void) { saves++; cfg_user_unsaved = save_fail != 0; return save_fail ? -1 : 0; }
 int group_restart_pending(void) { return 0; }
+static unsigned long up_ip, up_mask; static int cable_loop; static unsigned up_overlap;
+int net_extra_upstream(unsigned long *ip, unsigned long *mask) { *ip = up_ip; *mask = up_mask; return up_ip != 0; }
+int net_extra_same_range(unsigned long ip, unsigned long mask, unsigned long ip2, unsigned long mask2) { return ((ip ^ ip2) & mask & mask2) == 0; }
+unsigned net_extra_upstream_overlap(void) { return up_overlap; }
+int bdg_cable_loop(void) { return cable_loop; }
+#define NET_EXTRA_MAX 7
+/* RESCUE_NET */
+int net_extra_rescue_net(unsigned long ip, unsigned long mask) { return net_extra_rescue_net_in(!strcmp(cfg[CFG_SYS_OPMODE],"3"), ip, mask); }
 void group_cfg_lock(void) {}
 void group_cfg_unlock(void) {}
 void group_cfg_precommit(void) {}
@@ -65,7 +73,6 @@ unsigned long led_gpio1_mode(void) { return test_gpio1; }
 #define BTN_FUNC_HOST_TEST
 #include "btn_func.c"
 unsigned long btn_gpio1_mode(void) { return test_gpio1; }
-void btn_reload(void) {}
 /* devices list: keys of init/wifi_acl.c not named by the code under test get numbers of their own */
 #define WIFI_ACL_HOST_TEST
 #ifndef CFG_SYS_DEV1
@@ -219,6 +226,18 @@ static char drv_log[16][48];
 void wlan_apply_runtime(void) { applies++; }
 void DHCPD_reservations_reload(void) { reloads++; }
 int wlan_drv_set(const char *ifn, const char *cmd) { if (drv_n < 16) snprintf(drv_log[drv_n], sizeof drv_log[0], "%s %s", ifn, cmd); drv_n++; return 0; }
+/* traffic and forwarding rules: the host parts of init/fw_rules.c and init/port_fwd.c. Their keys
+ * share the slots of the other settings: the two handlers read and write nothing else */
+#define FW_RULES_HOST_TEST
+#include "fw_rules.c"
+#define PORT_FWD_HOST_TEST
+#include "port_fwd.c"
+#define FW_RULE_CFG(i) (1+(i))
+#define PF_CFG(i) (101+(i))
+void fw_rules_reload(void) { applies++; }
+void pf_reload(void) { applies++; }
+void sched_led_apply(void) { applies++; }
+void btn_reload(void) { applies++; }
 /* POOL_PARSE */
 /* IMPLEMENTATION */
 static int wifi_ui_restart(void) { return 0; }
@@ -232,6 +251,11 @@ static void setup(const char *mode) {
  for(i=0;i<256;i++)strcpy(cfg[i],"original");
  sets=0;fail_at=-1;output[0]=0;wifi_ui_busy=0;save_fail=0;test_group_wait=0;test_shared_nets=0;cfg_user_unsaved=0;commit_rc=1;saves=0;HTTPD_reconf=0;reboots=0;applies=reloads=drv_n=0;req_net=0;memset(req_mac,0,6);
 }
+/* a request refused at any of its writes: the settings all as before, nothing saved, no restart; k = the write that fails */
+static char cfg_before[256][256];
+#define UNDONE(SETUP, CALL) do{int k_,j_;for(k_=1;k_<200;k_++){SETUP;memcpy(cfg_before,cfg,sizeof cfg);fail_at=k_;CALL;if(!strcmp(output,"OK"))break;\
+ if(strcmp(output,"ERROR: settings could not be applied")){fprintf(stderr,"%s: %s\n",#CALL,output);abort();}for(j_=0;j_<256;j_++)assert(!strcmp(cfg[j_],cfg_before[j_]));assert(!saves&&!reboots&&!applies);}\
+ assert(k_>1&&k_<200&&sets==k_-1);}while(0)
 /* the request's items: name, value, name, value ... (a NULL value is an item without a value; query(NULL) = no items) */
 static void query_(const char *k, ...) {
  va_list ap; int i = 0; const char *v;
@@ -411,6 +435,68 @@ int main(void) {
  strcpy(cfg[CFG_WLN_BssidNum],"2");CGI_wifi_state(&post);assert(strstr(output,"\"isolate\":0,\"hidden\":1,"));
  S1("cable");strcpy(cfg[CFG_WLN_HideSSID],"1;1;0;0;0;0;0");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("HIDDEN1","0");CGI_setup_apply(&post);assert(!strcmp(cfg[CFG_WLN_HideSSID],"0;1;0;0;0;0;0"));
  S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("HIDDEN1","yes");CGI_setup_apply(&post);assert(strstr(output,"HIDDEN1 must be 0 or 1"));assert(sets==0);
+ /* a NAT network in the range of the main router's network: refused on its address, while the uplink stays the same */
+#define UPNET(ssid,address) do{S1("wifi");strcpy(cfg[CFG_WLN_ApCliSsid],"AP31");Q("UPLINK_SSID",ssid);Q("UPLINK_SECURITY","wpa2");Q("UPLINK_PASSWORD","uplink-pass-1");Q("TYPE1","nat");Q("ADDRESS1",address);CGI_setup_apply(&post);}while(0)
+ up_ip=inet_addr("192.168.11.37");up_mask=inet_addr("255.255.255.0");
+ UPNET("AP31","192.168.11.1/24");assert(!strncmp(output,"ERROR: ADDRESS1 is in the range of the main router's network",60));assert(strstr(output,"10.0.1.1/24"));assert(sets==0);
+ UPNET("AP31","192.168.0.1/16");assert(strstr(output,"ERROR: ADDRESS1 is"));assert(sets==0);
+ UPNET("AP31","192.168.12.1/24");assert(!strcmp(output,"OK"));
+ UPNET("other","192.168.11.1/24");assert(!strcmp(output,"OK"));
+ S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));
+ S1("cable");strcpy(cfg[CFG_WLN_ApCliEnable],"0");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(strstr(output,"ERROR: ADDRESS1 is"));assert(sets==0);
+ up_ip=inet_addr("10.0.1.37");UPNET("AP31","10.0.1.1/24");assert(strstr(output,"ERROR: ADDRESS1 is")&&strstr(output,"192.168.101.1/24"));
+ up_ip=0;UPNET("AP31","192.168.11.1/24");assert(!strcmp(output,"OK"));
+ cable_loop=1;up_overlap=6;CGI_wifi_state(&post);assert(strstr(output,"\"cable_loop\":1,\"net_overlap\":6"));cable_loop=0;up_overlap=0;
+ puts("PASS: NAT network in the main router's range refused at save, network conflicts in the state");
+ /* the rescue address and a NAT network, every mode: refused in all the saves, whichever comes second */
+#define RESNET(rescue,type,address) do{S1("cable");strcpy(cfg[CFG_SYS_RESCUE_IP],rescue);Q("TYPE1",type);if(!strcmp(type,"nat"))Q("ADDRESS1","10.0.1.1/24");values[2]="2";Q("SSID2","iot");Q("SECURITY2","open");Q("TYPE2","nat");Q("ADDRESS2",address);CGI_setup_apply(&post);}while(0)
+ RESNET("","bridge","192.168.11.1/24");assert(!strcmp(output,"ERROR: ADDRESS2 is in the range of the rescue address 192.168.11.1/24: choose another range for network 2, or change the rescue address first"));assert(sets==0);
+ RESNET("","bridge","192.168.0.1/16");assert(strstr(output,"ERROR: ADDRESS2 is in the range of the rescue"));assert(sets==0);
+ RESNET("10.9.0.1/16","bridge","10.9.8.1/24");assert(strstr(output,"rescue address 10.9.0.1/16:"));assert(sets==0);
+ RESNET("10.9.0.1/16","bridge","192.168.11.1/24");assert(!strcmp(output,"OK"));
+ RESNET("","bridge","192.168.12.1/24");assert(!strcmp(output,"OK"));
+ /* no bridged network: gateway mode (cable), then router mode (Wi-Fi uplink); the LAN may have that range */
+#define ROUTED(up,rescue,lan,address) do{S1(up);if(!strcmp(up,"wifi")){Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","open");Q("ETHERNET","net1");}strcpy(cfg[CFG_SYS_RESCUE_IP],rescue);Q("TYPE1","nat");Q("ADDRESS1",lan);values[2]="2";Q("SSID2","iot");Q("SECURITY2","open");Q("TYPE2","nat");Q("ADDRESS2",address);CGI_setup_apply(&post);}while(0)
+ for(int w=0;w<2;w++){const char *up=w?"wifi":"cable";
+  ROUTED(up,"","10.0.1.1/24","192.168.11.1/24");assert(!strcmp(output,"ERROR: ADDRESS2 is in the range of the rescue address 192.168.11.1/24: choose another range for network 2, or change the rescue address first"));assert(sets==0);
+  ROUTED(up,"10.9.0.1/16","10.0.1.1/24","10.9.8.1/24");assert(strstr(output,"rescue address 10.9.0.1/16:"));assert(sets==0);
+  ROUTED(up,"","10.0.1.1/24","10.0.2.1/24");assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_OPMODE],w?"2":"1"));
+  ROUTED(up,"","192.168.11.1/24","10.0.2.1/24");assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_LAN_IP],"192.168.11.1"));
+  ROUTED(up,"","192.168.0.1/16","10.0.2.1/24");assert(!strcmp(output,"OK"));	/* wider than the rescue range */
+  ROUTED(up,"192.168.11.1/16","192.168.11.5/24","192.168.12.1/24");assert(!strcmp(output,"OK"));	/* the LAN has its range: never added */
+ }
+ /* bridged: network 1 as NAT counts too */
+ S1("wifi");Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","open");Q("ETHERNET","internet");strcpy(cfg[CFG_SYS_RESCUE_IP],"");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(strstr(output,"ERROR: ADDRESS1 is in the range of the rescue"));assert(sets==0);
+ /* networks_apply: router mode only */
+#define NETRES(rescue,lan,address) do{NETSETUP();strcpy(cfg[CFG_SYS_RESCUE_IP],rescue);strcpy(cfg[CFG_LAN_IP],lan);Q("COUNT","2");Q("SSID2","iot");Q("SECURITY2","open");Q("ADDRESS2",address);CGI_networks_apply(&post);}while(0)
+ NETRES("","10.0.1.1","192.168.11.1/24");assert(!strcmp(output,"ERROR: ADDRESS2 is in the range of the rescue address 192.168.11.1/24: choose another range for network 2, or change the rescue address first"));assert(sets==0);
+ NETRES("10.9.0.1/16","10.0.1.1","192.168.11.1/24");assert(!strcmp(output,"OK"));
+ NETRES("","192.168.11.1","10.0.2.1/24");assert(!strcmp(output,"OK"));
+ NETRES("192.168.11.1/16","192.168.11.5","192.168.12.1/24");assert(!strcmp(output,"OK"));
+ /* wifi_apply: a change of mode keeps the NAT networks saved */
+#define MODERES(mode,from,net1,net2,lan) do{setup(mode);strcpy(cfg[CFG_SYS_OPMODE],from);strcpy(cfg[CFG_SYS_RESCUE_IP],"");strcpy(cfg[CFG_WLN_BssidNum],"2");strcpy(cfg[CFG_SYS_NET1_IP],net1);strcpy(cfg[CFG_SYS_NET2_IP],net2);if(lan){names[8]="LAN_ADDRESS";values[8]=lan;}CGI_wifi_apply(&post);}while(0)
+ {static const char *const modes[][3]={{"ap","1","2"},{"repeater","1","2"},{"router","1","3"},{"gateway","2","3"}};
+ for(int k=0;k<4;k++)for(int w=1;w<3;w++){
+  MODERES(modes[k][0],modes[k][w],"","192.168.11.1/24",k==3?"10.0.1.1/24":(char *)0);
+  assert(!strcmp(output,"ERROR: network 2 is in the range of the rescue address 192.168.11.1/24: change the range of network 2, or the rescue address, before the mode"));assert(sets==0&&!saves&&!reboots);
+  MODERES(modes[k][0],modes[k][w],"","10.0.2.1/24",(char *)0);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_IP],"10.0.2.1/24"));
+ }}
+ MODERES("gateway","3","192.168.11.1/24","10.0.2.1/24","192.168.11.1/24");assert(!strcmp(output,"OK"));	/* network 1 becomes the LAN */
+ MODERES("router","3","192.168.11.1/24","10.0.2.1/24",(char *)0);assert(!strcmp(output,"OK"));	/* the LAN is 10.0.1.1/24: its old range as a NAT network does not count */
+ MODERES("router","3","","10.0.2.1/24","192.168.11.1/24");assert(!strcmp(output,"OK"));
+ MODERES("repeater","2","192.168.11.1/24","",(char *)0);assert(starts("ERROR: network 1 is in the range of the rescue"));assert(sets==0);	/* NAT again */
+ MODERES("ap","3","","192.168.11.1/24",(char *)0);assert(!strcmp(output,"OK"));	/* same mode: an old conflict does not stop this form */
+#define RESCUEM(mode,lan,address) do{setup("ap");strcpy(cfg[CFG_SYS_OPMODE],mode);strcpy(cfg[CFG_WLN_ApCliEnable],"1");strcpy(cfg[CFG_LAN_IP],lan);strcpy(cfg[CFG_WLN_BssidNum],"2");strcpy(cfg[CFG_SYS_NET1_IP],"");strcpy(cfg[CFG_SYS_NET2_IP],"192.168.11.9/24");query("ACTION","rescue","ADDRESS",address);sys_actions(&post);}while(0)
+ for(int k=1;k<=3;k++){const char *mode=k==1?"1":k==2?"2":"3";
+#define RESCUE(address) RESCUEM(mode,"10.0.1.1",address)
+ RESCUE("192.168.11.7/24");assert(!strcmp(output,"ERROR: ADDRESS: the rescue address 192.168.11.7/24 is in the range of network 2: choose another rescue address, or change the range of network 2 first"));assert(sets==0);
+ RESCUE("");assert(strstr(output,"rescue address 192.168.11.1/24 is in the range of network 2"));assert(sets==0);
+ RESCUE("192.168.12.1/24");assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_RESCUE_IP],"192.168.12.1/24"));
+ /* the range of the LAN, router modes: accepted */
+ RESCUEM(mode,"10.9.0.1","10.9.0.1/24");assert(!strcmp(output,"OK"));
+ RESCUEM(mode,"192.168.5.1","192.168.0.1/16");assert(k==3?starts("ERROR: ADDRESS: the rescue"):!strcmp(output,"OK"));
+ }
+ puts("PASS: rescue address and NAT network in the same range refused at every save and change of mode, the LAN may have it");
  reboots=0;
  S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(reboots==1);
  assert(!strcmp(cfg[CFG_SYS_OPMODE],"1"));assert(!strcmp(cfg[CFG_LAN_IP],"192.168.11.1"));assert(!strcmp(cfg[CFG_LAN_DHCPD_EN],"1"));assert(!strcmp(cfg[CFG_WLN_ApCliEnable],"0"));assert(!strcmp(cfg[CFG_SYS_NET1_IP],""));
@@ -439,7 +525,7 @@ int main(void) {
  S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("SCHED1","08:00-22:00");CGI_setup_apply(&post);assert(strstr(output,"network 1"));assert(sets==0);
  S1("cable");Q("TYPE1","nat");Q("ADDRESS1","10.8.0.1/24");strcpy(cfg[CFG_SYS_WG_ADDR],"10.8.0.30/24");CGI_setup_apply(&post);assert(strstr(output,"WireGuard"));assert(sets==0);
  /* VLAN per bridged network (cable uplink only) */
-#define V3(t2,t3) do{S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");values[2]="3";Q("SSID2","house");Q("SECURITY2","open");Q("TYPE2",t2);if(!strcmp(t2,"nat"))Q("ADDRESS2","10.0.2.1/24");Q("SSID3","iot");Q("SECURITY3","open");Q("TYPE3",t3);if(!strcmp(t3,"nat"))Q("ADDRESS3","10.0.3.1/24");}while(0)
+#define V3(t2,t3) do{S1("cable");Q("TYPE1","nat");Q("ADDRESS1","10.0.1.1/24");values[2]="3";Q("SSID2","house");Q("SECURITY2","open");Q("TYPE2",t2);if(!strcmp(t2,"nat"))Q("ADDRESS2","10.0.2.1/24");Q("SSID3","iot");Q("SECURITY3","open");Q("TYPE3",t3);if(!strcmp(t3,"nat"))Q("ADDRESS3","10.0.3.1/24");}while(0)
  V3("bridge","bridge");Q("VLAN2","10");Q("VLAN3","4094");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_OPMODE],"3"));
  assert(!strcmp(cfg[CFG_SYS_NET2_VLAN],"10"));assert(!strcmp(cfg[CFG_SYS_NET3_VLAN],"4094"));
  assert(!strcmp(cfg[CFG_SYS_NET4_VLAN],""));assert(!strcmp(cfg[CFG_SYS_NET5_VLAN],""));assert(!strcmp(cfg[CFG_SYS_NET6_VLAN],""));assert(!strcmp(cfg[CFG_SYS_NET7_VLAN],""));
@@ -485,6 +571,33 @@ int main(void) {
  NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"3");strcpy(cfg[CFG_SYS_NET2_VLAN],"10");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("VLAN2","20");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_VLAN],"10"));assert(!strcmp(cfg[CFG_SYS_NET3_VLAN],"original"));
  puts("PASS: VLAN per bridged network (cable uplink, reserved 1/2, range, duplicates, NAT/Wi-Fi refused, past COUNT cleared, state, networks_apply keeps it)");
  fail_at=5;S1("cable");fail_at=5;Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");strcpy(cfg[CFG_SYS_OPMODE],"2");CGI_setup_apply(&post);assert(strstr(output,"could not"));assert(!strcmp(cfg[CFG_SYS_OPMODE],"2"));assert(reboots==0);
+ /* a write that fails halfway: every value goes back */
+ UNDONE(WG("1","10.8.0.30/24",WGK,"br.example","51820","25",WGK);Q("DNS","9.9.9.9");Q("WATCHDOG","30");Q("TRANSPORT","wss");Q("WSS_PATH","/x");Q("WSS_NAME","a.example");Q("WSS_KEY","00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"),CGI_wg_apply(&post));
+ UNDONE(SU("uname","version"),CGI_startup_apply(&post));
+ UNDONE(NETSETUP();Q("COUNT","3");Q("SSID2","guest");Q("SECURITY2","wpa2");Q("PASSWORD2","guest-pass-1");Q("ADDRESS2","10.0.2.1/24");Q("POOL2","10.0.2.20-10.0.2.60");Q("SSID3","iot");Q("SECURITY3","open"),CGI_networks_apply(&post));
+ UNDONE(setup("ap");query("ACTION","time","TZ","60","NTP","time.example"),sys_actions(&post));
+ UNDONE(setup("ap");query("ACTION","logging","SERIAL","10","DRIVER","1"),sys_actions(&post));
+ UNDONE(setup("ap");strcpy(cfg[CFG_WLN_Channel],"13");query("ACTION","region","COUNTRY","US"),sys_actions(&post));
+ UNDONE(setup("ap");query("ACTION","address","MODE","auto"),sys_actions(&post));
+ UNDONE(setup("ap");query("ACTION","address","MODE","static","IP","10.1.1.5","MASK","255.255.255.0","GW","10.1.1.1","DNS",""),sys_actions(&post));
+ UNDONE(setup("ap");query("ACTION","name","NAME","extender"),sys_actions(&post));
+ UNDONE(setup("ap");query("ACTION","rescue","ADDRESS","192.168.30.1/24","WAIT","30"),sys_actions(&post));
+#define RADIO(MODE_) query("ACTION","radio","TXPOWER","50","BW","0","CHANNEL","6","MODE",MODE_,"PROT","2","GI","0")
+ UNDONE(setup("ap");strcpy(cfg[CFG_WLN_CountryRegion],"1");RADIO("7"),sys_actions(&post));
+ assert(sets==7&&saves==1&&reboots==1&&!strcmp(cfg[CFG_WLN_Channel],"6")&&!strcmp(cfg[CFG_WLN_BasicRate],"336")&&!strcmp(cfg[CFG_WLN_HT_BW],"0"));
+ /* a field refused after a good channel: nothing written */
+ setup("ap");strcpy(cfg[CFG_WLN_CountryRegion],"1");RADIO("5");sys_actions(&post);assert(starts("ERROR: MODE must be")&&!sets&&!reboots);
+ UNDONE(setup("ap");query("ACTION","clientlimits","RSSI","-80;0;0;0;0;0;0","DOWN","10","UP","5"),sys_actions(&post));
+ assert(applies==1&&!strcmp(cfg[CFG_SYS_RATE_DOWN],"10")&&!strcmp(cfg[CFG_SYS_RATE_UP],"5"));
+ UNDONE(setup("ap");query("ACTION","led","LED","off"),sys_actions(&post));
+ assert(applies==1&&sets==6&&!strcmp(cfg[CFG_SYS_LED],"off"));
+ UNDONE(setup("ap");query("ACTION","button","BTN_RST","leds"),sys_actions(&post));
+ assert(applies==1&&sets==3&&!strcmp(cfg[CFG_SYS_BTN_RST],"leds"));
+ UNDONE(setup("ap");query("RULES","1;a;tcp;net2;;;any;;;reject;;\n1;b;udp;net2;;;any;;;drop;;"),CGI_fw_apply(&post));
+ assert(applies==1&&saves==1&&starts("OK")&&!strncmp(cfg[FW_RULE_CFG(1)],"1;b;udp;",8)&&!cfg[FW_RULE_CFG(2)][0]);
+ UNDONE(setup("ap");query("RULES","1;NAS;tcp;8080;10.0.2.50;80"),CGI_port_fwd_apply(&post));
+ assert(applies==1&&saves==1&&!strncmp(cfg[PF_CFG(0)],"1;",2)&&!cfg[PF_CFG(1)][0]);
+ puts("PASS: a refused save puts back what it had already changed (WireGuard, startup script, networks, time, logging, region, address)");
  /* a group controller waiting for its members refuses a second change of the shared networks or
   * of the uplink before writing; the same values and the other networks still save */
 #define BUSY "ERROR: the group members are still receiving the previous Wi-Fi change; wait a few seconds and save again"

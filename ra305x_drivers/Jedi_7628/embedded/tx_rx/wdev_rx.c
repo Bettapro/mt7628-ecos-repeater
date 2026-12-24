@@ -969,6 +969,29 @@ MTWF_LOG(DBG_CAT_FPGA, DBG_SUBCAT_ALL, DBG_LVL_NOISY, ("<--%s()\n", __FUNCTION__
 }
 
 
+#if defined(DOT11_N_SUPPORT) && defined(MAC_REPEATER_SUPPORT)
+/*
+	WCID for a BAR of the main router to a repeater client, when the hardware gave none: all
+	the entries of the uplink have the router's address, only Addr1 tells them apart.
+	RESERVED_WCID if the entry is not (or no longer) the one of that client.
+*/
+static UCHAR rept_bar_wcid(RTMP_ADAPTER *pAd, REPEATER_CLIENT_ENTRY *pReptEntry, HEADER_802_11 *pHeader)
+{
+	UCHAR wcid = pReptEntry->MacTabWCID;
+	MAC_TABLE_ENTRY *pEntry;
+
+	if (!VALID_WCID(wcid))
+		return RESERVED_WCID;
+	pEntry = &pAd->MacTab.Content[wcid];
+	if (!IS_ENTRY_APCLI(pEntry) || !pEntry->bReptCli ||
+		(pEntry->MatchReptCliIdx != pReptEntry->MatchLinkIdx) ||
+		!MAC_ADDR_EQUAL(pEntry->Addr, pHeader->Addr2))
+		return RESERVED_WCID;
+	return wcid;
+}
+#endif /* DOT11_N_SUPPORT && MAC_REPEATER_SUPPORT */
+
+
 VOID dev_rx_ctrl_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 {
 	HEADER_802_11 *pHeader = pRxBlk->pHeader;
@@ -998,7 +1021,9 @@ VOID dev_rx_ctrl_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 								pReptEntry = RTMPLookupRepeaterCliEntry(pAd, FALSE, pHeader->Addr1);
 								if (pReptEntry && (pReptEntry->CliValid == TRUE))
 								{
-									break;
+									pRxBlk->wcid = rept_bar_wcid(pAd, pReptEntry, pHeader);
+									if (pRxBlk->wcid == RESERVED_WCID)
+										break;
 								}
 							}
 #endif

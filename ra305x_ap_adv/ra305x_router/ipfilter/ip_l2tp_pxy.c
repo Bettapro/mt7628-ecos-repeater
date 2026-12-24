@@ -116,7 +116,7 @@ nat_t *nat;
 	mb_t *m;
 	int off;
 	
-	if ((fin->fin_dlen-sizeof(udphdr_t)) < sizeof(struct l2tphdr))
+	if (fin->fin_dlen < sizeof(udphdr_t) + sizeof(struct l2tphdr))
 		return -1;
 		
 	m = *(mb_t **)fin->fin_mp;

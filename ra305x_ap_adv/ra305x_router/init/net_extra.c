@@ -28,8 +28,10 @@ extern cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp);
 extern int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns, const char *range);
 extern int DHCPS_net_add_port(const char *ifname, const char *port);
 extern void FW_setrule(char *cmdbuf);
-/* rescue address in use (init/lan_start.c, SYS_RESCUE_IP, 192.168.11.1 by default) */
+/* rescue address in use (init/lan_start.c, SYS_RESCUE_IP, 192.168.11.1 by default), 0 if there is none */
 extern unsigned long lan_rescue_ip(void);
+extern int lan_rescue_active(void);
+extern void health_event(const char *fmt, ...);
 
 static const int ip_ids[NET_EXTRA_MAX] = { CFG_SYS_NET1_IP, CFG_SYS_NET2_IP, CFG_SYS_NET3_IP, CFG_SYS_NET4_IP, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP };
 static const int reach_ids[NET_EXTRA_MAX] = { CFG_SYS_NET1_REACH, CFG_SYS_NET2_REACH, CFG_SYS_NET3_REACH, CFG_SYS_NET4_REACH, CFG_SYS_NET5_REACH, CFG_SYS_NET6_REACH, CFG_SYS_NET7_REACH };
@@ -378,6 +380,93 @@ unsigned long net_extra_dns2(void)
 }
 void net_extra_fw_ready(void) { wifi_ready = 1; }
 
+/* Address and mask the main router gave this device (LAN lease in a bridge-based setup, WAN
+ * address in the router modes); 0 if there is none now. The rescue address is our own. */
+int net_extra_upstream(unsigned long *ip, unsigned long *mask)
+{
+	if (net_extra_bridge_base()) {
+		if (lan_rescue_active()) return 0;
+		*ip = SYS_lan_ip;
+		*mask = SYS_lan_mask;
+	} else {
+		if (SYS_wan_up != CONNECTED) return 0;
+		*ip = SYS_wan_ip;
+		*mask = SYS_wan_mask;
+	}
+	return *ip != 0 && *ip != 0xffffffffUL && *mask != 0;
+}
+
+/* 1 if the two ranges share addresses */
+int net_extra_same_range(unsigned long ip, unsigned long mask, unsigned long ip2, unsigned long mask2)
+{
+	return ((ip ^ ip2) & mask & mask2) == 0;
+}
+
+/* NAT networks that use addresses of the main router's network (bit n - 1 = network n): the
+ * route stays on raN, so the main router cannot be reached */
+unsigned net_extra_upstream_overlap(void)
+{
+	unsigned long up, upmask, ip, mask;
+	char names[NET_EXTRA_MAX][8];
+	unsigned set = 0;
+	int i, n, count;
+
+	if (!net_extra_upstream(&up, &upmask)) return 0;
+	count = net_extra_ifnames(names, NET_EXTRA_MAX);
+	for (i = 0; i < count; i++) {
+		n = names[i][2] - '0' + 1;
+		if (net_extra_routed(n, &ip, &mask) && net_extra_same_range(ip, mask, up, upmask))
+			set |= 1U << (n - 1);
+	}
+	return set;
+}
+
+/* First active NAT network with addresses of the range ip/mask, meant for the rescue address; 0 if
+ * there is none. With the same range on the LAN, the replies to the clients of that network do not
+ * come back to it. bridge: for a bridge-based setup, where network 1 counts too; in the router
+ * modes it is the LAN itself, which may have the range of the rescue address. */
+int net_extra_rescue_net_in(int bridge, unsigned long ip, unsigned long mask)
+{
+	unsigned long nip, nmask;
+	char val[64];
+	int n, bss;
+
+	val[0] = 0;
+	CFG_get_strn(CFG_WLN_BssidNum, val, sizeof val);
+	bss = atoi(val);
+	for (n = bridge ? 1 : 2; n <= bss && n <= NET_EXTRA_MAX; n++) {
+		val[0] = 0;
+		CFG_get_strn(ip_ids[n - 1], val, sizeof val);
+		if (val[0] && !net_extra_parse(val, &nip, &nmask) && net_extra_same_range(nip, nmask, ip, mask))
+			return n;
+	}
+	return 0;
+}
+
+/* the same for the saved mode */
+int net_extra_rescue_net(unsigned long ip, unsigned long mask)
+{
+	return net_extra_rescue_net_in(net_extra_bridge_base(), ip, mask);
+}
+
+/* after each address from the main router: one event for each network that gets into conflict */
+void net_extra_upstream_check(void)
+{
+	static const int ssid_ids[NET_EXTRA_MAX] = { CFG_WLN_SSID1, CFG_WLN_SSID2, CFG_WLN_SSID3, CFG_WLN_SSID4, CFG_WLN_SSID5, CFG_WLN_SSID6, CFG_WLN_SSID7 };
+	static unsigned told;
+	unsigned set = net_extra_upstream_overlap();
+	char ssid[64];
+	int n;
+
+	for (n = 0; n < NET_EXTRA_MAX; n++)
+		if ((set & ~told) >> n & 1) {
+			ssid[0] = 0;
+			CFG_get_strn(ssid_ids[n], ssid, sizeof ssid);
+			health_event("Network %d (%.32s): same addresses as the main router, change them", n + 1, ssid);
+		}
+	told = set;
+}
+
 #ifndef NET_EXTRA_HOST_TEST
 /* The LAN address is part of the isolation rules; in bridge-based setups it
  * is a DHCP lease that arrives after the rules were loaded: rebuild them. */
@@ -460,10 +549,28 @@ static void rule(void (*set)(char *), const char *fmt, const char *ifn, unsigned
 	set(buf);
 }
 
+/* 1 if the clients of network n (1..7) are isolated from each other: item n of the
+ * driver's ';' list, 0 when missing */
+static int isolated(int n)
+{
+	char list[64];
+	const char *p = list;
+
+	list[0] = 0;
+	CFG_get_strn(CFG_WLN_NoForwarding, list, sizeof list);
+	while (--n > 0) {
+		p = strchr(p, ';');
+		if (!p) return 0;
+		p++;
+	}
+	return atoi(p) != 0;
+}
+
 /* IPFilter rules for routed networks (called from FW_basic_rule):
  * others (the LAN, the device) may open connections into a routed network
  * and get replies through state; a routed network reaches only what its
- * REACH list names, plus the Internet unless INTERNET is 0. */
+ * REACH list names, plus the Internet unless INTERNET is 0. Private addresses
+ * beyond the main router (the provider's modem) are not the Internet. */
 void net_extra_fw_rules(void (*set)(char *))
 {
 	char names[NET_EXTRA_MAX][8], reach[NET_EXTRA_MAX][64], val[64], buf[160];
@@ -540,7 +647,7 @@ void net_extra_fw_rules(void (*set)(char *))
 		if (!has(reach[i], "device")) {
 			rule(set, "block in quick on %s from any to %s/%d\n", x, ip[i], 32);
 			rule(set, "block in quick on %s from any to %s/%d\n", x, SYS_lan_ip, 32);
-			rule(set, "block in quick on %s from any to %s/%d\n", x, rescue, 32);
+			if (rescue) rule(set, "block in quick on %s from any to %s/%d\n", x, rescue, 32);
 			if (wg_ip) rule(set, "block in quick on %s from any to %s/%d\n", x, wg_ip, 32);
 			if (wan_ip) {
 				if (rm_port > 0 && rm_port < 65536) {
@@ -552,6 +659,21 @@ void net_extra_fw_rules(void (*set)(char *))
 			}
 			for (j = 0; j < count; j++)
 				if (num[j] != num[i]) rule(set, "block in quick on %s from any to %s/%d\n", x, ip[j], 32);
+			} else {
+			/* every address of the device, ahead of the blocks of the ranges they are in. The
+			 * uplink's is a lease: net_extra_lan_changed reloads the rules when it changes. */
+			rule(set, "pass in quick on %s from any to %s/%d\n", x, ip[i], 32);
+			if (SYS_lan_ip) rule(set, "pass in quick on %s from any to %s/%d\n", x, SYS_lan_ip, 32);
+			if (rescue) rule(set, "pass in quick on %s from any to %s/%d\n", x, rescue, 32);
+			if (wg_ip) rule(set, "pass in quick on %s from any to %s/%d\n", x, wg_ip, 32);
+			if (wan_ip) rule(set, "pass in quick on %s from any to %s/%d\n", x, wan_ip, 32);
+			for (j = 0; j < count; j++)
+				if (num[j] != num[i]) rule(set, "pass in quick on %s from any to %s/%d\n", x, ip[j], 32);
+		}
+		if (isolated(num[i])) {
+			/* the driver keeps isolated clients apart on the air, but a packet sent to
+			 * the gateway's MAC for another client would be routed back to it */
+			rule(set, "block in quick on %s from any to %s/%d\n", x, ip[i] & mask[i], prefix(mask[i]));
 		}
 		if (!has(reach[i], "lan"))
 			rule(set, "block in quick on %s from any to %s/%d\n", x, SYS_lan_ip & SYS_lan_mask, prefix(SYS_lan_mask));
@@ -566,7 +688,6 @@ void net_extra_fw_rules(void (*set)(char *))
 		if (internet[i] && via_wg[i]) {
 			/* allowed local destinations stay local; everything else is
 			 * routed into the WireGuard tunnel (NAT to the wg0 address) */
-			if (has(reach[i], "device")) rule(set, "pass in quick on %s from any to %s/%d\n", x, ip[i], 32);
 			if (has(reach[i], "lan")) rule(set, "pass in quick on %s from any to %s/%d\n", x, SYS_lan_ip & SYS_lan_mask, prefix(SYS_lan_mask));
 			for (j = 0; j < count; j++) {
 				char key[8];
@@ -577,9 +698,23 @@ void net_extra_fw_rules(void (*set)(char *))
 			snprintf(buf, sizeof buf, "pass in quick on %s to wg0 from any to any\n", x);
 			set(buf);
 		}
+		if (internet[i] && !via_wg[i] && !has(reach[i], "lan")) {
+			/* what is allowed among the private addresses, then no other of them. The DNS
+			 * servers, which may be there too, passed above. */
+			if (!isolated(num[i])) rule(set, "pass in quick on %s from any to %s/%d\n", x, ip[i] & mask[i], prefix(mask[i]));
+			if (wg_ip && has(reach[i], "wg")) rule(set, "pass in quick on %s from any to %s/%d\n", x, wg_ip & wg_mask, prefix(wg_mask));
+			for (j = 0; j < count; j++) {
+				char key[8];
+				snprintf(key, sizeof key, "net%d", num[j]);
+				if (num[j] != num[i] && has(reach[i], key))
+					rule(set, "pass in quick on %s from any to %s/%d\n", x, ip[j] & mask[j], prefix(mask[j]));
+			}
+			rule(set, "block in quick on %s from any to %s/%d\n", x, inet_addr("10.0.0.0"), 8);
+			rule(set, "block in quick on %s from any to %s/%d\n", x, inet_addr("172.16.0.0"), 12);
+			rule(set, "block in quick on %s from any to %s/%d\n", x, inet_addr("192.168.0.0"), 16);
+		}
 		if (!internet[i]) {
 			/* only the allowed local destinations, nothing beyond */
-			if (has(reach[i], "device")) rule(set, "pass in quick on %s from any to %s/%d\n", x, ip[i], 32);
 			if (has(reach[i], "lan")) rule(set, "pass in quick on %s from any to %s/%d\n", x, SYS_lan_ip & SYS_lan_mask, prefix(SYS_lan_mask));
 			if (wg_ip && has(reach[i], "wg")) rule(set, "pass in quick on %s from any to %s/%d\n", x, wg_ip & wg_mask, prefix(wg_mask));
 			for (j = 0; j < count; j++) {

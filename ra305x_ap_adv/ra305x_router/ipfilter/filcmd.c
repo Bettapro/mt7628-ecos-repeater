@@ -104,8 +104,10 @@ void FW_setrule(char *cmdbuf)
 	DBGPRINTF("[FW] add rule: %s", cmdbuf);
 	fr = parse(cmdbuf, 0);
 
-	if (fr != NULL)
-		IPL_EXTERN(ioctl)(IPL_LOGIPF, SIOCINAFR, &fr, O_RDWR, NULL);
+	if (fr != NULL) {
+		if (IPL_EXTERN(ioctl)(IPL_LOGIPF, SIOCINAFR, &fr, O_RDWR, NULL) == ENOMEM)
+			diag_printf("[FW] no memory, rule not loaded: %s\n", cmdbuf);
+	}
 	else
 		diag_printf("[FW] rule not parsed: %s", cmdbuf);
 }
@@ -1081,16 +1083,43 @@ void FW_init(void)
 //
 //  
 //------------------------------------------------------------------------------
-static void printlist(frentry_t *fp)
+/* rule at position *idx of a list, counting those of its groups after their head */
+static frentry_t *rule_at(frentry_t *fp, int *idx)
 {
-//	struct	frentry	fb;
+	frentry_t *grp;
 
-	for (; fp; fp = fp->fr_next) 
+	for (; fp; fp = fp->fr_next)
 	{
-		printf("[%lu hits] ", fp->fr_hits);
-		printfr(fp);
-		if (fp->fr_grp)
-			printlist(fp->fr_grp);
+		if ((*idx)-- == 0)
+			return fp;
+		if (fp->fr_grp && (grp = rule_at(fp->fr_grp, idx)))
+			return grp;
+	}
+	return NULL;
+}
+
+/* The rules are freed at every firewall reload, and printing one takes long: each is
+ * copied under lock, starting from the current head of the active set. */
+static void printlist(int out)
+{
+	friostat_t fio, *fiop = &fio;
+	frentry_t fb, *fp;
+	int s, n, idx;
+
+	for (n = 0; ; n++)
+	{
+		idx = n;
+		fp = NULL;
+		s = splimp();
+		if (iplioctl(IPL_LOGIPF, SIOCGETFS, &fiop, O_RDONLY, NULL) != -1)
+			fp = rule_at((frentry_t *)(out ? fio.f_fout : fio.f_fin)[(int)fio.f_active], &idx);
+		if (fp)
+			memcpy(&fb, fp, sizeof fb);
+		splx(s);
+		if (!fp)
+			break;
+		printf("[%lu hits] ", fb.fr_hits);
+		printfr(&fb);
 	}
 }
 
@@ -1110,11 +1139,6 @@ static void printlist(frentry_t *fp)
 //------------------------------------------------------------------------------
 int FW_cmd(int argc, char* argv[])
 {
-	friostat_t fio;
-	friostat_t *fiop = &fio;
-	struct	frentry	*fp = NULL;
-	int set;
-	
 	if ( argc < 1 )
 	{
 		printf("fw rule/mac/url/black\n\r");
@@ -1123,20 +1147,11 @@ int FW_cmd(int argc, char* argv[])
 	
 	if ( !strcmp(argv[0], "rule" ))
 	{
-		if(iplioctl(IPL_LOGIPF, SIOCGETFS, &fiop, O_RDONLY, NULL) == -1)
-		{
-			return -1;
-		}
-		
-		set = fiop->f_active;
-		
 		printf("(out):\n");
-		fp = (struct frentry *)fiop->f_fout[set];
-		printlist(fp);
+		printlist(1);
 		
 		printf("(in):\n");
-		fp = (struct frentry *)fiop->f_fin[set];
-		printlist(fp);
+		printlist(0);
 	}
 #ifdef CONFIG_FW_MACF	
 	else if(!strcmp(argv[0], "mac" ))

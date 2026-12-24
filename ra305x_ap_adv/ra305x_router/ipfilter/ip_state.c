@@ -2297,6 +2297,8 @@ int dir, fsm;
 #define	LST_MAX		512		/* entries: 18 KB, allocated with the first one */
 #define	LST_LOCAL	((void *)1)	/* slot of the device itself */
 
+extern void *nat_side_ifp(void *ifp);	/* ip_nat.c */
+
 typedef struct lstate {
 	struct lstate	*ls_next;	/* hash chain, or free list */
 	u_32_t		ls_src;		/* addresses as sent by the opening side */
@@ -2541,7 +2543,7 @@ static frentry_t *lst_icmperror(fr_info_t *fin)
 		return NULL;
 	ls = *lp;
 	ifp = ls->ls_ifp[fin->fin_out ^ !rev];
-	if ((ifp != NULL && ifp != fin->fin_ifp) || ls->ls_gen != lst_gen)
+	if ((ifp != NULL && nat_side_ifp(ifp) != nat_side_ifp(fin->fin_ifp)) || ls->ls_gen != lst_gen)
 		return NULL;
 	return &lst_rule;
 }
@@ -2570,7 +2572,7 @@ frentry_t *fr_lstate_check(ip_t *ip, fr_info_t *fin, mb_t *m)
 	slot = fin->fin_out ^ rev;
 	if (ls->ls_ifp[slot] == NULL)
 		ls->ls_ifp[slot] = fin->fin_ifp;
-	else if (ls->ls_ifp[slot] != fin->fin_ifp) {
+	else if (nat_side_ifp(ls->ls_ifp[slot]) != nat_side_ifp(fin->fin_ifp)) {
 		/* same addresses on another path: not this connection, rules decide */
 		SPL_X(s);
 		return NULL;

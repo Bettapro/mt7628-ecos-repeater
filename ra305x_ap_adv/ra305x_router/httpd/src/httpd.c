@@ -653,8 +653,8 @@ void HTTPD_daemon(cyg_addrword_t data)
 		}
 
 		if(HTTPD_reconf) {
+			HTTPD_reconf = 0;	/* first: a request made while http_config runs stays for the next round */
 			http_config();
-			HTTPD_reconf = 0;
 		}
 
 		maxfd = 0;

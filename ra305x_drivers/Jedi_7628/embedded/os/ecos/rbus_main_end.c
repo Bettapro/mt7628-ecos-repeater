@@ -73,6 +73,15 @@ static void rt_wlan_dsr(cyg_vector_t vector, cyg_ucount32 count, cyg_addrword_t 
 }
 
 
+/* Run rt_ecos_deliver() as the DSR of the Wi-Fi interrupt does. Scheduler lock: the DSR and
+ * the delivery thread update sc->state too. */
+VOID RtmpOsRxThreadWake(RTMP_ADAPTER *pAd)
+{
+	cyg_scheduler_lock();
+	eth_drv_dsr(RTMP_INTERRUPT_INIC, 1, (cyg_addrword_t) pAd->net_dev);
+	cyg_scheduler_unlock();
+}
+
 static bool rt_ecos_init(struct cyg_netdevtab_entry *tab)
 {
 	PRTMP_ADAPTER		pAd = NULL;
@@ -805,6 +814,10 @@ static void rt_ecos_deliver(struct eth_drv_sc *sc)
 		i++;
 		if (i > 60)break;
 	}
+
+#ifdef DOT11_N_SUPPORT
+	BaReorderTimeoutRun(pAd);
+#endif /* DOT11_N_SUPPORT */
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_INFO, ("<=== rt_ecos_deliver()\n"));	
 }

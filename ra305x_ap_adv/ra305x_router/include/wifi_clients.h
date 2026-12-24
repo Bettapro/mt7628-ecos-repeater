@@ -78,6 +78,17 @@ struct wifi_ui_radio {
 	unsigned int dma_fails;
 };
 
+/* Reordering of the received frames (802.11n aggregation) */
+struct wifi_ui_reorder {
+	unsigned int held;			/* frames waiting for a missing one, now */
+	unsigned int free;			/* blocks left to hold others */
+	unsigned int timeout;		/* frames released because the missing one did not come, since start */
+	int uplink_ba;				/* normal traffic to the main router aggregated: 1 yes, 0 no, -1 no link */
+};
+
+/* Driver: 1 and data in *r, 0 if not available. */
+int wifi_ui_get_reorder(void *net_dev, struct wifi_ui_reorder *r);
+
 /* Driver: 1 and the counters in *r, 0 if not available. */
 int wifi_ui_get_radio(void *net_dev, struct wifi_ui_radio *r);
 

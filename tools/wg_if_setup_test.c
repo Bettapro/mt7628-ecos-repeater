@@ -15,7 +15,7 @@ typedef int cyg_sem_t;
 
 static cyg_mutex_t lock;
 static cyg_sem_t tx_wake;
-static int attaches, mutex_inits, sem_inits, addr_calls, addr_fails, errors;
+static int resyncs, attaches, mutex_inits, sem_inits, addr_calls, addr_fails, errors;
 static long now, wd_ok;
 static int delays, delay_limit;
 static jmp_buf gave_up; /* the only way out of a retry that never succeeds */
@@ -38,6 +38,7 @@ static int netif_alias_cfg(const char *n, struct ip_set *a)
 	if (addr_fails) { addr_fails--; return 0; }
 	return 1;
 }
+void pf_nat_resync(void) { resyncs++; }	/* init/port_fwd.c */
 static void CFG_get_strn(int id, char *v, int len) { (void)len; strcpy(v, id == CFG_SYS_WG_ADDR ? "a" : "1"); }
 static int parse_cidr(const char *s, struct ip_set *set) { (void)s; set->ip = 1; return 0; }
 static void set_status(int s, const char *m) { (void)s; (void)m; errors++; }
@@ -47,7 +48,7 @@ static void set_status(int s, const char *m) { (void)s; (void)m; errors++; }
 static void start(int fails)
 {
 	struct ip_set addr = { 1 };
-	attaches = mutex_inits = sem_inits = addr_calls = errors = 0;
+	resyncs = attaches = mutex_inits = sem_inits = addr_calls = errors = 0;
 	addr_fails = fails;
 	now = wd_ok = delays = 0;
 	delay_limit = 100;
@@ -70,13 +71,14 @@ int main(void)
 	/* it fails several times: retried at intervals until it works; the watchdog time starts then */
 	start(10);
 	assert(attaches == 1 && mutex_inits == 1 && sem_inits == 1);
+	assert(resyncs == 1);	/* port forwarding from the tunnel: once, with the address */
 	assert(addr_calls == 11 && if_ready && errors == 1);
 	assert(delays == 9 && wd_ok == now && now == 6 * 5 + 3 * 30);
 	/* it keeps failing: still retrying, one attach, one error message */
 	start(1000);
 	assert(attaches == 1 && mutex_inits == 1 && sem_inits == 1);
 	assert(delays == delay_limit && addr_calls == delay_limit + 1);
-	assert(!if_ready && errors == 1);
+	assert(!if_ready && errors == 1 && resyncs == 0);
 	/* every try prints an error: after ten tries they are 5 minutes apart */
 	assert(now == 6 * 5 + 3 * 30 + (delay_limit - 9) * 300);
 	puts("PASS wg0 attached once, address retried");

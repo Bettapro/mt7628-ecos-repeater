@@ -581,6 +581,9 @@ static void rx_thread(cyg_addrword_t arg)
 	long n, p, now, silent;
 	wg_transport tr;
 	int reach = 0, expired, r;
+	int good = 0; /* a handshake was answered on this WSS connection */
+	int new_path = 0; /* WSS just connected, no handshake on it yet */
+	long init_sent = -1; /* uptime of the last initiation, answered or not */
 	char m[128];
 	(void)arg;
 
@@ -607,15 +610,16 @@ static void rx_thread(cyg_addrword_t arg)
 				r = wss_connect();
 				reach = r != -2;
 				if (r) {
-					/* 5 s, 10 s, 20 s ... up to 60 s between attempts */
-					int d = 500 << (wss_fails < 4 ? wss_fails : 4);
-					wss_fails++;
-					cyg_thread_delay(d > 6000 ? 6000 : d);
+					cyg_thread_delay(wg_wss_wait(&wss_fails) * 100);
 					continue;
 				}
-				wss_fails = 0;
+				good = 0;
 				wss_up = uptime();
-				init_time = -1; /* new path: handshake again right away */
+				/* one handshake even if the session is still good: the server learns the
+				 * new path and its answer sets the status back to connected. At once, but
+				 * not within REKEY_TIMEOUT of the last one if the connection keeps dropping */
+				new_path = 1;
+				init_time = init_sent;
 			}
 			n = wss_recv(io->rx_buf, sizeof io->rx_buf);
 			if (n < 0) {
@@ -623,8 +627,12 @@ static void rx_thread(cyg_addrword_t arg)
 				snprintf(why, sizeof why, "WSS: connection lost (%s, errno %d, %ld s after opening); reconnecting",
 				         wss_why, errno, uptime() - wss_up);
 				wss_drop();
-				reach = 0; /* until the next attempt shows otherwise */
 				set_status(WG_HANDSHAKE, why);
+				if (good || uptime() - wss_up >= WSS_STABLE) {
+					wss_fails = 0;
+					reach = 0; /* until the next attempt shows otherwise */
+				} else	/* a server that accepts and drops: as a failed attempt, also for the turns */
+					cyg_thread_delay(wg_wss_wait(&wss_fails) * 100);
 				continue;
 			}
 		} else {
@@ -638,6 +646,8 @@ static void rx_thread(cyg_addrword_t arg)
 				if (!wg_consume_response(&wg, io->rx_buf, (size_t)n)) {
 					sess_time = now;
 					init_time = -1;
+					new_path = 0;
+					good = 1;
 					unanswered = -1;
 					snprintf(m, sizeof m, wss ? "Connected to %s:%u (WSS)" : "Connected to %s:%u", inet_ntoa(peer_addr.sin_addr), ntohs(peer_addr.sin_port));
 					set_status(WG_CONNECTED, m);
@@ -662,8 +672,12 @@ static void rx_thread(cyg_addrword_t arg)
 		/* a restarted peer has lost the session and drops our data without a word; its
 		 * answer to data is at the latest a keepalive after 10 s */
 		silent = unanswered < 0 ? 0 : now - unanswered;
-		if (!wg.have_session || now - sess_time >= REKEY_AFTER || (silent >= SILENCE_REKEY && silent < SILENCE_REKEY + SILENCE_RETRY)) {
-			if (init_time < 0 || now - init_time >= REKEY_TIMEOUT) send_initiation();
+		if (new_path || !wg.have_session || now - sess_time >= REKEY_AFTER || (silent >= SILENCE_REKEY && silent < SILENCE_REKEY + SILENCE_RETRY)) {
+			if (init_time < 0 || now - init_time >= REKEY_TIMEOUT) {
+				send_initiation();
+				init_sent = now;
+				new_path = 0;
+			}
 		}
 		expired = 0;
 		if (wg.have_session && sess_time >= 0 && now - sess_time >= REJECT_AFTER && state == WG_CONNECTED) {
@@ -727,7 +741,11 @@ static int if_setup(struct ip_set *addr)
 		wg_if_attach(&tx_wake);
 		if_attached = 1;
 	}
-	if (!if_ready && netif_alias_cfg("wg0", addr)) if_ready = 1;
+	if (!if_ready && netif_alias_cfg("wg0", addr)) {
+		extern void pf_nat_resync(void);
+		if_ready = 1;
+		pf_nat_resync();	/* port forwarding from the tunnel (init/port_fwd.c) */
+	}
 	return if_ready;
 }
 

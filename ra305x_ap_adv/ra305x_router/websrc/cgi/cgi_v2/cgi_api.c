@@ -473,6 +473,13 @@ void CGI_wifi_state(http_req *req)
         WEB_printf(req, ",\"group_restart_pending\":%d", group_restart_pending());
     }
     {
+        /* network conflicts for the status page: the cable on the uplink's network (bridge.c) and
+         * the NAT networks with addresses of the main router (bit n - 1 = network n) */
+        extern int bdg_cable_loop(void);
+        extern unsigned net_extra_upstream_overlap(void);
+        WEB_printf(req, ",\"cable_loop\":%d,\"net_overlap\":%u", bdg_cable_loop(), net_extra_upstream_overlap());
+    }
+    {
         /* logging: quiet serial console (init/logbuf.c) and Wi-Fi driver message level */
         extern int logbuf_serial_quiet_get(void);
         extern int logbuf_serial_sleeping(void);
@@ -790,6 +797,17 @@ static int wifi_ui_is_router(void)
 
 static int wifi_ui_net_differs(int n, const char *ssid, const char *security, const char *key);
 
+/* Saved rescue address, for the saves that must keep the NAT networks out of its range. text (24
+ * bytes): as a.b.c.d/prefix. lan: address of the LAN in the router modes, 0 if it is bridged.
+ * Returns 0 if the LAN is already in that range: the rescue address is not added (init/lan_start.c) */
+static int wifi_ui_rescue(unsigned long lan, char *text, unsigned long *ip, unsigned long *mask)
+{
+    extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
+    text[0] = 0; CFG_get_strn(CFG_SYS_RESCUE_IP, text, 24);
+    if (!text[0] || net_extra_parse(text, ip, mask)) { strcpy(text, "192.168.11.1/24"); net_extra_parse(text, ip, mask); }
+    return !lan || (lan & *mask) != (*ip & *mask);
+}
+
 void CGI_wifi_apply(http_req *req)
 {
     extern int group_wait_left(void);
@@ -802,6 +820,7 @@ void CGI_wifi_apply(http_req *req)
     char authl[256], encl[256], hidel[256], curl[256];
     char lanip[20], lanmask[20], dstart[20], dend[20];
     int repeater, router, gateway, routed, was_routed, open_ap, ch, count = 0, i;
+    unsigned long lan = 0;
     static int created;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     if (wifi_ui_busy) { WEB_printf(req, group_wait_left() ? GROUP_BUSY_ERR : "ERROR: configuration is busy"); return; }
@@ -826,6 +845,7 @@ void CGI_wifi_apply(http_req *req)
         if (!lanaddr || !*lanaddr) lanaddr = gateway ? "192.168.11.1/24" : "10.0.1.1/24";
         if (net_extra_parse(lanaddr, &lip, &lmask)) { WEB_printf(req,"ERROR: LAN_ADDRESS must be IPv4/prefix (8-30), for example 10.0.1.1/24"); return; }
         if (landhcp && strcmp(landhcp,"0") && strcmp(landhcp,"1")) goto invalid;
+        lan = lip;
         a.s_addr = lip; strcpy(lanip, inet_ntoa(a));
         a.s_addr = lmask; strcpy(lanmask, inet_ntoa(a));
         base = ntohl(lip & lmask);
@@ -860,6 +880,14 @@ void CGI_wifi_apply(http_req *req)
         }
         if (strcmp(security,"open") && !wifi_ui_key(upkey)) goto invalid;
         bssid = wifi_uplink_bssid(bssid, uplink, curbssid, sizeof curbssid);
+    }
+    /* another mode: the NAT networks stay as saved, network 1 becomes the LAN or a NAT network again */
+    curl[0] = 0; CFG_get_str(CFG_SYS_OPMODE, curl);
+    if (atoi(curl) != (gateway ? 1 : router ? 2 : 3)) {
+        extern int net_extra_rescue_net_in(int bridge, unsigned long ip, unsigned long mask);
+        unsigned long rip, rmask;
+        char rescue[24];
+        if (wifi_ui_rescue(lan, rescue, &rip, &rmask) && (i = net_extra_rescue_net_in(!routed, rip, rmask)) != 0) { WEB_printf(req,"ERROR: network %d is in the range of the rescue address %s: change the range of network %d, or the rescue address, before the mode", i, rescue, i); return; }
     }
     if (group_wait_left() &&
         (wifi_ui_uplink_differs(repeater || router, uplink, bssid, security, upkey) ||
@@ -7232,6 +7260,42 @@ static int cfg_commit_save(void)
     return rc;
 }
 
+/* Settings written by one request: cfg_undo_set keeps the value a key had and writes the new
+ * one. After a failure cfg_undo_run puts all of them back, or a later save would write the half
+ * already changed; once all are set, cfg_undo_free drops the old values. They are on the heap:
+ * the thread stack has no room for them. */
+struct cfg_undo { struct cfg_undo *next; int id; char old[CFG_STR_MAX_SZ + 1]; };
+
+static int cfg_undo_set(struct cfg_undo **undo, int id, const char *val)
+{
+    struct cfg_undo *u = malloc(sizeof(*u));
+
+    if (!u) return -1;
+    u->id = id;
+    u->old[0] = '\0';
+    CFG_get_str(id, u->old);
+    u->next = *undo;
+    *undo = u;
+    return CFG_set_str(id, (char *)val);
+}
+
+static void cfg_undo_free(struct cfg_undo **undo)
+{
+    struct cfg_undo *u;
+
+    while ((u = *undo) != NULL) { *undo = u->next; free(u); }
+}
+
+/* the last one set first; the commit leaves no change pending for the next save */
+static void cfg_undo_run(struct cfg_undo **undo)
+{
+    struct cfg_undo *u;
+
+    for (u = *undo; u; u = u->next) CFG_set_str(u->id, u->old);
+    cfg_undo_free(undo);
+    CFG_commit(CFG_NO_EVENT);
+}
+
 void CGI_admin_apply(http_req *req)
 {
     char cur[256], olduser[256], oldpass[256];
@@ -7298,6 +7362,7 @@ void CGI_wg_apply(http_req *req)
     char cur[256], *en, *addr, *peer, *host, *port, *ka, *psk, *dns, *end, *tr, *wpath, *wname, *wkey, *wd;
     unsigned char tmp[32];
     long p, k;
+    struct cfg_undo *undo = NULL;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     en = WEB_query(req,"ENABLED"); addr = WEB_query(req,"ADDRESS"); peer = WEB_query(req,"PEER_PUBLIC_KEY");
     host = WEB_query(req,"ENDPOINT"); port = WEB_query(req,"PORT"); ka = WEB_query(req,"KEEPALIVE");
@@ -7350,14 +7415,15 @@ void CGI_wg_apply(http_req *req)
         }
     }
     sprintf(cur, "%ld", k);
-    if (CFG_set_str(CFG_SYS_WG_EN,en) < 0 || CFG_set_str(CFG_SYS_WG_ADDR,addr) < 0 ||
-        CFG_set_str(CFG_SYS_WG_PEER,peer) < 0 || CFG_set_str(CFG_SYS_WG_HOST,host) < 0 ||
-        CFG_set_str(CFG_SYS_WG_PORT,port) < 0 || CFG_set_str(CFG_SYS_WG_KEEPALIVE,cur) < 0 ||
-        (psk && strcmp(psk,"keep") && CFG_set_str(CFG_SYS_WG_PSK,psk) < 0) ||
-        (dns && CFG_set_str(CFG_SYS_WG_DNS, *dns ? dns : "1.1.1.1") < 0) ||
-        (wd && CFG_set_str(CFG_SYS_WG_WATCHDOG, *wd ? wd : "0") < 0) ||
-        (tr && CFG_set_str(CFG_SYS_WG_TRANSPORT,tr) < 0) || (wpath && CFG_set_str(CFG_SYS_WG_WSS_PATH,wpath) < 0) ||
-        (wname && CFG_set_str(CFG_SYS_WG_WSS_NAME,wname) < 0) || (wkey && CFG_set_str(CFG_SYS_WG_WSS_KEY,wkey) < 0)) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+    if (cfg_undo_set(&undo, CFG_SYS_WG_EN,en) < 0 || cfg_undo_set(&undo, CFG_SYS_WG_ADDR,addr) < 0 ||
+        cfg_undo_set(&undo, CFG_SYS_WG_PEER,peer) < 0 || cfg_undo_set(&undo, CFG_SYS_WG_HOST,host) < 0 ||
+        cfg_undo_set(&undo, CFG_SYS_WG_PORT,port) < 0 || cfg_undo_set(&undo, CFG_SYS_WG_KEEPALIVE,cur) < 0 ||
+        (psk && strcmp(psk,"keep") && cfg_undo_set(&undo, CFG_SYS_WG_PSK,psk) < 0) ||
+        (dns && cfg_undo_set(&undo, CFG_SYS_WG_DNS, *dns ? dns : "1.1.1.1") < 0) ||
+        (wd && cfg_undo_set(&undo, CFG_SYS_WG_WATCHDOG, *wd ? wd : "0") < 0) ||
+        (tr && cfg_undo_set(&undo, CFG_SYS_WG_TRANSPORT,tr) < 0) || (wpath && cfg_undo_set(&undo, CFG_SYS_WG_WSS_PATH,wpath) < 0) ||
+        (wname && cfg_undo_set(&undo, CFG_SYS_WG_WSS_NAME,wname) < 0) || (wkey && cfg_undo_set(&undo, CFG_SYS_WG_WSS_KEY,wkey) < 0)) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+    cfg_undo_free(&undo);
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
     mon_snd_cmd(MON_CMD_REBOOT);
@@ -7370,6 +7436,7 @@ void CGI_startup_apply(http_req *req)
     static char empty[1];
     char key[12], *v[CLI_BOOT_LINES], *script;
     int n, i;
+    struct cfg_undo *undo = NULL;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     script = WEB_query(req, "SCRIPT");
     if (script) {
@@ -7408,7 +7475,8 @@ void CGI_startup_apply(http_req *req)
             if ((unsigned char)v[n][i] < 32 || (unsigned char)v[n][i] > 126) { WEB_printf(req,"ERROR: line %d must be printable ASCII", n + 1); return; }
     }
     for (n = 0; n < CLI_BOOT_LINES; n++)
-        if (v[n] && CFG_set_str(CLI_boot_ids[n], v[n]) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (v[n] && cfg_undo_set(&undo, CLI_boot_ids[n], v[n]) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+    cfg_undo_free(&undo);
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
 }
@@ -7419,6 +7487,7 @@ void CGI_startup_apply(http_req *req)
 #define NET_MAX 7
 static const int net_ssid_ids[NET_MAX] = { CFG_WLN_SSID1, CFG_WLN_SSID2, CFG_WLN_SSID3, CFG_WLN_SSID4, CFG_WLN_SSID5, CFG_WLN_SSID6, CFG_WLN_SSID7 };
 static const int net_key_ids[NET_MAX] = { CFG_WLN_WPAPSK1, CFG_WLN_WPAPSK2, CFG_WLN_WPAPSK3, CFG_WLN_WPAPSK4, CFG_WLN_WPAPSK5, CFG_WLN_WPAPSK6, CFG_WLN_WPAPSK7 };
+#define NET_RESCUE_ERR "ERROR: ADDRESS%d is in the range of the rescue address %s: choose another range for network %d, or change the rescue address first"
 static const int net_ip_ids[NET_MAX - 1] = { CFG_SYS_NET2_IP, CFG_SYS_NET3_IP, CFG_SYS_NET4_IP, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP };
 static const int net_reach_ids[NET_MAX - 1] = { CFG_SYS_NET2_REACH, CFG_SYS_NET3_REACH, CFG_SYS_NET4_REACH, CFG_SYS_NET5_REACH, CFG_SYS_NET6_REACH, CFG_SYS_NET7_REACH };
 static const int net_inet_ids[NET_MAX - 1] = { CFG_SYS_NET2_INTERNET, CFG_SYS_NET3_INTERNET, CFG_SYS_NET4_INTERNET, CFG_SYS_NET5_INTERNET, CFG_SYS_NET6_INTERNET, CFG_SYS_NET7_INTERNET };
@@ -7630,6 +7699,7 @@ void CGI_networks_apply(http_req *req)
     char key[16], *v, auth[256], enc[256], nofw[256], tmp[256], cur[256], countstr[4];
     char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *pool[NET_MAX];
     unsigned long ip[NET_MAX], mask[NET_MAX], first, last;
+    struct cfg_undo *undo = NULL;
     int count, n, m, router = wifi_ui_is_router();
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     v = WEB_query(req, "COUNT");
@@ -7667,13 +7737,15 @@ void CGI_networks_apply(http_req *req)
         if (inet[n] && strcmp(inet[n],"0") && strcmp(inet[n],"1")) { WEB_printf(req,"ERROR: INTERNET%d must be 0 or 1", n + 1); return; }
         if (reach[n] && !net_reach_ok(reach[n])) { WEB_printf(req,"ERROR: REACH%d: comma list of device, lan, net2 ... net7, wg", n + 1); return; }
     }
-    /* no overlapping ranges: LAN, routed networks, WireGuard */
+    /* no overlapping ranges: LAN, routed networks, WireGuard, the rescue address */
     {
-        unsigned long lip = 0, lmask = 0, wip = 0, wmask = 0;
-        char a[20], b[20];
+        extern int net_extra_same_range(unsigned long ip, unsigned long mask, unsigned long ip2, unsigned long mask2);
+        unsigned long lip = 0, lmask = 0, wip = 0, wmask = 0, rip = 0, rmask = 0;
+        char a[20], b[20], rescue[24];
         if (router) { CFG_get_str(CFG_LAN_IP, a); CFG_get_str(CFG_LAN_MSK, b); lip = inet_addr(a); lmask = inet_addr(b); }
         tmp[0] = 0; CFG_get_str(CFG_SYS_WG_ADDR, tmp);
         if (tmp[0]) net_extra_parse(tmp, &wip, &wmask);
+        if (!wifi_ui_rescue(lip, rescue, &rip, &rmask)) rip = 0;
         for (n = 1; n < count; n++) {
             unsigned long mm;
             if (!ip[n]) continue;
@@ -7681,6 +7753,7 @@ void CGI_networks_apply(http_req *req)
             if (lip && (ip[n] & mm) == (lip & mm)) { WEB_printf(req,"ERROR: ADDRESS%d overlaps the LAN", n + 1); return; }
             mm = mask[n] & wmask;
             if (wip && (ip[n] & mm) == (wip & mm)) { WEB_printf(req,"ERROR: ADDRESS%d overlaps the WireGuard network", n + 1); return; }
+            if (rip && net_extra_same_range(ip[n], mask[n], rip, rmask)) { WEB_printf(req,NET_RESCUE_ERR, n + 1, rescue, n + 1); return; }
             for (m = 1; m < n; m++) {
                 mm = mask[n] & mask[m];
                 if (ip[m] && (ip[n] & mm) == (ip[m] & mm)) { WEB_printf(req,"ERROR: ADDRESS%d overlaps ADDRESS%d", n + 1, m + 1); return; }
@@ -7707,17 +7780,18 @@ void CGI_networks_apply(http_req *req)
         if (n == 0 || n >= count) continue;
         net_list_set(tmp, auth, n, strcmp(sec[n],"open") ? "WPA2PSK" : "OPEN", "OPEN"); strcpy(auth, tmp);
         net_list_set(tmp, enc, n, strcmp(sec[n],"open") ? "AES" : "NONE", "NONE"); strcpy(enc, tmp);
-        if (CFG_set_str(net_ssid_ids[n], ssid[n]) < 0 ||
-            (pw[n] && CFG_set_str(net_key_ids[n], strcmp(sec[n],"open") ? pw[n] : "") < 0) ||
-            CFG_set_str(net_ip_ids[n - 1], addr[n] ? addr[n] : "") < 0 ||
-            CFG_set_str(net_inet_ids[n - 1], inet[n] ? inet[n] : "1") < 0 ||
-            CFG_set_str(net_reach_ids[n - 1], reach[n] ? reach[n] : "") < 0 ||
-            CFG_set_str(net_via_ids[n - 1], via[n] ? via[n] : "wan") < 0 ||
-            (pool[n] && (!*pool[n] || ip[n]) && CFG_set_str(net_pool_ids[n], pool[n]) < 0)) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_undo_set(&undo, net_ssid_ids[n], ssid[n]) < 0 ||
+            (pw[n] && cfg_undo_set(&undo, net_key_ids[n], strcmp(sec[n],"open") ? pw[n] : "") < 0) ||
+            cfg_undo_set(&undo, net_ip_ids[n - 1], addr[n] ? addr[n] : "") < 0 ||
+            cfg_undo_set(&undo, net_inet_ids[n - 1], inet[n] ? inet[n] : "1") < 0 ||
+            cfg_undo_set(&undo, net_reach_ids[n - 1], reach[n] ? reach[n] : "") < 0 ||
+            cfg_undo_set(&undo, net_via_ids[n - 1], via[n] ? via[n] : "wan") < 0 ||
+            (pool[n] && (!*pool[n] || ip[n]) && cfg_undo_set(&undo, net_pool_ids[n], pool[n]) < 0)) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
     }
     sprintf(countstr, "%d", count);
-    if (CFG_set_str(CFG_WLN_BssidNum, countstr) < 0 || CFG_set_str(CFG_WLN_AuthMode, auth) < 0 ||
-        CFG_set_str(CFG_WLN_EncrypType, enc) < 0 || CFG_set_str(CFG_WLN_NoForwarding, nofw) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+    if (cfg_undo_set(&undo, CFG_WLN_BssidNum, countstr) < 0 || cfg_undo_set(&undo, CFG_WLN_AuthMode, auth) < 0 ||
+        cfg_undo_set(&undo, CFG_WLN_EncrypType, enc) < 0 || cfg_undo_set(&undo, CFG_WLN_NoForwarding, nofw) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+    cfg_undo_free(&undo);
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
     { extern void group_reboot(void); group_reboot(); }
@@ -7881,16 +7955,28 @@ void CGI_setup_apply(http_req *req)
     /* the port in network 2..7: that network must be active and NAT */
     eth_net = wifi && eth && eth[3] >= '2' && eth[0] == 'n' ? eth[3] - '0' : 0;
     if (eth_net && (eth_net > count || !nat[eth_net - 1])) { WEB_printf(req,"ERROR: ETHERNET=net%d needs network %d active and TYPE%d=nat", eth_net, eth_net, eth_net); return; }
-    /* no overlapping ranges among NAT networks and WireGuard */
+    /* no overlapping ranges among NAT networks, WireGuard, the rescue address and
+     * the main router's network (known only while the uplink stays the same; init/net_extra.c
+     * checks again at each address) */
     {
-        unsigned long wip = 0, wmask = 0;
+        extern int net_extra_upstream(unsigned long *ip, unsigned long *mask);
+        extern int net_extra_same_range(unsigned long ip, unsigned long mask, unsigned long ip2, unsigned long mask2);
+        unsigned long wip = 0, wmask = 0, uip = 0, umask = 0, rip = 0, rmask = 0;
+        char rescue[24];
         tmp[0] = 0; CFG_get_str(CFG_SYS_WG_ADDR, tmp);
         if (tmp[0]) net_extra_parse(tmp, &wip, &wmask);
+        if (!wifi_ui_rescue(bridged ? 0 : ip[0], rescue, &rip, &rmask)) rip = 0;
+        tmp[0] = 0; CFG_get_str(CFG_WLN_ApCliEnable, tmp);
+        cur[0] = 0; CFG_get_str(CFG_WLN_ApCliSsid, cur);
+        if ((atoi(tmp) != 0) != wifi || (wifi && strcmp(cur, upssid)) || !net_extra_upstream(&uip, &umask)) uip = 0;
         for (n = 0; n < count; n++) {
             unsigned long mm;
             if (!ip[n]) continue;
             mm = mask[n] & wmask;
             if (wip && (ip[n] & mm) == (wip & mm)) { WEB_printf(req,"ERROR: ADDRESS%d overlaps the WireGuard network", n + 1); return; }
+            if (uip && net_extra_same_range(ip[n], mask[n], uip, umask)) { WEB_printf(req,"ERROR: ADDRESS%d is in the range of the main router's network: choose another, for example %s.%d.1/24", n + 1, ntohl(uip) >> 24 == 10 ? "192.168" : "10.0", ntohl(uip) >> 24 == 10 ? n + 101 : n + 1); return; }
+            /* without bridged networks, network 1 is the LAN: it may have the range of the rescue address */
+            if (rip && (n || bridged) && net_extra_same_range(ip[n], mask[n], rip, rmask)) { WEB_printf(req,NET_RESCUE_ERR, n + 1, rescue, n + 1); return; }
             for (m = 0; m < n; m++) {
                 mm = mask[n] & mask[m];
                 if (ip[m] && (ip[n] & mm) == (ip[m] & mm)) { WEB_printf(req,"ERROR: ADDRESS%d overlaps ADDRESS%d", n + 1, m + 1); return; }
@@ -8049,11 +8135,11 @@ void CGI_wifi_scan(http_req *req)
     memset(&param, 0, sizeof(param));
     param.u.data.flags = RTPRIV_IOCTL_FLAG_NOSPACE | RTPRIV_IOCTL_FLAG_NODUMPMSG;
     param.u.data.pointer = text;
-    param.u.data.length = 0;
+    param.u.data.length = 10239;	/* room for the driver's whole table (64 networks, 9036 bytes); 0 would mean 8192 */
     rt28xx_ap_ioctl(sc, RTPRIV_IOCTL_GSITESURVEY, (caddr_t)&param);
     if (param.u.data.length > 0 && param.u.data.length < 10240) text[param.u.data.length] = '\0';
     else text[0] = '\0';
-    WEB_printf(req, "{\"error\":\"\",\"raw\":");
+    WEB_printf(req, "{\"error\":\"%s\",\"raw\":", text[0] ? "" : "memory");	/* always a title line, unless the driver had no memory */
     wifi_ui_json(req, text);
     WEB_printf(req, "}");
     free(text);
@@ -8231,8 +8317,10 @@ void CGI_system_apply(http_req *req)
     } else if (action && !strcmp(action,"name")) {
         /* device name: DHCP host name (SYS_NAME) and mDNS name (<name>.local) together; letters, digits and '-', 1-63 */
         char *name = WEB_query(req,"NAME");
+        struct cfg_undo *undo = NULL;
         if (!device_name_valid(name)) { WEB_printf(req,"ERROR: NAME must be 1-63 letters, digits or '-' (not at the ends)"); return; }
-        if (CFG_set_str(CFG_SYS_NAME, name) < 0 || CFG_set_str(CFG_SYS_MDNS_NAME, name) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_undo_set(&undo, CFG_SYS_NAME, name) < 0 || cfg_undo_set(&undo, CFG_SYS_MDNS_NAME, name) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         /* the DHCP host name is sent when the uplink address is requested: restart to apply it */
         WEB_printf(req,"OK");
@@ -8242,13 +8330,15 @@ void CGI_system_apply(http_req *req)
         /* local time offset from UTC in minutes, for the network schedule */
         /* also accepts "EU:<minutes>" (0, 60, 120): automatic EU summer time */
         char *tz = WEB_query(req,"TZ"), *end, *ntp;
+        struct cfg_undo *undo = NULL;
         int eu = tz && !strncmp(tz, "EU:", 3);
         long v = tz ? strtol(eu ? tz + 3 : tz, &end, 10) : 0;
         if (!tz || !*tz || (eu && !tz[3]) || *end || v < -720 || v > 840 || (eu && v != 0 && v != 60 && v != 120)) { WEB_printf(req,"ERROR: TZ must be minutes from UTC, -720 to 840 (for example -180), or EU:0, EU:60, EU:120"); return; }
         /* time server asked before the built-in ones; absent keeps the saved one */
         ntp = WEB_query(req,"NTP");
         if (ntp && !time_server_ok(ntp)) { WEB_printf(req,"ERROR: NTP must be a host name or an IPv4 address, up to %d characters, or empty", TIME_SERVER_MAX); return; }
-        if (CFG_set_str(CFG_SYS_TZ_OFFSET, tz) < 0 || (ntp && CFG_set_str(CFG_SYS_NTPSRV, ntp) < 0)) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_undo_set(&undo, CFG_SYS_TZ_OFFSET, tz) < 0 || (ntp && cfg_undo_set(&undo, CFG_SYS_NTPSRV, ntp) < 0)) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         WEB_printf(req,"OK");
     } else if (action && !strcmp(action,"log")) {
@@ -8276,12 +8366,14 @@ void CGI_system_apply(http_req *req)
         extern unsigned long RTDebugLevel;
         char *serial = WEB_query(req,"SERIAL"), *drv = WEB_query(req,"DRIVER");
         char *end = NULL, mbuf[8];
+        struct cfg_undo *undo = NULL;
         long minutes = serial ? strtol(serial, &end, 10) : -1;
         if (!serial || !serial[0] || *end || minutes < 0 || minutes > 120) { WEB_printf(req,"ERROR: SERIAL must be 0 to 120 minutes"); return; }
         if (!drv || drv[0] < '0' || drv[0] > '4' || drv[1]) { WEB_printf(req,"ERROR: DRIVER must be 0 to 4"); return; }
         snprintf(mbuf, sizeof(mbuf), "%ld", minutes);
-        if (CFG_set_str(CFG_SYS_SERIAL_QUIET, mbuf) < 0 ||
-            CFG_set_str(CFG_SYS_DRV_LOG, drv) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_undo_set(&undo, CFG_SYS_SERIAL_QUIET, mbuf) < 0 ||
+            cfg_undo_set(&undo, CFG_SYS_DRV_LOG, drv) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         logbuf_serial_quiet((int)minutes);
         RTDebugLevel = (unsigned long)(drv[0] - '0');
@@ -8295,11 +8387,12 @@ void CGI_system_apply(http_req *req)
         };
         char *code = WEB_query(req,"COUNTRY");
         int i, n = sizeof(regions) / sizeof(regions[0]);
+        struct cfg_undo *undo = NULL;
         for (i = 0; i < n; i++)
             if (code && !strcmp(code, regions[i].code)) break;
         if (i == n) { WEB_printf(req,"ERROR: COUNTRY must be one of IT DE FR ES GB BR CN US CA JP"); return; }
-        if (CFG_set_str(CFG_WLN_CountryRegion, (char *)regions[i].region) < 0 ||
-            CFG_set_str(CFG_WLN_CountryCode, (char *)regions[i].code) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_undo_set(&undo, CFG_WLN_CountryRegion, (char *)regions[i].region) < 0 ||
+            cfg_undo_set(&undo, CFG_WLN_CountryCode, (char *)regions[i].code) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
         {
             /* saved channel outside the new region (for example 13 when moving to US): first allowed channel */
             char cv[CFG_STR_MAX_SZ + 1];
@@ -8309,17 +8402,19 @@ void CGI_system_apply(http_req *req)
             c = atoi(cv);
             if (c && (c < first || c > last)) {
                 sprintf(cv, "%d", first);
-                if (CFG_set_str(CFG_WLN_Channel, cv) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+                if (cfg_undo_set(&undo, CFG_WLN_Channel, cv) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
             }
         }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         WEB_printf(req,"OK");
         mon_snd_cmd(MON_CMD_REBOOT);
     } else if (action && !strcmp(action,"address")) {
         /* device address on the repeated network: MODE=auto (DHCP) or static (IP, MASK, GW, DNS) */
         char *mode = WEB_query(req,"MODE");
+        struct cfg_undo *undo = NULL;
         if (mode && !strcmp(mode,"auto")) {
-            if (CFG_set_str(CFG_SYS_LAN_STATIC, "") < 0 || CFG_set_str(CFG_DNS_FIX, "0") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            if (cfg_undo_set(&undo, CFG_SYS_LAN_STATIC, "") < 0 || cfg_undo_set(&undo, CFG_DNS_FIX, "0") < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
         } else if (mode && !strcmp(mode,"static")) {
             char *ip = WEB_query(req,"IP"), *mask = WEB_query(req,"MASK"), *gw = WEB_query(req,"GW"), *dns = WEB_query(req,"DNS");
             struct in_addr a_ip, a_mask, a_gw, a_dns;
@@ -8332,9 +8427,10 @@ void CGI_system_apply(http_req *req)
             if (!gw || !ipv4_aton_strict(gw, &a_gw) || !a_gw.s_addr || (a_gw.s_addr & a_mask.s_addr) != (a_ip.s_addr & a_mask.s_addr) || a_gw.s_addr == a_ip.s_addr) { WEB_printf(req,"ERROR: GW must be the main router address, in the same network as IP"); return; }
             if (!dns || !*dns) dns = gw;
             if (!ipv4_aton_strict(dns, &a_dns) || !a_dns.s_addr) { WEB_printf(req,"ERROR: DNS must be an IPv4 address, or empty to use the gateway"); return; }
-            if (CFG_set_str(CFG_LAN_IP, ip) < 0 || CFG_set_str(CFG_LAN_MSK, mask) < 0 || CFG_set_str(CFG_LAN_GW, gw) < 0 ||
-                CFG_set_str(CFG_DNS_SVR + 1, dns) < 0 || CFG_set_str(CFG_DNS_FIX, "1") < 0 || CFG_set_str(CFG_SYS_LAN_STATIC, "1") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            if (cfg_undo_set(&undo, CFG_LAN_IP, ip) < 0 || cfg_undo_set(&undo, CFG_LAN_MSK, mask) < 0 || cfg_undo_set(&undo, CFG_LAN_GW, gw) < 0 ||
+                cfg_undo_set(&undo, CFG_DNS_SVR + 1, dns) < 0 || cfg_undo_set(&undo, CFG_DNS_FIX, "1") < 0 || cfg_undo_set(&undo, CFG_SYS_LAN_STATIC, "1") < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
         } else { WEB_printf(req,"ERROR: MODE must be auto or static"); return; }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         WEB_printf(req,"OK");
         mon_snd_cmd(MON_CMD_REBOOT);
@@ -8467,10 +8563,14 @@ void CGI_system_apply(http_req *req)
         else
             WEB_printf(req, "OK\n%s\n%ld %s %d %d\n", dsts, ttl, inet_ntoa(a), rtt, r == 1 || from == dst);
     } else if (action && !strcmp(action,"rescue")) {
-        /* rescue address in bridged mode: "a.b.c.d/prefix" (8-30), empty = 192.168.11.1/24 */
+        /* rescue address next to the LAN address: "a.b.c.d/prefix" (8-30), empty = 192.168.11.1/24 */
         extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
+        extern int net_extra_rescue_net(unsigned long ip, unsigned long mask);
         char *addr = WEB_query(req,"ADDRESS"), *wait = WEB_query(req,"WAIT");
-        unsigned long ip, mask, h;
+        unsigned long ip, mask, h, lan = 0;
+        char val[CFG_STR_MAX_SZ + 1];
+        int n;
+        struct cfg_undo *undo = NULL;
         if (!addr) { WEB_printf(req,"ERROR: ADDRESS must be a.b.c.d/prefix (8-30), or empty for 192.168.11.1/24"); return; }
         /* optional: when the rescue address becomes the device's address without a DHCP lease */
         if (wait && strcmp(wait,"now") && strcmp(wait,"30") && strcmp(wait,"120") && strcmp(wait,"off")) { WEB_printf(req,"ERROR: WAIT must be now, 30, 120 or off"); return; }
@@ -8478,44 +8578,47 @@ void CGI_system_apply(http_req *req)
             if (strlen(addr) > 18 || net_extra_parse(addr, &ip, &mask)) { WEB_printf(req,"ERROR: ADDRESS must be a.b.c.d/prefix (8-30), not the network or broadcast address"); return; }
             h = ntohl(ip);
             if ((h >> 24) == 0 || (h >> 24) == 127 || (h >> 24) >= 224 || (h >> 16) == 0xa9fe) { WEB_printf(req,"ERROR: ADDRESS must be a private or unicast address (not 0.x, 127.x, 169.254.x or multicast)"); return; }
-        }
-        if (CFG_set_str(CFG_SYS_RESCUE_IP, addr) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-        if (wait && CFG_set_str(CFG_SYS_RESCUE_WAIT, strcmp(wait,"now") ? wait : "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        } else net_extra_parse("192.168.11.1/24", &ip, &mask);
+        /* the NAT network would keep the range and the device would have no rescue address
+         * (init/lan_start.c). With the LAN of the router modes in that range it is not added anyway */
+        if (wifi_ui_is_router() || wifi_ui_is_gateway()) { val[0] = '\0'; CFG_get_str(CFG_LAN_IP, val); lan = inet_addr(val); }
+        if ((!lan || (lan & mask) != (ip & mask)) && (n = net_extra_rescue_net(ip, mask)) != 0) { WEB_printf(req,"ERROR: ADDRESS: the rescue address %s is in the range of network %d: choose another rescue address, or change the range of network %d first", *addr ? addr : "192.168.11.1/24", n, n); return; }
+        if (cfg_undo_set(&undo, CFG_SYS_RESCUE_IP, addr) < 0 ||
+            (wait && cfg_undo_set(&undo, CFG_SYS_RESCUE_WAIT, strcmp(wait,"now") ? wait : "") < 0)) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         WEB_printf(req,"OK");
         mon_snd_cmd(MON_CMD_REBOOT);
     } else if (action && !strcmp(action,"radio")) {
         /* transmit power (100/75/50/25 %) and channel width (0 = 20 MHz, 1 = 20/40 MHz) */
-        char *p = WEB_query(req,"TXPOWER"), *bw = WEB_query(req,"BW");
+        /* optional channel, among those of the saved Wi-Fi region: the page does not send it
+         * when the Wi-Fi uplink decides it */
+        /* optional: radio mode (9 b/g/n, 7 g/n, 6 n only) with the basic rates that go
+         * with it (1-11 Mbps with 802.11b, 6/12/24 Mbps without: beacons and management
+         * frames take far less air time), protection (0 auto, 1 on, 2 off) and short
+         * guard interval (1 on, 0 off) */
+        char *p = WEB_query(req,"TXPOWER"), *bw = WEB_query(req,"BW"), *ch = WEB_query(req,"CHANNEL"), *end = NULL;
+        char *mode = WEB_query(req,"MODE"), *prot = WEB_query(req,"PROT"), *gi = WEB_query(req,"GI");
+        struct cfg_undo *undo = NULL;
         if (!p || (strcmp(p,"100") && strcmp(p,"75") && strcmp(p,"50") && strcmp(p,"25"))) { WEB_printf(req,"ERROR: TXPOWER must be 100, 75, 50 or 25"); return; }
         if (!bw || (strcmp(bw,"0") && strcmp(bw,"1"))) { WEB_printf(req,"ERROR: BW must be 0 (20 MHz) or 1 (20/40 MHz)"); return; }
-        {
-            /* optional channel, among those of the saved Wi-Fi region: the page does not send it
-             * when the Wi-Fi uplink decides it */
-            char *ch = WEB_query(req,"CHANNEL"), *end = NULL;
-            if (ch && *ch) {
-                long c = strtol(ch, &end, 10);
-                int first, last;
-                wifi_region_channels(&first, &last);
-                if (*end || c < first || c > last) { WEB_printf(req,"ERROR: CHANNEL must be %d-%d (Wi-Fi region)", first, last); return; }
-                if (CFG_set_str(CFG_WLN_Channel, ch) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-            }
+        if (ch && *ch) {
+            long c = strtol(ch, &end, 10);
+            int first, last;
+            wifi_region_channels(&first, &last);
+            if (*end || c < first || c > last) { WEB_printf(req,"ERROR: CHANNEL must be %d-%d (Wi-Fi region)", first, last); return; }
         }
-        {
-            /* optional: radio mode (9 b/g/n, 7 g/n, 6 n only) with the basic rates that go
-             * with it (1-11 Mbps with 802.11b, 6/12/24 Mbps without: beacons and management
-             * frames take far less air time), protection (0 auto, 1 on, 2 off) and short
-             * guard interval (1 on, 0 off) */
-            char *mode = WEB_query(req,"MODE"), *prot = WEB_query(req,"PROT"), *gi = WEB_query(req,"GI");
-            if (mode && *mode && strcmp(mode,"9") && strcmp(mode,"7") && strcmp(mode,"6")) { WEB_printf(req,"ERROR: MODE must be 9 (b/g/n), 7 (g/n) or 6 (n only)"); return; }
-            if (prot && *prot && strcmp(prot,"0") && strcmp(prot,"1") && strcmp(prot,"2")) { WEB_printf(req,"ERROR: PROT must be 0 (auto), 1 (on) or 2 (off)"); return; }
-            if (gi && *gi && strcmp(gi,"0") && strcmp(gi,"1")) { WEB_printf(req,"ERROR: GI must be 1 (short) or 0 (long)"); return; }
-            if (mode && *mode && (CFG_set_str(CFG_WLN_WirelessMode, mode) < 0 ||
-                CFG_set_str(CFG_WLN_BasicRate, !strcmp(mode,"9") ? "15" : "336") < 0)) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-            if (prot && *prot && CFG_set_str(CFG_WLN_BGProtection, prot) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-            if (gi && *gi && CFG_set_str(CFG_WLN_HT_GI, gi) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
-        }
-        if (CFG_set_str(CFG_WLN_TxPower, p) < 0 || CFG_set_str(CFG_WLN_HT_BW, bw) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (mode && *mode && strcmp(mode,"9") && strcmp(mode,"7") && strcmp(mode,"6")) { WEB_printf(req,"ERROR: MODE must be 9 (b/g/n), 7 (g/n) or 6 (n only)"); return; }
+        if (prot && *prot && strcmp(prot,"0") && strcmp(prot,"1") && strcmp(prot,"2")) { WEB_printf(req,"ERROR: PROT must be 0 (auto), 1 (on) or 2 (off)"); return; }
+        if (gi && *gi && strcmp(gi,"0") && strcmp(gi,"1")) { WEB_printf(req,"ERROR: GI must be 1 (short) or 0 (long)"); return; }
+        /* nothing is written before every field has been checked */
+        if ((ch && *ch && cfg_undo_set(&undo, CFG_WLN_Channel, ch) < 0) ||
+            (mode && *mode && (cfg_undo_set(&undo, CFG_WLN_WirelessMode, mode) < 0 ||
+                cfg_undo_set(&undo, CFG_WLN_BasicRate, !strcmp(mode,"9") ? "15" : "336") < 0)) ||
+            (prot && *prot && cfg_undo_set(&undo, CFG_WLN_BGProtection, prot) < 0) ||
+            (gi && *gi && cfg_undo_set(&undo, CFG_WLN_HT_GI, gi) < 0) ||
+            cfg_undo_set(&undo, CFG_WLN_TxPower, p) < 0 || cfg_undo_set(&undo, CFG_WLN_HT_BW, bw) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         WEB_printf(req,"OK");
         mon_snd_cmd(MON_CMD_REBOOT);
@@ -8526,6 +8629,7 @@ void CGI_system_apply(http_req *req)
         char *rs = WEB_query(req,"RSSI"), *dn = WEB_query(req,"DOWN"), *upl = WEB_query(req,"UP"), *end = NULL;
         long d, u;
         char rb[ACL_NETS * 4 + 1], db[8], ub[8];
+        struct cfg_undo *undo = NULL;
         if (!rs || rssi_net_parse(rs, rb, sizeof(rb)) < 0) { WEB_printf(req,"ERROR: RSSI must be 7 values separated by ';', each 0 (off) or -90 to -60"); return; }
         d = dn && *dn ? strtol(dn, &end, 10) : -1;
         if (!dn || !*dn || *end || d < 0 || d > 200) { WEB_printf(req,"ERROR: DOWN must be 0 (no limit) to 200 Mbps"); return; }
@@ -8533,8 +8637,9 @@ void CGI_system_apply(http_req *req)
         if (!upl || !*upl || *end || u < 0 || u > 200) { WEB_printf(req,"ERROR: UP must be 0 (no limit) to 200 Mbps"); return; }
         snprintf(db, sizeof(db), "%ld", d);
         snprintf(ub, sizeof(ub), "%ld", u);
-        if (CFG_set_str(CFG_SYS_RSSI_NET, rb) < 0 || CFG_set_str(CFG_SYS_RSSI_MIN, "") < 0 || CFG_set_str(CFG_SYS_RATE_DOWN, d ? db : "") < 0 ||
-            CFG_set_str(CFG_SYS_RATE_UP, u ? ub : "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (cfg_undo_set(&undo, CFG_SYS_RSSI_NET, rb) < 0 || cfg_undo_set(&undo, CFG_SYS_RSSI_MIN, "") < 0 || cfg_undo_set(&undo, CFG_SYS_RATE_DOWN, d ? db : "") < 0 ||
+            cfg_undo_set(&undo, CFG_SYS_RATE_UP, u ? ub : "") < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         wlan_apply_runtime();
         WEB_printf(req,"OK");
@@ -8562,6 +8667,7 @@ void CGI_system_apply(http_req *req)
         extern int sched_led_parse(const char *s, int *mode, int *from, int *to);
         extern void sched_led_apply(void);
         static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3, CFG_SYS_LED4, CFG_SYS_LED5 };
+        struct cfg_undo *undo = NULL;
         struct led_entry le[LED_ENTRIES];
         char *led = WEB_query(req,"LED"), *q[LED_ENTRIES], cur[CFG_STR_MAX_SZ + 1], key[8], err[96], val[24];
         int mode = 0, from, to, i, any = 0;
@@ -8589,11 +8695,12 @@ void CGI_system_apply(http_req *req)
                     if (le[i].pin == be.pin) { WEB_printf(req,"ERROR: LED %d: GPIO %d is used by button %d", i + 1, be.pin, j + 1); return; }
             }
         }
-        if (led && CFG_set_str(CFG_SYS_LED, mode == 0 ? "" : led) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (led && cfg_undo_set(&undo, CFG_SYS_LED, mode == 0 ? "" : led) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
         for (i = 0; i < LED_ENTRIES; i++) {
             led_entry_format(&le[i], val, sizeof(val));
-            if (CFG_set_str(led_ids[i], val) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            if (cfg_undo_set(&undo, led_ids[i], val) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
         }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         sched_led_apply();
         WEB_printf(req,"OK");
@@ -8605,6 +8712,7 @@ void CGI_system_apply(http_req *req)
         extern void btn_reload(void);
         static const int btn_ids[BTN_ENTRIES] = { CFG_SYS_BTN1, CFG_SYS_BTN2 };
         static const int led_ids[LED_ENTRIES] = { CFG_SYS_LED1, CFG_SYS_LED2, CFG_SYS_LED3, CFG_SYS_LED4, CFG_SYS_LED5 };
+        struct cfg_undo *undo = NULL;
         struct btn_entry be[BTN_ENTRIES];
         struct led_entry le;
         char *rst = WEB_query(req,"BTN_RST"), *q[BTN_ENTRIES], cur[CFG_STR_MAX_SZ + 1], key[8], err[96], val[40];
@@ -8627,11 +8735,12 @@ void CGI_system_apply(http_req *req)
             led_pins[i] = le.pin;
         }
         if (btn_entries_check(be, BTN_ENTRIES, btn_gpio1_mode(), led_pins, LED_ENTRIES, err, sizeof(err))) { WEB_printf(req,"ERROR: %s", err); return; }
-        if (rst && CFG_set_str(CFG_SYS_BTN_RST, strcmp(rst, "reboot") ? rst : "") < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+        if (rst && cfg_undo_set(&undo, CFG_SYS_BTN_RST, strcmp(rst, "reboot") ? rst : "") < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
         for (i = 0; i < BTN_ENTRIES; i++) {
             btn_entry_format(&be[i], val, sizeof(val));
-            if (CFG_set_str(btn_ids[i], val) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            if (cfg_undo_set(&undo, btn_ids[i], val) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
         }
+        cfg_undo_free(&undo);
         if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         btn_reload();
         WEB_printf(req,"OK");
@@ -8734,7 +8843,7 @@ void CGI_device_state(http_req *req)
         a.s_addr = SYS_lan_ip; strcpy(ip, inet_ntoa(a));
         a.s_addr = SYS_lan_mask; strcpy(mask, inet_ntoa(a));
         a.s_addr = SYS_lan_gw; strcpy(gw, inet_ntoa(a));
-        a.s_addr = lan_rescue_ip(); strcpy(rescue, inet_ntoa(a));
+        a.s_addr = lan_rescue_ip(); strcpy(rescue, a.s_addr ? inet_ntoa(a) : "");
         WEB_printf(req, ",\"ip\":\"%s\",\"netmask\":\"%s\",\"gateway\":\"%s\",\"ip_source\":\"%s\",\"rescue_ip\":\"%s\"",
             SYS_lan_ip ? ip : "", SYS_lan_ip ? mask : "", SYS_lan_gw ? gw : "",
             lan_rescue_active() ? "rescue" : primary_lan_ip_set.mode == DHCPMODE ? "dhcp" : "static", rescue);
@@ -9163,6 +9272,7 @@ void CGI_fw_apply(http_req *req)
     char (*out)[200] = NULL;	/* canonical lines, allocated only while saving */
     char line[256], err[96], *rules, *p, *e;
     struct fw_rule r;
+    struct cfg_undo *undo = NULL;
     int n = 0, i;
     size_t l;
 
@@ -9196,8 +9306,9 @@ void CGI_fw_apply(http_req *req)
         line[0] = '\0';
         CFG_get_strn(FW_RULE_CFG(i), line, sizeof line);
         if (!strcmp(line, want)) continue;
-        if (CFG_set_str(FW_RULE_CFG(i), (char *)want) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); goto done; }
+        if (cfg_undo_set(&undo, FW_RULE_CFG(i), want) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); goto done; }
     }
+    cfg_undo_free(&undo);
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); goto done; }
     fw_rules_reload();
     diag_printf("fw: %d traffic rule(s) saved\n", n);
@@ -9241,14 +9352,17 @@ static int cgi_lines(http_req *req, const char *text, int max, const char *what,
 /* GET /port_fwd.html: the rules with their status, where the connections arrive */
 void CGI_port_fwd(http_req *req)
 {
-    static const char *keys[6] = { "on", "name", "proto", "ext", "ip", "int" };
-    char line[CFG_STR_MAX_SZ + 1], st[40], *f[6], *p;
+    static const char *keys[7] = { "on", "name", "proto", "ext", "ip", "int", "from" };
+    static char none[1];
+    char line[CFG_STR_MAX_SZ + 1], st[40], *f[7], *p;
     unsigned long in_ip;
     struct in_addr a;
     int i, k, nets, first = 1, ok = pf_info(&in_ip, &nets);
 
     a.s_addr = in_ip;
-    WEB_printf(req, "{\"max\":%d,\"available\":%d,\"address\":\"%s\",\"networks\":[", PFWD_MAX, ok, in_ip ? inet_ntoa(a) : "");
+    WEB_printf(req, "{\"max\":%d,\"available\":%d,\"address\":\"%s\",", PFWD_MAX, ok, in_ip ? inet_ntoa(a) : "");
+    a.s_addr = pf_wg_address();
+    WEB_printf(req, "\"wg_address\":\"%s\",\"networks\":[", a.s_addr ? inet_ntoa(a) : "");
     for (i = 1, k = 0; i <= 7; i++)
         if (nets & (1 << i))
             WEB_printf(req, "%s%d", k++ ? "," : "", i);
@@ -9256,13 +9370,15 @@ void CGI_port_fwd(http_req *req)
     for (i = 0; i < PFWD_MAX; i++) {
         if (pf_rules_get(i, line, sizeof line))
             continue;
-        for (k = 0, p = line, f[k++] = p; *p && k < 6; p++)
+        for (k = 0, p = line, f[k++] = p; *p && k < 7; p++)
             if (*p == ';') { *p = 0; f[k++] = p + 1; }
-        if (k != 6)
+        if (k < 6)
             continue;
+        if (k == 6)
+            f[6] = none;
         WEB_printf(req, "%s{\"on\":%d", first ? "" : ",", f[0][0] == '1');
         first = 0;
-        for (k = 1; k < 6; k++) {
+        for (k = 1; k < 7; k++) {
             WEB_printf(req, ",\"%s\":", keys[k]);
             wifi_ui_json(req, f[k]);
         }
@@ -9294,6 +9410,7 @@ static int pf_apply_line(http_req *req, const char *line, int n, void *arg)
 void CGI_port_fwd_apply(http_req *req)
 {
     struct pf_rule *r;
+    struct cfg_undo *undo = NULL;
     char line[160], *rules;
     int n, i;
 
@@ -9307,8 +9424,9 @@ void CGI_port_fwd_apply(http_req *req)
     for (i = 0; i < PFWD_MAX; i++) {
         line[0] = 0;
         if (i < n) pf_rule_format(&r[i], line, sizeof line);
-        if (CFG_set_str(PF_CFG(i), line) < 0) { WEB_printf(req,"ERROR: settings could not be applied"); goto done; }
+        if (cfg_undo_set(&undo, PF_CFG(i), line) < 0) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); goto done; }
     }
+    cfg_undo_free(&undo);
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); goto done; }
     pf_reload();
     diag_printf("pfwd: %d forwarding rule(s) saved\n", n);

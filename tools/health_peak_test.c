@@ -5,8 +5,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "wifi_clients.h"
+
 static int log_calls;
-static char log_last[128];
+static char log_last[192];
 
 static void diag_printf(const char *fmt, ...)
 {
@@ -33,6 +35,7 @@ static int rounds(struct buf_peak *b, int n, unsigned int peak, unsigned long dr
 int main(void)
 {
 	struct buf_peak b = { 0, 0, 0 };
+	struct wifi_ui_reorder ro = { 0, 256, 0, 1 };
 
 	/* nothing below the first threshold, then once when it is reached */
 	assert(rounds(&b, 100, BUF_PEAK_MIN - 1, 0) == 0);
@@ -65,14 +68,20 @@ int main(void)
 	assert(rounds(&b, 100, BUF_PEAK_MIN + 5 + BUF_PEAK_STEP, 6) == 0);
 	/* the periodic log line: one every BUF_LOG_ROUNDS rounds, with the current values */
 	for (b.next = 1; b.next < BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 153600, 2);
+		health_buf_log(20480, 262144, 153600, 2, &ro);
 	assert(log_calls == 0);
 	/* bytes, as net_buf_stats gives them: 128 clusters of 2048 bytes */
-	health_buf_log(24576, 262144, 194560, 7);
-	assert(log_calls == 1 && !strcmp(log_last, "health: net buffers 24/256 KB, peak 190 KB, 7 times full\n"));
+	ro = (struct wifi_ui_reorder){ 3, 253, 12, 0 };
+	health_buf_log(24576, 262144, 194560, 7, &ro);
+	assert(log_calls == 1 && !strcmp(log_last, "health: net buffers 24/256 KB, peak 190 KB, 7 times full; reorder 3 held, 253 free, 12 timed out, uplink BA no\n"));
+	ro.uplink_ba = 1;
 	for (b.next = 0; b.next < 2 * BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 194560, 7);
-	assert(log_calls == 3);
+		health_buf_log(20480, 262144, 194560, 7, &ro);
+	assert(log_calls == 3 && strstr(log_last, "uplink BA yes\n"));
+	ro.uplink_ba = -1;
+	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
+		health_buf_log(20480, 262144, 194560, 7, &ro);
+	assert(log_calls == 4 && strstr(log_last, "uplink BA -\n"));
 	puts("PASS: network buffer peak and drop events, periodic log line");
 	return 0;
 }

@@ -53,8 +53,8 @@ extern	int	use_inet6;
 extern	int	countbits __P((u_32_t));
 
 void	printnat __P((ipnat_t *, int));
-char	*getnattype __P((ipnat_t *));
-void	printactivenat __P((nat_t *, int));
+char	*getnattype __P((int));
+void	printactivenat __P((nat_t *, int, int));
 void	printhostmap __P((hostmap_t *, u_int));
 char	*getsumd __P((u_32_t));
 
@@ -162,32 +162,19 @@ int opts;
 
 
 /*
- * Get a nat filter type given its kernel address.
+ * Name of a rule type (in_redir), "???" for a session without a rule.
  */
-char *getnattype(ipnat)
-ipnat_t *ipnat;
+char *getnattype(redir)
+int redir;
 {
 	static char unknownbuf[20];
-	ipnat_t ipnatbuff;
 	char *which;
 	
-	#if 0 /* 30/10/03 Roger ++,  */	
-	if (!ipnat || (ipnat && memcpy((char *)&ipnatbuff, (long)ipnat,
-					sizeof(ipnatbuff))))
-	#else
-	if(ipnat)
-		memcpy((char *)&ipnatbuff, (long)ipnat, sizeof(ipnatbuff));
-	else
-		{
-		panic("getnattype:ipnat=NULL");
-		return NULL;
-		}
-	if (!ipnat)
-	#endif /* 30/10/03 Roger --,  */	
-		return "???";
-	memset(&ipnatbuff,0,sizeof(ipnatbuff));
-	switch (ipnatbuff.in_redir)
+	switch (redir)
 	{
+	case 0 :
+		which = "???";
+		break;
 	case NAT_MAP :
 		which = "MAP";
 		break;
@@ -202,7 +189,7 @@ ipnat_t *ipnat;
 		break;
 	default :
 		sprintf(unknownbuf, "unknown(%04x)",
-			ipnatbuff.in_redir & 0xffffffff);
+			redir & 0xffffffff);
 		which = unknownbuf;
 		break;
 	}
@@ -210,9 +197,9 @@ ipnat_t *ipnat;
 }
 
 
-void printactivenat(nat, opts)
+void printactivenat(nat, redir, opts)
 nat_t *nat;
-int opts;
+int redir, opts;
 {
 	u_int hv1, hv2;
 	char proto[16];
@@ -224,7 +211,8 @@ int opts;
 	else
 		snprintf(proto, sizeof(proto)-1, "%d", nat->nat_p);
 
-	printf("%s %-15s", getnattype(nat->nat_ptr), inet_ntoa(nat->nat_inip));
+	printf("%s %-15s", (nat->nat_flags & IPN_REFLECT) ? "REFLECT" : getnattype(redir),
+		inet_ntoa(nat->nat_inip));
 
 	if ((nat->nat_flags & IPN_TCPUDP) != 0)
 		printf(" %-5u", ntohs(nat->nat_inport));

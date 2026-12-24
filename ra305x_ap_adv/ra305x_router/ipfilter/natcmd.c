@@ -181,12 +181,16 @@ int natargslist(char *buf, int *list)
 int NAT_setrule(char *natcmd)
 {
 	ipnat_t	*np;
+	int s, rc;
 
 	np = natparse(natcmd, 0);
 	if  (!np)
 		goto fail;
 
-	if (nat_ioctl(&np, SIOCADNAT, O_RDWR) == -1)
+	s = splnet();	/* the rule list is read by other threads */
+	rc = nat_ioctl(&np, SIOCADNAT, O_RDWR);
+	splx(s);
+	if (rc == -1)
 		goto fail;
 
 	return 0;
@@ -213,9 +217,13 @@ fail:
 int NAT_delrule(char *natcmd)
 {
 	ipnat_t	*np;
+	int s, rc;
 	
 	np = natparse(natcmd, 0);
-	if ( nat_ioctl(&np, SIOCRMNAT, O_RDWR) == -1) {
+	s = splnet();	/* as in NAT_setrule */
+	rc = nat_ioctl(&np, SIOCRMNAT, O_RDWR);
+	splx(s);
+	if (rc == -1) {
 		diag_printf("delete NAT entry fail\n");
 		return -1;
 	}

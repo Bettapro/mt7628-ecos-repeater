@@ -126,6 +126,17 @@ void nat_adj_tcpwindow(tcphdr_t *, int, u_short *);
 
 extern	int	nat_table_max;
 
+/* The interface a session or a light state entry (ip_state.c) belongs to. The Ethernet
+ * port of a routed network (init/net_extra.c) receives on its own interface, but the
+ * network's address, so what is sent to its hosts, is on the Wi-Fi interface bridged
+ * with it: without this the replies to a wired host would not find their session. */
+void *nat_side_ifp(void *ifp)
+{
+	extern struct ifnet *net_extra_port, *net_extra_port_ra;
+
+	return (ifp && ifp == (void *)net_extra_port && net_extra_port_ra) ? (void *)net_extra_port_ra : ifp;
+}
+
 //**************************
 // nat initilaization
 //**************************
@@ -1837,7 +1848,7 @@ int direction;
 	//nat->nat_ifp = fin->fin_ifp;
 	//nat->nat_me = natsave;
 	nat->nat_dir = direction;
-	nat->nat_ifp = fin->fin_ifp;
+	nat->nat_ifp = nat_side_ifp(fin->fin_ifp);
 	nat->nat_ptr = np;
 	nat->nat_p = fin->fin_p;
 	//nat->nat_bytes = 0;
@@ -2607,7 +2618,7 @@ int write;
 	u_int sflags;
 	
 	if (fin != NULL)
-		ifp = fin->fin_ifp;
+		ifp = nat_side_ifp(fin->fin_ifp);
 	else
 		ifp = NULL;
 	dst = mapdst.s_addr;
@@ -4078,6 +4089,7 @@ nat_t * nat_reflect_rule(fr_info_t *fin, nat_t *onat, int flags)
 		return NULL;
 	}
 	
+	nat->nat_flags |= IPN_REFLECT;
 	nat->nat_ifp = fin->fin_ifp;
 
 	sp = fin->fin_data[0];

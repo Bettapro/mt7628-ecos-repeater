@@ -58,7 +58,8 @@ static int msgParsename(DNSHEADER *dnsheader, unsigned int plen, unsigned char *
 		}
 		else
 		{
-			if (cp-name+l+1 >= MAXDNAME)
+			/* the name is copied to dnsname of the forward entry */
+			if (cp-name+l+1 >= sizeof(((FORWARDENTRY *)0)->dnsname))
 				return 0;
 			if (p - (unsigned char *)dnsheader + l >= plen)
 				return 0;
@@ -90,7 +91,11 @@ static int msgParsename(DNSHEADER *dnsheader, unsigned int plen, unsigned char *
 	}
 
 	if (isExtract)
-		*--cp = 0; /* terminate: lose final period */
+	{
+		if (cp > name) /* the root name has no label and no period */
+			cp--;
+		*cp = 0; /* terminate: lose final period */
+	}
 
 	if (p1) /* we jumped via compression */
 		*pp = p1;
@@ -206,7 +211,7 @@ static void get_localdomain(char *domain)
 	CFG_get_str(CFG_SYS_NAME,name) ; 
 	CFG_get_str(CFG_SYS_DOMAIN,dn) ;
 	local_domain[0]=0;
-	if ((strlen(name)+strlen(dn))<256)
+	if ((strlen(name)+strlen(dn)) < sizeof(local_domain)-1)	/* the dot and the final 0 */
 		sprintf(local_domain,"%s.%s",name,dn);
 }
 
@@ -761,6 +766,30 @@ static FORWARDENTRY *forwardEntrynew(time_t now)
 		forward_list = fentry;
 	}
 	return fentry; /* OK if malloc fails and this is NULL */
+}
+
+//
+// Export
+// dnsMasqtruncate
+// Answer longer than the buffer: header and question only, with the TC flag. Records cut in
+// the middle would be a malformed message. Returns the new length.
+//
+int dnsMasqtruncate(DNSHEADER *dnsheader, int plen)
+{
+	unsigned char *p = msgFindanswerposition(dnsheader, (unsigned int)plen);
+
+	if (p)
+		plen = p - (unsigned char *)dnsheader;
+	else
+	{
+		dnsheader->qdcount = htons(0);
+		plen = sizeof(DNSHEADER);
+	}
+	dnsheader->tc = 1;
+	dnsheader->ancount = htons(0);
+	dnsheader->nscount = htons(0);
+	dnsheader->arcount = htons(0);
+	return plen;
 }
 
 //

@@ -238,6 +238,20 @@ struct nat *nat;
 
 
 /*
+ * Bytes in the mbuf chain beyond ip_len.  The mbufs are counted, not
+ * m_pkthdr.len: ip_output() and the drivers walk them.
+ */
+static int appr_slack(mb_t *m, ip_t *ip)
+{
+	int len = 0;
+
+	for (; m != NULL; m = m->m_next)
+		len += m->m_len;
+	return len - ip->ip_len;
+}
+
+
+/*
  * check to see if a packet should be passed through an active proxy routine
  * if one has been setup for it.
  */
@@ -251,7 +265,7 @@ nat_t *nat;
 	aproxy_t *apr;
 	u_32_t sum;
 	short rv;
-	int err;
+	int err, slack;
 
 	aps = nat->nat_aps;
 	if ((aps != NULL) && (aps->aps_p == ip->ip_p)) {
@@ -281,6 +295,7 @@ nat_t *nat;
 
 		apr = aps->aps_apr;
 		err = 0;
+		slack = appr_slack(*(mb_t **)fin->fin_mp, ip);
 		if (fin->fin_out != 0) {
 			if (apr->apr_outpkt != NULL)
 				err = (*apr->apr_outpkt)(fin, ip, aps, nat);
@@ -300,10 +315,18 @@ nat_t *nat;
 #if PROXY_DEBUG || (!defined(_KERNEL) && !defined(KERNEL))
 			printf("proxy says free app proxy data\n");
 #endif
-			appr_free(apr);
 			nat->nat_aps = NULL;
+			aps_free(aps);
 			return -1;
 		}
+		/*
+		 * A proxy that changed the data without ip_len, or the other way
+		 * round: fragmenting such a packet would read past the chain.
+		 * The difference is compared, not its value: padding may follow
+		 * the packet.
+		 */
+		if (appr_slack(*(mb_t **)fin->fin_mp, ip) != slack)
+			return -1;
 
 		if (tcp != NULL) {
 			err = appr_fixseqack(fin, ip, aps, APR_INC(err));

@@ -32,6 +32,7 @@
 
 #include <network.h>
 #include <cfg_net.h>
+#include <net_extra.h>
 #include <cfg_dns.h>
 #include <sys_status.h>
 #include <dhcpc.h>
@@ -231,9 +232,13 @@ void config_wans(void)
 				char buf[4 * sizeof "123"] = {0};
 				in_addr_t ip = {0};
 				unsigned char *ucp = (unsigned char *)&(SYS_lan_ip);
+				char old[4 * sizeof "123"] = {0};
+				extern void health_event(const char *fmt, ...);
 
+				strncpy(old, inet_ntoa(*(struct in_addr *)&SYS_lan_ip), sizeof(old) - 1);
 				ucp[2] = (ucp[2] + _STEP) & 0xff;
 				strncpy(buf, inet_ntoa(*(struct in_addr *)&SYS_lan_ip), sizeof(buf));
+				health_event("LAN address changed %s to %s: same network as the Internet side", old, buf);
 
 				WAN_DBG("DEBUG: Updateing new lan ip = %s\n", buf);
 				CFG_set_str(CFG_LAN_IP, buf);
@@ -293,6 +298,7 @@ void config_wans(void)
 		primary_wan_ip_set[i].conn_time = time(NULL);
 		show_ip_set(&primary_wan_ip_set[i]);
 		primary_wan_ip_set[i].flags |= IPSET_FG_IFCONFIG;
+		net_extra_upstream_check();
 		WAN_DBG("interface %s init_net successed!\n", primary_wan_ip_set[i].ifname);
 
 #ifdef RALINK_1X_SUPPORT

@@ -24,6 +24,7 @@ $('wg-copy').addEventListener('click', function () {
 });
 
 $('wg-wss').addEventListener('change', function () { $('wg-wss-fields').hidden = !this.checked; });
+$('wg-psk-remove').addEventListener('change', function () { $('wg-psk').disabled = this.checked; });
 $('wg-form').addEventListener('submit', function (e) {
   e.preventDefault();
   var out = $('wg-msg'), wg = state.wireguard || {};
@@ -31,7 +32,7 @@ $('wg-form').addEventListener('submit', function (e) {
   function bad(id, text) { return badField(out, /^wg-wss-/.test(id) && !$('wg-wss').checked ? null : $(id), text); }
   unbad(out);
   var en = $('wg-enabled').checked, addr = $('wg-address').value.trim(), peer = $('wg-peer').value.trim();
-  var host = $('wg-endpoint').value.trim(), port = $('wg-port').value.trim(), ka = $('wg-keepalive').value.trim(), psk = $('wg-psk').value.trim();
+  var host = $('wg-endpoint').value.trim(), port = $('wg-port').value.trim(), ka = $('wg-keepalive').value.trim(), noPsk = $('wg-psk-remove').checked, psk = noPsk ? '' : $('wg-psk').value.trim();
   var key44 = /^[A-Za-z0-9+\/]{43}=$/;
   if (addr && !/^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(addr)) return bad('wg-address', 'Tunnel address: IPv4/prefix, for example 10.8.0.30/24.');
   if (peer && !key44.test(peer)) return bad('wg-peer', 'Server public key: 44 base64 characters ending in “=”.');
@@ -51,7 +52,7 @@ $('wg-form').addEventListener('submit', function (e) {
   var body = new URLSearchParams();
   body.set('ENABLED', en ? '1' : '0'); body.set('ADDRESS', addr); body.set('PEER_PUBLIC_KEY', peer);
   body.set('ENDPOINT', host); body.set('PORT', port); body.set('KEEPALIVE', ka);
-  body.set('PRESHARED_KEY', psk || (wg.preshared_key_set ? 'keep' : ''));
+  body.set('PRESHARED_KEY', psk || (wg.preshared_key_set && !noPsk ? 'keep' : ''));
   body.set('TRANSPORT', wss ? 'wss' : 'udp');
   if (wss || wpath) body.set('WSS_PATH', wpath);
   body.set('WSS_NAME', wname); body.set('WSS_KEY', wkey);
@@ -74,6 +75,8 @@ function fillVpn() {
   $('wg-endpoint').value = wg.endpoint || '';
   $('wg-port').value = String(wg.port || 51820);
   $('wg-keepalive').value = String(wg.keepalive != null && wg.port ? wg.keepalive : 25);
+  $('wg-psk-remove-box').hidden = !wg.preshared_key_set;
+  $('wg-psk-remove').checked = $('wg-psk').disabled = false;
   $('wg-wss').checked = wg.transport === 'wss';
   $('wg-wss-path').value = wg.wss_path || '/wstunnel/events';
   $('wg-wss-name').value = wg.wss_name || '';

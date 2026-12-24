@@ -393,19 +393,22 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
 }
 
 /* one log line every BUF_LOG_ROUNDS rounds (1 hour) with the cluster memory in use, its peak
- * (bytes in, KB out) and the failed allocations since start, to follow them over time in a
- * downloaded log; no event */
+ * (bytes in, KB out) and the failed allocations since start, then the Wi-Fi frames waiting in
+ * the reordering lists, the blocks left, the frames released by the timeout and whether the
+ * uplink aggregates ("-": no uplink), to follow them over time in a downloaded log; no event */
 #define BUF_LOG_ROUNDS	120
 
-static void health_buf_log(unsigned int used, unsigned int total, unsigned int peak, unsigned long drops)
+static void health_buf_log(unsigned int used, unsigned int total, unsigned int peak, unsigned long drops,
+	const struct wifi_ui_reorder *r)
 {
 	static unsigned int round;
 
 	if (++round < BUF_LOG_ROUNDS)
 		return;
 	round = 0;
-	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full\n", used / 1024, total / 1024,
-		peak / 1024, drops);
+	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full; reorder %u held, %u free, %u timed out, uplink BA %s\n",
+		used / 1024, total / 1024, peak / 1024, drops, r->held, r->free, r->timeout,
+		r->uplink_ba < 0 ? "-" : r->uplink_ba ? "yes" : "no");
 }
 
 /* Failed handshake events are rate-limited per device: one device retrying with a wrong
@@ -550,6 +553,7 @@ static void health_resources(void)
 	static unsigned long lstate_seen;
 	static unsigned int lstate_quiet;
 	static struct buf_peak buf_peak;
+	struct wifi_ui_reorder ro;
 	int buf_said = 0;
 	static char stack_warned[16][24];
 	static unsigned int stack_round;
@@ -571,7 +575,11 @@ static void health_resources(void)
 
 	/* network buffers in use now (not the maximum since start) */
 	net_buf_stats(&mt, &mu, &mp, &ct, &cu, &cp, &drops);
-	health_buf_log(cu, ct, cp, drops);
+	if (!wifi_ui_get_reorder(ra0_dev(), &ro)) {
+		memset(&ro, 0, sizeof(ro));
+		ro.uplink_ba = -1;
+	}
+	health_buf_log(cu, ct, cp, drops, &ro);
 	pct = mt ? mu * 100 / mt : 0;
 	if (ct && cu * 100 / ct > pct)
 		pct = cu * 100 / ct;

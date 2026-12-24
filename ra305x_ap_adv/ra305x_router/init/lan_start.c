@@ -28,6 +28,7 @@
 //
 #include <net_extra.h>
 #include <wifi_acl.h>
+#include <wifi_clients.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,6 +122,7 @@ char lo_name[IFNAMSIZ]="lo0";
 //==============================================================================
 extern void DHCPC_init(char *intf, struct ip_set *setp, unsigned int req_ip);
 extern unsigned char DHCPC_state(const char *intf);
+extern void health_event(const char *fmt, ...);
 
 extern cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp);
 extern void buid_ip_set(struct ip_set *setp,
@@ -143,11 +145,37 @@ int lan_rescue_active(void)
 	return lan_rescue;
 }
 
-/* Rescue address: SYS_RESCUE_IP "a.b.c.d/prefix" chosen on the page,
- * empty or invalid = LAN_RESCUE_IP/LAN_RESCUE_MASK (192.168.11.1/24). */
-static void lan_rescue_addr(unsigned long *ip, unsigned long *mask)
+/* for the bridge (tcpip/sys/net/bridge.c, bdg_own_echo) */
+extern void *health_wifi_dev(void);
+
+/* 1 with the Wi-Fi uplink connected */
+int lan_uplink_connected(void)
 {
-	extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
+	struct wifi_ui_uplink u;
+	void *dev = health_wifi_dev();
+
+	return dev != NULL && wifi_ui_get_uplink(dev, &u);
+}
+
+/* 1 if mac is the address the uplink uses for a client ("one MAC per client"). Another
+ * repeater on the cable has the same first 3 bytes, so its entry keeps its real address:
+ * an address that is also the real one of a client is not ours */
+int lan_repeater_mac(const unsigned char *mac)
+{
+	extern void *RtmpOsGetNetDevPriv(void *dev);
+	extern void *RTMPLookupRepeaterCliEntry(void *ad, unsigned char real, unsigned char *addr);
+	void *dev = health_wifi_dev();
+	void *ad = dev != NULL ? RtmpOsGetNetDevPriv(dev) : NULL;
+
+	return ad != NULL && RTMPLookupRepeaterCliEntry(ad, 0, (unsigned char *)mac) != NULL &&
+		RTMPLookupRepeaterCliEntry(ad, 1, (unsigned char *)mac) == NULL;
+}
+
+/* Rescue address: SYS_RESCUE_IP "a.b.c.d/prefix" chosen on the page,
+ * empty or invalid = LAN_RESCUE_IP/LAN_RESCUE_MASK (192.168.11.1/24).
+ * Returns the NAT network that uses the same range, 0 if none: that network keeps it. */
+static int lan_rescue_addr(unsigned long *ip, unsigned long *mask)
+{
 	char v[CFG_STR_MAX_SZ + 1];
 
 	v[0] = '\0';
@@ -156,37 +184,89 @@ static void lan_rescue_addr(unsigned long *ip, unsigned long *mask)
 		*ip = inet_addr(LAN_RESCUE_IP);
 		*mask = inet_addr(LAN_RESCUE_MASK);
 	}
+	return net_extra_rescue_net(*ip, *mask);
 }
 
-/* for the status page and the firewall: rescue address in use (network order) */
+/* Address used instead of a rescue address in the range of a NAT network, when it must be the
+ * device's address: the first of 192.168.21.1/24 ... 192.168.29.1/24, then 172.21-29.0.1 and
+ * 10.21-29.0.1, not used by a NAT network or by WireGuard. Unchanged if none is free. */
+static void lan_rescue_spare(unsigned long *ip, unsigned long *mask)
+{
+	unsigned long a, wip = 0, wmask = 0;
+	const unsigned long m = inet_addr(LAN_RESCUE_MASK);
+	char v[CFG_STR_MAX_SZ + 1];
+	int i;
+
+	v[0] = '\0';
+	CFG_get_str(CFG_SYS_WG_ADDR, v);
+	if (net_extra_parse(v, &wip, &wmask))
+		wip = 0;
+	for (i = 0; i < 27; i++) {
+		a = htonl(i < 9 ? 0xc0a80001UL + ((21UL + i) << 8) :
+			(i < 18 ? 0xac000001UL : 0x0a000001UL) + ((21UL + i % 9) << 16));
+		if (net_extra_rescue_net(a, m) || (wip && net_extra_same_range(a, m, wip, wmask)))
+			continue;
+		*ip = a;
+		*mask = m;
+		return;
+	}
+}
+
+/* for the status page and the firewall: rescue address in use (network order), 0 if a NAT
+ * network has its range, or the device has another address of the same range (lan_rescue_alias) */
 unsigned long lan_rescue_ip(void)
 {
 	unsigned long ip, mask;
+	int n = lan_rescue_addr(&ip, &mask);
 
-	lan_rescue_addr(&ip, &mask);
+	if (!lan_rescue && (primary_lan_ip_set.ip & mask) == (ip & mask))
+		return primary_lan_ip_set.ip == ip ? ip : 0;
+	if (n) {
+		if (!lan_rescue)
+			return 0;
+		lan_rescue_spare(&ip, &mask);
+	}
 	return ip;
 }
 
-static void lan_rescue_set(struct ip_set *setp)
+/* The rescue address as the device's address. Returns the NAT network that has its range, 0 if
+ * none: a free address is then used instead. */
+static int lan_rescue_set(struct ip_set *setp)
 {
 	unsigned long ip, mask;
+	struct in_addr a;
+	char was[16];
+	int n = lan_rescue_addr(&ip, &mask);
 
-	lan_rescue_addr(&ip, &mask);
+	if (n) {
+		a.s_addr = ip;
+		strcpy(was, inet_ntoa(a));
+		lan_rescue_spare(&ip, &mask);
+		a.s_addr = ip;
+		health_event("Rescue address %s: range of network %d, %s used instead, change one", was, n, inet_ntoa(a));
+	}
 	buid_ip_set(setp, LAN_NAME, ip, mask, 0, 0, 0, 0, STATICMODE, NULL, NULL);
+	return n;
 }
 
-/* Add the rescue address next to the primary address, unless it is already that subnet. */
+/* Add the rescue address next to the primary address, unless it is already that subnet or the
+ * range of a NAT network. */
 static void lan_rescue_alias(void)
 {
 	struct ip_set rescue;
 	struct in_addr a;
 	unsigned long ip, mask;
+	int n = lan_rescue_addr(&ip, &mask);
 
-	lan_rescue_addr(&ip, &mask);
 	if ((primary_lan_ip_set.ip & mask) == (ip & mask))
 		return;
-	lan_rescue_set(&rescue);
 	a.s_addr = ip;
+	if (n) {
+		if (!lan_rescue)	/* otherwise lan_rescue_set told it */
+			health_event("Rescue address %s not added: range of network %d, change one of them", inet_ntoa(a), n);
+		return;
+	}
+	buid_ip_set(&rescue, LAN_NAME, ip, mask, 0, 0, 0, 0, STATICMODE, NULL, NULL);
 	if (netif_alias_cfg(LAN_NAME, &rescue))
 		diag_printf("LAN: rescue address %s added\n", inet_ntoa(a));
 	else
@@ -288,7 +368,7 @@ static void lan_dhcp_arm(int delay)
 void LAN_dhcp_retry(void)
 {
 	static int n;
-	int wait;
+	int wait, moved;
 
 	lan_dhcp_queued = 0;
 	lan_dhcp_active = 1;
@@ -310,7 +390,7 @@ void LAN_dhcp_retry(void)
 	wait = lan_rescue_wait();
 	if (!lan_up && wait >= 0 && n * 10 >= wait) {
 		/* No lease: keep the device reachable on the rescue address, keep asking. */
-		lan_rescue_set(&primary_lan_ip_set);
+		moved = lan_rescue_set(&primary_lan_ip_set);
 		primary_lan_ip_set.up = CONNECTED;
 		if (netif_cfg(LAN_NAME, &primary_lan_ip_set)) {
 			lan_up = true;
@@ -318,6 +398,8 @@ void LAN_dhcp_retry(void)
 			struct in_addr a;
 			a.s_addr = lan_rescue_ip();
 			diag_printf("LAN: no DHCP lease, using %s\n", inet_ntoa(a));
+			if (moved)
+				net_extra_lan_changed();	/* rules loaded without this address */
 		}
 	}
 	/* without a DHCP server this repeats forever: first 3 tries, then 1 in 10 */
@@ -481,6 +563,7 @@ int lan_set_ip(void)
     if ( lan_up == true )
 	{
     	lan_rescue_alias();
+	net_extra_upstream_check();
 	net_extra_lan_changed(); /* isolation rules use the LAN range */
 	/* Opmode 2/3 with a DHCP LAN (factory default is 2 with no Wi-Fi uplink):
 	 * the device is a host on the upstream network and needs the lease's
@@ -946,6 +1029,11 @@ int Wireless_start()
 
 	wlan_apply_runtime(); /* blocked devices, minimum signal, speed limit */
 	net_extra_apply(); /* addresses and DHCP of routed extra networks */
+	{
+		/* port forwarding from the networks whose interfaces are up only now */
+		extern void pf_nat_sync(void);
+		pf_nat_sync();
+	}
 	/* the networks above are all up again: the next schedule pass switches off the ones that must stay off */
 	sched_net_reset();
 	return 0;

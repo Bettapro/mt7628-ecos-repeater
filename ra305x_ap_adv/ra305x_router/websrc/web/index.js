@@ -122,7 +122,7 @@ pane('h-fwr-rules').addEventListener('toggle', fwOpen);
 var UI_API = 3, TAB_MOD = {network: 'network', vpn: 'vpn', system: 'system', maintenance: 'maint'};
 var mods = {};	/* name -> {st: 'idle'|'loading'|'ready'|'dead', api, filled, tries, timer} */
 var stateWatchers = [], uiHooks = {};
-function setState(s) { state = s; stateWatchers.forEach(function (f) { f(s); }); }
+function setState(s) { state = s; rescueNow(); stateWatchers.forEach(function (f) { f(s); }); }
 function uiOn(ev, fn) { (uiHooks[ev] = uiHooks[ev] || []).push(fn); }
 function uiEmit(ev) { var a = Array.prototype.slice.call(arguments, 1); (uiHooks[ev] || []).forEach(function (f) { f.apply(null, a); }); }
 function devLast() { return devPrev; }
@@ -291,6 +291,16 @@ if (document.addEventListener) document.addEventListener('click', function (e) {
 });
 
 var fieldErrs = [];	/* the form messages that have a field error now */
+/* conflicts with the main router's network, each with what to do; '' if there are none */
+function netWarning() {
+  var out = [], n;
+  if (state.cable_loop) out.push('The Ethernet port does not forward traffic: the cable is connected to the same network as the Wi-Fi uplink. Unplug it or set the uplink to Ethernet.');
+  for (n = 1; n <= 7; n++) if (state.net_overlap >> (n - 1) & 1) {
+    var net = (state.networks || [])[n - 1];
+    out.push('Network ' + n + (net && net.ssid ? ' (' + net.ssid + ')' : '') + ' uses the same addresses as the main router, so its Internet access does not work: choose another address range for it (Networks).');
+  }
+  return out.join(' ');
+}
 function msg(el, text, kind) { unbad(el); el.textContent = text; el.className = 'msg' + (kind ? ' ' + kind : ''); }
 /* A field error: the text in the form message and on a line of its own after the field and its help,
  * one per form, until a control of the same form (or card) is edited or the form writes another message. It is read out once: as
@@ -512,7 +522,7 @@ function renderStatus() {
   if (state.firmware && state.firmware.incomplete) msg($('st-apply'), 'The firmware install did not complete. The device will not restart until the firmware is installed again (Firmware update). Do not power it off before that.', 'bad');
   else if (state.busy) msg($('st-apply'), state.stage === 'waiting_group' ? 'Saved. Waiting for the group members before the Wi-Fi restarts…' : 'Applying settings…');
   else if (state.error) msg($('st-apply'), 'The last change failed (error ' + state.error + ').', 'bad');
-  else msg($('st-apply'), '');
+  else msg($('st-apply'), netWarning(), 'bad');
 }
 
 function fetchState() {
@@ -1107,6 +1117,13 @@ function cpuAverages(d) {
     return x[0] + ' ' + Math.round((+x[1] || 0) / 10) + '%';
   }).join(' · ');
 }
+/* rescue address in use, from the last device state; the saved one until it is known. Empty in the
+ * device state: a NAT network, or the device's own address, has its range */
+var devRescue;
+function rescueNow() {
+  var ip = devRescue !== undefined ? devRescue || 'not in use' : (state && state.rescue_address || '192.168.11.1/24').replace(/\/.*/, '');
+  document.querySelectorAll('.rescue-now').forEach(function (el) { el.textContent = ip; });
+}
 function devLoad() {
   if (restarting) return Promise.resolve();
   return fetch('/device_state.html?t=' + Date.now() + ($('up-hist-box').open ? '&hist=1' : ''), {cache: 'no-store', signal: AbortSignal.timeout(4000)}).then(function (r) { return r.json(); }).then(function (d) {
@@ -1118,9 +1135,11 @@ function devLoad() {
     if (d.ip !== undefined) {
       var bits = (d.netmask || '').split('.').reduce(function (n, o) { return n + ((+o).toString(2).match(/1/g) || []).length; }, 0);
       var src = {dhcp: 'from the main router (DHCP)', rescue: 'rescue address, no DHCP lease', 'static': 'fixed'}[d.ip_source] || '';
-      $('dev-ip').textContent = d.ip ? d.ip + (bits ? '/' + bits : '') + (src ? ' — ' + src : '') + (d.ip !== d.rescue_ip ? '; also reachable at ' + d.rescue_ip : '') : 'none yet';
+      $('dev-ip').textContent = d.ip ? d.ip + (bits ? '/' + bits : '') + (src ? ' — ' + src : '') + (d.rescue_ip && d.ip !== d.rescue_ip ? '; also reachable at ' + d.rescue_ip : '') : 'none yet';
       $('dev-gw').textContent = d.gateway || '–';
     }
+    devRescue = d.rescue_ip;
+    rescueNow();
     devExtra(d);
     $('dev-cpu').value = d.cpu_1s || 0;
     devCpuReady = !!d.cpu_ready;
@@ -1406,7 +1425,7 @@ function grpDescribe(s) {
 }
 /* "Edit anyway": the cards unlocked until the page is reloaded or the group manages something else */
 var GRP_PANES = ['networks', 'clients', 'devices', 'firewall', 'time', 'leds', 'buttons', 'admin', 'restart', 'log', 'telnet'];
-var GRP_FOCUS = {clients: 'cl-down', devices: 'dv-mac', firewall: 'fwr-add', time: 'tz-offset', leds: 'led-mode', buttons: 'btn-rst',
+var GRP_FOCUS = {clients: 'cl-down', devices: 'dv-open', firewall: 'fwr-add', time: 'tz-offset', leds: 'led-mode', buttons: 'btn-rst',
   admin: 'admin-user', restart: 'reboot-mode', log: 'log-server', telnet: 'telnet-mode'};
 var grpOpen = {}, grpOpenFor = '';
 /* networks: only the shared ones, and the minimum signal (a client limit) of each; their boxes are built by network.js */

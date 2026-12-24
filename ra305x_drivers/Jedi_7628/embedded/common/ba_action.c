@@ -18,6 +18,10 @@
 
 static void ba_mpdu_blk_free(PRTMP_ADAPTER pAd, struct reordering_mpdu *mpdu_blk);
 
+/* one radio: plain variables, so that the layout of RTMP_ADAPTER does not move */
+static volatile BOOLEAN ba_timeout_due;		/* set by the MLME timer thread, cleared by the RX thread */
+static volatile UINT32 ba_timeout_frames;	/* frames released by BaReorderTimeoutRun() since start */
+
 #ifdef PEER_DELBA_TX_ADAPT
 static VOID Peer_DelBA_Tx_Adapt_Enable(
 	IN PRTMP_ADAPTER pAd,
@@ -366,12 +370,26 @@ static void ba_indicate_reordering_mpdus_le_seq(
 static void ba_refresh_reordering_mpdus(RTMP_ADAPTER *pAd, BA_REC_ENTRY *pBAEntry)
 {
 	struct reordering_mpdu *mpdu_blk;
+	BOOLEAN net_locked = FALSE;
+	int s = 0;
 
 	NdisAcquireSpinLock(&pBAEntry->RxReRingLock);
 
 			/* dequeue in-order frame from reodering list */
-	while ((mpdu_blk = ba_reordering_mpdu_dequeue(&pBAEntry->list)))
+	while (ba_reordering_mpdu_probe(&pBAEntry->list))
 	{
+		/*
+			The RX thread passes frames up with the network lock held; the MLME thread, which
+			closes the sessions, does not have it, and the bridge and the NAT need it. Taken
+			only with a frame to pass up: it can sleep, so the list is read again after it.
+		*/
+		if (!net_locked)
+		{
+			s = splnet();
+			net_locked = TRUE;
+			continue;
+		}
+		mpdu_blk = ba_reordering_mpdu_dequeue(&pBAEntry->list);
 			/* pass this frame up */
 		ANNOUNCE_REORDERING_PACKET(pAd, mpdu_blk);
 
@@ -383,6 +401,8 @@ static void ba_refresh_reordering_mpdus(RTMP_ADAPTER *pAd, BA_REC_ENTRY *pBAEntr
 	ASSERT(pBAEntry->list.qlen == 0);
 	pBAEntry->LastIndSeq = RESET_RCV_SEQ;
 	NdisReleaseSpinLock(&pBAEntry->RxReRingLock);   
+	if (net_locked)
+		splx(s);
 }
 
 
@@ -1371,9 +1391,16 @@ BOOLEAN CntlEnqueueForRecv(
 
 	if (SEQ_SMALLER(pBAEntry->LastIndSeq, pFrame->BAStartingSeq.field.StartSeq, MAXSEQ))
 	{
+		USHORT PrevSeq = (pFrame->BAStartingSeq.field.StartSeq - 1) & MAXSEQ;
+		USHORT LastIndSeq;
+
 		/*MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("BAR Seq = %x, LastIndSeq = %x\n", pFrame->BAStartingSeq.field.StartSeq, pBAEntry->LastIndSeq));*/
-		ba_indicate_reordering_mpdus_le_seq(pAd, pBAEntry, pFrame->BAStartingSeq.field.StartSeq);
-		pBAEntry->LastIndSeq = (pFrame->BAStartingSeq.field.StartSeq == 0) ? MAXSEQ :(pFrame->BAStartingSeq.field.StartSeq -1);
+		ba_indicate_reordering_mpdus_le_seq(pAd, pBAEntry, PrevSeq);
+		pBAEntry->LastIndSeq = PrevSeq;
+		/* the frames held from StartSeq on miss nothing any more: up to the next gap they go up now */
+		LastIndSeq = ba_indicate_reordering_mpdus_in_order(pAd, pBAEntry, PrevSeq);
+		if (LastIndSeq != RESET_RCV_SEQ)
+			pBAEntry->LastIndSeq = LastIndSeq;
 	}
 	/*ba_refresh_reordering_mpdus(pAd, pBAEntry);*/
 	return TRUE;
@@ -1655,7 +1682,11 @@ static VOID ba_enqueue_reordering_packet(
 	}
 	else
 	{
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR,  ("!!! (%d) Can't allocate reordering mpdu blk\n",
+		/* an EAPOL frame is never held: its block goes back to the pool */
+		if (mpdu_blk != NULL)
+			ba_mpdu_blk_free(pAd, mpdu_blk);
+		else
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR,  ("!!! (%d) Can't allocate reordering mpdu blk\n",
 								   pBAEntry->list.qlen));
 		/* 
 		 * flush all pending reordering mpdus 
@@ -1849,6 +1880,89 @@ VOID BaReOrderingBufferMaintain(RTMP_ADAPTER *pAd)
             ba_flush_reordering_timeout_mpdus(pAd, pBAEntry, Now32);
         }
     }
+}
+
+
+/* Frames waiting in the reordering lists: every block out of the free list holds one. */
+UINT32 BaReorderHeld(RTMP_ADAPTER *pAd)
+{
+	int nfree = pAd->mpdu_blk_pool.freelist.qlen;
+
+	return (nfree < MAX_REORDERING_MPDU_NUM) ? (UINT32)(MAX_REORDERING_MPDU_NUM - nfree) : 0;
+}
+
+
+UINT32 BaReorderTimeoutFrames(void)
+{
+	return ba_timeout_frames;
+}
+
+
+/*
+	Every 100 ms, MLME timer thread. The lists belong to the RX thread, which is only
+	asked to look at them, and only when a frame is waiting.
+*/
+VOID BaReorderTimeoutCheck(RTMP_ADAPTER *pAd)
+{
+	if (BaReorderHeld(pAd) == 0)
+		return;
+
+	ba_timeout_due = TRUE;
+	RtmpOsRxThreadWake(pAd);
+}
+
+
+/*
+	RX thread (rt_ecos_deliver), after the frames already in the RX ring. When a session got
+	nothing for REORDERING_PACKET_TIMEOUT the sender has given up the missing frame, or we
+	lost it after the hardware acknowledged it: without this the frames behind it wait for
+	the next one of the same TID.
+*/
+VOID BaReorderTimeoutRun(RTMP_ADAPTER *pAd)
+{
+	ULONG Now32;
+	int i, held;
+	PBA_REC_ENTRY pBAEntry;
+	struct reordering_mpdu *mpdu_blk;
+
+	if (!ba_timeout_due)
+		return;
+	ba_timeout_due = FALSE;
+
+	if (RTMP_TEST_FLAG(pAd, fRTMP_ADAPTER_HALT_IN_PROGRESS | fRTMP_ADAPTER_NIC_NOT_EXIST))
+		return;
+
+	NdisGetSystemUpTime(&Now32);
+
+	for (i = 1; i < MAX_LEN_OF_BA_REC_TABLE; i++)
+	{
+		pBAEntry = &pAd->BATable.BARecEntry[i];
+		if (pBAEntry->list.qlen == 0)
+			continue;
+
+		/* the MLME thread must not close or reopen the session between the check and the release */
+		NdisAcquireSpinLock(&pAd->BATabLock);
+		mpdu_blk = ba_reordering_mpdu_probe(&pBAEntry->list);
+		if ((mpdu_blk != NULL) &&
+			RTMP_TIME_AFTER((unsigned long)Now32, (unsigned long)(pBAEntry->LastIndSeqAtTimer+(REORDERING_PACKET_TIMEOUT))))
+		{
+			held = pBAEntry->list.qlen;
+			if (pBAEntry->REC_BA_Status == Recipient_Accept)
+			{
+				/* skip the whole gap, up to the first frame held */
+				pBAEntry->LastIndSeq = ba_indicate_reordering_mpdus_in_order(pAd, pBAEntry, (mpdu_blk->Sequence-1) & MAXSEQ);
+				/* a second gap gets its own timeout */
+				pBAEntry->LastIndSeqAtTimer = Now32;
+			}
+			else
+			{
+				/* queued while the session was being closed */
+				ba_refresh_reordering_mpdus(pAd, pBAEntry);
+			}
+			ba_timeout_frames += held - pBAEntry->list.qlen;
+		}
+		NdisReleaseSpinLock(&pAd->BATabLock);
+	}
 }
 
 

@@ -134,7 +134,8 @@ nat_t *nat;
 	mb_t *m;
 	int off;
 
-	if ((fin->fin_dlen < sizeof(cookies)) || (fin->fin_fl & FI_FRAG))
+	/* fin_dlen counts the UDP header too: m_copydata() does not stop at the end of the chain */
+	if ((fin->fin_dlen < sizeof(udphdr_t) + sizeof(cookies)) || (fin->fin_fl & FI_FRAG))
 		return -1;
 
 	ipsec = aps->aps_data;

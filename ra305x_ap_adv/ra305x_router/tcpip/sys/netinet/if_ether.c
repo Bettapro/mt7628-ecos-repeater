@@ -107,6 +107,7 @@ struct llinfo_arp {
 	LIST_ENTRY(llinfo_arp) la_le;
 	struct	rtentry *la_rt;
 	struct	mbuf *la_hold;		/* last packet until resolved/timeout */
+	TAILQ_ENTRY(llinfo_arp) la_hq;	/* in arp_holdq while la_hold is set */
 	long	la_asked;		/* last time we QUERIED for this addr */
 #define la_timer la_rt->rt_rmx.rmx_expire /* deletion time in seconds */
 };
@@ -115,6 +116,12 @@ static	LIST_HEAD(, llinfo_arp) llinfo_arp;
 
 struct	ifqueue arpintrq = {0, 0, 0, 50};
 static int	arp_inuse, arp_allocated;
+
+/* Packets waiting for an ARP reply, oldest first. Each one can keep a 4 KB cluster until
+ * arptimer runs (5 minutes): a scan of addresses with no host took most of the pool. */
+#define	ARP_HOLD_MAX	32
+static	TAILQ_HEAD(, llinfo_arp) arp_holdq = TAILQ_HEAD_INITIALIZER(arp_holdq);
+static int	arp_held;
 
 static int	arp_maxtries = 5;
 static int	useloopback = 1; /* use loopback interface for local traffic */
@@ -165,6 +172,35 @@ static struct llinfo_arp
 static void	in_arpinput __P((struct mbuf *));
 #endif
 
+/* Take the held packet out of an entry: the caller sends or frees it. */
+static struct mbuf *
+arp_unhold(struct llinfo_arp *la)
+{
+	struct mbuf *m = la->la_hold;
+
+	if (m) {
+		TAILQ_REMOVE(&arp_holdq, la, la_hq);
+		arp_held--;
+		la->la_hold = 0;
+	}
+	return (m);
+}
+
+/* Hold the latest packet of an entry; over the limit the oldest one of all is freed. */
+static void
+arp_hold(struct llinfo_arp *la, struct mbuf *m)
+{
+	struct mbuf *old = arp_unhold(la);
+
+	if (old == 0 && arp_held >= ARP_HOLD_MAX)
+		old = arp_unhold(TAILQ_FIRST(&arp_holdq));
+	if (old)
+		m_freem(old);
+	la->la_hold = m;
+	TAILQ_INSERT_TAIL(&arp_holdq, la, la_hq);
+	arp_held++;
+}
+
 /*
  * Timeout routine.  Age arp_tab entries periodically.
  */
@@ -198,6 +234,7 @@ arp_rtrequest(req, rt, sa)
 {
 	register struct sockaddr *gate = rt->rt_gateway;
 	register struct llinfo_arp *la = (struct llinfo_arp *)rt->rt_llinfo;
+	struct mbuf *held;
 	static struct sockaddr_dl null_sdl = {sizeof(null_sdl), AF_LINK};
 	static int arpinit_done;
 
@@ -317,8 +354,8 @@ arp_rtrequest(req, rt, sa)
 		LIST_REMOVE(la, la_le);
 		rt->rt_llinfo = 0;
 		rt->rt_flags &= ~RTF_LLINFO;
-		if (la->la_hold)
-			m_freem(la->la_hold);
+		if ((held = arp_unhold(la)) != 0)
+			m_freem(held);
 		R_Free((caddr_t)la);
 	}
 }
@@ -459,9 +496,7 @@ arpresolve(ac, rt, m, dst, desten, rt0)
 	 * response yet.  Replace the held mbuf with this
 	 * latest one.
 	 */
-	if (la->la_hold)
-		m_freem(la->la_hold);
-	la->la_hold = m;
+	arp_hold(la, m);
 	if (rt->rt_expire) {
 		rt->rt_flags &= ~RTF_REJECT;
 		if (la->la_asked == 0 || rt->rt_expire != time_second) {
@@ -690,11 +725,9 @@ in_arpinput(m)
 			rt->rt_expire = time_second + arpt_keep;
 		rt->rt_flags &= ~RTF_REJECT;
 		la->la_asked = 0;
-		if (la->la_hold) {
-			(*ac->ac_if.if_output)(&ac->ac_if, la->la_hold,
+		if (la->la_hold)
+			(*ac->ac_if.if_output)(&ac->ac_if, arp_unhold(la),
 				rt_key(rt), rt);
-			la->la_hold = 0;
-		}
 	}
 reply:
 	if (op != ARPOP_REQUEST) {

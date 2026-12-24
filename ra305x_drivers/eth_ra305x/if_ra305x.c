@@ -55,6 +55,10 @@
 #endif
 #define KEEP_PRIVATE_STAT
 #include "if_ra305x.h"
+#if defined(CONFIG_MT7628_ASIC)
+#include <cyg/kernel/kapi.h>
+#include "phy_recover.h"
+#endif
 
 #ifdef BRANCH_ADV
 #define ETH_DRV_SET_PHY	 1
@@ -531,6 +535,8 @@ static void rxctrl_free(rxctrl_t *prxc)
 
 
 
+static volatile int phy_watch_on;	/* 0 while the driver is closed or starting: ra305x_phy_watch leaves the PHYs alone */
+
 void ra305x_close(void)
 {
 
@@ -541,6 +547,7 @@ diag_printf("[%s]====>\n",__FUNCTION__);
 	if (pra305x == NULL)
 			return;
 
+	phy_watch_on = 0;
 	/* the receive DMA writes into the buffers freed below: a frame from the cable must
 	 * not arrive in freed memory. The reset is done again by ra305x_init() */
 	RAFE_REG(RAFE_FE_INT_ENABLE) = RAFE_INT_NONE;
@@ -691,6 +698,15 @@ void mt7628_ephy_init(void)
 	mii_write_register(0, 28, 0x0233);
 	mii_write_register(0, 29, 0x000a);
 	mii_write_register(0, 30, 0x0000);
+
+	/* The ports began to negotiate at the reset, before the settings above: what they
+	 * advertise is read when a negotiation starts, and one caught half way by the change
+	 * may never end. A port with link (kept across a RAM load) is left alone. */
+	for(i=0; i<5; i++){
+		mii_read_register(i, PHY_STATUS_REG);	//link bit latched low: the second read is current
+		if (!(mii_read_register(i, PHY_STATUS_REG) & PHY_STATUS_LINK_OK))
+			mii_write_register(i, 0, 0x3300);
+	}
 }
 
 
@@ -1434,7 +1450,8 @@ static int ra305x_esw_setphymode(int port, int mode)
 {
 	int anar, old_cap, new_cap;
 
-	anar = ra305x_mii_readreg(port, PHY_AUTONEG_ADVERT);
+	/* with the interrupts off: ra305x_phy_watch uses the same bus from an alarm */
+	anar = mii_read_register(port, PHY_AUTONEG_ADVERT);
 	old_cap = anar & PHY_AUTONEG_CAP_MASK;
 
 	switch (mode)
@@ -1469,13 +1486,56 @@ static int ra305x_esw_setphymode(int port, int mode)
 	anar &= ~PHY_AUTONEG_CAP_MASK;
 	anar |= new_cap;
 
-	ra305x_mii_writereg(port, PHY_AUTONEG_ADVERT, anar);
+	mii_write_register(port, PHY_AUTONEG_ADVERT, anar);
 
 	/*  Restart AN  */
-	ra305x_mii_writereg(port, PHY_CONTROL_REG, 0x3300);
+	mii_write_register(port, PHY_CONTROL_REG, 0x3300);
 
 	return 0;
 }
+
+
+#if defined(CONFIG_MT7628_ASIC)
+/*=============================================================*
+ *  ra305x_phy_watch: once a second (alarm, DSR context)
+ *=============================================================*/
+static void ra305x_phy_watch(cyg_handle_t alarm, cyg_addrword_t data)
+{
+	static struct phy_recover port[5];
+	extern int ra305x_act_portmask;
+	cyg_uint32 link;
+	int i, up, page, ctrl, event;
+
+	if (!phy_watch_on)
+		return;
+	link = RAESW_REG(RAESW_PORT_ABILITY_REG) >> RAESW_PHY_LINK_SHIFT;
+	for (i=0; i<5; i++) {
+		if (!(ra305x_act_portmask & (1<<i)))
+			continue;
+		up = (link >> i) & 1;
+		/* page received from the other end: 0 without a cable; all ones is a failed read */
+		page = up ? 0 : mii_read_register(i, PHY_AUTONEG_REMOTE);
+		switch (phy_recover_step(&port[i], up, page != 0 && page != 0xffff, &event)) {
+		case PHY_DO_NEGOTIATE:
+			ctrl = mii_read_register(i, PHY_CONTROL_REG);
+			mii_write_register(i, PHY_CONTROL_REG, ctrl | PHY_CONTROL_AUTONEG_EN | PHY_CONTROL_AUTONEG_RST);
+			break;
+		case PHY_DO_POWER_OFF:
+			ctrl = mii_read_register(i, PHY_CONTROL_REG);
+			mii_write_register(i, PHY_CONTROL_REG, ctrl | PHY_CONTROL_POWERDOWN);
+			break;
+		case PHY_DO_POWER_ON:
+			ctrl = mii_read_register(i, PHY_CONTROL_REG);
+			mii_write_register(i, PHY_CONTROL_REG, (ctrl & ~PHY_CONTROL_POWERDOWN) | PHY_CONTROL_AUTONEG_EN | PHY_CONTROL_AUTONEG_RST);
+			break;
+		}
+		if (event == PHY_EV_STUCK)
+			diag_printf("ifra305x: Port%d device connected but no link, trying to recover\n", i);
+		else if (event == PHY_EV_BACK)
+			diag_printf("ifra305x: Port%d link recovered\n", i);
+	}
+}
+#endif
 
 
 /*=============================================================*
@@ -1538,6 +1598,7 @@ static int ra305x_init(void)
 	
 	DBGPRINTF(DBG_INIT, "ifra305x: driver init\n");
 	
+	phy_watch_on = 0;
 	/*  Reset FE  */
 	ra305x_fe_reset();
 
@@ -1606,6 +1667,24 @@ static int ra305x_init(void)
 
 	cyg_drv_interrupt_unmask(pra305x->vector);
 	cyg_drv_interrupt_unmask(pra305x->esw_vector);
+
+#if defined(CONFIG_MT7628_ASIC)
+	{
+		static cyg_alarm phy_alarm;
+		static cyg_handle_t phy_alarm_h;
+		cyg_handle_t clock;
+
+		/* Once: this function runs again at every ra305x_restart(), and creating an alarm
+		 * that is still queued breaks the clock's list. The timers behind it never expire,
+		 * the watchdog's among them. */
+		if (!phy_alarm_h) {
+			cyg_clock_to_counter(cyg_real_time_clock(), &clock);
+			cyg_alarm_create(clock, ra305x_phy_watch, 0, &phy_alarm_h, &phy_alarm);
+			cyg_alarm_initialize(phy_alarm_h, cyg_current_time() + 100, 100);
+		}
+		phy_watch_on = 1;
+	}
+#endif
 
 	DBGPRINTF(DBG_INITMORE, "ifra305x: driver init done\n");
 	return 0;
@@ -2858,12 +2937,12 @@ void dump_phy_reg(int port_no, int from, int to, int is_local, int page_no)
             diag_printf("===============");
             r31 |= 0 << 15; //global
             r31 |= ((page_no&0x7) << 12); //page no
-            ra305x_mii_writereg(1, 31, r31); //select global page x
+            mii_write_register(1, 31, r31); //select global page x
             for(i=16;i<32;i++) {
                 if(i%8==0) {
                     diag_printf("\n");
                 }
-                temp = ra305x_mii_readreg(port_no,i);
+                temp = mii_read_register(port_no,i);
                 diag_printf("%02d: %04X ",i, temp);
             }
         }else {
@@ -2871,12 +2950,12 @@ void dump_phy_reg(int port_no, int from, int to, int is_local, int page_no)
             diag_printf("===============");
             r31 |= 1 << 15; //local
             r31 |= ((page_no&0x7) << 12); //page no
-            ra305x_mii_writereg(1, 31, r31); //select local page x
+            mii_write_register(1, 31, r31); //select local page x
             for(i=16;i<32;i++) {
                 if(i%8==0) {
                     diag_printf("\n");
                 }
-                temp = ra305x_mii_readreg(port_no,i);
+                temp = mii_read_register(port_no,i);
                 diag_printf("%02d: %04X ",i, temp);
             }
         }
@@ -2899,7 +2978,7 @@ void dump_phy()
                     if(offset%8==0) {
                         diag_printf("\n");
                 }
-                        value = ra305x_mii_readreg(i,offset);
+                        value = mii_read_register(i,offset);
                         diag_printf("%02d: %04X ",offset, value);
                 }
         }
@@ -2927,23 +3006,23 @@ void dump_phy_reg(int port_no, int from, int to, int is_local)
         if(is_local==0) {
             diag_printf("Global Register\n");
             diag_printf("===============");
-            ra305x_mii_writereg(0, 31, 0); //select global register
+            mii_write_register(0, 31, 0); //select global register
             for(i=from;i<=to;i++) {
                 if(i%8==0) {
                     diag_printf("\n");
                 }
-                temp = ra305x_mii_readreg(port_no,i);
+                temp = mii_read_register(port_no,i);
                 diag_printf("%02d: %04X ",i, temp);
             }
         } else {
-            ra305x_mii_writereg(0, 31, 0x8000); //select local register
+            mii_write_register(0, 31, 0x8000); //select local register
                 diag_printf("\n\nLocal Register Port %d\n",port_no);
                 diag_printf("===============");
                 for(i=from;i<=to;i++) {
                     if(i%8==0) {
                         diag_printf("\n");
                     }
-                    temp = ra305x_mii_readreg(port_no,i);
+                    temp = mii_read_register(port_no,i);
                     diag_printf("%02d: %04X ",i, temp);
                 }
         }

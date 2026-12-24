@@ -8681,6 +8681,11 @@ VOID Indicate_AMPDU_Packet(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk, UCHAR wdev_idx);
 VOID Indicate_AMSDU_Packet(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk, UCHAR wdev_idx);
 
 VOID BaReOrderingBufferMaintain(RTMP_ADAPTER *pAd);
+UINT32 BaReorderHeld(RTMP_ADAPTER *pAd);
+UINT32 BaReorderTimeoutFrames(void);
+VOID BaReorderTimeoutCheck(RTMP_ADAPTER *pAd);
+VOID BaReorderTimeoutRun(RTMP_ADAPTER *pAd);
+VOID RtmpOsRxThreadWake(RTMP_ADAPTER *pAd);
 #endif /* DOT11_N_SUPPORT */
 
 /* Normal legacy Rx packet indication */

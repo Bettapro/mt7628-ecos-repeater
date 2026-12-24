@@ -96,7 +96,7 @@ nat_t *nat;
 			return 0;
 		}
 		ipn->nat_ifp = fin->fin_ifp;
-		nat_setup(ipn, fin->fin_src.s_addr, fin->fin_dst.s_addr, SYS_wan_ip, fin->fin_p, nat->nat_inport, 0, nat->nat_outport);
+		nat_setup(ipn, fin->fin_src.s_addr, fin->fin_dst.s_addr, nat->nat_outip.s_addr, fin->fin_p, nat->nat_inport, 0, nat->nat_outport);
 		ipn->nat_fstate.rule = nat->nat_fstate.rule;
 	}
 	return 0;

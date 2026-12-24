@@ -98,24 +98,56 @@ NDIS_STATUS MATDBEntryFree(
 }
 
 #ifndef KMALLOC_BATCH
-/* An insert only ages the bucket it walks, so entries of gone addresses pile up
- * in the others. Once a second at most: a table full of live entries would be
- * walked for every packet of a new address. */
-static VOID MATDBSweep(IN MAT_STRUCT *pMatStruct)
+/* Makes room in a full table: the aged entries of every bucket go first (an insert
+ * only ages the bucket it walks), then the least recently used one, so that a
+ * device just arrived is not refused because of addresses no longer in use.
+ * PPPoE entries are not touched. */
+static VOID MATDBMakeRoom(IN MAT_STRUCT *pMatStruct)
 {
-	ULONG now;
-
-	NdisGetSystemUpTime(&now);
-	if (now - pMatStruct->lastSweep < OS_HZ)
-		return;
-	pMatStruct->lastSweep = now;
+	ULONG now, idle4 = 0, idle6 = 0;
+	VOID *pLink4, *pLink6;
 
 	NdisAcquireSpinLock(&pMatStruct->MATDBLock);
-	IPMacTableSweep(pMatStruct, now);
-	IPv6MacTableSweep(pMatStruct, now);
+	NdisGetSystemUpTime(&now);
+	pLink4 = IPMacTableSweep(pMatStruct, now, &idle4);
+	pLink6 = IPv6MacTableSweep(pMatStruct, now, &idle6);
+	if (pMatStruct->nodeCount >= MAT_MAX_NODE_NUM)
+	{
+		if (pLink4 && (!pLink6 || idle4 >= idle6))
+			IPMacEntryRemove(pMatStruct, pLink4);
+		else if (pLink6)
+			IPv6MacEntryRemove(pMatStruct, pLink6);
+	}
 	NdisReleaseSpinLock(&pMatStruct->MATDBLock);
 }
 #endif
+
+/* With one MAC address per client, a frame was received for the repeater entry of
+ * one client: that entry names the device. With one shared address nothing does,
+ * and the frame is sent to all. */
+PUCHAR MATMissMacAddr(IN MAT_STRUCT *pMatCfg, IN PNDIS_PACKET pSkb)
+{
+#ifdef MAC_REPEATER_SUPPORT
+	PRTMP_ADAPTER pAd = (PRTMP_ADAPTER)pMatCfg->pPriv;
+	USHORT wcid = RTMP_GET_PACKET_WCID(pSkb);
+
+	if (pAd && pAd->ApCfg.bMACRepeaterEn && VALID_WCID(wcid))
+	{
+		PMAC_TABLE_ENTRY pEntry = &pAd->MacTab.Content[wcid];
+
+		if (IS_ENTRY_APCLI(pEntry) && pEntry->bReptCli && pEntry->MatchReptCliIdx < MAX_EXT_MAC_ADDR_SIZE)
+		{
+			PUCHAR pAddr = pAd->ApCfg.ApCliTab[pEntry->func_tb_idx].RepeaterCli[pEntry->MatchReptCliIdx].OriginalAddress;
+
+			/* zero once the entry is removed */
+			if (IS_UCAST_MAC(pAddr))
+				return pAddr;
+		}
+	}
+#endif /* MAC_REPEATER_SUPPORT */
+
+	return &BROADCAST_ADDR[0];
+}
 
 PUCHAR MATDBEntryAlloc(IN MAT_STRUCT *pMatStruct, IN UINT32 size)
 {
@@ -133,7 +165,7 @@ PUCHAR MATDBEntryAlloc(IN MAT_STRUCT *pMatStruct, IN UINT32 size)
 	UCHAR *pPtr = NULL;
 
 	if (pMatStruct->nodeCount >= MAT_MAX_NODE_NUM)
-		MATDBSweep(pMatStruct);
+		MATDBMakeRoom(pMatStruct);
 
 	if (pMatStruct->nodeCount >= MAT_MAX_NODE_NUM)
 	{

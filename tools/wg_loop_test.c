@@ -63,7 +63,7 @@ static const char *wss_why = "";
 
 static void set_status(int s, const char *m) { state = s; (void)m; }
 /* the network as the transports see it */
-static int uplink, tcp_blocked, udp_blocked, tcp_dead, reset_on_down;
+static int uplink, tcp_blocked, udp_blocked, tcp_dead, reset_on_down, tcp_reset;
 static char ws_buf, *ws;
 static int to_udp, to_wss, connects, drops;
 static long to_udp_at, to_wss_at;
@@ -86,7 +86,7 @@ static int wss_connect(void)
 static void wss_drop(void) { wss_fd = -1; drops++; }
 static int path_up(void) { return uplink && (wss ? !tcp_dead && !tcp_blocked : !udp_blocked); }
 static int pending; /* a handshake waits for its answer */
-static long wss_recv(uint8_t *d, size_t cap) { (void)d; (void)cap; advance(1); if (reset_on_down && !uplink) return -1; if (pending && path_up()) { pending = 0; return 1; } return 0; }
+static long wss_recv(uint8_t *d, size_t cap) { (void)d; (void)cap; advance(1); if (tcp_reset) { tcp_reset = pending = 0; return -1; } if (reset_on_down && !uplink) return -1; if (pending && path_up()) { pending = 0; return 1; } return 0; }
 static long stub_recv(int s, void *d, size_t n, int f) { (void)s; (void)d; (void)n; (void)f; advance(1); if (pending && path_up()) { pending = 0; return 1; } return 0; }
 #define recv stub_recv
 static int session_usable(void) { return usable; }
@@ -122,8 +122,8 @@ static void reset(int use_wss, int minutes)
 	peer_ok = peer_tried = 0; init_time = -1; unanswered = -1; sess_time = -1; wg.have_session = 0; inits = 0; state = WG_HANDSHAKE;
 	peer_addr.sin_addr.s_addr = inet_addr("198.51.100.1");
 	memcpy(dns_ip, &peer_addr.sin_addr, 4);
-	ws = use_wss ? &ws_buf : 0; wss_fd = -1; wss_fails = 0;
-	uplink = tcp_blocked = udp_blocked = tcp_dead = reset_on_down = pending = 0;
+	ws = use_wss ? &ws_buf : 0; wss_fd = -1; wss_fails = 0; wss_up = 0;
+	uplink = tcp_blocked = udp_blocked = tcp_dead = reset_on_down = tcp_reset = pending = 0;
 	to_udp = to_wss = connects = drops = 0;
 	script = 0;
 }
@@ -138,6 +138,56 @@ static void silent_death(void)
 	static int done;
 	if (clock_s < 10100) done = 0;
 	else if (!done) done = tcp_dead = 1;
+}
+
+/* the server closes the connection: once, or every 2 seconds */
+static void reset_once(void) { if (clock_s == 10020) tcp_reset = 1; }
+static void reset_often(void) { if (clock_s % 2 == 0) tcp_reset = 1; }
+static void reset_minutes(void) { if (clock_s % 300 == 0) tcp_reset = 1; }
+static void reset_soon(void) { if (clock_s % 20 == 0) tcp_reset = 1; }
+
+/* WSS connected again with a session still good: one handshake, and the status goes back to connected */
+static void reconnections(void)
+{
+	reset(1, 0);
+	uplink = 1; script = reset_once;
+	wg.have_session = usable = 1; sess_time = clock_s; state = WG_CONNECTED; wss_fd = 3;
+	run_until(10000 + 19);
+	assert(!inits && !connects);
+	run_until(10000 + 24);
+	assert(inits == 1 && connects == 1 && state == WG_CONNECTED && !locked);
+	run_until(10000 + 100);
+	assert(inits == 1 && connects == 1);
+	/* a server that accepts and drops: 5, 10, 20, 40, then 60 s between attempts, not a TLS
+	 * handshake after the other, and UDP after three minutes. The first drop, of a connection
+	 * that had lasted, is followed at once */
+	reset(1, 0);
+	uplink = 1; script = reset_often;
+	wg.have_session = usable = 1; sess_time = clock_s; state = WG_CONNECTED; wss_fd = 3;
+	run_until(10000 + 5);
+	assert(connects == 1);
+	reset(1, 0);
+	uplink = 1; script = reset_often;
+	run_until(10000 + 160);
+	assert(connects >= 5 && connects <= 7 && !to_udp && wss_fails >= 4 && !locked);
+	run_until(10000 + 400);
+	assert(to_udp == 1 && state == WG_CONNECTED);
+	/* good connections that drop: at once every time, the wait does not grow */
+	reset(1, 0);
+	uplink = 1; script = reset_minutes;
+	run_until(10000 + 3000);
+	assert(connects >= 10 && connects <= 12 && !wss_fails && !to_udp && state == WG_CONNECTED);
+	/* also when they last less than a minute, once a handshake was answered */
+	reset(1, 0);
+	uplink = 1; script = reset_soon;
+	run_until(10000 + 1000);
+	assert(connects >= 48 && connects <= 52 && !wss_fails && !to_udp);
+	/* no answer to the handshake, but a connection that lasted a minute: at once */
+	reset(1, 0);
+	uplink = 1; script = reset_minutes; wss_fd = 3; wss_up = clock_s - 60; wss_fails = 4;
+	tcp_reset = 1;
+	run_until(10000 + 3);
+	assert(connects == 1 && !wss_fails);
 }
 
 static void transports(void)
@@ -248,7 +298,8 @@ int main(void)
 	assert(!inits);
 
 	transports();
+	reconnections();
 
-	puts("PASS: WireGuard watchdog while DNS fails, UDP endpoint looked up again, WSS and UDP in turns");
+	puts("PASS: WireGuard watchdog while DNS fails, UDP endpoint looked up again, WSS and UDP in turns, handshake after a WSS reconnection");
 	return 0;
 }

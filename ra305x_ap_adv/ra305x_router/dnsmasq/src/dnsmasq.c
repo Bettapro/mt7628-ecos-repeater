@@ -171,7 +171,12 @@ void DNS_daemon(cyg_addrword_t data)
 				if (FD_ISSET(dns_servers[i].fd, &rset))
 				{
 					FD_CLR(dns_servers[i].fd, &rset);
-					recv_len = recvfrom(dns_servers[i].fd, packet, PACKETSZ, 0, NULL, NULL); 
+					/* the whole buffer: a client that announces a larger size (EDNS) gets
+					 * answers over PACKETSZ */
+					recv_len = recvfrom(dns_servers[i].fd, packet, sizeof(packet), 0, NULL, NULL);
+					/* a datagram that fills the buffer may have lost its end */
+					if (recv_len == (int)sizeof(packet))
+						recv_len = dnsMasqtruncate((DNSHEADER *)packet, recv_len);
 					new_active_srv = dnsMasqprocessreply(dns_servers[i].fd, packet, recv_len, now);
 					if (new_active_srv != NULL)
 						activeserver = new_active_srv;

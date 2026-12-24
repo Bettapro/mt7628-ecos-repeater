@@ -195,6 +195,14 @@ int dlen;
 #endif
 		return 0;
 	}
+	/*
+	 * The new command replaces the payload of this segment: one that began
+	 * in an earlier segment, or that shares this one with other commands,
+	 * would leave ip_len different from the data.
+	 */
+	olen = s - f->ftps_rptr;
+	if (olen != fin->fin_dlen - (tcp->th_off << 2))
+		return 0;
 	a5 >>= 8;
 	a5 &= 0xff;
 #if 0
@@ -582,6 +590,10 @@ int dlen;
 #endif
 		return 0;
 	}
+	/* as for PORT: only a reply that is the whole payload of this segment */
+	olen = s - f->ftps_rptr;
+	if (olen != fin->fin_dlen - (tcp->th_off << 2))
+		return 0;
 	a5 >>= 8;
 #if 0 /* 29/07/04 Roger,  */	
 	/*

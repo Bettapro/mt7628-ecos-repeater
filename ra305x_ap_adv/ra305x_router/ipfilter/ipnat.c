@@ -49,13 +49,12 @@ extern	char	*optarg;
 extern	ipnat_t	*natparse __P((char *, int));
 extern	void	natparsefile __P((int, char *, int));
 extern	void	printnat __P((ipnat_t *, int));
-extern	void	printactivenat __P((nat_t *, int));
+extern	void	printactivenat __P((nat_t *, int, int));
 extern	void	printhostmap __P((hostmap_t *, u_int));
 extern	char	*getsumd __P((u_32_t));
 
 void	dostats __P((natstat_t *, int)), flushtable __P((int, int));
 int	countbits __P((u_32_t));
-char	*getnattype __P((ipnat_t *));
 int	main __P((int, char*[]));
 void	printaps __P((ap_session_t *, int));
 
@@ -150,6 +149,56 @@ exit:
 }
 
 
+extern	ipnat_t	*nat_list;
+extern	nat_t	*nat_instances;
+
+/*
+ * A session as it was when copied. The rule may be removed at any time after that, so
+ * its type is copied too: nat.nat_ptr must not be followed.
+ */
+typedef struct sess_copy_s {
+	nat_t	nat;
+	int	redir;	/* in_redir of the rule, 0 without a rule */
+} sess_copy_t;
+
+/*
+ * Copy up to max sessions, starting from the current head of the list: the one returned
+ * by SIOCGNATS is not protected after the ioctl, and once freed it leads into the free
+ * list, longer than the table expected here.
+ */
+static int copy_sessions(sess_copy_t *tab, int max)
+{
+	nat_t *np;
+	int s, n = 0;
+
+	s = splnet();
+	for (np = nat_instances; np && n < max; np = np->nat_next, n++) {
+		memcpy((char *)&tab[n].nat, (char *)np, sizeof(nat_t));
+		tab[n].redir = np->nat_ptr ? np->nat_ptr->in_redir : 0;
+	}
+	splx(s);
+	return n;
+}
+
+/*
+ * Copy the rule at position idx, 0 if there is none. Printing a rule takes long: a
+ * pointer to the next one kept meanwhile may lead to a removed rule.
+ */
+static int copy_rule(int idx, ipnat_t *copy)
+{
+	ipnat_t *np;
+	int s;
+
+	s = splnet();
+	for (np = nat_list; np && idx > 0; np = np->in_next)
+		idx--;
+	if (np)
+		memcpy((char *)copy, (char *)np, sizeof(*copy));
+	splx(s);
+	return np != NULL;
+}
+
+
 /*
  * Display NAT statistics.
  */
@@ -157,9 +206,9 @@ void dostats(nsp, opts)
 natstat_t *nsp;
 int opts;
 {
-	nat_t *np, nat, *shownat;
+	sess_copy_t *shownat;
 	ipnat_t	ipn;
-	int s, idx=0, j;
+	int idx, j;
 	extern int	nat_table_max;
 	
 	/*
@@ -187,32 +236,21 @@ int opts;
 	if ((opts & OPT_LIST) || (opts & OPT_SESSION)) {
 		if (opts & OPT_LIST)
 			printf("List of active MAP/Redirect filters:\n");
-		while (nsp->ns_list) {
-			memcpy((char *)&ipn, (long)nsp->ns_list, sizeof(ipn));
-			
-			if (opts & OPT_LIST)
-			{
-				if (opts & OPT_HITS)
-					printf("%d ", ipn.in_hits);
-				printnat(&ipn, opts & (OPT_DEBUG|OPT_VERBOSE));
-			}
-			nsp->ns_list = ipn.in_next;
+		for (j = 0; (opts & OPT_LIST) && copy_rule(j, &ipn); j++) {
+			if (opts & OPT_HITS)
+				printf("%d ", ipn.in_hits);
+			printnat(&ipn, opts & (OPT_DEBUG|OPT_VERBOSE));
 		}
 
 		if (opts & OPT_LIST)
 			printf("\nList of active sessions:\n");
-		if((shownat = malloc(sizeof(nat_t)*nat_table_max)) == 0)
+		if((shownat = malloc(sizeof(*shownat)*nat_table_max)) == 0)
 			return;
-		s = splnet();
-		for (np = nsp->ns_instances; np; np = np->nat_next) 
-		{
-			memcpy((char *)&(shownat[idx++]), (long)np, sizeof(nat));
-		}
-		splx(s);
+		idx = copy_sessions(shownat, nat_table_max);
 		if (opts & OPT_LIST)
 		{
 			for(j=0; j<idx; j++)
-				printactivenat(&(shownat[j]), opts);
+				printactivenat(&shownat[j].nat, shownat[j].redir, opts);
 		}
 		free(shownat);
 		printf("Total %d active sessions\n", idx);
@@ -227,10 +265,14 @@ int opts;
 void flushtable(mode, opts)
 int mode, opts;
 {
-	int n = 0;
+	int n = 0, s, rc;
+	/* locked: nat_ioctl does not do it, and the lists are read by other threads */
 	if (opts & OPT_FLUSH) {
 		n = 0;
-		if( !(opts & OPT_NODO) && nat_ioctl(&n, SIOCIPFFL, mode) == -1)
+		s = splnet();
+		rc = (opts & OPT_NODO) ? 0 : nat_ioctl(&n, SIOCIPFFL, mode);
+		splx(s);
+		if (rc == -1)
 			perror("ioctl(SIOCFLNAT)");
 		else
 			diag_printf("%d entries flushed from NAT table\n", n);
@@ -238,7 +280,10 @@ int mode, opts;
 	
 	if (opts & OPT_CLEAR) {
 		n = 1;
-		if (!(opts & OPT_NODO) && nat_ioctl(&n, SIOCIPFFL, mode) == -1)
+		s = splnet();
+		rc = (opts & OPT_NODO) ? 0 : nat_ioctl(&n, SIOCIPFFL, mode);
+		splx(s);
+		if (rc == -1)
 			perror("ioctl(SIOCCNATL)");
 		else
 			diag_printf("%d entries flushed from NAT list\n", n);
@@ -259,56 +304,43 @@ typedef struct nat_sessinfo_s {
 
 int ipnat_session_list(void *buf, int buflen)
 {
-	natstat_t ns, *nsp;
-	int i, s, mode, sess_num;
-	nat_t *pnat, *np;
+	int i, sess_num;
+	sess_copy_t *pnat;
 	nat_sessinfo_t *pinfo;
 	int retval;
 	extern int	nat_table_max;
 
-	mode = O_RDWR;
-	nsp = &ns;
-	bzero(nsp, sizeof(ns));
-
-	if (nat_ioctl(&nsp, SIOCGNATS, mode) < 0) {
-		perror("ioctl(SIOCGNATS)");
-		return 0;
-	}
-	
-	if ((pnat = malloc(sizeof(nat_t)*nat_table_max)) == NULL)
+	if ((pnat = malloc(sizeof(*pnat)*nat_table_max)) == NULL)
 		return 0;
 	/*  Get a copy of NAT table  */
-	s = splnet();
-	for (sess_num=0, np=nsp->ns_instances; np; np=np->nat_next) 
-		memcpy((char *)&pnat[sess_num++], (char *)np, sizeof(nat_t));
-	splx(s);
+	sess_num = copy_sessions(pnat, nat_table_max);
 
 	retval = sess_num * sizeof(nat_sessinfo_t);
 	if (buf != NULL && buflen >= retval) {
 		for (i=0, pinfo = (nat_sessinfo_t *)buf; i<sess_num; i++, pinfo++) {
 			/*  Client IP  */
-			pinfo->sip = ntohl(pnat[i].nat_inip.s_addr);
+			pinfo->sip = ntohl(pnat[i].nat.nat_inip.s_addr);
 			/*  Dst IP  */
-			pinfo->dip = ntohl(pnat[i].nat_oip.s_addr);
-			if (pnat[i].nat_flags & IPN_TCPUDP) {
+			pinfo->dip = ntohl(pnat[i].nat.nat_oip.s_addr);
+			if (pnat[i].nat.nat_flags & IPN_TCPUDP) {
 				/*  Client port  */
-				pinfo->sport = ntohs(pnat[i].nat_inport);
+				pinfo->sport = ntohs(pnat[i].nat.nat_inport);
 				/*  Dst port  */
-				pinfo->dport = ntohs(pnat[i].nat_oport);
+				pinfo->dport = ntohs(pnat[i].nat.nat_oport);
 			}
 			else
 				pinfo->sport = pinfo->dport = 0;
-			pinfo->prot = pnat[i].nat_p;
+			pinfo->prot = pnat[i].nat.nat_p;
 			if (pinfo->prot == 6) {
 				/*  TCP  */
-				pinfo->s_tcpstate = pnat[i].nat_tcpstate[0];
-				pinfo->d_tcpstate = pnat[i].nat_tcpstate[1];
+				pinfo->s_tcpstate = pnat[i].nat.nat_tcpstate[0];
+				pinfo->d_tcpstate = pnat[i].nat.nat_tcpstate[1];
 			}
 			else
 				pinfo->s_tcpstate = pinfo->d_tcpstate = 0;
 
 			/*  Convert to age in seconds  */
-			pinfo->age = (pnat[i].nat_age+1)/2 ;
+			pinfo->age = (pnat[i].nat.nat_age+1)/2 ;
 		}
 	}
 	else

@@ -88,6 +88,7 @@
  *  - loop detection is still not very robust.
  */
 
+#ifndef BRIDGE_HOST_TEST
 #include <sys/param.h>
 #include <sys/mbuf.h>
 #include <sys/malloc.h>
@@ -112,6 +113,7 @@
 
 typedef int16_t intptr_t;
 typedef uint16_t uintptr_t;
+#endif
 
 /*--------------------*/
 #define BDG_TIMEOUT 3*hz
@@ -168,9 +170,11 @@ static struct cluster_softc *clusters;
 
 static int bridge_hwassmask = 0xFFFFFFFFUL;
 
-#define BDG_MUTED(ifp) (ifp2sc[ifp->if_index].flags & IFF_MUTE)
+#define BDG_MUTED(ifp) (ifp2sc[ifp->if_index].flags & (IFF_MUTE|IFF_CABLE_LOOP))
 #define BDG_MUTE(ifp) ifp2sc[ifp->if_index].flags |= IFF_MUTE
 #define BDG_CLUSTER(ifp) (ifp2sc[ifp->if_index].cluster)
+/* Wi-Fi network of the device (ra0..ra6): a phone coming back from the main router moves here */
+#define BDG_IS_RA(ifp) ((ifp)->if_name[0] == 'r' && (ifp)->if_name[1] == 'a' && !(ifp)->if_name[2])
 
 #define BDG_SAMECLUSTER(ifp,src) \
 	(src == NULL || BDG_CLUSTER(ifp) == BDG_CLUSTER(src) )
@@ -231,6 +235,26 @@ static char *bdg_dst_names[] = {
  */
 
 static struct bdg_stats bdg_stats ;
+
+/*
+ * Ethernet cable on the same network as the Wi-Fi uplink. A broadcast sent on
+ * the uplink comes back on the port and would leave on the uplink again,
+ * without end. The proof is the source address: only this device sends frames
+ * with its own addresses, so many of them received on the port mean a loop.
+ * The port is then not forwarded for BDG_LOOP_TICKS, and tried again after.
+ */
+#define BDG_LOOP_FRAMES	10	/* own frames in one BDG_TIMEOUT: a loop makes hundreds */
+#define BDG_LOOP_TICKS	20	/* 60 s, in steps of BDG_TIMEOUT */
+static struct ifnet *bdg_uplink ;	/* apcli0, NULL if not in the bridge */
+static struct ifnet *bdg_cut ;		/* port not forwarded now */
+static int bdg_cut_left ;		/* ticks before the next try */
+static int bdg_own_seen ;		/* own frames received on the port in this tick */
+static int bdg_loop_recent ;		/* ticks the condition is still reported for */
+static int bdg_loop_report ;		/* to log at the next tick: 1 = again, 2 = new */
+/* init/lan_start.c */
+extern int lan_uplink_connected(void);
+extern int lan_repeater_mac(const u_char *mac);
+extern void health_event(const char *fmt, ...);
 unsigned int bdg_timeout_h = 0;
 //static struct callout_handle bdg_timeout_h ;
 
@@ -333,10 +357,11 @@ bridge_off(void)
 		    ifp->if_name, ifp->if_unit,
 		    ifp->if_flags, b->flags);)
 	}
-	b->flags &= ~(IFF_USED) ;
+	b->flags &= ~(IFF_USED|IFF_CABLE_LOOP) ;
 	b->cluster = NULL;
 	bdg_stats.s[ifp->if_index].name[0] = '\0';
     }
+    bdg_uplink = bdg_cut = NULL;
     /* flush_tables */
 
     s = splimp();
@@ -469,6 +494,8 @@ parse_bdg_cfg()
 
 		b->cluster = add_cluster(cluster, (struct arpcom *)ifp);
 		b->flags |= IFF_USED ;
+		if (!strcmp(ifp->if_name, "apcli"))
+		    bdg_uplink = ifp ;
 		sprintf(bdg_stats.s[ifp->if_index].name,
 			"%s%d:%d", ifp->if_name, ifp->if_unit, cluster);
 		DEB(printf("--++  found %s next c %d\n",
@@ -597,6 +624,89 @@ SYSCTL_STRUCT(_net_link_ether, PF_BDG, bdgstats,
 
 static int bdg_loops ;
 
+/* for the status page: 1 while the cable and the uplink are on the same network */
+int
+bdg_cable_loop(void)
+{
+    return bdg_loop_recent > 0 ;
+}
+
+/* address of this device: a port of the cluster, or what the uplink uses for a client */
+static int
+bdg_own_mac(struct cluster_softc *c, const u_char *mac)
+{
+    int i ;
+
+    for (i = 0; i < c->ports; i++)
+	if (BDG_MATCH(c->my_macs[i].etheraddr, mac))
+	    return 1 ;
+    /* "one MAC per client": these addresses have the first 3 bytes of the uplink */
+    return !bcmp(((struct arpcom *)bdg_uplink)->ac_enaddr, mac, 3) && lan_repeater_mac(mac) ;
+}
+
+/*
+ * Broadcast or multicast received on the Ethernet port with the uplink in the
+ * bridge: returns 1 if it is an echo to be dropped (own frame, port not
+ * forwarded). Enough own frames stop the forwarding on the port.
+ */
+static int
+bdg_own_echo(struct ifnet *ifp, struct ether_header *eh)
+{
+    struct cluster_softc *c = BDG_CLUSTER(ifp) ;
+    int i, s ;
+
+    if (c != BDG_CLUSTER(bdg_uplink) || !bdg_own_mac(c, eh->ether_shost))
+	return 0 ;
+    if (bdg_cut != NULL)
+	return ifp == bdg_cut ;
+    if (++bdg_own_seen < BDG_LOOP_FRAMES)
+	return 0 ;
+    bdg_own_seen = 0 ;
+    if (!lan_uplink_connected())
+	return 0 ;
+
+    s = splimp();
+    bdg_cut = ifp ;
+    bdg_cut_left = BDG_LOOP_TICKS ;
+    ifp2sc[ifp->if_index].flags |= IFF_CABLE_LOOP ;
+    bdg_loop_report = bdg_loop_recent ? 1 : 2 ;
+    bdg_loop_recent = 2*BDG_LOOP_TICKS ;
+    /* the hosts of that network are reached through the uplink from now on */
+    for (i = 0; i < HASH_SIZE; i++)
+	if (c->ht[i].name == ifp) {
+	    c->ht[i].name = NULL ;
+	    c->ht[i].used = 0 ;
+	}
+    /* the loop also moved the Wi-Fi clients between ports: their ports are not to blame */
+    bdg_loops = 0 ;
+    bridge_on();
+    splx(s);
+    return 1 ;
+}
+
+/* every BDG_TIMEOUT */
+static void
+bdg_loop_tick(void)
+{
+    int s ;
+
+    bdg_own_seen = 0 ;
+    if (bdg_loop_recent > 0)
+	bdg_loop_recent-- ;
+    if (bdg_loop_report == 2)
+	health_event("Ethernet cable on the same network as the Wi-Fi uplink: port not forwarded") ;
+    else if (bdg_loop_report)
+	printf("-- bridge: the cable is still on the network of the Wi-Fi uplink, port not forwarded for 60 s\n") ;
+    bdg_loop_report = 0 ;
+    if (bdg_cut != NULL && --bdg_cut_left <= 0) {
+	s = splimp();
+	if (bdg_cut != NULL)
+	    ifp2sc[bdg_cut->if_index].flags &= ~IFF_CABLE_LOOP ;
+	bdg_cut = NULL ;
+	splx(s);
+    }
+}
+
 /*
  * called periodically to flush entries etc.
  */
@@ -605,6 +715,7 @@ bdg_timeout(void *dummy)
 {
     static int slowtimer; /* in BSS so initialized to 0 */
 
+    bdg_loop_tick() ;
     if (do_bridge) {
 	static int age_index = 0 ; /* index of table position to age */
 	int l = age_index + HASH_SIZE/4 ;
@@ -710,7 +821,14 @@ bridge_in(struct ifnet *ifp, struct ether_header *eh)
     int index;
     struct ifnet *dst , *old ;
     bdg_hash_table *bt;			/* location in hash table */
-    int dropit = BDG_MUTED(ifp) ;
+    int dropit ;
+
+    if (bdg_uplink != NULL && ifp->if_name[0] == 'e' && (eh->ether_dhost[0] & 1) &&
+	bdg_own_echo(ifp, eh))
+	return BDG_DROP ;
+    dropit = BDG_MUTED(ifp) ;
+    if (dropit)		/* a muted port does not say where a host is */
+	goto lookup ;
 
     /*
      * hash the source address: its entry is in one of its two slots; a new
@@ -739,9 +857,14 @@ bridge_in(struct ifnet *ifp, struct ether_header *eh)
 	     * First, do not forward this packet!
 	     * Record the relocation anyways; then, if loops persist,
 	     * suspect a reconfiguration and disable forwarding
-	     * from the old interface.
+	     * from the old interface (never the uplink: the other one).
+	     * A move to a Wi-Fi network is a phone that joined it: its first
+	     * frame, often DHCP or ARP, goes through. In a real loop the
+	     * address also moves back, and those moves count.
 	     */
 	    bt->name = ifp ; /* relocate address */
+	    if (BDG_IS_RA(ifp))
+		goto lookup ;
 	    printf("-- loop (%d) %X:%X:%X:%X:%X:%X to %s%d from %s%d (%s)\n",
 			bdg_loops, PRINT_MAC(eh->ether_shost),
 			ifp->if_name, ifp->if_unit,
@@ -749,8 +872,12 @@ bridge_in(struct ifnet *ifp, struct ether_header *eh)
 			BDG_MUTED(old) ? "muted":"active");
 	    dropit = 1 ;
 	    if ( !BDG_MUTED(old) ) {
-		if (++bdg_loops > 10)
-		    BDG_MUTE(old) ;
+		if (++bdg_loops > 10) {
+		    if (old != bdg_uplink)
+			BDG_MUTE(old) ;
+		    else
+			BDG_MUTE(ifp) ;
+		}
 	    }
         }
 
@@ -767,6 +894,7 @@ bridge_in(struct ifnet *ifp, struct ether_header *eh)
 	bt->name = ifp ;
     }
 
+lookup:
     dst = bridge_dst_lookup(eh, ifp2sc[ifp->if_index].cluster);
     /*
      * bridge_dst_lookup can return the following values:
@@ -911,6 +1039,7 @@ bdg_forward(struct mbuf *m0, struct ether_header *const eh, struct ifnet *dst)
     struct ifnet *ifp, *last;
     int shared = bdg_copy ; /* someone else is using the mbuf */
     int once = 0;      /* loop only once */
+    int skip = IFF_MUTE|IFF_CABLE_LOOP; /* ports not used for this packet */
     struct ifnet *real_dst = dst ; /* real dst from ether_output */
     struct ip_fw_args args;
     int s, error;
@@ -929,6 +1058,10 @@ bdg_forward(struct mbuf *m0, struct ether_header *const eh, struct ifnet *dst)
     src = m0->m_pkthdr.rcvif;
     if (src == NULL)			/* packet from ether_output */
 	dst = bridge_dst_lookup(eh, ifp2sc[real_dst->if_index].cluster);
+    /* the device still answers a PC on a port with a cable loop: its own unicast
+     * frames do not go round (broadcasts would come back through the uplink) */
+    if (src == NULL && dst != BDG_BCAST && dst != BDG_MCAST)
+	skip = IFF_MUTE ;
 
     if (dst == BDG_DROP) { /* this should not happen */
 	printf("xx bdg_forward for BDG_DROP\n");
@@ -1137,7 +1270,7 @@ forward:
 	 * up and running, is not the source interface, and belongs to
 	 * the same cluster as the 'real_dst', then send here.
 	 */
-	if ( BDG_USED(ifp) && !BDG_MUTED(ifp) && !IF_QFULL(&ifp->if_snd)  &&
+	if ( BDG_USED(ifp) && !(ifp2sc[ifp->if_index].flags & skip) && !IF_QFULL(&ifp->if_snd)  &&
 	     (ifp->if_flags & (IFF_UP|IFF_RUNNING)) == (IFF_UP|IFF_RUNNING) &&
 	     ifp != src && BDG_SAMECLUSTER(ifp, real_dst) )
 	    last = ifp ;
@@ -1208,8 +1341,8 @@ void BRG_show()
 {
 	struct cluster_softc *c = NULL;
 	struct ifnet *ifp;
-	bdg_hash_table *bt;
-	int i, j;
+	bdg_hash_table bt;
+	int i, j, s;
 
 	diag_printf("-----------------------------------------\n");	
 	for (i = 0; i < n_clusters ; i++) {
@@ -1228,9 +1361,12 @@ void BRG_show()
 		}
 		diag_printf("(max cache: %d, timeout: %d)\n", HASH_SIZE, BDG_TIMEOUT);
 		for (j = 0; j < HASH_SIZE ; j++) {
-			bt = &(c->ht[j]);
-			if (bt->name)
-				diag_printf("\t%02X:%02X:%02X:%02X:%02X:%02X\t%s%d\n",PRINT_MAC(bt->etheraddr),bt->name->if_name,bt->name->if_unit);
+			/* a copy: the entry may be aged out (name = NULL) between the check and the use */
+			s = splimp();
+			bt = c->ht[j];
+			splx(s);
+			if (bt.name)
+				diag_printf("\t%02X:%02X:%02X:%02X:%02X:%02X\t%s%d\n",PRINT_MAC(bt.etheraddr),bt.name->if_name,bt.name->if_unit);
 		}
 		
 	}

@@ -134,6 +134,11 @@ SYSCTL_INT(_net_inet_ip, OID_AUTO, maxfragpackets, CTLFLAG_RW,
 static int    nipq = 0;         /* total # of reass queues */
 static int    maxnipq;
 
+/* Fragments kept by all the reassembly queues, each one in a cluster. The largest datagram
+ * takes 45 at an MTU of 1500; without a total the 150 queues could hold the whole pool. */
+#define IPREASS_MAXFRAGS	64
+static int    nipqfrags = 0;
+
 /*
  * XXX - Setting ip_checkinterface mostly implements the receive side of
  * the Strong ES model described in RFC 1122, but since the routing table
@@ -232,6 +237,7 @@ static int	ip_dooptions __P((struct mbuf *));
 static void	ip_forward __P((struct mbuf *, int));
 #endif
 static void	ip_freef __P((struct ipq *));
+static int	ip_reass_room __P((struct ipq *));
 #ifdef IPDIVERT
 static struct	mbuf *ip_reass __P((struct mbuf *,
 			struct ipq *, struct ipq *, u_int32_t *, u_int16_t *));
@@ -1042,6 +1048,9 @@ ip_reass(m, fp, where)
 	m->m_data += hlen;
 	m->m_len -= hlen;
 
+	if (nipqfrags >= IPREASS_MAXFRAGS && !ip_reass_room(fp))
+		goto dropfrag;
+
 	/*
 	 * If first fragment to arrive, create a reassembly queue.
 	 */
@@ -1057,6 +1066,7 @@ ip_reass(m, fp, where)
 		fp->ipq_src = ip->ip_src;
 		fp->ipq_dst = ip->ip_dst;
 		fp->ipq_frags = m;
+		nipqfrags++;
 		m->m_nextpkt = NULL;
 #ifdef IPDIVERT
 		fp->ipq_div_info = 0;
@@ -1099,6 +1109,7 @@ ip_reass(m, fp, where)
 		m->m_nextpkt = fp->ipq_frags;
 		fp->ipq_frags = m;
 	}
+	nipqfrags++;
 
 	/*
 	 * While we overlap succeeding segments trim them or,
@@ -1118,6 +1129,7 @@ ip_reass(m, fp, where)
 		nq = q->m_nextpkt;
 		m->m_nextpkt = nq;
 		m_freem(q);
+		nipqfrags--;
 	}
 
 inserted:
@@ -1167,7 +1179,9 @@ inserted:
 	m_cat(m, t);
 	nq = q->m_nextpkt;
 	q->m_nextpkt = 0;
+	nipqfrags--;
 	for (q = nq; q != NULL; q = nq) {
+		nipqfrags--;
 		nq = q->m_nextpkt;
 		q->m_nextpkt = NULL;
 		m->m_pkthdr.csum_flags &= q->m_pkthdr.csum_flags;
@@ -1232,10 +1246,33 @@ ip_freef(fp)
 		q = fp->ipq_frags;
 		fp->ipq_frags = q->m_nextpkt;
 		m_freem(q);
+		nipqfrags--;
 	}
 	remque(fp);
 	(void) m_free(dtom(fp));
 	nipq--;
+}
+
+/*
+ * Too many fragments kept: free the oldest datagram that is not the one of the
+ * new fragment (fp, 0 if new). At most IPREASS_MAXFRAGS queues exist here.
+ * Returns 0 if fp holds them all: it is freed and the new fragment has no place.
+ */
+static int
+ip_reass_room(fp)
+	struct ipq *fp;
+{
+	struct ipq *q, *old = 0;
+	int i;
+
+	for (i = 0; i < IPREASS_NHASH; i++)
+		/* from the tail, the oldest of each list */
+		for (q = ipq[i].prev; q != &ipq[i]; q = q->prev)
+			if (q != fp && (old == 0 || q->ipq_ttl < old->ipq_ttl))
+				old = q;
+	ipstat.ips_fragdropped++;
+	ip_freef(old ? old : fp);
+	return (old != 0);
 }
 
 /*

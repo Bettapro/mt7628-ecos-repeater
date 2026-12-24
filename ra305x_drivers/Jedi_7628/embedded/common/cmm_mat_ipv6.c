@@ -144,6 +144,8 @@ NDIS_STATUS  dumpIPv6MacTb(
 {
 	IPv6MacMappingTable *pIPv6MacTable;
 	IPv6MacMappingEntry *pHead;
+	IPv6MacMappingEntry Entry;
+	int n;
 	int startIdx, endIdx;
 
 
@@ -168,14 +170,15 @@ NDIS_STATUS  dumpIPv6MacTb(
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s():\n", __FUNCTION__));
 	for(; startIdx<= endIdx; startIdx++)
 	{
-		pHead = pIPv6MacTable->hash[startIdx];
-		while(pHead)
+		for (n = 0; ; n++)
 		{
+			MAT_ENTRY_COPY(pMatCfg, pIPv6MacTable->hash[startIdx], n, pHead, Entry);
+			if (!pHead)
+				break;
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("IPv6Mac[%d]:\n", startIdx));
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\t:IPv6=%04x:%04x:%04x:%04x:%04x:%04x:%04x:%04x,Mac=%02x:%02x:%02x:%02x:%02x:%02x, lastTime=0x%lx, next=%p\n", 
-					PRINT_IPV6_ADDR(*((RT_IPV6_ADDR *)(&pHead->ipv6Addr[0]))), pHead->macAddr[0],pHead->macAddr[1],pHead->macAddr[2],
-					pHead->macAddr[3],pHead->macAddr[4],pHead->macAddr[5], pHead->lastTime, pHead->pNext));
-			pHead = pHead->pNext;
+					PRINT_IPV6_ADDR(*((RT_IPV6_ADDR *)(&Entry.ipv6Addr[0]))), Entry.macAddr[0],Entry.macAddr[1],Entry.macAddr[2],
+					Entry.macAddr[3],Entry.macAddr[4],Entry.macAddr[5], Entry.lastTime, Entry.pNext));
 		}
 	}
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("\t----EndOfDump!\n"));
@@ -184,15 +187,27 @@ NDIS_STATUS  dumpIPv6MacTb(
 }
 
 
-VOID IPv6MacTableSweep(MAT_STRUCT *pMatCfg, ULONG now)
+/* pLink: address of the pointer to the entry (hash slot or pNext) */
+VOID IPv6MacEntryRemove(MAT_STRUCT *pMatCfg, VOID *pLink)
+{
+	IPv6MacMappingEntry **ppLink = (IPv6MacMappingEntry **)pLink;
+	IPv6MacMappingEntry *pEntry = *ppLink;
+
+	*ppLink = pEntry->pNext;
+	MATDBEntryFree(pMatCfg, (PUCHAR)pEntry);
+	pMatCfg->nodeCount--;
+}
+
+
+VOID *IPv6MacTableSweep(MAT_STRUCT *pMatCfg, ULONG now, ULONG *pIdle)
 {
 	IPv6MacMappingTable *pTable;
-	IPv6MacMappingEntry *pEntry, **ppLink;
+	IPv6MacMappingEntry *pEntry, **ppLink, **ppOldest = NULL;
 	INT i;
 
 	pTable = (IPv6MacMappingTable *)pMatCfg->MatTableSet.IPv6MacTable;
 	if ((!pTable) || (!pTable->valid))
-		return;
+		return NULL;
 
 	/* the last bucket holds the broadcast entry, which never ages */
 	for (i = 0; i < MAT_MAX_HASH_ENTRY_SUPPORT; i++)
@@ -200,16 +215,21 @@ VOID IPv6MacTableSweep(MAT_STRUCT *pMatCfg, ULONG now)
 		ppLink = &pTable->hash[i];
 		while ((pEntry = *ppLink) != NULL)
 		{
-			if (RTMP_TIME_AFTER(now, pEntry->lastTime + MAT_TB_ENTRY_AGEOUT_TIME))
+			if (RTMP_TIME_AFTER(now, pEntry->lastTime + MAT_IP_ENTRY_AGEOUT_TIME))
 			{
-				*ppLink = pEntry->pNext;
-				MATDBEntryFree(pMatCfg, (PUCHAR)pEntry);
-				pMatCfg->nodeCount--;
+				IPv6MacEntryRemove(pMatCfg, ppLink);
+				continue;
 			}
-			else
-				ppLink = &pEntry->pNext;
+			if (ppOldest == NULL || now - pEntry->lastTime > *pIdle)
+			{
+				ppOldest = ppLink;
+				*pIdle = now - pEntry->lastTime;
+			}
+			ppLink = &pEntry->pNext;
 		}
 	}
+
+	return ppOldest;
 }
 
 
@@ -220,7 +240,7 @@ static NDIS_STATUS IPv6MacTableUpdate(
 {
 	UINT 				hashIdx;
 	IPv6MacMappingTable	*pIPv6MacTable;
-	IPv6MacMappingEntry	*pEntry = NULL, *pPrev = NULL, *pNewEntry =NULL;
+	IPv6MacMappingEntry	*pEntry = NULL, **ppLink, *pNewEntry =NULL;
 	ULONG				now;
 
 
@@ -231,47 +251,25 @@ static NDIS_STATUS IPv6MacTableUpdate(
 	hashIdx = MAT_IPV6_ADDR_HASH_INDEX(pIPv6Addr);
 	/* against the sweep and the other users of the table */
 	NdisAcquireSpinLock(&pMatCfg->MATDBLock);
-	pEntry = pPrev = pIPv6MacTable->hash[hashIdx];
-	while(pEntry)
+	NdisGetSystemUpTime(&now);
+	ppLink = &pIPv6MacTable->hash[hashIdx];
+	while ((pEntry = *ppLink) != NULL)
 	{
-		NdisGetSystemUpTime(&now);
-		
 		/* Find a existed IP-MAC Mapping entry */
 		if (NdisEqualMemory(pIPv6Addr, pEntry->ipv6Addr, IPV6_ADDR_LEN))
-    	{
-			
-			/* comparison is useless. So we directly copy it into the entry. */
+		{
+			/* the last device that sends from the address owns it */
 			NdisMoveMemory(pEntry->macAddr, pMacAddr, 6);
-			NdisGetSystemUpTime(&pEntry->lastTime);
-			
-	        NdisReleaseSpinLock(&pMatCfg->MATDBLock);
-	        return TRUE;
+			pEntry->lastTime = now;
+			NdisReleaseSpinLock(&pMatCfg->MATDBLock);
+			return TRUE;
 		}
-        else
-        {	/* handle the aging-out situation */
-			if (RTMP_TIME_AFTER(now, (pEntry->lastTime + MAT_TB_ENTRY_AGEOUT_TIME)))
-        	{
-        		/* Remove the aged entry */
-				if (pEntry == pIPv6MacTable->hash[hashIdx])
-				{
-					pIPv6MacTable->hash[hashIdx]= pEntry->pNext;
-					pPrev = pIPv6MacTable->hash[hashIdx];
-        		}
-				else 
-				{
-	        		pPrev->pNext = pEntry->pNext;
-				}
-				MATDBEntryFree(pMatCfg, (PUCHAR)pEntry);
-				
-				pEntry = (pPrev == NULL ? NULL: pPrev->pNext);
-				pMatCfg->nodeCount--;
-        	} 
-			else
-			{
-				pPrev = pEntry;
-	            pEntry = pEntry->pNext;
-        	}
-        }
+
+		/* handle the age-out situation */
+		if (RTMP_TIME_AFTER(now, pEntry->lastTime + MAT_IP_ENTRY_AGEOUT_TIME))
+			IPv6MacEntryRemove(pMatCfg, ppLink);
+		else
+			ppLink = &pEntry->pNext;
 	}
 
 
@@ -312,6 +310,7 @@ static NDIS_STATUS IPv6MacTableUpdate(
 
 static PUCHAR IPv6MacTableLookUp(
 	IN	MAT_STRUCT		*pMatCfg,
+	IN	PNDIS_PACKET	pSkb,
 	IN	PUCHAR			pIPv6Addr)
 {
     UINT 				hashIdx;
@@ -353,12 +352,7 @@ static PUCHAR IPv6MacTableLookUp(
 		}
 	}
 	
-	/*
-		We didn't find any matched Mac address, our policy is treat it as
-		broadcast packet and send to all.
-	*/
-	return pIPv6MacTable->hash[IPV6MAC_TB_HASH_INDEX_OF_BCAST]->macAddr;
-	
+	return MATMissMacAddr(pMatCfg, pSkb);
 }
 
 
@@ -433,7 +427,7 @@ static PUCHAR MATProto_IPv6_Rx(
 	/* Fetch the IPv6 addres from the packet header. */
 	pDstIPv6Addr = (UCHAR *)(&((RT_IPV6_HDR *)pLayerHdr)->dstAddr);
 	
-	pMacAddr = IPv6MacTableLookUp(pMatCfg, pDstIPv6Addr);
+	pMacAddr = IPv6MacTableLookUp(pMatCfg, pSkb, pDstIPv6Addr);
 	
 	return pMacAddr;
 

@@ -1171,6 +1171,10 @@ VOID MlmePeriodicExec(
 	pAd->Mlme.PeriodicRound ++;
 	pAd->Mlme.GPIORound++;
 
+#ifdef DOT11_N_SUPPORT
+	BaReorderTimeoutCheck(pAd);
+#endif /* DOT11_N_SUPPORT */
+
 
 #ifdef DYNAMIC_VGA_SUPPORT
 #endif /* DYNAMIC_VGA_SUPPORT */

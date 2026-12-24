@@ -70,7 +70,7 @@ enum
 cyg_handle_t dhcpd_thread_h = 0;
 cyg_thread   dhcpd_thread;
 
-static cyg_uint8 dhcpd_stack[5120];//[ STACK_SIZE ];//change dhcpd_stack size:8192->5*1024
+static cyg_uint8 dhcpd_stack[6144];	/* about 4.6 KB used by discover, address check and ping */
 
 struct dhcpOfferedAddr *leases;
 struct server_config_t server_config;

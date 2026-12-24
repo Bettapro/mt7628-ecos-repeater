@@ -98,7 +98,11 @@ typedef struct _NET_PRO_IP_HDR{
 
 /* MAT relate definition */
 #define MAT_MAX_HASH_ENTRY_SUPPORT		64
-#define MAT_TB_ENTRY_AGEOUT_TIME		  	(5 * 60 * OS_HZ)	/* 30000, 5min. MAT convert table entry age-out time interval. now set it as 5min. */
+#define MAT_TB_ENTRY_AGEOUT_TIME		  	(5 * 60 * OS_HZ)	/* PPPoE discovery entries */
+/* IPv4 / IPv6 entries: a sleeping phone or an idle printer is silent for long, and
+ * a packet for an address that is not in the table goes out as broadcast, which
+ * the IP stacks discard for TCP. */
+#define MAT_IP_ENTRY_AGEOUT_TIME			(2 * 60 * 60 * OS_HZ)
 
 
 /* 802.3 Ethernet related definition */
@@ -174,7 +178,6 @@ typedef struct _MAT_STRUCT_
 	BOOLEAN				bMACRepeaterEn;
 #endif /* MAC_REPEATER_SUPPORT */
 	UINT32				nodeCount;		/* the number of nodes which connect to Internet via us. */
-	ULONG				lastSweep;		/* when the full-table sweep last ran */
 	VOID				*pPriv;
 }MAT_STRUCT;
 
@@ -202,9 +205,32 @@ VOID dumpPkt(PUCHAR pHeader, int len);
 /* IPv4, IPv6 and PPPoE entries together */
 #define MAT_MAX_NODE_NUM		256
 
-/* free the aged IPv4 / IPv6 entries of every bucket */
-VOID IPMacTableSweep(MAT_STRUCT *pMatCfg, ULONG now);
-VOID IPv6MacTableSweep(MAT_STRUCT *pMatCfg, ULONG now);
+/* Free the aged IPv4 / IPv6 entries of every bucket. Return the link to the least
+ * recently used of those left (for the Remove function) and in pIdle its idle
+ * time, or NULL. All of them: with MATDBLock held. */
+VOID *IPMacTableSweep(MAT_STRUCT *pMatCfg, ULONG now, ULONG *pIdle);
+VOID *IPv6MacTableSweep(MAT_STRUCT *pMatCfg, ULONG now, ULONG *pIdle);
+VOID IPMacEntryRemove(MAT_STRUCT *pMatCfg, VOID *pLink);
+VOID IPv6MacEntryRemove(MAT_STRUCT *pMatCfg, VOID *pLink);
+
+/* destination of a received frame whose address is in no table */
+PUCHAR MATMissMacAddr(MAT_STRUCT *pMatCfg, PNDIS_PACKET pSkb);
+
+/* Entry number _n of a bucket, copied for a dump: an entry may be freed as soon as
+ * the lock is released, and printing is too slow to be done under it. _pHead is
+ * NULL past the end of the bucket. */
+#define MAT_ENTRY_COPY(_pMatCfg, _pFirst, _n, _pHead, _Copy)	\
+	do {	\
+		int _left = (_n);	\
+		NdisAcquireSpinLock(&(_pMatCfg)->MATDBLock);	\
+		for ((_pHead) = (_pFirst); (_pHead) && _left > 0; _left--)	\
+			(_pHead) = (_pHead)->pNext;	\
+		if (_pHead)	\
+			(_Copy) = *(_pHead);	\
+		else	\
+			NdisZeroMemory(&(_Copy), sizeof(_Copy));	\
+		NdisReleaseSpinLock(&(_pMatCfg)->MATDBLock);	\
+	} while (0)
 
 PUCHAR MATDBEntryAlloc(
 	IN MAT_STRUCT 	*pMatStruct, 
