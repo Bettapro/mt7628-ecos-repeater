@@ -232,6 +232,17 @@ function fill(f, v) {
   assert.strictEqual(f.body(0), [LINES[0], LINES[2]].join('\n'));
   f = await fixture(sample, {confirm: false}); await f.rows()['fwr-r1-del'].listeners.click();
   assert.strictEqual(f.posts().length, 0);
+  /* the same in the page's dialog: nothing sent before the answer, then once */
+  f = await fixture(sample);
+  const dlg = f.els['ask-dlg'];
+  dlg.showModal = function () { this.open = true; }; dlg.close = function () { this.open = false; };
+  const del = f.rows()['fwr-r1-del'];
+  del.listeners.click(); await f.settle();
+  assert(dlg.open && f.els['ask-ok'].textContent === 'Delete rule' && f.els['ask-ok'].className === 'risk' && !f.posts().length);
+  f.els['ask-cancel'].listeners.click(); await f.settle();
+  assert(!dlg.open && !f.posts().length, 'cancelled');
+  del.listeners.click(); await f.settle(); f.els['ask-ok'].listeners.click(); await f.settle(); await f.settle();
+  assert.strictEqual(f.posts().length, 1); assert.strictEqual(f.body(0), [LINES[0], LINES[2]].join('\n'));
   f = await fixture(Object.assign({}, sample, {rules: [sample.rules[0]]})); await f.rows()['fwr-r0-del'].listeners.click();
   assert.strictEqual(f.body(0), '');
 

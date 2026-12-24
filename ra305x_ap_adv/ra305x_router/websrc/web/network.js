@@ -2,10 +2,11 @@
  * Loaded by index.js the first time the tab is shown. ES5 only. */
 (function (glob) {
 'use strict';
-(glob.lvwrMods = glob.lvwrMods || {}).network = {api: 2, init: function (P) {
+(glob.lvwrMods = glob.lvwrMods || {}).network = {api: 3, init: function (P) {
 var $ = P.$, IPV4 = P.IPV4, asciiKey = P.asciiKey, dvNameOK = P.dvNameOK, dvNetOf = P.dvNetOf, dvOne = P.dvOne;
 var fin = P.fin, getJSON = P.getJSON, listEmpty = P.listEmpty, listItem = P.listItem, modeText = P.modeText;
 var msg = P.msg, pane = P.pane, postOK = P.postOK, renderStatus = P.renderStatus;
+var ask = P.ask;
 var saveRestart = P.saveRestart, securityName = P.securityName, ssidOK = P.ssidOK;
 var badField = P.badField, unbad = P.unbad, replyField = P.replyField;
 var state = {};
@@ -248,10 +249,18 @@ function netWayBack() {
 function netGuest(n) {
   var used = {}, k, m, out = $('setup-msg');
   if (n === 1) {
-    if (!window.confirm('Network 1 carries this device’s address (and usually the Ethernet port). As a guest network, its clients and the cable will no longer reach this settings page. Continue?')) return;
-    if (!netWayBack()) { msg(out, WAY_BACK, 'bad'); return; }
-  } else if (location.hostname && location.hostname === $('net' + n + '-address').value.trim().replace(/\/.*/, '') &&
-      !window.confirm('This page is open through network ' + n + '. As a guest network, its clients will no longer reach this settings page. Continue?')) return;
+    return ask({title: 'Make network 1 a guest network?', text: 'Network 1 carries this device’s address (and usually the Ethernet port). As a guest network, its clients and the cable will no longer reach this settings page.',
+      action: 'Make it a guest network', from: $('net1-guest'), risk: true}, function () {
+      if (!netWayBack()) { msg(out, WAY_BACK, 'bad'); return; }
+      apply();
+    });
+  }
+  if (location.hostname && location.hostname === $('net' + n + '-address').value.trim().replace(/\/.*/, '')) {
+    return ask({title: 'Make network ' + n + ' a guest network?', text: 'This page is open through network ' + n + '. As a guest network, its clients will no longer reach this settings page.',
+      action: 'Make it a guest network', from: $('net' + n + '-guest'), risk: true}, apply);
+  }
+  apply();
+  function apply() {
   for (m = 1; m <= NET_MAX; m++) if (m !== n && $('net' + m + '-type').value === 'nat') used[$('net' + m + '-address').value.trim().replace(/\.\d+\/\d+$/, '')] = 1;
   for (k = 0; k < 254 && used['10.0.' + (((n - 1 + k) % 254) + 1)]; k++);
   $('net' + n + '-type').value = 'nat';
@@ -263,6 +272,7 @@ function netGuest(n) {
   update(); netShow(n, true); netSums();
   /* the button just disabled itself: keep keyboard focus in the box instead of letting it fall to the body */
   $('net' + n + '-ssid').focus();
+  }
 }
 /* The access point pin belongs to one uplink name: the saved pin goes with the saved name,
  * a typed one with the name it was typed for (with any name, if typed before the name). */
@@ -583,11 +593,10 @@ setupForm.addEventListener('submit', function (e) {
   if (rep && $('ethernet').value === 'net1' && bridged) return bad('ethernet', 'Ethernet “part of network 1” needs network 1 as NAT and no bridged network.');
   var en = rep ? /^net([2-7])$/.exec($('ethernet').value) : null;
   if (en && (+en[1] > count || $('net' + en[1] + '-type').value !== 'nat')) return bad('ethernet', 'Ethernet “part of network ' + en[1] + '” needs network ' + en[1] + ' active and NAT.');
-  if (!window.confirm('Save the uplink and network settings and restart the device?')) return;
   /* the address of the device changes with network 1 (NAT address, or NAT <-> bridged): no reload */
   var ipOf = function (a) { return String(a || '').replace(/\/.*/, ''); }, cur1 = (state.networks || [])[0] || {};
   var nat1 = body.get('TYPE1') === 'nat', moved = nat1 !== (cur1.type === 'nat') || (nat1 && ipOf(body.get('ADDRESS1')) !== ipOf(cur1.address));
-  return saveRestart(out, $('apply'), '/setup_apply.html', body, {
+  return ask({title: 'Save the uplink and network settings?', text: 'The device restarts to apply them.', action: 'Save and restart', from: $('apply')}, function () { return saveRestart(out, $('apply'), '/setup_apply.html', body, {
     text: 'Saved. Restarting…',
     moved: moved ? (nat1 ? 'The address changes: reconnect, then open http://' + ipOf(body.get('ADDRESS1')) + '/ in about a minute.' : 'The address changes: reconnect, find the device on the main router and open it in about a minute.') : '',
     failed: function (text) {
@@ -600,18 +609,18 @@ setupForm.addEventListener('submit', function (e) {
       $('uplink-password').value = '';
       for (var k = 1; k <= NET_MAX; k++) { $('net' + k + '-password').value = ''; pwShow(k, false); }
     }
-  });
+  }); });
 });
 
 $('radio-save').addEventListener('click', function () {
   var out = $('radio-msg'), body = new URLSearchParams();
-  if (!window.confirm('Save the radio settings and restart the device?')) return;
   body.set('ACTION', 'radio'); body.set('TXPOWER', $('radio-power').value); body.set('BW', $('radio-bw').value);
   body.set('MODE', $('radio-mode').value); body.set('PROT', $('radio-prot').value); body.set('GI', $('radio-gi').value);
   /* the channel is sent only if editable: with a Wi-Fi uplink the main router decides it. It is
    * the saved one: the menu belongs to the Uplink card and may hold a change not saved yet */
   if (!$('channel').disabled && state.channel >= 1 && state.channel <= channelLast()) body.set('CHANNEL', String(state.channel));
-  return saveRestart(out, $('radio-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…'});
+  return ask({title: 'Save the radio settings?', text: 'The device restarts to apply them.', action: 'Save and restart', from: $('radio-save')},
+    function () { return saveRestart(out, $('radio-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…'}); });
 });
 $('addr-mode').addEventListener('change', function () {
   $('addr-fixed').hidden = this.value !== 'static';
@@ -636,14 +645,15 @@ $('addr-save').addEventListener('click', function () {
     if (dns && !ip4.test(dns)) return badField(out, $('addr-dns'), 'DNS server: an IPv4 address, or empty.');
     body.set('IP', ip); body.set('MASK', mask); body.set('GW', gw); body.set('DNS', dns);
   }
-  if (!window.confirm(mode === 'static' ? 'Save the fixed address ' + ip + ' and restart? Open http://' + ip + '/ afterwards.' : 'Use an automatic address and restart?')) return;
   /* the address changes: no automatic reload */
-  return saveRestart(out, $('addr-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…',
+  var question = {title: mode === 'static' ? 'Save the fixed address ' + ip + '?' : 'Use an automatic address?',
+    text: mode === 'static' ? 'The device restarts. Open http://' + ip + '/ afterwards.' : 'The device restarts to apply it.', action: 'Save and restart', from: $('addr-save')};
+  return ask(question, function () { return saveRestart(out, $('addr-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…',
     moved: mode === 'static' ? 'Open http://' + ip + '/ in about a minute.' : 'It will ask the main router for an address: find it there and open it in about a minute.',
     failed: function (text) {
       var el = replyField(text, {IP: 'addr-ip', MASK: 'addr-mask', GW: 'addr-gw', DNS: 'addr-dns'});
       if (el) badField(out, el, text);
-    }});
+    }}); });
 });
 $('rescue-save').addEventListener('click', function () {
   var out = $('rescue-msg'), body = new URLSearchParams(), addr = $('rescue-addr').value.trim();
@@ -651,21 +661,20 @@ $('rescue-save').addEventListener('click', function () {
   unbad(out);
   if (addr && !cidr.test(addr)) return badField(out, $('rescue-addr'), 'Rescue address: address/prefix, for example 192.168.11.1/24, or empty.');
   var ip = (addr || '192.168.11.1/24').replace(/\/.*/, '');
-  if (!window.confirm('Use ' + ip + ' as the rescue address and restart?')) return;
   body.set('ACTION', 'rescue'); body.set('ADDRESS', addr); body.set('WAIT', $('rescue-wait').value);
-  return saveRestart(out, $('rescue-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting; the rescue address will be ' + ip + '.',
+  return ask({title: 'Use ' + ip + ' as the rescue address?', text: 'The device restarts to apply it.', action: 'Save and restart', from: $('rescue-save')}, function () { return saveRestart(out, $('rescue-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting; the rescue address will be ' + ip + '.',
     failed: function (text) {
       var el = replyField(text, {ADDRESS: 'rescue-addr'});
       if (el) badField(out, el, text);
-    }});
+    }}); });
 });
 /* Wi-Fi network on/off (ACTION=netoff with the numbers of the networks that are off) */
 function netSwitch(n, c) {
   var off = [], k, on = c.checked;
   for (k = 1; k <= NET_MAX; k++) if (!$('net' + k + '-on').checked) off.push(k);
   if (on || n !== 1) return netSwitchSend(n, c, off);
-  return P.confirmRisk({title: 'Switch off network 1?', text: 'It becomes hidden and nobody can join it; a device connected through it loses the connection. The page stays reachable through the main router\'s network, the Ethernet port and the rescue address ' + ((state.rescue_address || '192.168.11.1/24').replace(/\/.*/, '')) + '.',
-    action: 'Switch off', from: c}, function () { c.checked = false; return netSwitchSend(n, c, off); }, function () { c.checked = true; netSums(); });
+  return ask({title: 'Switch off network 1?', text: 'It becomes hidden and nobody can join it; a device connected through it loses the connection. The page stays reachable through the main router\'s network, the Ethernet port and the rescue address ' + ((state.rescue_address || '192.168.11.1/24').replace(/\/.*/, '')) + '.',
+    action: 'Switch off', from: c, risk: true}, function () { c.checked = false; return netSwitchSend(n, c, off); }, function () { c.checked = true; netSums(); });
 }
 function netSwitchSend(n, c, off) {
   var out = $('setup-msg'), body = new URLSearchParams(), focused = document.activeElement === c;

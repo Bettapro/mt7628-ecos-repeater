@@ -146,8 +146,9 @@ function render() {
     var del = ctl.appendChild(mk('button', 'mini danger', 'Delete', p + 'del'));
     del.type = 'button'; del.disabled = busy;
     del.addEventListener('click', function () {
-      if (!window.confirm('Delete rule “' + r.name + '”?')) return;
-      return apply(rules.filter(function (x, k) { return k !== i; }), $('fwr-msg'), 'Rule “' + r.name + '” deleted.');
+      var next = rules.filter(function (x, k) { return k !== i; });
+      return ui.ask({title: 'Delete rule “' + r.name + '”?', text: 'It stops applying as soon as it is deleted.', action: 'Delete rule', from: del, risk: true},
+        function () { return apply(next, $('fwr-msg'), 'Rule “' + r.name + '” deleted.'); });
     });
     list.appendChild(row);
   });
@@ -271,8 +272,8 @@ $('fwr-save').addEventListener('click', function () {
 render();
 return {
   show: load,
-  /* periodic refresh: not while a rule is being edited */
-  refresh: function () { if (editing < 0 && $('fwr-edit').hidden) return load(); }
+  /* periodic refresh: not while a rule is being edited or a question about one is open */
+  refresh: function () { if (editing < 0 && $('fwr-edit').hidden && !ui.asking($('fwr-list'))) return load(); }
 };
 };
 }());

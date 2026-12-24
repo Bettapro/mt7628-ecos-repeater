@@ -995,10 +995,13 @@
 </details>
 </div>
 </main>
-<dialog id="risk-dlg" aria-labelledby="risk-title" aria-describedby="risk-text">
-<h3 id="risk-title"></h3>
-<p id="risk-text"></p>
-<div class="row actions"><button type="button" id="risk-cancel" class="secondary">Cancel</button><button type="button" id="risk-ok" class="risk"></button></div>
+<dialog id="ask-dlg" aria-labelledby="ask-title" aria-describedby="ask-text">
+<h3 id="ask-title"></h3>
+<p id="ask-text"></p>
+<div id="ask-field" hidden><label for="ask-input" id="ask-label"></label>
+<input id="ask-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+<p id="ask-err" class="field-err" role="alert" hidden></p></div>
+<div class="row actions"><button type="button" id="ask-cancel" class="secondary">Cancel</button><button type="button" id="ask-ok"></button></div>
 </dialog>
 <div role="status" aria-live="polite"><div id="undo-toast" class="toast" hidden><span id="undo-text"></span><button type="button" id="undo-btn" class="secondary">Undo</button></div></div>
 <script src="/index.js"></script>

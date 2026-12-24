@@ -190,9 +190,11 @@ function peerRow(p, controller) {
 }
 function command(p, cmd, b) {
   var who = p.name || p.mac, out = $('grp-peers-msg'), body = new URLSearchParams();
-  if (cmd === 'restart' && !window.confirm('Restart ' + who + '? Its clients lose the connection for about a minute.')) return null;
   body.set('COMMAND', cmd);
   body.set('MAC', p.mac);
+  if (cmd !== 'restart') return send();
+  return ui.ask({title: 'Restart ' + who + '?', text: 'Its clients lose the connection for about a minute.', action: 'Restart device', from: b}, send);
+  function send() {
   b.disabled = true;
   return post('/group_apply.html', body).then(function (text) {
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
@@ -200,6 +202,7 @@ function command(p, cmd, b) {
   }).then(null, function (err) {
     msg(out, err.message || 'Could not send the command.', 'bad');
   }).then(function () { b.disabled = false; });
+  }
 }
 
 /* what the device says of the key and the search for the group (state.join), and of devices
@@ -251,12 +254,12 @@ function fill(d, form) {
   st += joinText(d);
   $('grp-state').textContent = st;
   fastPoll(d.role !== 'off' && (d.join === 'deriving' || d.join === 'searching'));
-  var tb = $('grp-peers'), peers = d.role === 'off' ? [] : d.peers || [];
-  tb.textContent = '';
+  var tb = $('grp-peers'), peers = d.role === 'off' ? [] : d.peers || [], held = ui.asking(tb);
+  if (!held) tb.textContent = '';
   $('grp-table').hidden = !peers.length;
   $('grp-none').hidden = peers.length > 0;
   $('grp-none').textContent = d.role === 'off' ? 'Not in a group.' : 'No other device of the group heard yet.';
-  peers.forEach(function (p) { tb.appendChild(peerRow(p, d.role === 'controller')); });
+  if (!held) peers.forEach(function (p) { tb.appendChild(peerRow(p, d.role === 'controller')); });
 }
 function load(form) {
   return ui.getJSON('/group_state.html').then(function (d) { if (d.error) throw new Error(d.error); fill(d, form); })
@@ -273,7 +276,7 @@ function tab() {
 /* both Save buttons send the whole choice: role, passphrase if typed, and SET on a controller
  * or ACCEPT on a member */
 function save(b, out) {
-  var body = new URLSearchParams(), role = $('grp-role').value, key = $('grp-key').value, set = '', accept = null, s = ui.state();
+  var body = new URLSearchParams(), role = $('grp-role').value, key = $('grp-key').value, set = '', accept = null, s = ui.state(), question = null;
   unbad(out);
   if (role !== 'off' && !s.admin_password_set) return msg(out, 'Set an admin password first (System > Access): the group carries the Wi-Fi passwords.', 'bad');
   if (role !== 'off' && key && !KEY_OK.test(key)) return badField(out, $('grp-key'), 'Passphrase: 12–63 printable ASCII characters.');
@@ -284,7 +287,7 @@ function save(b, out) {
     set = boxText('grp-c-', shareNets);
     if ($('grp-c-wifi').checked && set.indexOf('wifi:') < 0) return badField(out, $('grp-c-wifi'), 'Choose at least one Wi-Fi network, or untick Wi-Fi networks.');
     var more = data && data.role === 'controller' && (data.peers || []).length ? added(data.set, set) : '';
-    if (more && !window.confirm('The members will replace their ' + more + ' with this device’s (each member only if it accepts them). Continue?')) return null;
+    if (more) question = {title: 'Replace settings on the members?', text: 'The members will replace their ' + more + ' with this device’s (each member only if it accepts them).'};
     body.set('SET', set);
   }
   if (role === 'member') {
@@ -292,10 +295,14 @@ function save(b, out) {
     if ($('grp-a-wifi').checked && accept.indexOf('wifi:') < 0) return badField(out, $('grp-a-wifi'), 'Choose at least one Wi-Fi network to accept, or untick Wi-Fi networks.');
     if (accept === DEFAULT_ACCEPT) accept = '';
     var newly = data && data.role === 'member' && data.managed ? added(data.accept || DEFAULT_ACCEPT, accept || DEFAULT_ACCEPT) : '';
-    if (newly && !window.confirm('This device will replace its ' + newly + ' with the controller’s, if the controller shares them. Continue?')) return null;
+    if (newly) question = {title: 'Replace settings on this device?', text: 'This device will replace its ' + newly + ' with the controller’s, if the controller shares them.'};
     body.set('ACCEPT', accept);
     body.set('RESTART', $('grp-restart-when').value);
   }
+  if (!question) return send();
+  question.action = 'Save and replace'; question.risk = true; question.from = b;
+  return ui.ask(question, send);
+  function send() {
   b.disabled = true;
   return post('/group_apply.html', body, 15000).then(function (text) {
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
@@ -312,15 +319,16 @@ function save(b, out) {
   }).then(null, function (err) {
     msg(out, err.message || 'Could not save.', 'bad');
   }).then(function () { b.disabled = false; });
+  }
 }
 $('grp-save').addEventListener('click', function () { return save($('grp-save'), $('grp-msg')); });
 $('grp-share-save').addEventListener('click', function () { return save($('grp-share-save'), $('grp-share-msg')); });
 /* role off with a saved passphrase: removes the key (and its salt) and the shared settings */
 $('grp-forget').addEventListener('click', function () {
   var b = $('grp-forget'), out = $('grp-msg'), body = new URLSearchParams();
-  if (!window.confirm('Forget the group passphrase and the shared settings stored on this device?')) return null;
   body.set('ROLE', 'off');
   body.set('FORGET', '1');
+  return ui.ask({title: 'Forget the group?', text: 'The group passphrase and the shared settings stored on this device are removed.', action: 'Forget', from: b, risk: true}, function () {
   b.disabled = true;
   return post('/group_apply.html', body, 15000).then(function (text) {
     if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
@@ -329,13 +337,14 @@ $('grp-forget').addEventListener('click', function () {
   }).then(null, function (err) {
     msg(out, err.message || 'Could not save.', 'bad');
   }).then(function () { b.disabled = false; });
+  });
 });
 $('grp-restart-when').addEventListener('change', showRole);
 $('grp-restart-now').addEventListener('click', function () {
-  if (!window.confirm('Restart the device now?')) return null;
   var body = new URLSearchParams();
   body.set('ACTION', 'reboot');
-  return saveRestart($('grp-restart-msg'), $('grp-restart-now'), '/system_apply.html', body, {text: 'Restarting…'});
+  return ui.ask({title: 'Restart the device now?', text: 'It is unreachable for about a minute.', action: 'Restart', from: $('grp-restart-now')},
+    function () { return saveRestart($('grp-restart-msg'), $('grp-restart-now'), '/system_apply.html', body, {text: 'Restarting…'}); });
 });
 /* Enter in the passphrase saves, as the button does */
 $('grp-form').addEventListener('submit', function (e) { e.preventDefault(); return save($('grp-save'), $('grp-msg')); });

@@ -8650,6 +8650,7 @@ static void device_state_interfaces(http_req *req)
     extern int netif_totals(const char *name, unsigned long *rx_hi, unsigned long *rx_lo,
         unsigned long *tx_hi, unsigned long *tx_lo);
     extern int wlan_net_off(int n);
+    extern int sched_is_off(int n);
     extern int fw_rules_net_nat(int n);
     static const struct { const char *name, *label; int net; } ifs[] = {
         { "eth0", "Ethernet / LAN", 0 },
@@ -8677,9 +8678,10 @@ static void device_state_interfaces(http_req *req)
             first ? "" : ",", ifs[i].name, ifs[i].label, up, rb, tb, rh, rl, th, tl, rp, tp, er);
         first = 0;
         if (net) {
-            /* network 1 switched off stays up for the uplink: ask the setting too */
+            /* network 1 switched off stays up for the uplink: ask the setting too;
+               off by schedule: the interface can stay up, ask the schedule */
             WEB_printf(req, ",\"net\":%d,\"nat\":%d,\"off\":%d,\"ssid\":", net, fw_rules_net_nat(net),
-                !up || wlan_net_off(net));
+                !up || wlan_net_off(net) || sched_is_off(net));
             val[0] = 0; CFG_get_str(net_ssid_ids[net - 1], val);
             wifi_ui_json(req, val);
         }

@@ -2,10 +2,10 @@
  * Loaded by index.js the first time the tab is shown. ES5 only. */
 (function (glob) {
 'use strict';
-(glob.lvwrMods = glob.lvwrMods || {}).maint = {api: 2, init: function (P) {
+(glob.lvwrMods = glob.lvwrMods || {}).maint = {api: 3, init: function (P) {
 var $ = P.$, delay = P.delay, devUptime = P.devUptime, fetchState = P.fetchState, fin = P.fin;
 var msg = P.msg, netError = P.netError, post = P.post, postOK = P.postOK, restartDone = P.restartDone;
-var saveRestart = P.saveRestart, confirmRisk = P.confirmRisk;
+var saveRestart = P.saveRestart, ask = P.ask;
 var badField = P.badField, unbad = P.unbad, replyField = P.replyField;
 var state = {};
 P.watchState(function (s) { state = s; });
@@ -15,9 +15,10 @@ function firmware(action) {
   if (!state.admin_password_set) return msg(out, 'Set an admin password first (System → Access).', 'bad');
   if (!f) return badField(out, $('fw-file'), 'Choose a firmware image (.img).');
   if (f.size < 192 || f.size > 1048640) return badField(out, $('fw-file'), 'This file is not a firmware image for this device.');
-  if (action === 'install') return confirmRisk({title: 'Install ' + f.name + ' to flash and restart?', text: 'Do not unplug the device during installation.',
+  if (action === 'install') return ask({risk: true, title: 'Install ' + f.name + ' to flash and restart?', text: 'Do not unplug the device during installation.',
     action: 'Install', from: $('fw-install')}, function () { return upload(action, f, out); });
-  if (action === 'test' && !window.confirm('Run ' + f.name + ' in RAM? A restart returns to the installed firmware.')) return;
+  if (action === 'test') return ask({title: 'Run ' + f.name + ' in RAM?', text: 'A restart returns to the installed firmware.', action: 'Run in RAM', from: $('fw-test')},
+    function () { return upload(action, f, out); });
   return upload(action, f, out);
 }
 function upload(action, f, out) {
@@ -61,9 +62,9 @@ $('fw-test').addEventListener('click', function () { return firmware('test'); })
 $('fw-install').addEventListener('click', function () { return firmware('install'); });
 
 function system(action, question, btn, o) {
-  if (!window.confirm(question)) return;
   var body = new URLSearchParams(); body.set('ACTION', action);
-  return saveRestart($('system-msg'), btn, '/system_apply.html', body, o);
+  question.from = btn;
+  return ask(question, function () { return saveRestart($('system-msg'), btn, '/system_apply.html', body, o); });
 }
 var logText = '', logTimer = null;
 var logNoise = /DHCPSTATE_|DHCP de novo|\[DOT1X\]|Dot1xNetReceive|ether_type=0x888e/;
@@ -205,12 +206,15 @@ $('logging-save').addEventListener('click', function () {
   var out = $('logging-msg'), body = new URLSearchParams(), m = $('serial-quiet').value.trim(), lv = $('drv-log').value;
   unbad(out);
   if (!/^\d{1,3}$/.test(m) || +m > 120) return badField(out, $('serial-quiet'), 'Minutes must be a whole number from 0 to 120.');
-  if (lv === '3' && !window.confirm('At Trace level the Wi-Fi driver writes the Wi-Fi passwords in clear text to the log. Save anyway?')) return;
   body.set('ACTION', 'logging'); body.set('SERIAL', String(+m)); body.set('DRIVER', lv);
+  if (lv !== '3') return save();
+  return ask({title: 'Save the Trace log level?', text: 'At Trace level the Wi-Fi driver writes the Wi-Fi passwords in clear text to the log.', action: 'Save Trace level', from: $('logging-save'), risk: true}, save);
+  function save() {
   return postOK('/system_apply.html', body).then(function () {
     state.serial_quiet = +m; state.drv_log = +lv;
     msg(out, (+m ? 'Saved. The serial console goes quiet ' + m + ' min after the last key.' : 'Saved. The serial console is always active.') + ' Wi-Fi driver level ' + $('drv-log').selectedOptions[0].textContent.split(' —')[0] + '.', 'good');
   }).then(null, function (err) { msg(out, err.message || 'Could not save.', 'bad'); });
+  }
 });
 $('backup').addEventListener('click', function () {
   var out = $('backup-msg');
@@ -231,7 +235,7 @@ $('restore').addEventListener('click', function () {
   if (!state.admin_password_set) return msg(out, 'Set an admin password first (System → Access).', 'bad');
   if (!f) return badField(out, $('restore-file'), 'Choose a settings file first.');
   if (f.size > 32000) return badField(out, $('restore-file'), 'That file is too large to be a settings file.');
-  return confirmRisk({title: 'Replace the settings with “' + f.name + '” and restart the device?', text: 'The current settings are overwritten.',
+  return ask({risk: true, title: 'Replace the settings with “' + f.name + '” and restart the device?', text: 'The current settings are overwritten.',
     action: 'Restore', from: $('restore')}, function () { return restore(f, out); });
 });
 function restore(f, out) {
@@ -243,15 +247,16 @@ function restore(f, out) {
 }
 $('counters-reset').addEventListener('click', function () {
   var out = $('system-msg'), body = new URLSearchParams();
-  if (!window.confirm('Reset the traffic counters? The interface totals restart from zero, and the traffic history saved in this browser is cleared.')) return;
   body.set('ACTION', 'counters');
+  return ask({title: 'Reset the traffic counters?', text: 'The interface totals restart from zero, and the traffic history saved in this browser is cleared.', action: 'Reset counters', from: $('counters-reset'), risk: true}, function () {
   return postOK('/system_apply.html', body).then(function () {
     P.resetTraffic();	/* the totals restart: no rate from the old ones */
     msg(out, 'Traffic counters reset.', 'good');
   }).then(null, function (err) { msg(out, err.message || 'Could not reset the counters.', 'bad'); });
+  });
 });
-$('reboot').addEventListener('click', function () { return system('reboot', 'Restart the device now?', $('reboot'), {text: 'Restarting…'}); });
-$('factory').addEventListener('click', function () { return system('factory', 'Erase all settings and restore factory defaults? The device restarts with an open network named “Extender-<MAC>” and no admin password.', $('factory'), {text: 'Restoring defaults…', moved: 'Reconnect to the “Extender-…” network in about one minute.'}); });
+$('reboot').addEventListener('click', function () { return system('reboot', {title: 'Restart the device now?', text: 'It is unreachable for about a minute.', action: 'Restart'}, $('reboot'), {text: 'Restarting…'}); });
+$('factory').addEventListener('click', function () { return system('factory', {title: 'Erase all settings and restore factory defaults?', text: 'The device restarts with an open network named “Extender-<MAC>” and no admin password.', action: 'Erase and restart', risk: true}, $('factory'), {text: 'Restoring defaults…', moved: 'Reconnect to the “Extender-…” network in about one minute.'}); });
 
 function fillMaint() {
   $('log-server').value = state.log_server || '';

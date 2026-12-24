@@ -134,7 +134,8 @@ int net_extra_routed(int n, unsigned long *ip, unsigned long *mask)
 #define LAN() do{strcpy(cfg[CFG_LAN_IP],"192.168.1.1");strcpy(cfg[CFG_LAN_MSK],"255.255.255.0");}while(0)
 #include "wifi_acl.c"
 #undef diag_printf
-int sched_is_off(int n) { return 0; }
+static unsigned test_sched_mask; /* bit n: network n off by schedule */
+int sched_is_off(int n) { return (test_sched_mask >> n) & 1; }
 int sched_led_off_now(void) { return 0; } /* LEDs on */
 static unsigned test_off_mask; /* bit n: network n switched off */
 int wlan_net_off(int n) { return (test_off_mask >> n) & 1; }
@@ -717,6 +718,11 @@ int main(void) {
   assert(strstr(output,"\"net\":1,\"nat\":0,\"off\":1"));
   assert(strstr(output,"\"name\":\"ra1\",\"label\":\"Wi-Fi access point\",\"up\":0,\"rx\":4294967295") && strstr(output,"\"net\":2,\"nat\":1,\"off\":1"));
   assert(strstr(output,"\"name\":\"ra2\",\"label\":\"Wi-Fi access point\",\"up\":0,\"rx\":0,") && strstr(output,"\"net\":3,\"nat\":0,\"off\":1"));
+  /* network 2 off by schedule with its interface still up */
+  test_off_mask=test_if_down=test_if_missing=0;test_sched_mask=1<<2;output[0]=0;device_state_interfaces(&post);
+  assert(strstr(output,"\"net\":2,\"nat\":1,\"off\":1"));
+  assert(strstr(output,"\"net\":1,\"nat\":0,\"off\":0") && strstr(output,"\"net\":3,\"nat\":0,\"off\":0"));
+  test_sched_mask=0;
   /* no BssidNum: one network */
   test_off_mask=test_if_down=test_if_missing=0;cfg[slot(CFG_WLN_BssidNum)][0]=0;output[0]=0;device_state_interfaces(&post);
   assert(strstr(output,"\"ra0\"") && !strstr(output,"\"ra1\""));

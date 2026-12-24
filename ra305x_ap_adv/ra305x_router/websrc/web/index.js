@@ -106,7 +106,7 @@ function fwOpen() {
     if (typeof glob.firewallTab !== 'function') return failed();
     fwLoading = false;
     msg($('fwr-msg'), '');
-    fw = glob.firewallTab({$: $, msg: msg, post: post, badField: badField, unbad: unbad});
+    fw = glob.firewallTab({$: $, msg: msg, post: post, badField: badField, unbad: unbad, ask: ask, asking: asking});
     if (fwVisible()) fwShow();
   };
   s.onerror = failed;
@@ -119,7 +119,7 @@ pane('h-fwr-rules').addEventListener('toggle', fwOpen);
  * module registers itself as window.lvwrMods.<name> = {api, init}; init(P) gets the services of this
  * file below and returns {fill, show}: fill() puts the settings in its fields (once), show() runs at
  * each selection of the tab. UI_API changes when P or the hooks change in a way old modules cannot use. */
-var UI_API = 2, TAB_MOD = {network: 'network', vpn: 'vpn', system: 'system', maintenance: 'maint'};
+var UI_API = 3, TAB_MOD = {network: 'network', vpn: 'vpn', system: 'system', maintenance: 'maint'};
 var mods = {};	/* name -> {st: 'idle'|'loading'|'ready'|'dead', api, filled, tries, timer} */
 var stateWatchers = [], uiHooks = {};
 function setState(s) { state = s; stateWatchers.forEach(function (f) { f(s); }); }
@@ -346,42 +346,70 @@ function replyField(text, ids) {
   if (!id || (id.indexOf('#') >= 0 && !m[2])) return null;
   return $(id.replace('#', m[2]));
 }
-/* Confirmation of a risky action, o = {title, text, action, from}: yes runs only from the button
- * named after the action, once; Cancel, Esc and closing run no. window.confirm where <dialog> is missing. */
-var riskOpen = null;
-function confirmRisk(o, yes, no) {
-  var dlg = $('risk-dlg');
+/* The one dialog of the page, o = {title, text, action, from, risk, input}: a confirmation (risk:
+ * highlighted button, Cancel focused) or, with input = {label, value, check(value) -> error or '',
+ * refused(error)}, a text to enter. yes(value) runs only from the button named after the action, once;
+ * Cancel, Esc and closing run no. While it is open another question is dropped, not shown in its place.
+ * Without <dialog>: the browser's own boxes, and refused(error) for a bad text. */
+var asked = null;
+function ask(o, yes, no) {
+  var dlg = $('ask-dlg'), input = o.input, from = o.from || document.activeElement;
   if (typeof dlg.showModal !== 'function') {
-    if (window.confirm(o.title + ' ' + o.text)) return yes();
+    var v = input ? window.prompt(o.title + '. ' + o.text, input.value) : window.confirm(o.title + ' ' + o.text);
+    var err = input && v != null ? input.check(v) : '';
+    if (err) return input.refused(err);
+    if (input ? v != null : v) return yes(v);
     if (no) no();
     return;
   }
-  if (riskOpen) return Promise.resolve();
-  $('risk-title').textContent = o.title; $('risk-text').textContent = o.text; $('risk-ok').textContent = o.action;
+  if (asked) return Promise.resolve();
+  $('ask-title').textContent = o.title; $('ask-text').textContent = o.text; $('ask-ok').textContent = o.action;
+  $('ask-ok').className = o.risk ? 'risk' : '';
+  $('ask-field').hidden = !input;
+  $('ask-label').textContent = input ? input.label : '';
+  $('ask-input').value = input ? input.value : '';
+  askError('');
   return new Promise(function (done) {
-    riskOpen = {done: done, from: o.from};
+    asked = {done: done, from: from, check: input && input.check, first: $(input ? 'ask-input' : o.risk ? 'ask-cancel' : 'ask-ok')};
     dlg.showModal();
-    $('risk-cancel').focus();
-  }).then(function (ok) {
-    if (ok) return yes();
+    asked.first.focus();
+    if (input) $('ask-input').select();
+  }).then(function (r) {
+    if (r.ok) return yes(r.value);
     if (no) no();
   });
 }
-function riskEnd(ok) {
-  var r = riskOpen, dlg = $('risk-dlg');
-  if (!r) return;
-  riskOpen = null;
-  if (dlg.open) dlg.close();
-  if (r.from) r.from.focus();
-  r.done(ok);
+function askError(text) {
+  var el = $('ask-input');
+  $('ask-err').textContent = text; $('ask-err').hidden = !text;
+  el.setAttribute('aria-invalid', text ? 'true' : 'false');
+  el.setAttribute('aria-describedby', text ? 'ask-text ask-err' : 'ask-text');
 }
+function askEnd(ok) {
+  var r = asked, dlg = $('ask-dlg'), value = $('ask-input').value, err;
+  if (!r) return;
+  if (ok && r.check && (err = r.check(value))) { askError(err); $('ask-input').focus(); return; }
+  asked = null;
+  if (dlg.open) dlg.close();
+  if (r.from && r.from.focus) r.from.focus();
+  r.done({ok: ok, value: value});
+}
+/* the dialog was opened from inside box: a list must keep that row, so the focus can return to it */
+function asking(box) { return !!(asked && box.contains && box.contains(asked.from)); }
 /* the second click of a double click on the button that opened the dialog is not a confirmation */
-$('risk-ok').addEventListener('click', function (e) { if (!(e && e.detail > 1)) riskEnd(true); });
-$('risk-cancel').addEventListener('click', function () { riskEnd(false); });
-/* a click on the backdrop (the second one of a double click too) takes the focus away from Cancel */
-$('risk-dlg').addEventListener('click', function (e) { if (e.target === $('risk-dlg')) $('risk-cancel').focus(); });
+$('ask-ok').addEventListener('click', function (e) { if (!(e && e.detail > 1)) askEnd(true); });
+$('ask-cancel').addEventListener('click', function () { askEnd(false); });
+/* Enter still held on the button that opened the dialog must not answer it */
+$('ask-dlg').addEventListener('keydown', function (e) {
+  if (e.key !== 'Enter') return;
+  if (e.repeat) e.preventDefault();
+  else if (e.target === $('ask-input')) { e.preventDefault(); askEnd(true); }
+});
+$('ask-input').addEventListener('input', function () { askError(''); });
+/* a click on the backdrop (the second one of a double click too) takes the focus off the dialog's control */
+$('ask-dlg').addEventListener('click', function (e) { if (asked && e.target === $('ask-dlg')) asked.first.focus(); });
 /* the close event is queued: ignore the one of an earlier opening */
-$('risk-dlg').addEventListener('close', function () { if (!$('risk-dlg').open) riskEnd(false); });
+$('ask-dlg').addEventListener('close', function () { if (!$('ask-dlg').open) askEnd(false); });
 function delay(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 function asciiKey(v) { return /^[\x20-\x7e]{8,63}$/.test(v); }
 function ssidOK(v) { return v.length > 0 && new TextEncoder().encode(v).length <= 32 && !/[\x00-\x1f\x7f]/.test(v); }
@@ -520,7 +548,11 @@ function paneAttention() {
 }
 
 function post(url, body, timeout) {
-  if (!grpGuard(url, body)) return Promise.resolve('ERROR: Not saved.');
+  var guard = grpGuard(url, body);
+  if (!guard) return send(url, body, timeout);
+  return guard.then(function (ok) { return ok ? send(url, body, timeout) : 'ERROR: Not saved.'; });
+}
+function send(url, body, timeout) {
   return fetch(url, {method: 'POST', body: body, signal: AbortSignal.timeout(timeout || 8000)}).then(function (r) {
     return r.text().then(function (t) {
       var text = t.trim();
@@ -609,7 +641,7 @@ function restartDone(out, sent, base, o) {
 }
 /* POST that restarts the device: btn is disabled until the end. url/body/ms as post(). */
 function saveRestart(out, btn, url, body, o) {
-  var base, sent = false;
+  var base, sent = false, focused = document.activeElement === btn;
   btn.disabled = true;
   return fin(devUptime().then(function (b) {
     base = b;
@@ -619,7 +651,11 @@ function saveRestart(out, btn, url, body, o) {
   }).then(function (stop) {
     if (stop === 'stop') return false;
     return restartDone(out, sent, base, o);
-  }), function () { btn.disabled = false; });
+  }), function () {
+    btn.disabled = false;
+    /* disabling the button dropped the focus on the body */
+    if (focused && (!document.activeElement || document.activeElement === document.body)) btn.focus();
+  });
 }
 
 function copyText(text) {
@@ -1057,6 +1093,7 @@ function devDelta(now, old) { var d = now - old; return d < 0 ? d + 4294967296 :
 function tableInUse(box) {
   var a = document.activeElement, s = window.getSelection ? window.getSelection() : null;
   if (!box.contains) return false;
+  if (asking(box)) return true;
   if (a && a !== document.body && box.contains(a)) return true;
   return !!(s && s.rangeCount && !s.isCollapsed && s.anchorNode && box.contains(s.anchorNode));
 }
@@ -1260,57 +1297,69 @@ $('undo-btn').addEventListener('click', function () {
     if (done) setTimeout(clLoad, 1500);
   });
 });
-function clAction(op, mac, label, c, saved) {
-  var body = new URLSearchParams(), name = null, ip = null, net = +c.network || 0;
+function clAction(op, mac, label, c, saved, from) {
+  var net = +c.network || 0;
   if (clUndoing) return clSay('Wait: the previous change is being undone.', 'bad');
   if (clReading) return clSay('Wait: the previous change is being sent.', 'bad');
   /* an entry that differs between networks is changed only on the client's one (dvAccessAfter) */
   var only = net && !/^(A{7}|B{7}|D{7})$/.test(saved.acc) ? ' on network ' + net + ' only' : '';
   var where = only ? only + ' (see Network → Devices)' : '';
-  if (op === 'block' && !window.confirm('Block ' + label + ' (' + mac + ')? It will be disconnected and refused ' +
-    (where ? where.slice(1) : 'on the networks open to everyone') + '.')) return;
-  if (op === 'name') {
-    var nm = window.prompt('Name of ' + label + ' (up to 16 bytes, without ; | =), empty to remove it:', saved.name || dvCleanName(c.name || ''));
-    if (nm == null) return;
-    name = nm.trim();
-    if (!dvNameOK(name)) return clSay('The name may have up to 16 bytes (fewer with accented letters), without ; | =.', 'bad');
-  } else if (op === 'fixip') {
-    var ad = window.prompt('Fixed address of ' + label + ' (empty to remove it):', c.ip || (saved.ip || {})[net] || '');
-    if (ad == null) return;
-    ip = ad.trim();
-    if (!ip && net && !(saved.ip || {})[net] && !(saved.off || {})[net]) return clSay(label + ' has no fixed address on this network: nothing removed (see Network → Devices).', 'bad');
-    if (ip && !IPV4.test(ip)) return clSay('Address: four numbers 0-255, for example 10.0.1.50.', 'bad');
-    if (ip && !dvNetOf(ip)) return clSay(ip + ' is not an address this device hands out (router, gateway and NAT networks): reserve it on the main router.', 'bad');
-    if (ip && (state.devices || []).some(function (d) { return d.mac !== mac && (d.ip || {})[dvNetOf(ip)] === ip; })) return clSay(ip + ' is already the fixed address of another device.', 'bad');
-  } else if ((op === 'allow' || op === 'block') && !dvSaved(mac).name && c.name) name = dvCleanName(c.name) || null;
-  body.set('ACTION', 'client'); body.set('OP', op); body.set('MAC', mac);
-  if (name != null) body.set('NAME', name);
-  if (ip != null) body.set('IP', ip);
-  if (net && (op === 'allow' || op === 'block' || op === 'default' || op === 'fixip')) body.set('NET', net);
-  clUndoHide();
-  /* with another action still unanswered the list does not tell the previous state */
-  var seq = ++clSeq, undoable = (op === 'allow' || op === 'block') && !clPending;
-  clPending++;
-  function send(before) {
-    return postOK('/system_apply.html', body).then(function () {
-      clPending--;
-      if (op !== 'disconnect') dvMergeState(op, mac, name, ip, net);
-      if (before && seq === clSeq) clOfferUndo(label + (op === 'block' ? ' blocked' : ' allowed') + only + '.', mac, label, before);
-      clSay(op === 'block' ? label + ' blocked' + where + '. Unblock it under Network → Devices.'
-        : op === 'allow' ? label + (where ? ' allowed' + where + '.' : ' allowed: it may join the networks open only to the allowed devices (Network → Devices).')
-        : op === 'default' ? label + ' is back to the default access.'
-        : op === 'name' ? (name ? label + ' named ' + name + '.' : 'Name removed.')
-        : op === 'fixip' ? (ip ? label + ' gets ' + ip + ' from its next request (reconnect it to apply at once).' : 'Fixed address removed.')
-        : label + ' disconnected; it may connect again.', 'good');
-      setTimeout(clLoad, 1500);
-    }, function (err) { clPending--; throw err; }).then(null, function (err) { clSay(err.message || 'Could not apply.', 'bad'); });
+  /* the name learned from the traffic goes with a first allow or block */
+  var learned = (op === 'allow' || op === 'block') && !dvSaved(mac).name && c.name ? dvCleanName(c.name) || null : null;
+  function refused(text) { clSay(text, 'bad'); }
+  if (op === 'block') {
+    return ask({title: 'Block ' + label + ' (' + mac + ')?', text: 'It will be disconnected and refused ' +
+      (where ? where.slice(1) : 'on the networks open to everyone') + '.', action: 'Block', from: from}, function () { return run(learned, null); });
   }
-  if (!undoable) return send(null);
-  /* the previous state is read now: the entry may have been saved elsewhere since the last reading.
-   * No other action meanwhile, so the requests leave in the order of the clicks */
-  clReading = true;
-  return fetchState().then(function (s) { return clBefore(s, op, mac, name, net); }).then(null, function () { return null; })
-    .then(function (before) { clReading = false; return send(before); });
+  if (op === 'name') {
+    return ask({title: 'Name of ' + label, text: 'Up to 16 bytes, without ; | =. Leave it empty to remove the name.', action: 'Save name', from: from,
+      input: {label: 'Name', value: saved.name || dvCleanName(c.name || ''), refused: refused,
+        check: function (v) { return dvNameOK(v.trim()) ? '' : 'The name may have up to 16 bytes (fewer with accented letters), without ; | =.'; }}},
+      function (v) { return run(v.trim(), null); });
+  }
+  if (op === 'fixip') {
+    return ask({title: 'Fixed address of ' + label, text: 'Leave it empty to remove the fixed address.', action: 'Save address', from: from,
+      input: {label: 'IP address', value: c.ip || (saved.ip || {})[net] || '', refused: refused, check: function (v) {
+        var ip = v.trim();
+        if (!ip && net && !(saved.ip || {})[net] && !(saved.off || {})[net]) return label + ' has no fixed address on this network: nothing removed (see Network → Devices).';
+        if (ip && !IPV4.test(ip)) return 'Address: four numbers 0-255, for example 10.0.1.50.';
+        if (ip && !dvNetOf(ip)) return ip + ' is not an address this device hands out (router, gateway and NAT networks): reserve it on the main router.';
+        if (ip && (state.devices || []).some(function (d) { return d.mac !== mac && (d.ip || {})[dvNetOf(ip)] === ip; })) return ip + ' is already the fixed address of another device.';
+        return '';
+      }}}, function (v) { return run(null, v.trim()); });
+  }
+  return run(learned, null);
+  function run(name, ip) {
+    var body = new URLSearchParams();
+    body.set('ACTION', 'client'); body.set('OP', op); body.set('MAC', mac);
+    if (name != null) body.set('NAME', name);
+    if (ip != null) body.set('IP', ip);
+    if (net && (op === 'allow' || op === 'block' || op === 'default' || op === 'fixip')) body.set('NET', net);
+    clUndoHide();
+    /* with another action still unanswered the list does not tell the previous state */
+    var seq = ++clSeq, undoable = (op === 'allow' || op === 'block') && !clPending;
+    clPending++;
+    function sendAction(before) {
+      return postOK('/system_apply.html', body).then(function () {
+        clPending--;
+        if (op !== 'disconnect') dvMergeState(op, mac, name, ip, net);
+        if (before && seq === clSeq) clOfferUndo(label + (op === 'block' ? ' blocked' : ' allowed') + only + '.', mac, label, before);
+        clSay(op === 'block' ? label + ' blocked' + where + '. Unblock it under Network → Devices.'
+          : op === 'allow' ? label + (where ? ' allowed' + where + '.' : ' allowed: it may join the networks open only to the allowed devices (Network → Devices).')
+          : op === 'default' ? label + ' is back to the default access.'
+          : op === 'name' ? (name ? label + ' named ' + name + '.' : 'Name removed.')
+          : op === 'fixip' ? (ip ? label + ' gets ' + ip + ' from its next request (reconnect it to apply at once).' : 'Fixed address removed.')
+          : label + ' disconnected; it may connect again.', 'good');
+        setTimeout(clLoad, 1500);
+      }, function (err) { clPending--; throw err; }).then(null, function (err) { clSay(err.message || 'Could not apply.', 'bad'); });
+    }
+    if (!undoable) return sendAction(null);
+    /* the previous state is read now: the entry may have been saved elsewhere since the last reading.
+     * No other action meanwhile, so the requests leave in the order of the clicks */
+    clReading = true;
+    return fetchState().then(function (s) { return clBefore(s, op, mac, name, net); }).then(null, function () { return null; })
+      .then(function (before) { clReading = false; return sendAction(before); });
+  }
 }
 var IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 function getJSON(url) {
@@ -1412,12 +1461,15 @@ function grpBanners() {
 var GRP_SAVES = {'/setup_apply.html': 'wifi', '/admin_apply.html': 'admin', '/fw_apply.html': 'fw'};
 var GRP_ACTIONS = {time: 'time', led: 'time', button: 'time', netoff: 'wifi', clientlimits: 'clients', client: 'clients', wifiaccess: 'clients', devices: 'clients',
   log: 'maint', telnet: 'maint', uplink_wd: 'maint', reboot_at: 'maint'};
+/* null: nothing to ask; otherwise a promise of the answer */
 function grpGuard(url, body) {
-  if (state.group_role !== 'member' || !state.group_managed) return true;
+  if (state.group_role !== 'member' || !state.group_managed) return null;
   var cat = GRP_SAVES[url] || (url === '/system_apply.html' && body && typeof body.get === 'function' ? GRP_ACTIONS[body.get('ACTION')] : '');
   var g = grpParse(state.group_managed);
-  if (!cat || !(cat === 'wifi' ? g.wifi.length : g[cat])) return true;
-  return window.confirm('From the group: ' + (cat === 'wifi' ? grpNets(g.wifi) : GRP_NAMES[cat]) + '. The controller replaces a change made here at its next sync (within about a minute): change it on the controller instead.' + (url === '/setup_apply.html' ? ' The address range stays on this device.' : '') + ' Save here anyway?');
+  if (!cat || !(cat === 'wifi' ? g.wifi.length : g[cat])) return null;
+  var ok = false;
+  return Promise.resolve(ask({title: 'Change a setting that comes from the group?', action: 'Save here anyway',
+    text: 'From the group: ' + (cat === 'wifi' ? grpNets(g.wifi) : GRP_NAMES[cat]) + '. The controller replaces a change made here at its next sync (within about a minute): change it on the controller instead.' + (url === '/setup_apply.html' ? ' The address range stays on this device.' : '')}, function () { ok = true; })).then(function () { return ok; });
 }
 function grpTab() {
   if (grp) return grp.tab();
@@ -1433,7 +1485,7 @@ function grpTab() {
     if (typeof glob.groupTab !== 'function') return failed();
     grpLoading = false;
     grp = glob.groupTab({$: $, msg: msg, badField: badField, unbad: unbad, post: post, getJSON: getJSON, delay: delay, asciiKey: asciiKey, copyText: copyText, pane: pane,
-      parse: grpParse, nets: grpNets, describe: grpDescribe, banners: grpBanners, names: GRP_NAMES, cats: GRP_CATS,
+      ask: ask, asking: asking, parse: grpParse, nets: grpNets, describe: grpDescribe, banners: grpBanners, names: GRP_NAMES, cats: GRP_CATS,
       saveRestart: saveRestart, state: function () { return state; }, visible: function () { return currentTab === 'group' && stateReady; }});
     grp.tab();
   };
@@ -1525,7 +1577,7 @@ function clLoad(periodic) {
       [['Disconnect', 'disconnect'], here === 'A' ? ['Default', 'default'] : ['Allow', 'allow'], here === 'B' ? ['Unblock', 'default'] : ['Block', 'block'], ['Name', 'name'], ['Fix IP', 'fixip']].forEach(function (a) {
         var b = document.createElement('button'); b.type = 'button'; b.className = a[1] === 'block' ? 'mini danger' : 'mini secondary';
         b.textContent = a[0];
-        b.addEventListener('click', function () { clAction(a[1], c.mac, shown || c.ip || c.mac, c, saved); });
+        b.addEventListener('click', function () { clAction(a[1], c.mac, shown || c.ip || c.mac, c, saved, b); });
         acts.appendChild(b);
       });
       target.appendChild(tr);
@@ -1593,7 +1645,7 @@ if (location.protocol) {
 var P = {
   watchState: function (fn) { stateWatchers.push(fn); fn(state); }, on: uiOn, ready: function () { return stateReady; }, tab: function () { return currentTab; },
   restarting: function () { return restarting; }, devLast: devLast, resetTraffic: resetTraffic, $: $,
-  IPV4: IPV4, asciiKey: asciiKey, confirmRisk: confirmRisk, copyText: copyText, delay: delay,
+  IPV4: IPV4, asciiKey: asciiKey, ask: ask, copyText: copyText, delay: delay,
   devUptime: devUptime, dvNameOK: dvNameOK, dvNetOf: dvNetOf, dvOne: dvOne, fetchState: fetchState,
   fin: fin, getJSON: getJSON, listEmpty: listEmpty, listItem: listItem,
   modeText: modeText, msg: msg, netError: netError, pane: pane,

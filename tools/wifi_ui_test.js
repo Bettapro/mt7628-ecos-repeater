@@ -149,7 +149,7 @@ async function fixture(state, opts = {}) {
   await new Promise(r => setImmediate(r));
   const pane = h => els[h].closest('details.pane');
   const settle = () => new Promise(r => setImmediate(r));
-  const fx = {ctx: context, els, radios, calls, pane, loc, copied, scripts, stateAt, body, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST' && !c.url.startsWith('/wifi_scan.html')),
+  const fx = {timers: opts.intervals, ctx: context, els, radios, calls, pane, loc, copied, scripts, stateAt, body, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST' && !c.url.startsWith('/wifi_scan.html')),
     /* the user clicks the title of a pane: click (before), then the browser toggles it */
     toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); },
     fireDoc(type, target) { (docL[type] || []).forEach(fn => fn({type, target})); },
@@ -680,7 +680,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const asked = [];
     f = await fixture(Object.assign({}, st, {group_role: 'member', group_managed: 'wifi:2', admin_password_set: 1}), {confirms: asked});
     await submit(f);
-    assert(asked.some(t => /^From the group: Wi-Fi network 2\..* The address range stays on this device\. Save here anyway\?$/.test(t)), asked.join('|'));
+    assert(asked.some(t => /^Change a setting that comes from the group\? From the group: Wi-Fi network 2\..* The address range stays on this device\.$/.test(t)), asked.join('|'));
   }
 
   /* Network box: header row (name, summary, switch, chevron) and body, the switch in the header, the guest preset */
@@ -809,7 +809,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f = await fixture(Object.assign({}, fbase, {networks: un}), {confirms: conf, confirm: false});
     const before = snap(f); conf.length = 0;
     f.els['net1-guest'].listeners.click();
-    assert(/no longer reach this settings page\. Continue\?$/.test(conf[0]) && /^Network 1 carries this device/.test(conf[0]), conf[0]);
+    assert(/no longer reach this settings page\.$/.test(conf[0]) && /^Make network 1 a guest network\? Network 1 carries this device/.test(conf[0]), conf[0]);
     assert.strictEqual(snap(f), before, 'cancelled: nothing changes'); assert.strictEqual(f.els['setup-msg'].textContent, '');
     /* confirmed but no way back: no other NAT network that is on and reaches the device, no bridged network (it keeps the
      * rescue address), no WireGuard: refused, nothing changes */
@@ -849,7 +849,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const un2 = [un[0], Object.assign({}, un[1], {type: 'nat', address: '10.0.7.1/24', reach: 'device'})];
     f = await fixture(Object.assign({}, fbase, {networks: un2}), {hostname: '10.0.7.1', confirms: conf, confirm: false});
     conf.length = 0; f.els['net2-guest'].listeners.click();
-    assert(/^This page is open through network 2/.test(conf[0]), conf[0]); assert(f.els['net2-reach-device'].checked && f.els['net2-address'].value === '10.0.7.1/24', 'cancelled: unchanged');
+    assert(/^Make network 2 a guest network\? This page is open through network 2/.test(conf[0]), conf[0]); assert(f.els['net2-reach-device'].checked && f.els['net2-address'].value === '10.0.7.1/24', 'cancelled: unchanged');
     f = await fixture(Object.assign({}, fbase, {networks: un2}), {hostname: '10.0.7.1', confirms: conf, confirm: true});
     f.els['net2-guest'].listeners.click(); assert(!f.els['net2-reach-device'].checked && f.els['net2-isolate'].checked, 'confirmed: applied');
     f = await fixture(Object.assign({}, fbase, {networks: un2}), {hostname: '192.168.11.1', confirms: conf, confirm: true});
@@ -1048,7 +1048,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.els['mod-msg'].textContent, '', 'the message belongs to the tab that waits');
 
     /* (d) a module of another version than the core: message, nothing run */
-    f = await lz({modPatch: {'/vpn.js': s => { assert(/api: ?2\b/.test(s), 'api: 2 in vpn.js'); return s.replace(/api: ?2\b/, 'api: 1'); }}}, wgState);
+    f = await lz({modPatch: {'/vpn.js': s => { assert(/api: ?3\b/.test(s), 'api: 3 in vpn.js'); return s.replace(/api: ?3\b/, 'api: 1'); }}}, wgState);
     await f.tab('vpn');
     assert(/reload/i.test(f.els['mod-msg'].textContent) && f.els['mod-msg'].className.includes('bad'), f.els['mod-msg'].textContent);
     assert.deepStrictEqual(f.scripts, ['/vpn.js'], 'no retry for a page that is out of date'); assert.strictEqual(f.els['wg-port'].value, '', 'init and fill did not run');
@@ -1475,7 +1475,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const gq = [];
     f = await fixture(Object.assign({}, base, acl, {group_role: 'member', group_managed: 'clients', admin_password_set: 1}), {confirms: gq, confirm: false});
     await f.els['dv-save'].listeners.click();
-    assert.strictEqual(f.posts().length, 0); assert(/^From the group: devices and client limits\./.test(gq[0]), gq[0]);
+    assert.strictEqual(f.posts().length, 0); assert(/From the group: devices and client limits\./.test(gq[0]), gq[0]);
   }
   /* Status tab, Wi-Fi clients: saved name first, mini buttons on one row, Allow / Block / Name / Fix IP as ACTION=client */
   {
@@ -1590,10 +1590,10 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   }
   {
     /* risky actions are confirmed in the page's dialog; Block and Allow can be undone */
-    assert(page.includes('<dialog id="risk-dlg" aria-labelledby="risk-title" aria-describedby="risk-text">'));
+    assert(page.includes('<dialog id="ask-dlg" aria-labelledby="ask-title" aria-describedby="ask-text">'));
     const tick = () => new Promise(r => setImmediate(r)), flush = async () => { for (let i = 0; i < 4; i++) await tick(); };
     const dialog = f => {
-      const d = f.els['risk-dlg'];
+      const d = f.els['ask-dlg'];
       d.shown = 0; d.open = false;
       d.showModal = function () { assert(!this.open, 'one dialog at a time'); this.open = true; this.shown++; };
       d.close = function () { this.open = false; if (this.listeners.close) this.listeners.close(); };
@@ -1606,19 +1606,19 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       f.ctx.window.confirm = () => assert.fail(name + ': the dialog, not confirm()');
       for (const no of ['cancel', 'esc', 'close']) {
         const p = trigger();
-        assert(d.open && f.els['risk-cancel'].focused, name + ': open, Cancel focused');
-        assert.strictEqual(f.els['risk-ok'].textContent, action);
-        assert(f.els['risk-title'].textContent && f.els['risk-text'].textContent);
+        assert(d.open && f.els['ask-cancel'].focused, name + ': open, Cancel focused');
+        assert.strictEqual(f.els['ask-ok'].textContent, action);
+        assert(f.els['ask-title'].textContent && f.els['ask-text'].textContent);
         assert.strictEqual(f.posts().length, 0, name + ': nothing sent before the answer');
-        if (no === 'cancel') await press(f, 'risk-cancel'); else { d.close(); await flush(); }
+        if (no === 'cancel') await press(f, 'ask-cancel'); else { d.close(); await flush(); }
         await p;
         assert(!d.open && f.posts().length === 0, name + ' ' + no + ': no request');
       }
       const p = trigger();
       trigger();
-      f.els['risk-dlg'].listeners.close();	/* a late close event of an earlier opening */
+      f.els['ask-dlg'].listeners.close();	/* a late close event of an earlier opening */
       assert(d.open && d.shown === 4, name + ': a second trigger does not reopen');
-      f.els['risk-ok'].listeners.click(); f.els['risk-ok'].listeners.click(); await p; await flush();
+      f.els['ask-ok'].listeners.click(); f.els['ask-ok'].listeners.click(); await p; await flush();
       assert.strictEqual(f.posts().length, 1, name + ': one request');
       assert.strictEqual(f.posts()[0].url, sent);
       f.ctx.window.confirm = confirms;
@@ -1655,7 +1655,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     }
     {
       const f = await fixture(fbase), c = f.els['net1-on'], d = dialog(f);
-      c.checked = false; const p = c.listeners.change(); await press(f, 'risk-cancel'); await p;
+      c.checked = false; const p = c.listeners.change(); await press(f, 'ask-cancel'); await p;
       assert(c.checked && c.focused && !d.open, 'network 1 cancelled: switched on again, focus back');
     }
     {
@@ -1664,7 +1664,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       /* the change bubbles to the form, which writes the summary while the dialog is open */
       c.checked = false; const p = c.listeners.change(); f.els['setup-form'].listeners.change();
       assert(/ off$/.test(sum.textContent), sum.textContent);
-      await press(f, 'risk-cancel'); await p;
+      await press(f, 'ask-cancel'); await p;
       assert(c.checked && !d.open && !/ off$/.test(sum.textContent), 'network 1 cancelled: summary back, ' + sum.textContent);
     }
     /* a browser drops the focus on the body when the focused switch is disabled */
@@ -1677,18 +1677,18 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
         off = v;
         if (v && f.doc.activeElement === c) { seen++; f.doc.activeElement = f.doc.body; if (elsewhere) other.focus(); }
       }});
-      c.focus(); c.checked = false; const p = c.listeners.change(); await press(f, 'risk-ok'); await p; await flush();
+      c.focus(); c.checked = false; const p = c.listeners.change(); await press(f, 'ask-ok'); await p; await flush();
       assert(!d.open && seen === 1 && !c.disabled, 'network 1 switched off: the switch had the focus while sending');
       assert.strictEqual(f.doc.activeElement, elsewhere ? other : c, elsewhere ? 'focus moved by the user stays' : 'focus back on the switch' + (failed ? ' after an error' : ''));
     }
     {
       /* a click on the backdrop targets the dialog itself: nothing is decided, Cancel keeps the focus */
-      const [f, trigger] = await actions[0][4](), d = dialog(f), p = trigger(), cancel = f.els['risk-cancel'];
-      cancel.focused = false; d.listeners.click({target: f.els['risk-text'], detail: 1});
+      const [f, trigger] = await actions[0][4](), d = dialog(f), p = trigger(), cancel = f.els['ask-cancel'];
+      cancel.focused = false; d.listeners.click({target: f.els['ask-text'], detail: 1});
       assert(!cancel.focused, 'a click on the text leaves the focus alone');
       d.listeners.click({target: d, detail: 2}); await flush();
       assert(cancel.focused && d.open && f.posts().length === 0, 'backdrop click: focus on Cancel, dialog open, nothing sent');
-      await press(f, 'risk-cancel'); await p;
+      await press(f, 'ask-cancel'); await p;
     }
 
     const cli = {mac: 'aa:bb:cc:dd:ee:01', name: 'Phone', ip: '10.0.1.5', network: 1, signal: -50, connected: 10, idle: 0, tx: 1, rx: 1};
@@ -1826,12 +1826,153 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(t.sent(), ['OP=block&NAME=Phone&NET=1'], 'no other action while reading');
     {
       const [f, trigger] = await actions[0][4](), d = dialog(f), p = trigger();
-      f.els['risk-ok'].listeners.click({detail: 2}); await flush();
+      f.els['ask-ok'].listeners.click({detail: 2}); await flush();
       assert(d.open && f.posts().length === 0, 'second click of a double click: not confirmed');
-      f.els['risk-ok'].listeners.click({detail: 0}); await p; await flush();
+      f.els['ask-ok'].listeners.click({detail: 0}); await p; await flush();
       assert(!d.open && f.posts().length === 1, 'keyboard confirms');
     }
-    console.log('PASS: risk dialog on install, restore, password removal and network 1 off; undo of Block and Allow');
+    {
+      /* every save that restarts, and the other questions: nothing before the answer, no on Cancel, Esc and
+       * close, and after yes one request with the same data the window.confirm path sends */
+      const bodyOf = c => c.url + ' ' + (c.options.body instanceof URLSearchParams ? c.options.body.toString() : Object.keys(c.options.body).join());
+      const on = async (st, id, prepare, opts, ev) => {
+        const f = await fixture(st, Object.assign({reply: 'ERROR: test'}, opts));
+        if (prepare) prepare(f);
+        return [f, () => { assert(f.els[id].listeners[ev || 'click'], id + ': no listener'); return f.els[id].listeners[ev || 'click']({preventDefault() {}}); }];
+      };
+      const wss = Object.assign({}, admin, {wireguard: {port: 51820}});
+      const peer = {mac: '00:11:22:33:44:55', ip: '192.168.1.20', name: 'kitchen', fw: '3.6.7', role: 'member', uplink: 'wifi', gen: 4, age: 3, state: 'in sync', accept: 'wifi:1', pending: ''};
+      const grpState = {role: 'controller', key: true, state: 'controller', set: 'wifi:1', gen: 4, gap: 0, accept: 'wifi:1', peers: [peer]};
+      const grpOpts = {hash: '#group', json: {'/group_state.html': grpState}};
+      const saves = [
+        ['networks', 'Save and restart', false, () => on(fbase, 'setup-form', null, {}, 'submit')],
+        ['radio', 'Save and restart', false, () => on(fbase, 'radio-save')],
+        ['fixed address', 'Save and restart', false, () => on(fbase, 'addr-save', f => { f.els['addr-mode'].value = 'static';
+          f.els['addr-ip'].value = '192.168.1.50'; f.els['addr-mask'].value = '255.255.255.0'; f.els['addr-gw'].value = '192.168.1.1'; })],
+        ['rescue address', 'Save and restart', false, () => on(fbase, 'rescue-save', f => { f.els['rescue-addr'].value = '192.168.12.1/24'; })],
+        ['region', 'Save and restart', false, () => on(admin, 'region-save')],
+        ['WireGuard', 'Save and restart', false, () => on(wss, 'wg-form', null, {}, 'submit')],
+        ['restart', 'Restart', false, () => on(admin, 'reboot')],
+        ['factory', 'Erase and restart', true, () => on(admin, 'factory')],
+        ['counters', 'Reset counters', true, () => on(admin, 'counters-reset')],
+        ['trace log', 'Save Trace level', true, () => on(admin, 'logging-save', f => { f.els['serial-quiet'].value = '0'; f.els['drv-log'].value = '3';
+          f.els['drv-log'].selectedOptions = [{textContent: 'Trace'}]; })],
+        ['RAM test', 'Run in RAM', false, () => on(admin, 'fw-test', f => { f.els['fw-file'].files = [{name: 'x.img', size: 900000}]; })],
+        ['group restart', 'Restart', false, () => on(admin, 'grp-restart-now', null, grpOpts)],
+        ['group share', 'Save and replace', true, () => on(admin, 'grp-share-save', f => { f.els['grp-c-fw'].checked = true; }, grpOpts)],
+        ['group forget', 'Forget', true, () => on(admin, 'grp-forget', null, grpOpts)],
+        ['group guard', 'Save here anyway', false, () => on(Object.assign({}, admin, {group_role: 'member', group_managed: 'maint'}), 'telnet-save')]
+      ];
+      for (const [name, action, risk, make] of saves) {
+        let [f, trigger] = await make();
+        let seen = 0;
+        f.ctx.window.confirm = () => { seen++; return true; };
+        await trigger(); await flush();
+        assert.strictEqual(seen, 1, name + ': one question');
+        assert.strictEqual(f.posts().length, 1, name + ': one request with confirm()');
+        const want = bodyOf(f.posts()[0]);
+        [f, trigger] = await make();
+        const d = dialog(f), ok = f.els['ask-ok'], cancel = f.els['ask-cancel'];
+        f.ctx.window.confirm = () => assert.fail(name + ': the dialog, not confirm()');
+        for (const no of ['cancel', 'esc']) {
+          ok.focused = cancel.focused = false;
+          const q = trigger(); await flush();
+          assert(d.open && (risk ? cancel : ok).focused && !(risk ? ok : cancel).focused, name + ': focus');
+          assert.strictEqual(ok.textContent, action);
+          assert.strictEqual(ok.className, risk ? 'risk' : '', name + ': highlighted only when risky');
+          assert(f.els['ask-title'].textContent && f.els['ask-text'].textContent && f.els['ask-field'].hidden);
+          if (no === 'cancel') await press(f, 'ask-cancel'); else { d.close(); await flush(); }
+          await q; await flush();
+          assert(!d.open && f.posts().length === 0, name + ' ' + no + ': no request');
+        }
+        d.shown = 0;
+        const q = trigger(); trigger(); await flush();
+        assert.strictEqual(d.shown, 1, name + ': a second trigger does not reopen');
+        ok.listeners.click({detail: 1}); ok.listeners.click({detail: 2}); await q; await flush();
+        assert.strictEqual(f.posts().length, 1, name + ': one request');
+        assert.strictEqual(bodyOf(f.posts()[0]), want, name + ': same data');
+      }
+      {
+        /* Restart of another device of the group; the 10 s reading keeps the row the question is about */
+        const f = await fixture(admin, Object.assign({intervals: []}, grpOpts)), d = dialog(f), tb = f.els['grp-peers'];
+        await flush();
+        const b = tb.children[0].children[tb.children[0].children.length - 1].children[0].children.find(x => x.textContent === 'Restart');
+        tb.contains = n => { const has = e => e === n || (e.children || []).some(has); return has(tb); };
+        b.listeners.click(); await flush();
+        assert(d.open && f.els['ask-ok'].textContent === 'Restart device' && /kitchen/.test(f.els['ask-title'].textContent));
+        const row = tb.children[0];
+        f.timers.forEach(fn => fn()); await flush();
+        assert(tb.children[0] === row && d.open, 'the group reading leaves the row and the dialog');
+        await press(f, 'ask-ok'); await flush();
+        assert(f.posts().length === 1 && f.posts()[0].options.body.get('COMMAND') === 'restart' && b.focused, 'one command, focus back');
+      }
+      {
+        /* guest preset on the network this page is open through: nothing changes until the answer */
+        const st = Object.assign({}, fbase, {networks: [fbase.networks[0], Object.assign({}, fbase.networks[1], {enabled: 1, type: 'nat', address: '10.0.7.1/24', reach: 'device'})]});
+        const f = await fixture(st, {hostname: '10.0.7.1'}), d = dialog(f), g = f.els['net2-guest'];
+        g.listeners.click(); await flush();
+        assert(d.open && f.els['ask-cancel'].focused && f.els['ask-ok'].textContent === 'Make it a guest network' && f.els['net2-reach-device'].checked);
+        await press(f, 'ask-cancel');
+        assert(f.els['net2-reach-device'].checked && g.focused, 'cancelled: unchanged, focus back on the button');
+        g.listeners.click(); await flush(); await press(f, 'ask-ok');
+        assert(!f.els['net2-reach-device'].checked && f.els['net2-isolate'].checked, 'confirmed: applied');
+      }
+      /* what is sent is what was read before the question */
+      let [f, trigger] = await saves[3][3](), d = dialog(f), q = trigger(); await flush();
+      assert(f.els['ask-title'].textContent.includes('192.168.12.1'));
+      f.els['rescue-addr'].value = '192.168.99.1/24';
+      await press(f, 'ask-ok'); await q; await flush();
+      assert.strictEqual(f.posts()[0].options.body.get('ADDRESS'), '192.168.12.1/24');
+      /* Enter held since the button that opened the dialog does not answer it */
+      [f, trigger] = await saves[1][3](); d = dialog(f); q = trigger(); await flush();
+      let stopped = 0;
+      d.listeners.keydown({key: 'Enter', repeat: true, target: f.els['ask-ok'], preventDefault() { stopped++; }});
+      d.listeners.keydown({key: 'Enter', repeat: false, target: f.els['ask-ok'], preventDefault() { stopped++; }});
+      assert(stopped === 1 && d.open && !f.posts().length, 'repeated Enter swallowed, a fresh one left to the button');
+      await press(f, 'ask-cancel'); await q;
+    }
+    {
+      /* name and fixed address: one field in the same dialog, the error shown there */
+      const c = {mac: 'aa:bb:cc:dd:ee:01', name: 'learned-tv', ip: '10.0.1.5', network: 1, ssid: 'home', rssi: -50, rate: 866, rx_rate: 600, connected: 100, tx: 1000, rx: 2000, idle: 0};
+      const f = await fixture(Object.assign({}, fbase, {networks: [{id: 1, enabled: 1, ssid: 'Home'}], devices: [], addr_nets: [{n: 1, subnet: '10.0.1.0/24'}], devices_max: DEVICES_MAX}),
+        {json: {'/clients.html': () => ({clients: [c]})}, intervals: []});
+      const periodic = async () => { f.timers.forEach(fn => fn()); await flush(); };
+      await f.els['refresh-now'].listeners.click(); await tick();
+      const d = dialog(f), input = f.els['ask-input'], err = f.els['ask-err'];
+      f.ctx.window.prompt = () => assert.fail('the dialog, not prompt()');
+      const row = () => f.els['cl-list'].children[0];
+      const button = label => { const td = row().children[row().children.length - 1]; return td.children[0].children.find(x => x.textContent === label); };
+      const open = async label => { input.focused = false; button(label).listeners.click(); await flush(); assert(d.open && input.focused && !f.els['ask-field'].hidden, label + ': the field has the focus'); };
+      const enter = async () => { d.listeners.keydown({key: 'Enter', target: input, preventDefault() {}}); await flush(); };
+      await open('Name');
+      assert(input.value === 'learned-tv' && f.els['ask-ok'].textContent === 'Save name' && f.els['ask-label'].textContent === 'Name');
+      input.value = 'a;b'; await press(f, 'ask-ok');
+      assert(d.open && !err.hidden && /16 bytes/.test(err.textContent) && !f.posts().length, 'bad name: the dialog stays with the error');
+      assert(input.attrs['aria-invalid'] === 'true' && input.attrs['aria-describedby'] === 'ask-text ask-err');
+      input.listeners.input();
+      assert(err.hidden && input.attrs['aria-describedby'] === 'ask-text' && input.attrs['aria-invalid'] === 'false', 'typing clears the error');
+      input.value = ' Kitchen TV '; await enter(); await enter();
+      assert(!d.open && f.posts().length === 1 && f.posts()[0].options.body.get('NAME') === 'Kitchen TV', 'Enter saves, once');
+      const n = f.posts().length;
+      await open('Fix IP'); assert.strictEqual(input.value, '10.0.1.5');
+      input.value = '172.16.0.5'; await enter();
+      assert(d.open && /main router/.test(err.textContent) && f.posts().length === n);
+      d.close(); await flush();
+      assert(!d.open && f.posts().length === n, 'Esc: nothing sent');
+      await open('Fix IP'); assert(err.hidden, 'the error does not come back');
+      /* a periodic reading keeps the row the dialog was opened from, so the focus can return to it */
+      const from = button('Fix IP'), list = f.els['cl-list'];
+      list.contains = n => { const has = e => e === n || (e.children || []).some(has); return has(list); };
+      c.ip = '10.0.1.6'; f.els['tab-status'].hidden = false; await periodic();
+      assert(button('Fix IP') === from && d.open && input.value === '10.0.1.5', 'list and dialog unchanged');
+      from.focused = false; await press(f, 'ask-cancel');
+      assert(from.focused, 'focus back on the button');
+      /* without <dialog>: prompt(), and the error in the card's message */
+      delete d.showModal; f.ctx.window.prompt = () => 'a;b';
+      button('Name').listeners.click(); await flush();
+      assert(f.posts().length === n && f.els['cl-msg'].className.includes('bad') && /16 bytes/.test(f.els['cl-msg'].textContent));
+    }
+    console.log('PASS: one dialog for confirmations and texts (saves, install, names, addresses); undo of Block and Allow');
   }
   {
     /* traceroute times: the firmware counts 10 ms ticks, so 0 is shown as under 10 ms */
@@ -2343,7 +2484,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       m.els['grp-restart-now'].listeners.click();
       await tick();
       const rp = m.posts().pop();
-      assert(rp.url === '/system_apply.html' && rp.options.body.get('ACTION') === 'reboot' && asked.pop() === 'Restart the device now?');
+      assert(rp.url === '/system_apply.html' && rp.options.body.get('ACTION') === 'reboot' && asked.pop() === 'Restart the device now? It is unreachable for about a minute.');
       /* with a daily restart set: no warning; nothing pending: no notice */
       mo.json['/group_state.html'] = Object.assign({}, ms, {restart_pending: false});
       m = await fixture(Object.assign({}, base, {group_role: 'member', group_managed: 'wifi:1', admin_password_set: 1, reboot_at: '04:00'}), mo);

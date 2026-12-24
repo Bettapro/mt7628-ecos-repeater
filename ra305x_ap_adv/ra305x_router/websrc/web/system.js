@@ -2,9 +2,9 @@
  * Loaded by index.js the first time the tab is shown. ES5 only. */
 (function (glob) {
 'use strict';
-(glob.lvwrMods = glob.lvwrMods || {}).system = {api: 2, init: function (P) {
+(glob.lvwrMods = glob.lvwrMods || {}).system = {api: 3, init: function (P) {
 var $ = P.$, delay = P.delay, msg = P.msg, postOK = P.postOK, refresh = P.refresh;
-var saveRestart = P.saveRestart, confirmRisk = P.confirmRisk;
+var saveRestart = P.saveRestart, ask = P.ask;
 var badField = P.badField, unbad = P.unbad, replyField = P.replyField;
 var state = {};
 P.watchState(function (s) { state = s; });
@@ -19,7 +19,7 @@ adminForm.addEventListener('submit', function (e) {
   if (pw !== confirmPw) return badField(out, $('admin-confirm'), 'The new passwords do not match.');
   var body = new URLSearchParams();
   body.set('USER', user); body.set('PASSWORD', pw); body.set('CONFIRM', confirmPw); body.set('CURRENT', $('admin-current').value);
-  if (!pw && state.admin_password_set) return confirmRisk({title: 'Remove the admin password?', text: 'Anyone on the network will be able to change settings, and Telnet will be disabled.',
+  if (!pw && state.admin_password_set) return ask({risk: true, title: 'Remove the admin password?', text: 'Anyone on the network will be able to change settings, and Telnet will be disabled.',
     action: 'Remove password', from: e.submitter || $('admin-password')}, function () { return adminSave(body, pw, out); });
   return adminSave(body, pw, out);
 });
@@ -75,9 +75,9 @@ $('telnet-save').addEventListener('click', function () {
 });
 $('region-save').addEventListener('click', function () {
   var out = $('region-msg'), body = new URLSearchParams();
-  if (!window.confirm('Save the Wi-Fi region and restart the device?')) return;
   body.set('ACTION', 'region'); body.set('COUNTRY', $('region').value);
-  return saveRestart(out, $('region-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…'});
+  return ask({title: 'Save the Wi-Fi region?', text: 'The device restarts to apply it.', action: 'Save and restart', from: $('region-save')},
+    function () { return saveRestart(out, $('region-save'), '/system_apply.html', body, {text: 'Saved. The device is restarting…'}); });
 });
 /* fixed-offset time zones, generated here; the European ones with summer time are in the HTML */
 var tzFixed = [[-720,''],[-660,'Samoa'],[-600,'Hawaii'],[-540,'Alaska, standard'],[-480,'Pacific, standard'],[-420,'Mountain, standard'],[-360,'Central America'],[-300,'Bogotá, Lima'],[-240,'Caracas, La Paz'],[-210,'Newfoundland, standard'],[-180,'São Paulo, Buenos Aires'],[-120,''],[-60,'Azores, standard'],[0,'UTC, Reykjavík'],[60,'West Africa'],[120,'Cairo, Johannesburg'],[180,'Moscow, Istanbul'],[210,'Tehran'],[240,'Dubai'],[270,'Kabul'],[300,'Karachi'],[330,'India'],[345,'Nepal'],[360,'Dhaka'],[390,'Yangon'],[420,'Bangkok, Jakarta'],[480,'China, Singapore, Perth'],[525,'Eucla'],[540,'Tokyo, Seoul'],[570,'Darwin'],[600,'Brisbane'],[630,'Lord Howe, standard'],[660,'Solomon Islands'],[720,'Fiji'],[765,'Chatham, standard'],[780,'Tonga'],[840,'Kiribati']];

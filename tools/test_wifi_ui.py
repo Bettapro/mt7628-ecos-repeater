@@ -198,6 +198,10 @@ parser.feed(page)
 # and of the Group tab)
 parts = {name: (web / name).read_text(encoding='utf-8') for name in ('index.html', 'index.css', 'index.js', 'firewall.js', 'group.js') + modules}
 js_all = ''.join(parts[n] for n in ('index.js', 'firewall.js', 'group.js') + modules)
+# every question goes through the page's dialog (ask in index.js), which alone falls back to the browser's boxes
+browser_ask = re.compile(r'(?<![\w$])(?:(?:window|glob)\s*\.\s*(?:confirm|prompt)\b|(?<![.\'"])(?:confirm|prompt)\s*\()')
+ask_fn = re.search(r'^function ask\(o, yes, no\) \{.*?^\}', parts['index.js'], re.S | re.M).group(0)
+assert len(browser_ask.findall(ask_fn)) == 2 and not browser_ask.search(js_all.replace(ask_fn, '')), 'window.confirm/prompt only as the fallback of ask()'
 assert '<script' not in page.replace('<script src="/index.js"></script>', ''), 'no inline script in index.html'
 assert '<style' not in page and '<link rel="stylesheet" href="/index.css">' in page
 assert re.search(r'<script src="/index.js"></script>\s*</body>\s*</html>\s*$', page), 'index.js runs at the end of body, after the markup'
@@ -208,11 +212,11 @@ assert "s.src = '/' + n + '.js'" in parts['index.js'] and not any(m in page for 
 assert page.count('<script') == 1, 'index.js is the only script tag of the page'
 tab_mod = re.search(r'\bTAB_MOD = \{([^}]*)\}', parts['index.js'])
 assert tab_mod and dict(re.findall(r"(\w+): '(\w+)'", tab_mod.group(1))) == {'network': 'network', 'vpn': 'vpn', 'system': 'system', 'maintenance': 'maint'}, 'TAB_MOD: one module per tab (not Status, Group)'
-assert re.search(r'\bUI_API = 2\b', parts['index.js']) and 'modOpen();' in parts['index.js'], 'the core knows the module API version and opens modules'
+assert re.search(r'\bUI_API = 3\b', parts['index.js']) and 'modOpen();' in parts['index.js'], 'the core knows the module API version and opens modules'
 assert re.search(r'<p id="mod-msg" class="msg"[^>]*role="status"></p>', page), '#mod-msg: Loading and load errors of a tab module'
 for m in modules:
     stem = m[:-3]
-    assert re.search(r"\.lvwrMods = glob\.lvwrMods \|\| \{\}\)\.%s = \{api: 2, init: function \(P\)" % stem, parts[m]), f'{m}: registers glob.lvwrMods.{stem} = {{api: 2, init(P)}}'
+    assert re.search(r"\.lvwrMods = glob\.lvwrMods \|\| \{\}\)\.%s = \{api: 3, init: function \(P\)" % stem, parts[m]), f'{m}: registers glob.lvwrMods.{stem} = {{api: 3, init(P)}}'
     assert "'use strict'" in parts[m] and 'index.js' in parts[m], f'{m}: strict mode, header names the loader'
     assert not re.search(r'\bTAB_MOD\b|\bmodOpen\b', parts[m]), f'{m}: the loader stays in the core'
 assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of the Network tab of the main page'

@@ -2,8 +2,9 @@
  * Loaded by index.js the first time the tab is shown. ES5 only. */
 (function (glob) {
 'use strict';
-(glob.lvwrMods = glob.lvwrMods || {}).vpn = {api: 2, init: function (P) {
+(glob.lvwrMods = glob.lvwrMods || {}).vpn = {api: 3, init: function (P) {
 var $ = P.$, copyText = P.copyText, msg = P.msg, saveRestart = P.saveRestart;
+var ask = P.ask;
 var badField = P.badField, unbad = P.unbad;
 /* the start of a device error -> the field it is about */
 var DEVICE_ERR = [['address must ', 'wg-address'], ['peer public key ', 'wg-peer'], ['endpoint ', 'wg-endpoint'], ['port ', 'wg-port'],
@@ -47,7 +48,6 @@ $('wg-form').addEventListener('submit', function (e) {
   if (wss && !/^\/[!-~]{0,94}$/.test(wpath)) return bad('wg-wss-path', 'WebSocket path: starts with “/”, no spaces.');
   if (wname && !/^[A-Za-z0-9.-]{1,63}$/.test(wname)) return bad('wg-wss-name', 'TLS name: a host name.');
   if ((wss || wkey) && !/^[0-9a-f]{64}$/.test(wkey)) return bad('wg-wss-key', 'Server TLS key: 64 hex characters.');
-  if (!window.confirm('Save WireGuard settings and restart the device?')) return;
   var body = new URLSearchParams();
   body.set('ENABLED', en ? '1' : '0'); body.set('ADDRESS', addr); body.set('PEER_PUBLIC_KEY', peer);
   body.set('ENDPOINT', host); body.set('PORT', port); body.set('KEEPALIVE', ka);
@@ -57,13 +57,13 @@ $('wg-form').addEventListener('submit', function (e) {
   body.set('WSS_NAME', wname); body.set('WSS_KEY', wkey);
   body.set('DNS', dns || '1.1.1.1');
   body.set('WATCHDOG', String(+wd));
-  return saveRestart(out, $('wg-save'), '/wg_apply.html', body, {text: 'Saved. Restarting…', after: function () { $('wg-psk').value = ''; }, failed: function (text) {
+  return ask({title: 'Save the WireGuard settings?', text: 'The device restarts to apply them.', action: 'Save and restart', from: $('wg-save')}, function () { return saveRestart(out, $('wg-save'), '/wg_apply.html', body, {text: 'Saved. Restarting…', after: function () { $('wg-psk').value = ''; }, failed: function (text) {
     DEVICE_ERR.some(function (d) {
       if (String(text).indexOf(d[0]) !== 0) return false;
       bad(d[1], text);
       return true;
     });
-  }});
+  }}); });
 });
 
 function fillVpn() {
