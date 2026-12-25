@@ -94,8 +94,8 @@ Available U-Boot commands: no `cp.b`; `cp` accepts only the basic form. Default 
 ## New firmware running
 
 - The decompressor prints `ZzOK`, eCos starts, `flash: GD25Q16C`.
-- Without DHCP, after about 2 minutes it switches to the rescue IP **192.168.11.1** (PC: 192.168.11.100/24 on the USB adapter "Ethernet 4").
-- Web UI working (verified by the user), telnet port 23, default credentials `admin`/`admin`, Wi-Fi WPA2 `88888888`.
+- Without DHCP, the rescue IP **192.168.11.1** is used at once by default (`SYS_RESCUE_WAIT`, see README) (PC: 192.168.11.100/24 on the USB adapter "Ethernet 4").
+- Web UI working (verified by the user), telnet port 23. Factory defaults: no admin password, open Wi-Fi (see README); the passwords set at first setup are not written here.
 - On first boot it rewrote the configuration (`CFG_save`, SSID `WiFi-Repeater-00E0202AFF17`).
 - `ramboot flash-info`: boot/env CRC (`9014cbea`) and calibration CRC (`33098bff`) identical to the backup.
 - `ramboot install-check` passed for both `eCos_root.img` and the original `stock.img`: the write would touch only 0x50000–0x110000 (0x130000 for the original).

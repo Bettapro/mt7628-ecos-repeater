@@ -9,9 +9,11 @@ Based on the MediaTek/Ralink eCos SDK published as `icplus/mtk7628_eCos`.
 - Console at 57600 baud, correct UART TX address for MT7628.
 - Telnet CLI (port 23) accepts LF, CR, CR+LF and CR+NUL as Enter.
 - LAN uses DHCP in AP / repeater modes; DHCP retries until a lease arrives.
-- **Rescue address**: `192.168.11.1/24` is always added to the LAN. If no DHCP
-  lease arrives in ~2 minutes it becomes the primary address, so a PC with a
-  static `192.168.11.x` on the cable can always reach the device.
+- **Rescue address**: `192.168.11.1/24` is added to the LAN unless a NAT network
+  already uses its range (then another free address is used, or none: see the
+  log). If no DHCP lease arrives it becomes the primary address at once (default;
+  `SYS_RESCUE_WAIT` can set 30 s, 2 min or never), so a PC with a static
+  `192.168.11.x` on the cable can reach the device.
 - **Reset button** (GPIO45, active low): short press reboots; hold 5 s or more and
   release restores factory defaults *and saves them to flash*.
 - Factory defaults: Ethernet router mode, open network `Extender-<Wi-Fi MAC>` at

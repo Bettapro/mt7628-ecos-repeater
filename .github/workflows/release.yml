@@ -22,6 +22,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # the draft release takes its notes from this file: stop now, before a long build
+      - name: Release notes present (_misc/notes/<version>.md)
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ ! -f "_misc/notes/$VER.md" ]; then
+              echo "::error::Missing release notes: _misc/notes/$VER.md is not in the tagged commit. Write the notes, commit them and tag again."
+              exit 1
+          fi
+
       - name: Board profile (BOARD_LV_WR01M)
         shell: bash
         run: |
@@ -89,6 +99,11 @@ jobs:
                         open("ra305x_ap_adv/ra305x_router/cli/ramboot.c", encoding="latin-1").read())
           limit = int(m.group(1)) * int(m.group(2)) + 64   # largest payload that ramboot accepts, plus the uImage header
           if len(d) > limit: errs.append("too large: %d bytes > %d" % (len(d), limit))
+          # header time must follow SYS_BUILD_TIME of this build (same rule as tools/build.sh): 0..300 s allowed
+          built = int(re.search(r"#define\s+SYS_BUILD_TIME\s+(\d+)",
+                                open("ra305x_ap_adv/ra305x_router/include/build_time.h").read()).group(1))
+          gap = struct.unpack('>I', d[8:12])[0] - built
+          if not 0 <= gap <= 300: errs.append("build time: header %d s after SYS_BUILD_TIME (0..300 allowed)" % gap)
           if errs:
               print("BAD IMAGE:", ", ".join(errs))
               sys.exit(1)
@@ -134,8 +149,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="$GITHUB_REF_NAME"
-          # _misc/notes/<version>.md is used when the repository has it, else the notes are generated from the commits
+          # notes: _misc/notes/<version>.md, checked by the first step of the build job (no generated notes)
           NOTES="_misc/notes/${TAG#v}.md"
-          if [ -f "$NOTES" ]; then NOTE_ARGS=(--notes-file "$NOTES"); else NOTE_ARGS=(--generate-notes); fi
           gh release create "$TAG" dist/eCos_*.img dist/xrouter_*.elf dist/SHA256SUMS.txt \
-            --draft --verify-tag --title "LV-WR01M and HX7628_L2 firmware $TAG" "${NOTE_ARGS[@]}"
+            --draft --verify-tag --title "LV-WR01M and HX7628_L2 firmware $TAG" --notes-file "$NOTES"

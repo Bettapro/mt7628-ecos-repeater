@@ -83,6 +83,11 @@ jobs:
                         open("ra305x_ap_adv/ra305x_router/cli/ramboot.c", encoding="latin-1").read())
           limit = int(m.group(1)) * int(m.group(2)) + 64   # largest payload that ramboot accepts, plus the uImage header
           if len(d) > limit: errs.append("too large: %d bytes > %d" % (len(d), limit))
+          # header time must follow SYS_BUILD_TIME of this build (same rule as tools/build.sh): 0..300 s allowed
+          built = int(re.search(r"#define\s+SYS_BUILD_TIME\s+(\d+)",
+                                open("ra305x_ap_adv/ra305x_router/include/build_time.h").read()).group(1))
+          gap = struct.unpack('>I', d[8:12])[0] - built
+          if not 0 <= gap <= 300: errs.append("build time: header %d s after SYS_BUILD_TIME (0..300 allowed)" % gap)
           if errs:
               print("BAD IMAGE:", ", ".join(errs))
               sys.exit(1)
