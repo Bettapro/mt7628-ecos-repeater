@@ -1,6 +1,6 @@
 /* Host test of the WireGuard rx thread (wg/wg_ecos.c): the watchdog is reached while the
  * WSS endpoint does not resolve, the UDP endpoint name is looked up again without a
- * session, and the WSS / UDP turns. watchdog_tick, peer_refresh and rx_thread are cut from the source by
+ * session, the WSS / UDP turns, and WSS without the network time. watchdog_tick, peer_refresh and rx_thread are cut from the source by
  * tools/test_wifi_ui.py and pasted at IMPLEMENTATION; the clock is a variable. */
 #include <arpa/inet.h>
 #include <assert.h>
@@ -19,9 +19,10 @@
 #define REKEY_TIMEOUT	5
 #define SILENCE_REKEY	15
 #define SILENCE_RETRY	90
+#define WSS_TIME_RETRY	300
 #define RR_WG		10
 #define MON_CMD_REBOOT	1
-enum { WG_HANDSHAKE, WG_CONNECTED };
+enum { WG_CLOCK, WG_HANDSHAKE, WG_CONNECTED };
 
 typedef unsigned long cyg_addrword_t;
 typedef int cyg_mutex_t;
@@ -51,6 +52,7 @@ static int dns_resolve(const char *host, uint8_t ip[4])
 	return 0;
 }
 
+static unsigned long clock_base_unix; /* 0 while the time is unknown */
 static int state = WG_HANDSHAKE, wss, wss_fd = -1, wss_fails, sock = -1;
 static long wss_up, wd_ok, sess_time = -1, init_time = -1, last_tx, unanswered = -1;
 static int wd_minutes, wd_fired;
@@ -117,7 +119,7 @@ static void run_until(long t)
 
 static void reset(int use_wss, int minutes)
 {
-	clock_s = 10000; wss = use_wss; wd_minutes = minutes; wd_fired = 0; wd_ok = clock_s;
+	clock_s = 10000; clock_base_unix = 1; wss = use_wss; wd_minutes = minutes; wd_fired = 0; wd_ok = clock_s;
 	reboots = reason = detail = lookups = dns_fails = locked = usable = 0;
 	peer_ok = peer_tried = 0; init_time = -1; unanswered = -1; sess_time = -1; wg.have_session = 0; inits = 0; state = WG_HANDSHAKE;
 	peer_addr.sin_addr.s_addr = inet_addr("198.51.100.1");
@@ -233,6 +235,37 @@ static void transports(void)
 	assert(!to_udp && !to_wss && !wss);
 }
 
+static void time_arrives(void) { if (clock_s >= 11000) clock_base_unix = 1; }
+
+/* WSS connected but the time still unknown (no usable Date, NTP blocked) */
+static void without_time(void)
+{
+	reset(1, 0);
+	clock_base_unix = 0; uplink = 1;
+	run_until(10000 + 299);
+	assert(!inits && connects == 1 && !drops && state == WG_CLOCK);
+	/* a new connection every 5 minutes asks again; never a handshake, never UDP */
+	reset(1, 0);
+	clock_base_unix = 0; uplink = 1;
+	run_until(10000 + 1000);
+	assert(!inits && !to_udp && wss && connects >= 4 && drops >= 3 && state == WG_CLOCK && !locked);
+	/* TCP blocked and no time: UDP could not send a handshake either */
+	reset(1, 0);
+	clock_base_unix = 0; uplink = tcp_blocked = 1;
+	run_until(10000 + 900);
+	assert(!to_udp && !to_wss && wss && !inits && connects < 25);
+	/* NTP answers while connected: a handshake at once, on the same connection */
+	reset(1, 0);
+	clock_base_unix = 0; uplink = 1; script = time_arrives;
+	run_until(10000 + 1100);
+	assert(init_first >= 11000 && init_first <= 11001 && inits == 1 && state == WG_CONNECTED && !to_udp);
+	/* with a session and the time, the connection is not renewed */
+	reset(1, 0);
+	uplink = 1; wg.have_session = usable = 1; sess_time = clock_s + 2000; wss_fd = 3; state = WG_CONNECTED;
+	run_until(10000 + 1000);
+	assert(!drops);
+}
+
 int main(void)
 {
 	/* WSS, nothing resolves: the watchdog still restarts, with its own reason */
@@ -299,7 +332,8 @@ int main(void)
 
 	transports();
 	reconnections();
+	without_time();
 
-	puts("PASS: WireGuard watchdog while DNS fails, UDP endpoint looked up again, WSS and UDP in turns, handshake after a WSS reconnection");
+	puts("PASS: WireGuard watchdog while DNS fails, UDP endpoint looked up again, WSS and UDP in turns, handshake after a WSS reconnection, no handshake without the time");
 	return 0;
 }

@@ -5,8 +5,11 @@
  * Wi-Fi networks in NAT mode (if_ethersubr.c: ether_output_frame, ether_input before ip_fastpath).
  * Towards the client (dir 0) the key is the destination address, from the client (dir 1) the
  * source address. Over the limit the frame is dropped and TCP slows down by itself. Burst: 100 ms
- * of traffic at the limit, at least 3 full frames. A rate of 0 turns that direction off. The
- * device's own traffic is not limited.
+ * of traffic at the limit, at least 3 full frames. A rate of 0 turns that direction off. On the
+ * NAT networks the direction towards the client also counts the device's own traffic (web pages,
+ * DHCP), because it is checked where every frame leaves (ether_output_frame). The table is shared
+ * by all the networks: with more than LVWR_RL_MAX clients the least recent one is replaced and
+ * starts again with a full burst.
  *
  * Plain types only, so tools/nat_ratelimit_test.c can run it on the host (-DLVWR_RL_HOST_TEST).
  * The including file defines LVWR_RL_LOCK() / LVWR_RL_UNLOCK() and, on the host, bcmp/bcopy/bzero.
@@ -14,7 +17,7 @@
 #ifndef __LVWR_RATELIMIT_H__
 #define __LVWR_RATELIMIT_H__
 
-#define LVWR_RL_MAX	32
+#define LVWR_RL_MAX	64
 
 static struct lvwr_rl_entry {
 	unsigned char mac[6];
@@ -87,13 +90,18 @@ lvwr_rl_account(const unsigned char *mac, int dir, int len, unsigned long now)
 	if (lvwr_rl_tab[lvwr_rl_hint].used && !bcmp(lvwr_rl_tab[lvwr_rl_hint].mac, mac, 6))
 		e = &lvwr_rl_tab[lvwr_rl_hint];
 	else
+		/* entries fill from the start and are only freed all together, so the first
+		 * free one ends the search: its cost follows the number of clients seen */
 		for (i = 0; i < LVWR_RL_MAX; i++) {
-			if (lvwr_rl_tab[i].used && !bcmp(lvwr_rl_tab[i].mac, mac, 6)) {
+			if (!lvwr_rl_tab[i].used) {
+				pick = i;
+				break;
+			}
+			if (!bcmp(lvwr_rl_tab[i].mac, mac, 6)) {
 				e = &lvwr_rl_tab[i];
 				break;
 			}
-			if (pick < 0 || !lvwr_rl_tab[i].used ||
-			    (lvwr_rl_tab[pick].used && (long)(lvwr_rl_tab[i].seen - lvwr_rl_tab[pick].seen) < 0))
+			if (pick < 0 || (long)(lvwr_rl_tab[i].seen - lvwr_rl_tab[pick].seen) < 0)
 				pick = i;
 		}
 	if (e == NULL) {

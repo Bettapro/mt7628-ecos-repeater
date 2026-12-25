@@ -243,8 +243,14 @@ char *WEB_upload_file(http_req *req, char *filename, int *len)
 	}
 	boundary += 9;
 
+	/* a field of that name in the address of the request points outside the body */
+	if (file < req->content->buf || file > req->content->buf + req->content->len)
+		return NULL;
+
 	rlen = req->content->len - (file - req->content->buf);
 	if( (endp = check_pattern( file, rlen, boundary)) != NULL) {
+		if (endp - file < 4)	/* no room for the line end before the boundary */
+			return NULL;
 		endp -= 4; /* \r\n-- */
 		*len = endp - file;
 

@@ -103,6 +103,7 @@ void pf_nat_sync(void);				/* rdr rules as the settings say (NAT_cmd2rule, ...) 
 void pf_nat_resync(void);			/* an interface came up or the rules were flushed:
 						 * as pf_nat_sync, nothing before its first call */
 void pf_nat_forget(void);			/* the NAT rules were flushed (NAT_flush) */
+void pf_fw_wg_up(void);			/* wg0 is ready: reload the filter lines naming it */
 void pf_fw_load(void (*set)(char *));		/* from net_extra_fw_rules() */
 void pf_reload(void);				/* rules saved: apply them now */
 /* for the page: 1 if forwarding is possible in this mode; the address the

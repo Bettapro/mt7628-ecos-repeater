@@ -504,7 +504,6 @@ VOID MtAsicRemoveRepeaterEntry(RTMP_ADAPTER *pAd, UCHAR CliIdx)
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_WARN, (" %s.\n", __FUNCTION__));
 
     NdisZeroMemory(&rmac_mcbcs0, sizeof(RMAC_MAR0_STRUC));
-    MAC_IO_WRITE32(pAd, RMAC_MAR0, rmac_mcbcs0.addr_31_0);
 
     NdisZeroMemory(&rmac_mcbcs1, sizeof(RMAC_MAR1_STRUC));
     rmac_mcbcs1.field.access_start = 1;
@@ -521,10 +520,13 @@ VOID MtAsicRemoveRepeaterEntry(RTMP_ADAPTER *pAd, UCHAR CliIdx)
     }
 #endif
 
+    /* LV-WR01M: the two writes of one address under the lock (nests) */
+    NdisAcquireSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+    MAC_IO_WRITE32(pAd, RMAC_MAR0, rmac_mcbcs0.addr_31_0);
     MAC_IO_WRITE32(pAd, RMAC_MAR1, rmac_mcbcs1.word);//clear client entry first.
+    NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
 
     NdisZeroMemory(&rmac_mcbcs0, sizeof(RMAC_MAR0_STRUC));
-    MAC_IO_WRITE32(pAd, RMAC_MAR0, rmac_mcbcs0.addr_31_0);
 
     NdisZeroMemory(&rmac_mcbcs1, sizeof(RMAC_MAR1_STRUC));
     rmac_mcbcs1.field.access_start = 1;
@@ -540,7 +542,10 @@ VOID MtAsicRemoveRepeaterEntry(RTMP_ADAPTER *pAd, UCHAR CliIdx)
         rmac_mcbcs1.field.multicast_addr_index = temp_idx;
     }
 #endif
+    NdisAcquireSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+    MAC_IO_WRITE32(pAd, RMAC_MAR0, rmac_mcbcs0.addr_31_0);
     MAC_IO_WRITE32(pAd, RMAC_MAR1, rmac_mcbcs1.word);//clear rootap entry.
+    NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
 }
 
 
@@ -586,7 +591,6 @@ void insert_repeater_root_entry(
 
 		NdisZeroMemory(&rmac_mcbcs0, sizeof(RMAC_MAR0_STRUC));
 		rmac_mcbcs0.addr_31_0 = pAddr[0] + (pAddr[1] << 8) +(pAddr[2] << 16) +(pAddr[3] << 24);
-		MAC_IO_WRITE32(pAd, RMAC_MAR0, rmac_mcbcs0.addr_31_0);
 
 		NdisZeroMemory(&rmac_mcbcs1, sizeof(RMAC_MAR1_STRUC));
 		rmac_mcbcs1.field.addr_39_32 = pAddr[4];
@@ -605,7 +609,11 @@ void insert_repeater_root_entry(
             rmac_mcbcs1.field.multicast_addr_index = ReptCliIdx;//start from idx 40
         }
 #endif
+		/* LV-WR01M: the two writes of one address under the lock (nests) */
+		NdisAcquireSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+		MAC_IO_WRITE32(pAd, RMAC_MAR0, rmac_mcbcs0.addr_31_0);
 		MAC_IO_WRITE32(pAd, RMAC_MAR1, rmac_mcbcs1.word);
+		NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
 	}
 }
 #endif /* MAC_REPEATER_SUPPORT */

@@ -35,6 +35,8 @@ typedef struct {
 /* tls_read: nada chegou ainda (prazo do socket, SO_RCVTIMEO); o que veio
  * de um registro incompleto fica guardado e a proxima chamada continua */
 #define TLS_AGAIN (-2)
+/* tls_read: the server closed the connection (end of the TCP stream or close_notify) */
+#define TLS_CLOSED (-3)
 
 /* handshake bloqueante sobre um socket ja conectado; deadline em x_now().
  * Devolve 0 ou uma mensagem de erro curta. */
@@ -43,7 +45,7 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
                           const uint8_t cert_key[32], long deadline);
 int  tls_write(tls_conn *c, const uint8_t *d, size_t n); /* 0 ou -1 */
 /* le ate n bytes de dados; 0 = registro so de controle (nao e fim);
- * TLS_AGAIN = prazo do socket sem registro completo; -1 = conexao acabou ou erro */
+ * TLS_AGAIN = prazo do socket sem registro completo; TLS_CLOSED or -1 (error) = conexao acabou */
 long tls_read(tls_conn *c, uint8_t *out, size_t n);
 static inline int tls_pending(const tls_conn *c) { return c->pos < c->len; }
 

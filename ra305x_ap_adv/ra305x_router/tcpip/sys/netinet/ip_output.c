@@ -529,7 +529,7 @@ sendit:
 	dst = (struct sockaddr_in *)state.dst;
 	if (error) {
 		/* mbuf is already reclaimed in ipsec4_output. */
-		m0 = NULL;
+		m0 = m = NULL;
 		switch (error) {
 		case EHOSTUNREACH:
 		case ENETUNREACH:
@@ -983,7 +983,9 @@ done:
 #endif /* IPSEC */
 	return (error);
 bad:
-	m_freem(m0);
+	/* not m0: ip_insertoptions() may prepend an mbuf and the filter's m_pullup() may
+	 * replace the head, which frees the old one */
+	m_freem(m);
 	goto done;
 }
 

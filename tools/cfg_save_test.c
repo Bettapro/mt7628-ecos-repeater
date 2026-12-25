@@ -21,6 +21,11 @@
 /* CONSTANTS */
 /* TYPES */
 
+/* any string key with an index: stands for CFG_LAN_DHCPD_DLEASE */
+#ifndef CFG_LAN_DHCPD_DLEASE
+#define CFG_LAN_DHCPD_DLEASE ((int)CFG_ID_(2, 8, 3, 0))
+#endif
+
 #define CFG_LOCK() (void)0
 #define CFG_UNLOCK() (void)0
 #define cfg_log(...) (void)0
@@ -154,7 +159,7 @@ static void *boot_malloc(size_t n)
 
 /* ---- configuration state of cfg_prof.c ---- */
 static cfgobj_list cfg_list, cfg_list_boot;
-static unsigned int cfg_data[2048];
+static unsigned int cfg_data[0x6800 / 4];	/* CFG_OBJ_SIZE of cfg_id.h */
 #define CFG_OBJ_SIZE sizeof(cfg_data)
 #define CFG_ERANGE (-3)
 static struct cfg_flash_t cfg_flash;
@@ -229,7 +234,7 @@ static void set_values(int gen)
 /* ---- device ---- */
 struct state {
 	unsigned char flash[0x200000];
-	unsigned int data[2048];
+	unsigned int data[0x6800 / 4];
 	cfgobj_list list;
 	struct cfg_flash_t pos;
 	int from_backup, erase_nobak, update_cnt, state_cnt, keep_off, keep_len;
@@ -564,6 +569,86 @@ static void sweep_repair(void)
 	}
 }
 
+/* BN128: a list too large for the window loses the saved leases in flash, never in RAM, and
+ * only them; too large without them: refused, the flash untouched. */
+#define BIG_VAL 252
+#define BIG_KEY(i) ((int)CFG_ID_(2, 9, 3, (i) + 1))
+#define LEASE(i) (CFG_LAN_DHCPD_DLEASE + (i))
+static unsigned int *put_string(unsigned int *w, int key, int len, int fill)
+{
+	*w++ = key; *w++ = len;
+	memset(w, 0, len);
+	memset(w, fill, len - 1);
+	return w + len / 4;
+}
+/* settings objects, then leases, then one more setting after them */
+static void set_large(int settings, int leases)
+{
+	unsigned int *w = cfg_data;
+	int i;
+
+	memset(cfg_data, 0, sizeof(cfg_data));
+	*w++ = CFG_ID_HEADER; *w++ = 4; *w++ = CFG_HEADER_MAGIC;
+	for (i = 1; i <= leases; i++)
+		w = put_string(w, LEASE(i), 80, 'L');
+	for (i = 0; i < settings; i++)
+		w = put_string(w, BIG_KEY(i), BIG_VAL, 'a' + i % 26);
+	*w++ = CFG_ID_CHKSUM; *w++ = 4; *w++ = 0;
+	*w = CFG_ID_END;
+	cfg_list.head = (cfgobj *)cfg_data;
+	cfg_list.len = (char *)w - (char *)cfg_data;
+	cfg_list.num = settings + leases + 2;
+	cfg_update_cnt = 1;
+}
+static int count(int settings, int leases)
+{
+	int i, n = 0;
+
+	for (i = 0; i < settings; i++) {
+		cfgobj *p = cfg_find((char *)cfg_list.head, cfg_list.len, BIG_KEY(i));
+		assert(p && p->len == BIG_VAL && ((char *)(p + 1))[BIG_VAL - 2] == 'a' + i % 26);
+	}
+	for (i = 1; i <= leases; i++)
+		if (cfg_find((char *)cfg_list.head, cfg_list.len, LEASE(i)))
+			n++;
+	return n;
+}
+static void check_full_with_leases(void)
+{
+	static unsigned char before[sizeof(flashmem)];
+	int settings = 70, leases = 64, len;	/* 18.2 KB of settings, 5.6 KB of leases, window 20 KB */
+
+	/* fits with the leases: they are saved */
+	factory();
+	set_large(10, leases);
+	assert(CFG_save_user() == 0);
+	assert(boot() != -1 && count(10, leases) == leases);
+
+	factory();
+	set_large(settings, leases);
+	len = cfg_list.len;
+	assert(len > (int)flsh_cfg_sz);
+	assert(CFG_save_user() == 0 && !cfg_update_cnt);
+	/* RAM keeps them */
+	assert(cfg_list.len == len && count(settings, leases) == leases);
+	boot();
+	assert(cfg_from_backup == 0 && count(settings, leases) == 0);
+	assert(cfg_find((char *)cfg_list.head, cfg_list.len, CFG_ID_CHKSUM));
+
+	/* too large without leases: an error, nothing written */
+	factory();
+	set_large(10, 0);
+	assert(CFG_save_user() == 0);
+	memcpy(before, flashmem, sizeof(flashmem));
+	ops = 0;
+	set_large(80, leases);
+	assert(CFG_save_user() != 0 && ops == 0 && cfg_update_cnt);
+	assert(!memcmp(before, flashmem, sizeof(flashmem)));
+	set_large(80, 0);
+	assert(CFG_save_user() != 0 && ops == 0);
+	assert(boot() != -1 && count(10, 0) == 0);
+}
+
 int main(void)
 {
 	static struct state start, after;
@@ -575,6 +660,7 @@ int main(void)
 		FlshParm.block[s] = 64;
 
 	check_record();
+	check_full_with_leases();
 	check_no_chksum();
 	check_not_blank();
 

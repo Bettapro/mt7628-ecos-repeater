@@ -384,9 +384,13 @@ static void mon_main(void)
 			{
 				NAT_flush(wancmd);
 				{
-					/* port forwarding from the tunnel and between the NAT networks
-					 * does not need the uplink (init/port_fwd.c) */
+					/* after a lost lease the bridge setup keeps running: the
+					 * translation of its NAT networks comes back at once
+					 * (init/net_extra.c), as does the port forwarding, which does
+					 * not need the uplink either (init/port_fwd.c) */
+					extern void net_extra_nat_restore(void);
 					extern void pf_nat_resync(void);
+					net_extra_nat_restore();
 					pf_nat_resync();
 				}
 			}

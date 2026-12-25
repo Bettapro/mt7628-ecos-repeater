@@ -229,6 +229,7 @@ typedef union _LED_ENHANCE {
 VOID AndesCtrlInit(struct _RTMP_ADAPTER *pAd);
 VOID AndesCtrlExit(struct _RTMP_ADAPTER *pAd);
 INT32 AndesSendCmdMsg(struct _RTMP_ADAPTER *pAd, struct cmd_msg *msg);
+INT32 AndesDequeueAndKickOutCmdMsgs(struct _RTMP_ADAPTER *pAd);
 BOOLEAN IsInbandCmdProcessing(struct _RTMP_ADAPTER *pAd);
 VOID AndesCmdMsgBh(unsigned long param);
 INT32 UsbRxCmdMsgSubmit(struct _RTMP_ADAPTER *pAd);

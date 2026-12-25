@@ -25,12 +25,13 @@ GROUPS = (
     'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'ramboot_busy', 'dhcp', 'wg', 'mdns',
     'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
     'cmd_boot', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'port_fwd_nat', 'static_rt', 'group', 'cfg_restore',
-    'cfg_state', 'cfg_list', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'time_server', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
-    'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
-    'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'dialup',
+    'cfg_state', 'cfg_list', 'cfg_names', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'time_server', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
+    'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
+    'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'ap_forward', 'dhcpd_offer', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
+    'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -175,13 +176,21 @@ for rules_begin in ('void CGI_fw_apply(http_req *req)\n{', 'static int pf_apply_
     implementation += '\n' + source[rules_at:source.index('\n}\n', rules_at) + 3]
 state_start = source.index('static void device_state_interfaces(http_req *req)')
 implementation += '\n' + source[state_start:source.index('\n}\n', state_start) + 3]
-constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed', 'CFG_del'})
+constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed', 'CFG_del', 'CFG_revision'})
 defines = '#define CFG_NO_EVENT 999\n' + ''.join(f'#define {name} {i+1}\n' for i, name in enumerate(constants))
 harness = (repo / 'tools/wifi_ui_test.c').read_text()
 pool_parse = (repo / 'ra305x_ap_adv/ra305x_router/init/net_extra.c').read_bytes().decode('latin1').replace('\r\n', '\n')
 rescue_net = re.search(r'^static const int ip_ids\[.*?;\n', pool_parse, re.M).group(0) + re.search(r'^int net_extra_rescue_net_in\(.*?\n\}\n', pool_parse, re.S | re.M).group(0)
+net_dns = f'#include "{repo}/ra305x_ap_adv/ra305x_router/include/net_extra.h"\n' + ''.join(re.search(rf'^{sig}\(.*?\n\}}\n', pool_parse, re.S | re.M).group(0) for sig in (
+    'static int has', 'int net_extra_wg_parse', 'int net_extra_dns_parse', 'static int in_range', r'const char \*net_extra_dns_refused'))
 pool_parse = re.search(r'^int net_extra_pool_parse\(.*?\n\}\n', pool_parse, re.S | re.M).group(0)
-harness = defines + harness.replace('/* IMPLEMENTATION */', implementation).replace('/* RESCUE_NET */', rescue_net).replace('/* POOL_PARSE */', '#include <ipv4_strict.h>\n' + pool_parse)
+# the request structure and request_init of the web server
+web_h = (repo / 'ra305x_ap_adv/ra305x_router/httpd/include/http_proc.h').read_bytes().decode('latin1').replace('\r\n', '\n')
+web_c = (repo / 'ra305x_ap_adv/ra305x_router/httpd/src/httpd.c').read_bytes().decode('latin1').replace('\r\n', '\n')
+web_types = web_h[web_h.index('#define METHOD_GET 1'):web_h.index('struct listen_sock{')]
+web_init = re.search(r'^static void request_init\(http_req \*req\)\n\{.*?^\}\n', web_c, re.S | re.M).group(0)
+harness = harness.replace('/* HTTP_REQ */', web_types + web_init)
+harness = defines + harness.replace('/* IMPLEMENTATION */', implementation).replace('/* RESCUE_NET */', rescue_net).replace('/* POOL_PARSE */', '#include <ipv4_strict.h>\n' + pool_parse + net_dns)
 with tempfile.TemporaryDirectory(prefix='tomada-wifi-tests-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
@@ -641,6 +650,10 @@ with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     ser_first = cp[cp.index('/* a serial byte is in c'):cp.index('fd_client = accept(')]
     assert 'if (FD_ISSET( ser0, &rd_res ))' in ser_first and 'FD_ZERO(&rd_res);' in ser_first and 'FD_SET(ser0, &rd_res);' in ser_first, 'a serial byte is not overwritten by the telnet client'
     assert cp.index('esc = console_esc_feed(&esc_state, c);') < cp.index('switch (c) {\n        	case 0x8:') and 'esc_f1' not in cp, 'the escape state is fed every console byte'
+    assert re.search(r'telnet_iac_reset\(&telnet_iac\);\s*\{[^}]*telnet_write\(offer, telnet_option_offer\(&telnet_iac, offer\)\);\s*\}\s*telnet_write\(userName', cp), 'the echo is offered at connection, before the first prompt'
+    assert 'if (telnet_echo_on(&telnet_iac))' in cp and 'telnet_echo_bytes(' in cp and 'isEACOMode' not in cp, 'echo only when the client accepted it'
+    drv = (repo / 'ra305x_drivers/Jedi_7628/embedded/os/ecos/ap_ioctl.c').read_bytes().decode('latin1')
+    assert 'r->rx_drops = pAd->ApCfg.MBSSID[0].RxDropCount;' in drv and 'r->entries = pAd->MacTab.Size;' in drv, 'ra0 drops and radio entries for the hourly line'
     print('PASS: source assertions, telnet closes after 3 wrong passwords')
 
 # Routed networks and isolation rules (init/net_extra.c)
@@ -649,6 +662,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-net-tests-') as temp:
     run('net_extra', ['gcc', '-std=gnu99', '-DNET_EXTRA_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/net_extra_test.c')], check=True)
     run('net_extra', [str(binary)], check=True, stdout=subprocess.PIPE)
     print('PASS: routed networks, address parsing and isolation rules (reach list, Internet, device access, via WireGuard, network 1 in bridge setups)')
+    print('PASS: tunnel address /32 and /31 (wg0 as written, /24 for rules and forwarded packets)')
 
 # Traffic rules (init/fw_rules.c): parsing, checks and the IPFilter lines
 with tempfile.TemporaryDirectory(prefix='tomada-fw-rules-') as temp:
@@ -863,6 +877,47 @@ with tempfile.TemporaryDirectory(prefix='tomada-cfg-list-') as temp:
                      '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('cfg_list', [str(binary)], check=True)
 
+# BS137: every setting a backup can hold has a name that reads back, static routes included
+names_c = c_function(cfgl_text, 'static int cfg_name_id(const char *var, int len)\n{')
+names_c += c_function(cfgl_text, 'int CFG_str2id(char * var)\n{') + c_function(cfgl_text, 'char * CFG_id2str(int id)\n{')
+table_c = source_of('cfg/cfg_data.c')
+table_c = table_c[table_c.index('struct cfgid_str_t cfgid_str_table[]='):]
+with tempfile.TemporaryDirectory(prefix='tomada-cfg-names-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    for header in ('cfg_id.h', 'static_rt.h', 'ipv4_strict.h'):
+        (Path(temp) / header).write_bytes((router / 'include' / header).read_bytes())
+    harness_c = (repo / 'tools/cfg_names_test.c').read_text()
+    for mark, part in (('TABLE', table_c),
+                       ('CONSTANTS', '\n'.join([cfg_define('include/cfg_def.h', 'CFG_PROFILE_HEADER_LEN'), cfg_define('cfg/cfg_prof.c', 'CFG_ID_END')])),
+                       ('TYPES', cfg_cut(cfgl_text, 'typedef struct cfgobj_t', 'extern char _binary_profile_txt_start')),
+                       ('CODE', c_function(cfgl_text, 'cfgobj * cfg_find( char * from, int len, int cid)')
+                                + c_function(cfgl_text, 'int cfg_del(int id, int adj)\n{')
+                                + 'int CFG_del(int id) { return cfg_del(id, 1); }\n'
+                                + c_function(cfgl_text, 'static int cfg_set(int id, void *val, int event)\n{')
+                                + 'int CFG_set(int id, void *val);\n'
+                                + c_function(cfgl_text, 'static int cid_ok(int id)\n{')
+                                + names_c
+                                + c_function(cfgl_text, 'static int cfg_is_state_key(unsigned int cid)\n{')
+                                + c_function(cfgl_text, 'unsigned int CFG_revision(void)\n{')
+                                + c_function(cfgl_text, 'int CFG_write_prof(char * file, int max)\n{')
+                                + c_function(cfgl_text, 'int CFG_read_prof(char * file, int size)\n{'))):
+        assert harness_c.count('/* %s */\n' % mark) == 1, mark
+        harness_c = harness_c.replace('/* %s */\n' % mark, part + '\n')
+    cfile.write_bytes(harness_c.encode('latin1'))
+    # no -Wall: the extracted SDK code casts between pointers and unsigned int
+    run('cfg_names', ['gcc', '-m32', '-std=gnu99', '-O1', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
+                      '-fno-sanitize-recover=all', '-DSTATIC_RT_HOST_TEST', '-I', temp, f'-I{router}/init', str(cfile),
+                      str(router / 'init/static_rt.c'), '-o', str(binary)], check=True)
+    run('cfg_names', [str(binary)], check=True)
+
+# BU139: every handler that saves checks the revision of the page first, and httpd reads it
+for name in re.findall(r'^void (CGI_[a-z_]+_apply)\(http_req \*req\)', source, re.M):
+    if name != 'CGI_firmware_apply':
+        body = c_function(source.replace('\r\n', '\n'), 'void %s(http_req *req)\n{' % name)
+        assert re.search(r'POST required[^\n]*\n\s*if \(cfg_page_stale\(req\)\) return;', body), name + ': stale page not refused'
+assert 'strncasecmp(line, "X-Settings-Rev:", 15) == 0' in source_of('httpd/src/httpd.c') and 'req->settings_rev = cp;' in source_of('httpd/src/httpd.c')
+
 # BS129/BS106: the factory block has a size limit, a refused CFG_set is reported by CFG_read_prof,
 # and the backup is formatted from a copy of the list
 CFG_EXTRA_C = r'''
@@ -901,6 +956,10 @@ static void flsh_write(unsigned int off, unsigned int buf, int len) { (void)off;
 static int CFG_set(int id, void *v) { (void)id; (void)v; return set_rc; }
 static int CFG_str2id(char *v) { return !strcmp(v, "S") ? 0x201 : !strcmp(v, "N") ? 0x101 : !strcmp(v, "A") ? 0x301 : !strcmp(v, "M") ? 0x401 : 0; }
 static char *CFG_id2str(int id) { (void)id; return (char *)"S"; }
+#define RT_ROUTES_MAX 16
+#define CFG_RT_ENTRY 0x501
+struct rt_route { int on; };
+static int rt_entry_parse(const char *e, struct rt_route *r) { (void)e; (void)r; return -1; }
 /* IMPLEMENTATION */
 int main(void)
 {
@@ -992,6 +1051,21 @@ with tempfile.TemporaryDirectory(prefix='tomada-tcp-orphan-') as temp:
 with tempfile.TemporaryDirectory(prefix='tomada-wg-time-tests-') as temp:
     binary = Path(temp) / 'wg_time_test'
     run('wg_time', ['gcc', '-std=gnu99', '-Wall', '-o', str(binary), str(repo / 'tools/wg_time_test.c')], check=True)
+    run('wg_time', [str(binary)], check=True)
+
+# WireGuard: the time from the WSS server's Date where NTP is blocked (wg/wg_ecos.c, tools/wg_server_time_test.c)
+wg_srv_src = source_of('wg/wg_ecos.c')
+wg_srv_parts = '\n'.join([re.search(r'^#define WSS_SNTP_TRIES.*$', wg_srv_src, re.M).group(0),
+    c_function(wg_srv_src, 'static int sntp_ask('), c_function(wg_srv_src, 'static int sntp_sync(int feed_wd)'),
+    c_function(wg_srv_src, 'unsigned long wg_ecos_unix_time(int sync)'), c_function(wg_srv_src, 'static void timestamp('),
+    c_function(wg_srv_src, 'static void server_time('), c_function(wg_srv_src, 'static int wss_connect(void)\n{'),
+    'static void boot_wait(void)\n{\nconst char *host = "peer.example";\nuint8_t ip[4];\nint tries;\n'
+    + cfg_cut(wg_srv_src, 'set_status(WG_CLOCK, "Waiting', 'memset(&peer_addr, 0, sizeof peer_addr);\n\tpeer_addr.sin_len = sizeof peer_addr;\n\tpeer_addr.sin_family') + '}\n'])
+with tempfile.TemporaryDirectory(prefix='tomada-wg-server-time-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/wg_server_time_test.c').read_text().replace('/* IMPLEMENTATION */', wg_srv_parts))
+    run('wg_time', ['gcc', '-std=gnu99', '-Wall', '-Wno-unused', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/wg', str(cfile), '-o', str(binary)], check=True)
     run('wg_time', [str(binary)], check=True)
 
 # time budget of one SNTP attempt (wg/wg_sntp_budget.h)
@@ -1104,8 +1178,10 @@ assert 'memset(off_now, 0, sizeof off_now);' in c_function(sched_src, 'void sche
 wstart = c_function(source_of('init/lan_start.c'), 'int Wireless_start()')
 assert wstart.index('net_extra_apply();') < wstart.index('sched_net_reset();') < wstart.index('return 0;'), 'Wireless_start forgets the schedule state at its end'
 policy = c_function(source_of('init/net_extra.c'), 'static void policy_setup(')
+assert 'net_extra_wg_net(&env->wg_ip, &env->wg_mask);' in source_of('init/fw_rules.c') and 'net_extra_wg_parse(v, &env->wg_ip, &wg_mask) >= 0' in source_of('init/port_fwd.c'), 'traffic rules and port forwarding know a /31 or /32 tunnel address'
 assert 'memset(src, 0, sizeof src)' in policy and 'memcpy(wg_src_ifp, src, sizeof wg_src_ifp)' in policy and 'wg_src_eth = eth_ifp;' in policy
-assert 'ip_policy_nexthop = any ? policy_nexthop : NULL;' in policy and policy.count('ip_policy_nexthop = NULL;') == 1, 'policy routing off when no network goes via WireGuard'
+assert 'ip_policy_nexthop = any ? policy_nexthop : NULL;' in policy and 'ip_policy_nexthop = NULL;' not in policy, 'policy routing off only when no network goes via WireGuard'
+assert 'net_extra_upstream_check();\n\t\tnet_extra_dns_refresh();' in source_of('init/wan_start.c'), 'a new WAN address: DNS of the NAT networks chosen again'
 lan_changed = c_function(source_of('init/net_extra.c'), 'void net_extra_lan_changed(void)')
 assert lan_changed.count('splimp()') == 2 and lan_changed.count('flush_fcache();') == 2 and lan_changed.count('splx(s);') == 2 and 'CFG_get(CFG_FW_EN, &val);' in lan_changed, 'firewall reload as in fw_rules_reload'
 assert 'static unsigned char btn_stack[8192];' in source_of('init/btn_func.c')
@@ -1226,9 +1302,16 @@ with tempfile.TemporaryDirectory(prefix='tomada-login-limit-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     code = c_function(limit_src, 'int auth_host_is_local(const char *host)') + limit_impl + c_function(limit_src, 'int auth_check( http_req *req)')
-    cfile.write_bytes((repo / 'tools/login_limit_test.c').read_text().replace('/* IMPLEMENTATION */', code).encode('latin1'))
+    b64 = source_of('lib/base64.c')
+    b64_at = b64.index('base64_decode (char *src, char *target, size_t targsize)')
+    b64_code = (b64[b64.index('static const char Base64[]'):b64.index("Pad64 = '=';") + len("Pad64 = '=';")] + '\nstatic int\n'
+                + b64[b64_at:b64.index('\n}\n', b64_at) + 3])
+    cfile.write_bytes((repo / 'tools/login_limit_test.c').read_text().replace('/* BASE64 */', b64_code).replace('/* IMPLEMENTATION */', code).encode('latin1'))
     run('login_limit', ['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('login_limit', [str(binary)], check=True)
+    # again as plain code: the sanitizers lay the stack out differently, and test_bad_header reads what a login left on it
+    run('login_limit', ['gcc', '-std=gnu99', '-w', '-O0', str(cfile), '-o', str(binary)], check=True)
+    run('login_limit', [str(binary)], check=True, stdout=subprocess.DEVNULL)
 
 # The life of a group command, the two ends possibly on different firmware
 cmd_src = source_of('init/group.c')
@@ -1443,6 +1526,33 @@ with tempfile.TemporaryDirectory(prefix='tomada-http-post-') as temp:
     cfile.write_text((repo / 'tools/http_post_test.c').read_text().replace('/* IMPLEMENTATION */', impl))
     run('http_post', ['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('http_post', [str(binary)], check=True)
+
+# 3.6.27: the whole request path (request_init, headers, body, cfg_page_stale) over a request filled with 0xdeadbeef
+def c_definition(text, name):
+    found = re.search(rf'^(?:static )?[A-Za-z_][\w \*]*?\b{name}\s*\([^;{{]*\)[ \t]*\n\{{.*?^\}}\n', text, re.S | re.M)
+    assert found, f'http_request: {name} not found, update the cut in tools/test_wifi_ui.py'
+    return found.group(0)
+
+web_c = source_of('httpd/src/httpd.c')
+web_types = cut_between(source_of('httpd/include/http_proc.h'), '#define METHOD_GET 1', 'struct listen_sock{', 'http_request types')
+web_code = ''.join(re.search(rf'^#define\s+{name}\s+(?:\([^)\n]*\)|\S+)', web_c, re.M).group(0) + '\n' for name in (
+    'HTTPD_HEADER_MAX', 'HTTPD_HEADER_TICKS', 'HTTPD_BODY_TICKS_BASE', 'HTTPD_BODY_BYTES_PER_TICK', 'HTTPD_DRAIN_TICKS'))
+web_code += c_definition(source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'cfg_page_stale')
+web_code += ''.join(c_definition(source_of('init/httpd_config.c'), name) for name in ('content_alloc', 'add_to_content', 'free_request'))
+web_code += ''.join(c_definition(web_c, name) for name in (
+    'request_init', 'get_request_line', 'add_to_buf', 'get_method_str', 'hexit', 'strdecode', 'de_dotdot',
+    'http_url_host_is', 'http_same_origin', 'http_accepts_gzip'))
+web_handle = c_definition(web_c, 'handle_request')
+assert web_handle.count('req = &request;\n') == 1, 'http_request: the fill goes before anything touches the request'
+web_code += web_handle.replace('req = &request;\n', 'req = &request;\n\tfill(req, sizeof *req);\n')
+with tempfile.TemporaryDirectory(prefix='tomada-http-request-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    test_code = (repo / 'tools/httpd_request_test.c').read_text().replace('/* HTTP_TYPES */', web_types)
+    test_code = test_code.replace('/* IMPLEMENTATION */', 'static time_t tdate_parse(char *s) { (void)s; return (time_t)-1; }\n' + web_code)
+    cfile.write_bytes(test_code.encode('latin1'))
+    run('http_request', ['gcc', '-std=gnu99', '-w', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('http_request', [str(binary)], check=True)
 assert 'if (req->method == METHOD_POST && !http_post_unlocked(req)) {\n\t\tgroup_cfg_lock();\n\t\tdo_file(req);\n\t\tgroup_cfg_unlock();' in httpd_b, 'slow read-only POSTs only run without the lock'
 assert 'CMD_PAGE) && req->method' not in httpd_b and 'CGI_do_cmd(req);' not in c_function(diag, 'int\tcgiFileMiss(http_req *req)'), 'the legacy CMD page is gone'
 cgifunc = c_function(diag, 'char *cgiFunc(webpage_entry* fileptr, http_req *req)')
@@ -1502,6 +1612,39 @@ with tempfile.TemporaryDirectory(prefix='tomada-dhcpc-link-') as temp:
     run('dhcpc_link', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('dhcpc_link', [str(binary)], check=True)
 assert dhcpc_src.count('ifr_link_check(') == 2, 'every link test goes through dhcpc_link_check'
+# cable uplink: the DHCP client follows the Ethernet link; a renewal by hand keeps the lease
+with tempfile.TemporaryDirectory(prefix='tomada-dhcpc-uplink-') as temp:
+    binary = Path(temp) / 'dhcpc_uplink_test'
+    cfile = Path(temp) / 'dhcpc_uplink_test.c'
+    cfile.write_text((repo / 'tools/dhcpc_uplink_test.c').read_text().replace('/* IMPLEMENTATION */',
+        c_function(dhcpc_src, 'static int dhcpc_link_check(char *ifn)') + c_function(dhcpc_src, 'void do_dhcpc(dhcpc_if *difp)')
+        + c_function(dhcpc_src, 'static void free_dhcpc(') + dhcpc_src[dhcpc_src.index('/* Cable uplink (bridge without'):]))
+    run('dhcpc_uplink', ['gcc', '-std=gnu99', '-Wno-int-to-pointer-cast', '-Wno-pointer-to-int-cast', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('dhcpc_uplink', [str(binary)], check=True)
+
+# a packet too big for WireGuard is answered with "fragmentation needed"
+with tempfile.TemporaryDirectory(prefix='tomada-ip-forward-') as temp:
+    binary = Path(temp) / 'ip_forward_test'
+    cfile = Path(temp) / 'ip_forward_test.c'
+    cfile.write_text((repo / 'tools/ip_forward_test.c').read_text().replace('/* IMPLEMENTATION */',
+        'static void\n' + c_function(source_of('tcpip/sys/netinet/ip_input.c'), 'ip_forward(m, srcrt)\n\tstruct mbuf *m;')))
+    run('ip_forward', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('ip_forward', [str(binary)], check=True)
+
+# route flushes under the network lock; a default route already there is replaced
+with tempfile.TemporaryDirectory(prefix='tomada-net-rt-flush-') as temp:
+    binary = Path(temp) / 'net_rt_flush_test'
+    cfile = Path(temp) / 'net_rt_flush_test.c'
+    rt_src = source_of('lib/net_rt.c')
+    cfile.write_text((repo / 'tools/net_rt_flush_test.c').read_text().replace('/* IMPLEMENTATION */', ''.join(
+        c_function(rt_src, s) for s in ('cyg_bool_t RT_set_default(', 'static int ifprt_delete( struct radix_node *rn, void *ifp )\n{',
+        'void RT_ifp_flush(char *ifname)\n{', 'static int ifart_delete(', 'void RT_ifa_flush(unsigned int ipaddr)\n{',
+        'static int staticrt_delete( struct radix_node *rn, void *vifp )\n{', 'void RT_staticrt_flush(void)\n{'))))
+    run('net_rt_flush', ['gcc', '-std=gnu99', '-include', 'stddef.h', '-Wno-incompatible-pointer-types', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('net_rt_flush', [str(binary)], check=True)
+lan_w, wan_w = source_of('init/lan_start.c'), source_of('init/wan_start.c')
+assert 'RT_set_default(LAN_NAME, primary_lan_ip_set.gw_ip)' in lan_w and 'RT_set_default(primary_wan_ip_set[i].ifname, primary_wan_ip_set[i].gw_ip)' in wan_w, 'a new gateway replaces the old default route'
+
 eth_close = c_function((repo / 'ra305x_drivers/eth_ra305x/if_ra305x.c').read_text(encoding='latin-1'), 'void ra305x_close(void)')
 assert eth_close.index('~(RAFE_PDMA_TX_DMA_EN | RAFE_PDMA_RX_DMA_EN)') < eth_close.index('RAFE_PDMA_RX_DMA_BUSY') < eth_close.index('rxctrl_free('), 'the DMA is idle before its buffers are freed'
 assert re.search(r'#define DHCPC_LEASE_MAX_S\s+\(0x7fffffffUL / 100\)', dhcpc_src) and 'if (tag > DHCPC_LEASE_MAX_S)' in dhcpc_src
@@ -2214,6 +2357,7 @@ dhcpd_parts = [
     # its int * list holds pointers: typed as such for a 64-bit host
     c_function((repo / 'ra305x_ap_adv/ra305x_router/lib/lib_util.c').read_bytes().decode('latin1').replace('\r\n', '\n'),
                'int str2arglist(char *buf, int *list, char c, int max)\n{').replace('int *list', 'char **list'),
+    re.search(r'^struct saved_leases \{[^\n]*\n', dynamic_c, re.M).group(0),
     c_function(dynamic_c, 'static void dleases2cfg('),
     c_function(dynamic_c, 'void DHCPD_WriteDynLeases('),
     c_function(dynamic_c, 'void DHCPD_LoadDynLeases('),
@@ -2236,6 +2380,8 @@ dhcps_assign_parts = [c_function(dhcps_c, s) for s in (
     'static int ip_taken(', 'static int is_free(', 'static unsigned int mac_hash(', 'static struct lease *assign(')]
 dhcps_handle_parts = dhcps_assign_parts + [c_function(dhcps_c, s) for s in ('static void quarantine(', 'static void handle(')]
 for group, source in (
+        ('dhcps_dns', (repo / 'tools/dhcps_dns_test.c').read_text()
+            .replace('/* IMPLEMENTATION */', c_function(dhcps_c, 'void DHCPS_net_set_dns('))),
         ('dhcpd_msg', (repo / 'tools/dhcpd_msg_test.c').read_text()
             .replace('/* IMPLEMENTATION */', '\n'.join(dhcpd_parts))
             .replace('/* SEND_ACK */', c_function(dhcpd_c, 'int send_ack(struct dhcpInfo *oldpacketinfo, struct in_addr yiaddr)\n{'))),
@@ -2824,6 +2970,69 @@ assert '>= MAC_TABLE_AGEOUT_TIME' not in rept_ap.split('if (pEntry->bReptCli)', 
 assert re.search(r'CFG_get_mac\(0, mac\);\s*COPY_MAC_ADDR\(pAd->ApCfg\.BridgeAddress, mac\);', rept_apcli)
 print('PASS: the age-out of the repeater entries spares the unit own address')
 
+# "one MAC per client" uplink: an entry that did not connect to the main router is tried again
+rept_retry_parts = ''.join(c_function(drv_source(f), s) for f, s in (
+    ('ap/ap_repeater.c', 'REPEATER_CLIENT_ENTRY *RTMPLookupRepeaterCliEntry('), ('ap/ap_repeater.c', 'VOID RTMPInsertRepeaterEntry('),
+    ('ap/ap_repeater.c', 'VOID RTMPRemoveRepeaterEntry('), ('ap/ap_repeater.c', 'VOID RTMPRepeaterRetryCheck('),
+    ('ap/ap_repeater.c', 'VOID RTMPRepeaterRefused(')))
+rept_ctrl = drv_source('ap/apcli_ctrl.c')
+for name in ('ApCliCtrlProbeRspAction', 'ApCliCtrlAuthReqTimeoutAction', 'ApCliCtrlPeerDeAssocReqAction'):
+    rept_retry_parts += c_function(rept_ctrl[rept_ctrl.rindex(f'static VOID {name}('):], f'static VOID {name}(')
+# the part of ApCliLinkUp that marks an entry connected
+rept_link_from = 'tr_tb_set_mcast_entry(pAd, APCLI_MCAST_WCID(ifIndex), pMacEntry->wdev);\n#endif /* MULTI_APCLI_SUPPORT */\n#ifdef MAC_REPEATER_SUPPORT\n'
+rept_link_up = cut_between(drv_source('ap/ap_apcli.c'), rept_link_from, '\t\t\t\tpMacEntry->bReptCli = TRUE;', 'repeater entry marked connected')[len(rept_link_from):]
+with tempfile.TemporaryDirectory(prefix='tomada-rept-retry-') as temp:
+    cfile = Path(temp) / 'rept_retry_test.c'
+    binary = Path(temp) / 'rept_retry_test'
+    cfile.write_bytes((repo / 'tools/rept_retry_test.c').read_text().replace('/* IMPLEMENTATION */', rept_retry_parts)
+                      .replace('/* LINK_UP */', rept_link_up).encode('latin1'))
+    run('rept_retry', ['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-sign', '-Wno-unused-but-set-variable', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{drv}/include', str(cfile), '-o', str(binary)], check=True)
+    run('rept_retry', [str(binary)], check=True)
+# called every second, for an uplink that is switched on; the new attempts do not repeat the timeout lines
+assert re.search(r'if \(\(pAd->ApCfg\.bMACRepeaterEn\) && \(pApCliEntry->Enable\)\)\s*\{(?:(?!#endif).)*\n\t\t\tRTMPRepeaterRetryCheck\(pAd, index\);\n\t\t\}\n#endif', monitor, re.S), 'new attempts of the repeater entries'
+for rel in ('ap/apcli_auth.c', 'ap/apcli_assoc.c'):
+    assert '(pRepeaterCliEntry->CliRetry ? DBG_LVL_TRACE : DBG_LVL_ERROR)' in drv_source(rel)
+
+# "one MAC per client" uplink: 24 entries, their index never leaves the two tables
+def drv_function(rel, signature):
+    text = drv_source(rel)
+    return c_function(text[text.rindex(signature):], signature)
+
+rept_asic = (repo / 'ra305x_drivers/Jedi_7628/hw_ctrl/cmm_asic_mt.c').read_bytes().decode('latin1')
+rept_asic = c_function(rept_asic, 'VOID MtAsicRemoveRepeaterEntry(') + c_function(rept_asic, 'void insert_repeater_root_entry(')
+rept_index_parts = drv_function('ap/apcli_auth.c', 'static VOID ApCliAuthTimeoutExt(') + drv_function('ap/apcli_assoc.c', 'static VOID ApCliAssocTimeoutExt(')
+for name in ('RTMPInsertRepeaterEntry', 'RTMPRemoveRepeaterEntry'):
+    rept_index_parts += drv_function('ap/ap_repeater.c', f'VOID {name}(')
+for name in ('ProbeRsp', 'AssocRsp', 'DisconnectReq', 'PeerDeAssocReq', 'DeAssoc', 'DeAuth'):
+    rept_index_parts += drv_function('ap/apcli_ctrl.c', f'static VOID ApCliCtrl{name}Action(')
+rept_wpa = re.findall(r'\n(\t+if \(CliIdx != 0xFF\)\n\t+\{\n\t+ifIndex = [^\n]+\n(?:[^\n{}]*\n)*?[^\n]*CliConnectState = 2;\n\t+\}\n)', drv_source('common/cmm_wpa.c'))
+assert len(rept_wpa) == 2, 'the two places of cmm_wpa.c that mark a repeater entry connected, update the cut in tools/test_wifi_ui.py'
+rept_frame = cut_between(drv_source('common/mlme.c'), '\tif (pAd->ApCfg.bMACRepeaterEn)\n\t{\n\t\tfor (CliIdx = 0; CliIdx < MAX_EXT_MAC_ADDR_SIZE; CliIdx++)',
+                         '#endif /* MAC_REPEATER_SUPPORT */', 'repeater index of a received frame')
+with tempfile.TemporaryDirectory(prefix='tomada-rept-index-') as temp:
+    cfile = Path(temp) / 'rept_index_test.c'
+    binary = Path(temp) / 'rept_index_test'
+    code = (repo / 'tools/rept_index_test.c').read_text()
+    for mark, part in (('ASIC', rept_asic), ('IMPLEMENTATION', rept_index_parts), ('WPA_PAIR', rept_wpa[0]), ('WPA_GROUP', rept_wpa[1]), ('FRAME', rept_frame)):
+        assert code.count(f'\n/* {mark} */\n') == 1, mark
+        code = code.replace(f'\n/* {mark} */\n', f'\n{part}\n')
+    cfile.write_bytes(code.encode('latin1'))
+    run('rept_index', ['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-sign', '-Wno-unused-but-set-variable', '-Wno-unused-variable', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{drv}/include', str(cfile), '-o', str(binary)], check=True)
+    run('rept_index', [str(binary)], check=True)
+# no file of the driver computes that index with another size (the "Copy of" files are not built)
+rept_coded = 0
+for path in sorted((repo / 'ra305x_drivers/Jedi_7628').rglob('*.c')):
+    if path.name.startswith('Copy of'):
+        continue
+    for line in path.read_bytes().decode('latin1').split('\n'):
+        decode = re.findall(r'-\s*64\s*\)\s*[/%]\s*(\w+)', line)
+        encode = re.search(r'\b64\s*\+[^;]*(CliIdx|LinkIdx|\bindex\b)', line)
+        if decode or encode:
+            assert set(decode) <= {'MAX_EXT_MAC_ADDR_SIZE'} and (not encode or 'MAX_EXT_MAC_ADDR_SIZE' in line), f'{path.name}: {line.strip()}'
+            rept_coded += 1
+assert rept_coded > 80
+print('PASS: every repeater index is computed with MAX_EXT_MAC_ADDR_SIZE')
+
 # cable on the network of the Wi-Fi uplink, muted ports, phones that change port: bridge.c built whole
 bridge_src = source_of('tcpip/sys/net/bridge.c')
 with tempfile.TemporaryDirectory(prefix='tomada-bridge-') as temp:
@@ -2892,7 +3101,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-lan-rescue-') as temp:
     lan_c, extra_c = source_of('init/lan_start.c'), source_of('init/net_extra.c')
     ids = re.search(r'static const int ip_ids\[.*?;\n', extra_c).group(0)
     (Path(temp) / 'lan_rescue_parts.h').write_text(ids + '\n'.join(c_function(extra_c, s) for s in (
-        'int net_extra_parse(', 'int net_extra_bridge_base(void)', 'int net_extra_routed(', 'int net_extra_ifnames(', 'int net_extra_same_range(', 'int net_extra_rescue_net_in(', 'int net_extra_rescue_net('))
+        'int net_extra_parse(', 'int net_extra_wg_parse(', 'int net_extra_bridge_base(void)', 'int net_extra_routed(', 'int net_extra_ifnames(', 'int net_extra_same_range(', 'int net_extra_rescue_net_in(', 'int net_extra_rescue_net('))
         + cut_between(lan_c, '/* Rescue address: SYS_RESCUE_IP', '/* health thread, every 30 s', 'rescue address') + c_function(lan_c, 'int lan_set_ip(void)'))
     run('lan_rescue', ['gcc', '-std=gnu99', '-w', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{temp}', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/lan_rescue_test.c')], check=True)
     run('lan_rescue', [str(binary)], check=True)
@@ -2946,6 +3155,46 @@ assert 'page = up ? 0 : mii_read_register(' in phy_watch, 'a port with link cost
 assert 'ra305x_mii_' not in phy_watch and 'ra305x_mii_' not in c_function(eth_c, 'static int ra305x_esw_setphymode('), 'MDIO shared with the alarm: only with the interrupts off'
 assert 'mii_write_register(i, 0, 0x3300);' in eth_c.split('//100Base AOI setting')[-1].split('#endif', 1)[0], 'negotiation started again after the PHY settings'
 
+# MDIO wait of the Ethernet driver with a limit; a failed access is not a port without link
+mdio_parts = re.search(r'^#define MDIO_TIMEOUT_US.*\n', eth_c, re.M).group(0) + ''.join(c_function(eth_c, s) for s in (
+    'static int ra305x_mdio_wait(', 'static void ra305x_mdio_failed(', 'static int ra305x_mii_readreg(',
+    'static int ra305x_mii_writereg(', 'int mii_read_register(int phyaddr, int regnum)\n{', 'static int ra305x_mii_write(',
+    'void mii_write_register(int phyaddr, int regnum, int val)\n{', 'static int ra305x_esw_setphymode(',
+    'static int ra305x_phy_control(', 'static void ra305x_phy_watch('))
+mdio_parts += c_function(eth_c[eth_c.rindex('void mt7628_ephy_init(void)\n{'):], 'void mt7628_ephy_init(void)')
+with tempfile.TemporaryDirectory(prefix='tomada-mdio-') as temp:
+    binary = Path(temp) / 'mdio_test'
+    (Path(temp) / 'mdio_parts.h').write_text(mdio_parts, encoding='latin1')
+    run('phy_recover', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{temp}', f'-I{eth_dir}', '-o', str(binary), str(repo / 'tools/mdio_test.c')], check=True)
+    run('phy_recover', [str(binary)], check=True)
+
+# PS clear: a repeated or late command moves no client and does not reach a new retrieve; no nested resend
+ps_clear_c = drv_src('mcu/andes_mt.c')
+with tempfile.TemporaryDirectory(prefix='tomada-ps-clear-') as temp:
+    cfile = Path(temp) / 'ps_clear_test.c'
+    binary = Path(temp) / 'ps_clear_test'
+    cfile.write_bytes((repo / 'tools/ps_clear_test.c').read_text().replace('/* IMPLEMENTATION */',
+        c_function(drv_src('mcu/andes_core.c'), 'INT32 AndesSendCmdMsg(') + c_function(ps_clear_c, 'static VOID CmdPsClearRsp(')
+        + c_function(ps_clear_c, 'INT32 CmdPsClearReq(')).encode('latin1'))
+    run('ps_fifo', ['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-sign', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('ps_fifo', [str(binary)], check=True)
+
+# commands to the radio processor from two threads: none lost, none freed under a waiting caller
+mcu_core_c = drv_src('mcu/andes_core.c')
+mcu_parts = ''.join(c_function(mcu_core_c, s) for s in (
+    'VOID AndesFreeCmdMsg(', 'VOID AndesForceFreeCmdMsg(', 'VOID AndesIncErrorCount(', 'static NDIS_SPIN_LOCK *AndesGetSpinLock(',
+    'static inline UCHAR AndesGetCmdMsgSeq(', 'static VOID _AndesQueueTailCmdMsg(', 'VOID AndesQueueTailCmdMsg(',
+    'static VOID _AndesQueueHeadCmdMsg(', 'VOID AndesQueueHeadCmdMsg(', 'UINT32 AndesQueueLen(', 'VOID _AndesUnlinkCmdMsg(',
+    'VOID AndesUnlinkCmdMsg(', 'static struct cmd_msg *_AndesDequeueCmdMsg(', 'struct cmd_msg *AndesDequeueCmdMsg(',
+    'INT32 AndesDequeueAndKickOutCmdMsgs(', 'static INT32 AndesWaitForCompleteTimeout(', 'INT32 AndesSendCmdMsg('))
+mcu_parts += c_function(drv_src('mcu/andes_mt.c'), 'static VOID AndesMTRxProcessEvent(')
+with tempfile.TemporaryDirectory(prefix='tomada-mcu-send-') as temp:
+    cfile = Path(temp) / 'mcu_send_test.c'
+    binary = Path(temp) / 'mcu_send_test'
+    cfile.write_bytes((repo / 'tools/mcu_send_test.c').read_text().replace('/* IMPLEMENTATION */', mcu_parts).encode('latin1'))
+    run('ps_fifo', ['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-sign', '-pthread', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{drv}/include', str(cfile), '-o', str(binary)], check=True)
+    run('ps_fifo', [str(binary)], check=True)
+
 # Wi-Fi scan list (common/cmm_info.c): 64 networks with long names, also with the WPS columns; caller in cgi_api.c
 survey_c = drv_src('common/cmm_info.c')
 survey_c = survey_c[survey_c.index('RTMP_STRING *GetEncryptType(CHAR enc)'):survey_c.index('VOID RTMPIoctlGetMacTableStaInfo(')]
@@ -2997,6 +3246,135 @@ with tempfile.TemporaryDirectory(prefix='tomada-buffers-') as temp:
 assert 'char stack[6144];' in drv_src('include/rtmp_os.h') and 'sizeof(pTask->stack)' in drv_src('os/ecos/rt_ecos.c'), 'driver threads: room for a print with Telnet open'
 assert 'dhcpd_stack[6144]' in source_of('dhcpd/src/dhcpd.c') and re.search(r'CYGNUM_SYSLOGD_STACK_SIZE\s+6144', source_of('eventlog/src/eventlog.c'))
 
+# >>> dev27-core
+# the NAT rules of the routed networks of a bridge setup after NAT_flush and when wg0 appears
+mon_nat = cfg_cut(source_of('init/mon_task.c'), 'NAT_flush(wancmd);', '#if (MODULE_FW == 1)')
+assert mon_nat.index('net_extra_nat_restore();') < mon_nat.index('pf_nat_resync();'), 'mon_task: after NAT_flush, the map rules then the port forwarding'
+nat_flush = c_function(source_of('ipfilter/natcmd.c'), 'void NAT_flush(int cmd)')
+assert nat_flush.index('flushtable(') < nat_flush.index('net_extra_nat_forget();') < nat_flush.index('else {'), 'NAT_flush forgets the loaded rules with the rules'
+assert 'net_extra_nat_restore();' in c_function(source_of('wg/wg_ecos.c'), 'static int if_setup('), 'wg0 gets the NAT rules of the networks through it'
+assert 'strcmp(policy_ro.ro_rt->rt_ifp->if_name, "wg")) {' in source_of('tcpip/sys/netinet/ip_input.c') and 'drop rather than leak */' in source_of('tcpip/sys/netinet/ip_input.c'), 'without the tunnel their Internet traffic is dropped'
+# TCP through wg0 is clamped to the tunnel MTU less the IP and TCP headers, in both modes
+wg_mss = int(re.search(r'#define WG_MTU (\d+)', source_of('wg/wg_if.c')).group(1)) - 40
+assert f'" mssclamp {wg_mss}"' in source_of('init/net_extra.c'), 'bridge setup: mssclamp of the wg0 rules'
+assert f'"map wg0 fromif %s 0/0 -> 0/32 portmap tcp/udp %d:%d mssclamp {wg_mss}\\n"' in source_of('ipfilter/natcmd.c'), 'router modes: mssclamp of the wg0 rules'
+# the parser takes it after the port range
+natparse = source_of('ipfilter/natparse.c')
+assert natparse.rindex('if (!strcasecmp(*cpp, "auto")) {') < natparse.rindex('!strcasecmp(*cpp, "mssclamp")') < natparse.rindex('!strcasecmp(*cpp, "default")')
+
+# DNS relay: no more sockets than the table holds
+dns_lib = source_of('dnsmasq/src/dnsmasq_lib.c')
+with tempfile.TemporaryDirectory(prefix='tomada-dns-iface-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/dnsmasq_iface_test.c').read_text()
+        .replace('/* LIMIT */', cfg_define('include/dnsmasq.h', 'MAXRECVINFACE'))
+        .replace('/* IMPLEMENTATION */', c_function(dns_lib, 'static int interfaceGet(int port)')))
+    run('dns_relay', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('dns_relay', [str(binary)], check=True)
+
+# DHCP client: one deadline for each transmission
+with tempfile.TemporaryDirectory(prefix='tomada-dhcpc-rcv-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/dhcpc_rcv_test.c').read_text()
+        .replace('/* IMPLEMENTATION */', c_function(source_of('dhcpc/src/dhcpc.c'), 'static int receive_packet(dhcpc_if *difp)')))
+    run('dhcpc_lease', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('dhcpc_lease', [str(binary)], check=True)
+
+# NAT session hash chains with appended (ESP) sessions
+chain_src = source_of('ipfilter/ip_nat.c')
+with tempfile.TemporaryDirectory(prefix='tomada-nat-chain-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/nat_chain_test.c').read_text()
+        .replace('/* IMPLEMENTATION */', c_function(chain_src, 'void\tnat_insert(nat, append)'))
+        .replace('/* UNLINK */', cut_between(chain_src, '\tif (natd->nat_hnext[0])\n', '\t//if (natd->nat_me', 'nat_delete unlink')))
+    run('nat_rl', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('nat_rl', [str(binary)], check=True)
+
+# m_pullup2 without a free cluster
+with tempfile.TemporaryDirectory(prefix='tomada-mbuf-pullup-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/mbuf_pullup_test.c').read_text()
+        .replace('/* IMPLEMENTATION */', c_function(source_of('tcpip/sys/kern/uipc_mbuf.c'), 'm_pullup2(n, len)')))
+    run('ip_reass', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('ip_reass', [str(binary)], check=True)
+# <<< dev27-core
+
+# >>> integra-27
+# ip_output: the error exit frees the head of the chain as it is then
+ipo_src = source_of('tcpip/sys/netinet/ip_output.c')
+with tempfile.TemporaryDirectory(prefix='tomada-ip-output-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/ip_output_test.c').read_text()
+        .replace('/* IMPLEMENTATION */', c_function(ipo_src, 'int\nip_output(m0, opt, ro, flags, imo)')))
+    run('ip_output', ['gcc', '-std=gnu99', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('ip_output', [str(binary)], check=True)
+assert 'm0 = m = NULL;' in ipo_src, 'after ipsec4_output() took the packet, the error exit has nothing to free'
+
+# "ifconfig" and the route tree name the interfaces if_indextoname() does not know (wg0)
+support_c = source_of('tcpip/os/support.c')
+with tempfile.TemporaryDirectory(prefix='tomada-ifp-name-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/ifp_name_test.c').read_text()
+        .replace('/* IMPLEMENTATION */', c_function(support_c, 'static void\n_ifp_name(')))
+    run('ifp_name', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('ifp_name', [str(binary)], check=True)
+assert len(re.findall(r'^\s+if_indextoname\(', support_c, re.M)) == 1 and support_c.count('_ifp_name(') == 4, 'every printed interface name goes through _ifp_name'
+
+# TLS: a close by the server is not a read error; the messages of the page and the log are English
+tls_c = source_of('crypto/tls13.c')
+with tempfile.TemporaryDirectory(prefix='tomada-tls-close-') as temp:
+    binary = Path(temp) / 'test'
+    run('tls_close', ['gcc', '-std=gnu99', '-ffunction-sections', '-Wl,--gc-sections', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                      f'-I{router}/crypto', '-o', str(binary), str(repo / 'tools/tls_close_test.c'), str(router / 'crypto/aead.c'), str(router / 'crypto/sha2.c'),
+                      str(router / 'crypto/c25519.c'), str(router / 'crypto/util.c')], check=True)
+    run('tls_close', [str(binary)], check=True)
+assert 'wss_why = r == TLS_CLOSED ? "server closed the connection" : "TLS read failed";' in source_of('wg/wg_ecos.c')
+tls_errors = set(re.findall(r'return "([^"]*)";', c_function(tls_c, 'const char *tls_handshake(')))
+assert tls_errors == {'no random data', 'server name too long', 'write failed', 'no ServerHello', 'wrong version', 'HelloRetryRequest',
+    'session id', 'wrong cipher suite', 'truncated ServerHello', 'ServerHello without TLS 1.3/x25519', 'x25519', 'handshake out of order',
+    'bad certificate', 'certificate is not the pinned one', 'certificate key is not the pinned one', 'signature is not Ed25519',
+    'CertificateVerify', 'bad server Finished', 'extra data in the handshake'}, f'TLS messages in English: {sorted(tls_errors)}'
+# <<< integra-27
+
+# >>> fix-27-3
+# DHCP client: the UDP header inside the packet, the options inside their fields
+with tempfile.TemporaryDirectory(prefix='tomada-dhcpc-msg-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/dhcpc_msg_test.c').read_text()
+        .replace('/* RCV */', c_function(source_of('dhcpc/src/packet.c'), 'int dhcpc_rcv(int fd, struct timeval *tv)'))
+        .replace('/* OPTIONS */', c_function(source_of('dhcpc/src/options.c'), 'unsigned char *dhcpc_get_option(')))
+    run('dhcpc_lease', ['gcc', '-m32', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('dhcpc_lease', [str(binary)], check=True)
+
+# upload: the file data lies inside the request body
+with tempfile.TemporaryDirectory(prefix='tomada-upload-file-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/upload_file_test.c').read_text()
+        .replace('/* IMPLEMENTATION */', c_function(source_of('httpd/src/http_api.c'), 'char *check_pattern(char *sp, int len, char *pattern)')
+                 + c_function(source_of('init/httpd_config.c'), 'char *WEB_upload_file(http_req *req, char *filename, int *len)')))
+    run('http_post', ['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('http_post', [str(binary)], check=True)
+
+# saved leases: a limit on their share of the settings list
+with tempfile.TemporaryDirectory(prefix='tomada-dhcpd-save-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    saved_src = source_of('dhcpd/src/dynamic_leases.c')
+    cfile.write_text((repo / 'tools/dhcpd_save_test.c').read_text()
+        .replace('/* LIMIT */', re.search(r'^#define DHCPD_SAVED_BYTES .*$', source_of('dhcpd/include/leases.h'), re.M)[0])
+        .replace('/* IMPLEMENTATION */', re.search(r'^struct saved_leases \{[^\n]*\n', saved_src, re.M)[0]
+                 + c_function(saved_src, 'static void dleases2cfg(') + c_function(saved_src, 'void DHCPD_WriteDynLeases(void)')))
+    run('dhcpd_msg', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('dhcpd_msg', [str(binary)], check=True)
+saved_limit = int(re.search(r'^#define DHCPD_SAVED_BYTES\s+(\d+)$', source_of('dhcpd/include/leases.h'), re.M)[1])
+list_size = int(re.search(r'^#define\s+CFG_OBJ_SIZE\s+(0x\w+)', source_of('include/cfg_id.h'), re.M)[1], 16)
+assert all(saved_limit + 512 <= list_size - int(v, 16) for v in re.findall(r'^#define\s+CFG_FLSH_CONF_SZ\w*\s+(0x\w+)', source_of('include/flash.h'), re.M)), 'saved leases fit in what the flash window leaves of the list'
+
+# every line of profile.txt names a setting (the others were ignored by CFG_read_prof)
+profile_keys = set(re.findall(r'CFG_STR_ENTRY_\(\s*(\w+)\s*\)', source_of('cfg/cfg_data.c')))
+profile_unknown = [n for n in re.findall(r'^\s*([^#=\s][^=\n]*)=', source_of('config/ap_router/outline/profile.txt'), re.M) if n not in profile_keys]
+assert not profile_unknown, f'profile.txt: lines that match no key: {profile_unknown}'
+# <<< fix-27-3
+
 assert reached == set(GROUPS), f'groups in GROUPS with no test: {sorted(set(GROUPS) - reached)}'
 if only is not None:
     print(partial_run(only, len(skipped)))
@@ -3010,6 +3388,12 @@ for n in range(1, 8):
     assert len(re.findall(rf'CFG_SYS_\({229 + n},', pool_ids_h)) == 1, f'index {229 + n} used once'
     assert f'CFG_STR_ENTRY_( SYS_NET{n}_POOL ),' in pool_cfg and re.search(rf'^SYS_NET{n}_POOL=$', pool_profile, re.M)
 assert '_POOL' not in (router / 'init/group.c').read_bytes().decode('latin1'), 'the address range is local to each unit'
+# DNS servers of the NAT networks (SYS_NETn_DNS): new indexes 242-248 in the three places, empty by default, shared by the group
+for n in range(1, 8):
+    assert re.search(rf'^#define CFG_SYS_NET{n}_DNS\s+CFG_SYS_\({241 + n},CFG_TYPE_STR\)', pool_ids_h, re.M), f'SYS_NET{n}_DNS index'
+    assert len(re.findall(rf'CFG_SYS_\({241 + n},', pool_ids_h)) == 1, f'index {241 + n} used once'
+    assert f'CFG_STR_ENTRY_( SYS_NET{n}_DNS ),' in pool_cfg and re.search(rf'^SYS_NET{n}_DNS=$', pool_profile, re.M)
+assert (router / 'init/group.c').read_bytes().decode('latin1').count('"SCHED", "VLAN", "DNS" };') == 2, 'the DNS servers are shared like the other network settings'
 
 # NAT sessions are spread over a prime number of buckets; LARGE_NAT stays off (it also changes TCP ageing)
 nat_h = source_of('ipfilter/include/ip_nat.h')

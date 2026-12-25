@@ -1,10 +1,13 @@
 /* Host test for the SNTP clock helpers (wg/wg_time.h): conversion of NTP seconds to UNIX time
- * around the end of the 32-bit time (2038-01-19, 2106-02-07) and the validation of replies.
+ * around the end of the 32-bit time (2038-01-19, 2106-02-07), the validation of replies, and the
+ * Date header of the WSS server (parsing and plausibility).
  * Expected values are calendar dates computed with Python datetime.
  * Built by tools/test_wifi_ui.py. */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "../ra305x_ap_adv/ra305x_router/wg/wg_time.h"
 
 /* a server reply: li, mode, stratum, reference seconds, transmit seconds (fraction 0x12345678) */
@@ -26,6 +29,71 @@ static int parse(unsigned long ref, unsigned long tx, unsigned long *out)
 	unsigned char p[48];
 	reply(p, 0, 4, 2, ref, tx);
 	return wg_sntp_parse(p, 48, out);
+}
+
+static int date(const char *head, unsigned long *out)
+{
+	return wg_http_date((const unsigned char *)head, strlen(head), out);
+}
+
+/* the date header alone, behind a status line */
+static int value(const char *v, unsigned long *out)
+{
+	char head[96];
+	snprintf(head, sizeof head, "HTTP/1.1 101 Switching Protocols\r\ndate: %s\r\n\r\n", v);
+	return date(head, out);
+}
+
+static void http_date(void)
+{
+	static const char *const bad[] = {
+		"", "Sun, 06 Nov 1994", "Sun, 06 Nov 1994 08:49:37 UTC", "Sunday, 06-Nov-94 08:49:37 GMT",
+		"Sun Nov  6 08:49:37 1994", "Sun, 00 Nov 1994 08:49:37 GMT", "Sun, 31 Nov 1994 08:49:37 GMT",
+		"Wed, 29 Feb 2023 08:49:37 GMT", "Mon, 29 Feb 2100 08:49:37 GMT", "Sun, 06 Nox 1994 08:49:37 GMT",
+		"Sun, 06 Nov 1969 08:49:37 GMT", "Sun, 06 Nov 2106 08:49:37 GMT", "Sun, 06 Nov 1994 24:49:37 GMT",
+		"Sun, 06 Nov 1994 08:60:37 GMT", "Sun, 06 Nov 1994 08:49:61 GMT", "Sun, 6 Nov 1994 08:49:37 GMT",
+		"Sun, 06 Nov 1994 0x:49:37 GMT", "Sun, -6 Nov 1994 08:49:37 GMT",
+	};
+	/* as wstunnel v10.5.1 (hyper) answers: lower case header names */
+	static const char wstunnel[] = "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n"
+		"sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nsec-websocket-protocol: v1\r\n"
+		"date: Fri, 25 Dec 2026 00:26:57 GMT\r\n\r\n";
+	unsigned long u = 0;
+	unsigned int i;
+	long long t;
+	char v[64];
+
+	assert(!date(wstunnel, &u) && u == 1798158417UL);
+	assert(!value("Sun, 06 Nov 1994 08:49:37 GMT", &u) && u == 784111777UL);
+	assert(!value("Tue, 29 Feb 2028 23:59:59 GMT", &u) && u == 1835481599UL);
+	assert(!date("HTTP/1.1 101 x\r\nDATE:\tSun, 06 Nov 1994 08:49:37 GMT\r\n\r\n", &u) && u == 784111777UL);
+	for (i = 0; i < sizeof bad / sizeof bad[0]; i++)
+		assert(value(bad[i], &u));
+	assert(date("HTTP/1.1 101 x\r\nupgrade: websocket\r\n\r\n", &u));	/* no Date at all */
+	assert(date("HTTP/1.1 101 x\r\nx-date: Sun, 06 Nov 1994 08:49:37 GMT\r\n\r\n", &u));	/* another header */
+	assert(date("date: Sun, 06 Nov 1994 08:49:37 GMT\r\n", &u));	/* not a header: no status line before it */
+	/* cut short at every length: never read past the end */
+	for (i = 0; i < sizeof wstunnel - 1; i++) {
+		unsigned char *p = malloc(i ? i : 1);
+		memcpy(p, wstunnel, i);
+		if (i < sizeof wstunnel - 5)
+			assert(wg_http_date(p, i, &u));
+		free(p);
+	}
+	/* against the C library, a time in every 11 days or so up to 2105 */
+	for (t = 0; t < 4260000000LL; t += 987653) {
+		time_t tt = (time_t)t;
+		struct tm tm;
+		assert(gmtime_r(&tt, &tm) && strftime(v, sizeof v, "%a, %d %b %Y %H:%M:%S GMT", &tm));
+		assert(!value(v, &u) && u == (unsigned long)t);
+	}
+
+	/* plausible: from the build of the firmware to ten years after it */
+	assert(!wg_date_plausible(1798000000UL - 1, 1798000000UL) && !wg_date_plausible(0, 1798000000UL));
+	assert(wg_date_plausible(1798000000UL, 1798000000UL));
+	assert(wg_date_plausible(1798000000UL + 315360000UL, 1798000000UL));
+	assert(!wg_date_plausible(1798000000UL + 315360001UL, 1798000000UL));
+	assert(!wg_date_plausible(4200000000UL, 1798000000UL));
 }
 
 int main(void)
@@ -79,6 +147,7 @@ int main(void)
 	reply(p, 0, 4, 255, 3972931000UL, 3972931200UL); assert(wg_sntp_parse(p, 48, &u));
 	reply(p, 0, 4, 2, 3972931000UL, 0); memset(p + 40, 0, 8); assert(wg_sntp_parse(p, 48, &u));	/* zero transmit timestamp */
 	reply(p, 0, 4, 2, 3972931000UL, 0); assert(wg_sntp_parse(p, 48, &u));		/* seconds 0 with a fraction: era 1 without a usable reference */
-	puts("PASS: SNTP clock (NTP to UNIX around 2036, 2038 and 2106; reply validation; signed difference)");
+	http_date();
+	puts("PASS: SNTP clock (NTP to UNIX around 2036, 2038 and 2106; reply validation; signed difference) and the WSS server's Date");
 	return 0;
 }

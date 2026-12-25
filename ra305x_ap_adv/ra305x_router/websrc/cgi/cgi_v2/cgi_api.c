@@ -53,6 +53,7 @@
 #include <wifi_acl.h>
 #include <ipv4_strict.h>
 #include <time_server.h>
+#include <net_extra.h>
 #include <net/route.h>
 #include <net/if.h>
 #include <stdlib.h>
@@ -223,6 +224,7 @@ static cyg_sem_t wifi_ui_wake;
 static int wifi_ui_restart(void);
 static int wifi_ui_is_router(void);
 static int wifi_ui_is_gateway(void);
+static int wg_ui_saved(unsigned long *ip, unsigned long *mask);
 static void net_state(http_req *req);
 extern int CFG_telnet_allowed(void);
 static int wifi_ui_uplink_connected(void);
@@ -608,6 +610,7 @@ void CGI_wifi_state(http_req *req)
     WEB_printf(req, ",\"chip\":\"MT7628KN\",\"version\":"); wifi_ui_json(req,sys_cust_ver);
     WEB_printf(req, ",\"build\":%u,\"uptime\":%u,\"last_restart\":\"%s\"", sys_build_time, (unsigned int)(cyg_current_time()/100),
         restart_reason_text(restart_reason_last(0)));
+    { extern unsigned int CFG_revision(void); WEB_printf(req, ",\"settings_rev\":\"%08x\"", CFG_revision()); }
     wifi_ui_crash_json(req);
     CFG_get_str(CFG_WLN_ApCliEnable, val);
     if (atoi(val)) {
@@ -797,6 +800,20 @@ static int wifi_ui_is_router(void)
 
 static int wifi_ui_net_differs(int n, const char *ssid, const char *security, const char *key);
 
+/* The page sends the revision of the settings it shows (X-Settings-Rev, from wifi_state): if
+ * they changed since, its values are old and nothing is written. Requests without it (scripts)
+ * are not checked. Called by every handler that saves, before anything else */
+static int cfg_page_stale(http_req *req)
+{
+    extern unsigned int CFG_revision(void);
+    char now[12];
+    if (!req->settings_rev || !*req->settings_rev) return 0;
+    snprintf(now, sizeof now, "%08x", CFG_revision());
+    if (!strcmp(req->settings_rev, now)) return 0;
+    WEB_printf(req,"ERROR: the settings changed since this page was loaded: reload the page, then make the change again");
+    return 1;
+}
+
 /* Saved rescue address, for the saves that must keep the NAT networks out of its range. text (24
  * bytes): as a.b.c.d/prefix. lan: address of the LAN in the router modes, 0 if it is bridged.
  * Returns 0 if the LAN is already in that range: the rescue address is not added (init/lan_start.c) */
@@ -823,6 +840,7 @@ void CGI_wifi_apply(http_req *req)
     unsigned long lan = 0;
     static int created;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     if (wifi_ui_busy) { WEB_printf(req, group_wait_left() ? GROUP_BUSY_ERR : "ERROR: configuration is busy"); return; }
     mode = WEB_query(req,"MODE"); ssid = WEB_query(req,"SSID");
     key = WEB_query(req,"PASSWORD"); uplink = WEB_query(req,"UPLINK_SSID");
@@ -846,6 +864,19 @@ void CGI_wifi_apply(http_req *req)
         if (net_extra_parse(lanaddr, &lip, &lmask)) { WEB_printf(req,"ERROR: LAN_ADDRESS must be IPv4/prefix (8-30), for example 10.0.1.1/24"); return; }
         if (landhcp && strcmp(landhcp,"0") && strcmp(landhcp,"1")) goto invalid;
         lan = lip;
+        {
+            /* the saved NAT networks 2-7 stay as they are: the LAN must not take their range
+             * (setup_apply and networks_apply refuse it too) */
+            extern int net_extra_rescue_net_in(int bridge, unsigned long ip, unsigned long mask);
+            if ((i = net_extra_rescue_net_in(0, lip, lmask)) != 0) { WEB_printf(req,"ERROR: LAN_ADDRESS overlaps network %d: choose another, or change the range of network %d first", i, i); return; }
+        }
+        {
+            extern int net_extra_same_range(unsigned long ip, unsigned long mask, unsigned long ip2, unsigned long mask2);
+            unsigned long wip, wmask;
+            char en[8];
+            en[0] = 0; CFG_get_strn(CFG_SYS_WG_EN, en, sizeof en);
+            if (atoi(en) == 1 && wg_ui_saved(&wip, &wmask) >= 0 && net_extra_same_range(lip, lmask, wip, wmask)) { WEB_printf(req,"ERROR: LAN_ADDRESS overlaps the WireGuard network"); return; }
+        }
         a.s_addr = lip; strcpy(lanip, inet_ntoa(a));
         a.s_addr = lmask; strcpy(lanmask, inet_ntoa(a));
         base = ntohl(lip & lmask);
@@ -7301,6 +7332,7 @@ void CGI_admin_apply(http_req *req)
     char cur[256], olduser[256], oldpass[256];
     char *user, *pass, *confirm, *current;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     user = WEB_query(req,"USER"); pass = WEB_query(req,"PASSWORD");
     confirm = WEB_query(req,"CONFIRM"); current = WEB_query(req,"CURRENT");
     if (!pass) pass = "";
@@ -7357,6 +7389,61 @@ static int wg_ui_cidr(const char *s)
     return 1;
 }
 
+/* The saved tunnel address for the checks of the other saves (kinds as net_extra_wg_parse).
+ * The /24 that stands for a /31 or /32 counts only while WireGuard is on. */
+static int wg_ui_saved(unsigned long *ip, unsigned long *mask)
+{
+    char v[64];
+    int kind;
+
+    v[0] = 0; CFG_get_strn(CFG_SYS_WG_ADDR, v, sizeof v);
+    kind = net_extra_wg_parse(v, ip, mask);
+    if (kind == 1) {
+        v[0] = 0; CFG_get_strn(CFG_SYS_WG_EN, v, sizeof v);
+        if (atoi(v) != 1) kind = -1;
+    }
+    if (kind < 0) *ip = *mask = 0;
+    return kind;
+}
+
+/* The tunnel network of the address being enabled: it must not take the addresses of the LAN,
+ * of the main router's network or of a NAT network. Writes the error and returns -1 if it does. */
+static int wg_ui_range_check(http_req *req, const char *addr)
+{
+    extern int net_extra_upstream(unsigned long *ip, unsigned long *mask);
+    extern int net_extra_same_range(unsigned long ip, unsigned long mask, unsigned long ip2, unsigned long mask2);
+    extern int net_extra_rescue_net_in(int bridge, unsigned long ip, unsigned long mask);
+    unsigned long ip, mask, m, uip = 0, umask = 0;
+    char range[24], a[20], b[20];
+    struct in_addr in;
+    int n, bits = 0, routed = wifi_ui_is_router() || wifi_ui_is_gateway();
+
+    if (net_extra_wg_parse(addr, &ip, &mask) < 0) {
+        WEB_printf(req,"ERROR: address must be a host address of its prefix, not the network or broadcast address");
+        return -1;
+    }
+    for (m = ntohl(mask); m & 0x80000000UL; m <<= 1) bits++;
+    in.s_addr = ip & mask;
+    snprintf(range, sizeof range, "%s/%d", inet_ntoa(in), bits);
+    if (routed) {
+        a[0] = b[0] = 0;
+        CFG_get_strn(CFG_LAN_IP, a, sizeof a); CFG_get_strn(CFG_LAN_MSK, b, sizeof b);
+        if (a[0] && b[0] && net_extra_same_range(ip, mask, inet_addr(a), inet_addr(b))) {
+            WEB_printf(req,"ERROR: address: the tunnel network %s overlaps the LAN", range);
+            return -1;
+        }
+    }
+    if (net_extra_upstream(&uip, &umask) && net_extra_same_range(ip, mask, uip, umask)) {
+        WEB_printf(req,"ERROR: address: the tunnel network %s overlaps the main router's network", range);
+        return -1;
+    }
+    if ((n = net_extra_rescue_net_in(!routed, ip, mask)) != 0) {
+        WEB_printf(req,"ERROR: address: the tunnel network %s overlaps network %d", range, n);
+        return -1;
+    }
+    return 0;
+}
+
 void CGI_wg_apply(http_req *req)
 {
     char cur[256], *en, *addr, *peer, *host, *port, *ka, *psk, *dns, *end, *tr, *wpath, *wname, *wkey, *wd;
@@ -7364,6 +7451,7 @@ void CGI_wg_apply(http_req *req)
     long p, k;
     struct cfg_undo *undo = NULL;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     en = WEB_query(req,"ENABLED"); addr = WEB_query(req,"ADDRESS"); peer = WEB_query(req,"PEER_PUBLIC_KEY");
     host = WEB_query(req,"ENDPOINT"); port = WEB_query(req,"PORT"); ka = WEB_query(req,"KEEPALIVE");
     psk = WEB_query(req,"PRESHARED_KEY");
@@ -7403,6 +7491,7 @@ void CGI_wg_apply(http_req *req)
         cur[0] = '\0';
         CFG_get_str(CFG_SYS_ADMPASS, cur);
         if (!cur[0]) { WEB_printf(req,"ERROR: set an admin password before enabling WireGuard"); return; }
+        if (wg_ui_range_check(req, addr)) return;
         cur[0] = '\0';
         if (tr) strcpy(cur, tr); else CFG_get_str(CFG_SYS_WG_TRANSPORT, cur);
         if (!strcmp(cur,"wss")) {
@@ -7438,6 +7527,7 @@ void CGI_startup_apply(http_req *req)
     int n, i;
     struct cfg_undo *undo = NULL;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     script = WEB_query(req, "SCRIPT");
     if (script) {
         /* the whole script, one command per line (\n or \r\n); missing lines are cleared.
@@ -7495,6 +7585,31 @@ static const int net_via_ids[NET_MAX - 1] = { CFG_SYS_NET2_VIA, CFG_SYS_NET3_VIA
 static const int net_sched_ids[NET_MAX - 1] = { CFG_SYS_NET2_SCHED, CFG_SYS_NET3_SCHED, CFG_SYS_NET4_SCHED, CFG_SYS_NET5_SCHED, CFG_SYS_NET6_SCHED, CFG_SYS_NET7_SCHED };
 static const int net_vlan_ids[NET_MAX - 1] = { CFG_SYS_NET2_VLAN, CFG_SYS_NET3_VLAN, CFG_SYS_NET4_VLAN, CFG_SYS_NET5_VLAN, CFG_SYS_NET6_VLAN, CFG_SYS_NET7_VLAN };
 static const int net_pool_ids[NET_MAX] = { CFG_SYS_NET1_POOL, CFG_SYS_NET2_POOL, CFG_SYS_NET3_POOL, CFG_SYS_NET4_POOL, CFG_SYS_NET5_POOL, CFG_SYS_NET6_POOL, CFG_SYS_NET7_POOL };
+static const int net_dns_ids[NET_MAX] = { CFG_SYS_NET1_DNS, CFG_SYS_NET2_DNS, CFG_SYS_NET3_DNS, CFG_SYS_NET4_DNS, CFG_SYS_NET5_DNS, CFG_SYS_NET6_DNS, CFG_SYS_NET7_DNS };
+
+/* DNSn of a save: one or two servers the clients of NAT network n (0-based) can use with the
+ * settings of the same save (init/net_extra.c). Writes the error and returns -1 if not */
+static int net_dns_check(http_req *req, const struct net_dns_site *s, int n, const char *val,
+                         int internet, int via_wg, int isolated, const char *reach)
+{
+    unsigned long a[NET_DNS_MAX];
+    int i, count = net_extra_dns_parse(val, a);
+
+    if (count < 0) {
+        WEB_printf(req, "ERROR: DNS%d must be one IPv4 address, or two separated by a comma", n + 1);
+        return -1;
+    }
+    for (i = 0; i < count; i++) {
+        const char *why = net_extra_dns_refused(s, n + 1, a[i], internet, via_wg, isolated, reach);
+        struct in_addr in;
+
+        if (!why) continue;
+        in.s_addr = a[i];
+        WEB_printf(req, "ERROR: DNS%d: %s %s", n + 1, inet_ntoa(in), why);
+        return -1;
+    }
+    return 0;
+}
 
 /* 802.1Q VLAN ID of a bridged network: 3-4094, digits without a leading zero
  * (1 and 2 are the Ethernet driver's own VLANs) */
@@ -7676,6 +7791,9 @@ static void net_state(http_req *req)
         /* DHCP address range of the network when it is NAT ("" = automatic) */
         val[0] = 0; CFG_get_str(net_pool_ids[n], val);
         WEB_printf(req, ",\"pool\":"); wifi_ui_json(req, val);
+        /* DNS servers of the network when it is NAT ("" = the default) */
+        val[0] = 0; CFG_get_str(net_dns_ids[n], val);
+        WEB_printf(req, ",\"dns\":"); wifi_ui_json(req, val);
         {
             /* switched off on the page (network 1: hidden and closed; 2-7: down) */
             extern int wlan_net_off(int n);
@@ -7686,22 +7804,32 @@ static void net_state(http_req *req)
     WEB_printf(req, "]");
 }
 
+#define NET1_WG_ERR "ERROR: VIA1=wg: with every network NAT, network 1 is the LAN, which cannot go through WireGuard; use VIA1=wan"
+#define NET1_INET_ERR "ERROR: INTERNET1=0: with every network NAT, network 1 is the LAN, which cannot be cut off from the Internet; use INTERNET1=1"
+
 /* POST /networks_apply.html: COUNT (1-7); ISOLATE1; for networks 2..COUNT:
  * SSIDn, SECURITYn (open|wpa2), PASSWORDn (empty keeps a stored WPA2 key),
  * ADDRESSn (IPv4/prefix to route it, router mode only; empty bridges it),
  * INTERNETn (1|0), REACHn (comma list), ISOLATEn (1|0), POOLn (DHCP range of a routed network,
- * first-last; empty clears it, absent keeps it). Saves and restarts.
+ * first-last; empty clears it, absent keeps it), DNSn (DNS servers of a routed network, one
+ * IPv4 address or two separated by a comma; empty clears it, absent keeps it). Saves and restarts.
  * The VLAN IDs (SYS_NETn_VLAN) are left as they are: setup_apply sets them. */
 void CGI_networks_apply(http_req *req)
 {
     extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
     extern int net_extra_pool_parse(const char *s, unsigned long ip, unsigned long mask, unsigned long *first, unsigned long *last);
     char key[16], *v, auth[256], enc[256], nofw[256], tmp[256], cur[256], countstr[4];
-    char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *pool[NET_MAX];
+    char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *pool[NET_MAX], *dns[NET_MAX];
     unsigned long ip[NET_MAX], mask[NET_MAX], first, last;
     struct cfg_undo *undo = NULL;
     int count, n, m, router = wifi_ui_is_router();
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
+    /* VIA1 is a field of setup_apply: here it is only refused where it could never work */
+    v = WEB_query(req, "VIA1");
+    if (v && !strcmp(v,"wg") && (router || wifi_ui_is_gateway())) { WEB_printf(req, NET1_WG_ERR); return; }
+    v = WEB_query(req, "INTERNET1");
+    if (v && !strcmp(v,"0") && (router || wifi_ui_is_gateway())) { WEB_printf(req, NET1_INET_ERR); return; }
     v = WEB_query(req, "COUNT");
     if (!v || strlen(v) != 1 || *v < '1' || *v > '0' + NET_MAX) { WEB_printf(req,"ERROR: COUNT must be 1-7"); return; }
     count = *v - '0';
@@ -7718,6 +7846,7 @@ void CGI_networks_apply(http_req *req)
         sprintf(key, "REACH%d", n + 1); reach[n] = WEB_query(req, key);
         sprintf(key, "VIA%d", n + 1); via[n] = WEB_query(req, key);
         sprintf(key, "POOL%d", n + 1); pool[n] = WEB_query(req, key);
+        sprintf(key, "DNS%d", n + 1); dns[n] = WEB_query(req, key);
         if (via[n] && strcmp(via[n],"wan") && strcmp(via[n],"wg")) { WEB_printf(req,"ERROR: VIA%d must be wan or wg", n + 1); return; }
         if (!wifi_ui_text(ssid[n],1,32)) { WEB_printf(req,"ERROR: SSID%d must be 1-32 bytes", n + 1); return; }
         if (!sec[n] || (strcmp(sec[n],"open") && strcmp(sec[n],"wpa2"))) { WEB_printf(req,"ERROR: SECURITY%d must be open or wpa2", n + 1); return; }
@@ -7743,8 +7872,7 @@ void CGI_networks_apply(http_req *req)
         unsigned long lip = 0, lmask = 0, wip = 0, wmask = 0, rip = 0, rmask = 0;
         char a[20], b[20], rescue[24];
         if (router) { CFG_get_str(CFG_LAN_IP, a); CFG_get_str(CFG_LAN_MSK, b); lip = inet_addr(a); lmask = inet_addr(b); }
-        tmp[0] = 0; CFG_get_str(CFG_SYS_WG_ADDR, tmp);
-        if (tmp[0]) net_extra_parse(tmp, &wip, &wmask);
+        wg_ui_saved(&wip, &wmask);
         if (!wifi_ui_rescue(lip, rescue, &rip, &rmask)) rip = 0;
         for (n = 1; n < count; n++) {
             unsigned long mm;
@@ -7757,6 +7885,22 @@ void CGI_networks_apply(http_req *req)
             for (m = 1; m < n; m++) {
                 mm = mask[n] & mask[m];
                 if (ip[m] && (ip[n] & mm) == (ip[m] & mm)) { WEB_printf(req,"ERROR: ADDRESS%d overlaps ADDRESS%d", n + 1, m + 1); return; }
+            }
+        }
+        {
+            struct net_dns_site s;
+            memset(&s, 0, sizeof s);
+            for (n = 1; n < count; n++) { s.ip[n] = ip[n]; s.mask[n] = mask[n]; }
+            s.lan = lip; s.lan_mask = lmask;
+            if (router && !net_extra_upstream(&s.wan, &s.wan_mask)) s.wan = s.wan_mask = 0;
+            s.wg = wip; s.wg_mask = wmask;
+            s.rescue = rip;
+            cur[0] = 0; CFG_get_str(CFG_WLN_NoForwarding, cur);
+            for (n = 1; n < count; n++) {
+                if (!ip[n] || !dns[n] || !*dns[n]) continue;
+                net_list_get(tmp, cur, n);
+                if (net_dns_check(req, &s, n, dns[n], !inet[n] || strcmp(inet[n],"0"), via[n] && !strcmp(via[n],"wg"),
+                                  atoi(iso[n] ? iso[n] : tmp) != 0, reach[n] ? reach[n] : "")) return;
             }
         }
     }
@@ -7786,7 +7930,8 @@ void CGI_networks_apply(http_req *req)
             cfg_undo_set(&undo, net_inet_ids[n - 1], inet[n] ? inet[n] : "1") < 0 ||
             cfg_undo_set(&undo, net_reach_ids[n - 1], reach[n] ? reach[n] : "") < 0 ||
             cfg_undo_set(&undo, net_via_ids[n - 1], via[n] ? via[n] : "wan") < 0 ||
-            (pool[n] && (!*pool[n] || ip[n]) && cfg_undo_set(&undo, net_pool_ids[n], pool[n]) < 0)) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
+            (pool[n] && (!*pool[n] || ip[n]) && cfg_undo_set(&undo, net_pool_ids[n], pool[n]) < 0) ||
+            (dns[n] && (!*dns[n] || ip[n]) && cfg_undo_set(&undo, net_dns_ids[n], dns[n]) < 0)) { cfg_undo_run(&undo); WEB_printf(req,"ERROR: settings could not be applied"); return; }
     }
     sprintf(countstr, "%d", count);
     if (cfg_undo_set(&undo, CFG_WLN_BssidNum, countstr) < 0 || cfg_undo_set(&undo, CFG_WLN_AuthMode, auth) < 0 ||
@@ -7837,7 +7982,7 @@ void CGI_setup_apply(http_req *req)
     extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
     extern int net_extra_pool_parse(const char *s, unsigned long ip, unsigned long mask, unsigned long *first, unsigned long *last);
     char key[16], *v, *uplink, *upssid, *upsec, *upkey, *bssid, *channel, *eth, *dhcp1, *mat, *end;
-    char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *type[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *sched[NET_MAX], *vlan[NET_MAX], *rssi[NET_MAX], *pool[NET_MAX], *hid[NET_MAX];
+    char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *type[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *sched[NET_MAX], *vlan[NET_MAX], *rssi[NET_MAX], *pool[NET_MAX], *hid[NET_MAX], *dns[NET_MAX];
     unsigned long first, last;
     char hidden[256], item[NET_ITEM_SZ];
     char rlist[256], rglob[16], rtmp[ACL_NETS * 4 + 1];
@@ -7850,6 +7995,7 @@ void CGI_setup_apply(http_req *req)
     struct setup_old { int id; char old[256]; } *olds;
     int nold = 0;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     if (wifi_ui_busy) { WEB_printf(req,"ERROR: configuration is busy"); return; }
     uplink = WEB_query(req,"UPLINK");
     if (!uplink || (strcmp(uplink,"cable") && strcmp(uplink,"wifi"))) { WEB_printf(req,"ERROR: UPLINK must be cable or wifi"); return; }
@@ -7902,6 +8048,7 @@ void CGI_setup_apply(http_req *req)
         sprintf(key, "SCHED%d", n + 1); sched[n] = WEB_query(req, key);
         sprintf(key, "RSSI%d", n + 1); rssi[n] = WEB_query(req, key);
         sprintf(key, "POOL%d", n + 1); pool[n] = WEB_query(req, key);
+        sprintf(key, "DNS%d", n + 1); dns[n] = WEB_query(req, key);
         sprintf(key, "HIDDEN%d", n + 1); hid[n] = WEB_query(req, key);
         if (hid[n] && strcmp(hid[n],"0") && strcmp(hid[n],"1")) { WEB_printf(req,"ERROR: HIDDEN%d must be 0 or 1", n + 1); return; }
         if (rssi[n] && *rssi[n]) {
@@ -7942,6 +8089,10 @@ void CGI_setup_apply(http_req *req)
         }
         if (iso[n] && strcmp(iso[n],"0") && strcmp(iso[n],"1")) { WEB_printf(req,"ERROR: ISOLATE%d must be 0 or 1", n + 1); return; }
     }
+    /* without a bridged network, network 1 is the LAN: the firmware routes only the other NAT
+     * networks into the tunnel, so its traffic would leave by the main router in clear */
+    if (!bridged && via[0] && !strcmp(via[0],"wg")) { WEB_printf(req, NET1_WG_ERR); return; }
+    if (!bridged && inet[0] && !strcmp(inet[0],"0")) { WEB_printf(req, NET1_INET_ERR); return; }
     /* VLANs: bridged networks with the cable uplink (the Ethernet port is then the
      * uplink, never a routed network's port: ETHERNET applies only to a Wi-Fi uplink) */
     for (n = 1; n < count; n++) {
@@ -7963,8 +8114,7 @@ void CGI_setup_apply(http_req *req)
         extern int net_extra_same_range(unsigned long ip, unsigned long mask, unsigned long ip2, unsigned long mask2);
         unsigned long wip = 0, wmask = 0, uip = 0, umask = 0, rip = 0, rmask = 0;
         char rescue[24];
-        tmp[0] = 0; CFG_get_str(CFG_SYS_WG_ADDR, tmp);
-        if (tmp[0]) net_extra_parse(tmp, &wip, &wmask);
+        wg_ui_saved(&wip, &wmask);
         if (!wifi_ui_rescue(bridged ? 0 : ip[0], rescue, &rip, &rmask)) rip = 0;
         tmp[0] = 0; CFG_get_str(CFG_WLN_ApCliEnable, tmp);
         cur[0] = 0; CFG_get_str(CFG_WLN_ApCliSsid, cur);
@@ -7980,6 +8130,23 @@ void CGI_setup_apply(http_req *req)
             for (m = 0; m < n; m++) {
                 mm = mask[n] & mask[m];
                 if (ip[m] && (ip[n] & mm) == (ip[m] & mm)) { WEB_printf(req,"ERROR: ADDRESS%d overlaps ADDRESS%d", n + 1, m + 1); return; }
+            }
+        }
+        /* DNS servers of the NAT networks; without a bridged network, network 1 is the LAN */
+        {
+            struct net_dns_site s;
+            memset(&s, 0, sizeof s);
+            for (n = bridged ? 0 : 1; n < count; n++) { s.ip[n] = ip[n]; s.mask[n] = mask[n]; }
+            /* the main router's network, when known: bridged, the LAN is part of it */
+            if (bridged) { s.lan = uip; s.lan_mask = uip ? umask : 0; }
+            else { s.lan = ip[0]; s.lan_mask = mask[0]; s.wan = uip; s.wan_mask = uip ? umask : 0; }
+            s.wg = wip; s.wg_mask = wmask;
+            s.rescue = rip;
+            for (n = 0; n < count; n++) {
+                if (!nat[n] || !dns[n] || !*dns[n]) continue;
+                if (!n && !bridged) { WEB_printf(req,"ERROR: DNS1: with every network NAT, network 1 is the LAN: it has no DNS setting"); return; }
+                if (net_dns_check(req, &s, n, dns[n], !inet[n] || strcmp(inet[n],"0"), via[n] && !strcmp(via[n],"wg"),
+                                  iso[n] && !strcmp(iso[n],"1"), reach[n] ? reach[n] : "")) return;
             }
         }
     }
@@ -8004,10 +8171,10 @@ void CGI_setup_apply(http_req *req)
         }
     }
     /* apply; on a failed set every changed item gets its old value back */
-    /* up to 89 items (Wi-Fi uplink, 7 routed networks with passwords and address ranges) */
-    olds = calloc(96, sizeof(*olds));
+    /* up to 98 items (Wi-Fi uplink, 7 routed networks with passwords, address ranges and DNS) */
+    olds = calloc(104, sizeof(*olds));
     if (!olds) { WEB_printf(req,"ERROR: insufficient memory"); return; }
-#define SET(k,val) do { if (nold >= 96) goto fail; olds[nold].id = (k); olds[nold].old[0] = 0; CFG_get_str((k), olds[nold].old); nold++; \
+#define SET(k,val) do { if (nold >= 104) goto fail; olds[nold].id = (k); olds[nold].old[0] = 0; CFG_get_str((k), olds[nold].old); nold++; \
                         if (CFG_set_str((k),(char *)(val)) < 0) goto fail; } while (0)
     if (!bridged) {
         SET(CFG_SYS_OPMODE, wifi ? "2" : "1");
@@ -8076,12 +8243,14 @@ void CGI_setup_apply(http_req *req)
         if (n) SET(net_ip_ids[n - 1], nat[n] ? addr[n] : "");
         if (n) SET(net_sched_ids[n - 1], sched[n] ? sched[n] : "");
         if (pool[n] && (!*pool[n] || nat[n])) SET(net_pool_ids[n], pool[n]);
+        if (dns[n] && (!*dns[n] || nat[n])) SET(net_dns_ids[n], dns[n]);
         if (rssi[n]) {
             rssi_net_set(rlist, rglob, n + 1, atoi(rssi[n]), rtmp, sizeof(rtmp)); /* value checked above */
             strcpy(rlist, rtmp);
         }
         SET(n ? net_inet_ids[n - 1] : CFG_SYS_NET1_INTERNET, nat[n] && inet[n] ? inet[n] : "1");
-        SET(n ? net_reach_ids[n - 1] : CFG_SYS_NET1_REACH, nat[n] && reach[n] ? reach[n] : (n ? "" : "device"));
+        /* network 1 as the LAN always reaches the device: its REACH means nothing there */
+        SET(n ? net_reach_ids[n - 1] : CFG_SYS_NET1_REACH, nat[n] && reach[n] && (n || bridged) ? reach[n] : (n ? "" : "device"));
         SET(n ? net_via_ids[n - 1] : CFG_SYS_NET1_VIA, nat[n] && via[n] ? via[n] : "wan");
     }
     if (rssi_any) {
@@ -8306,6 +8475,7 @@ void CGI_system_apply(http_req *req)
 {
     char *action = WEB_query(req,"ACTION");
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     if (wifi_ui_busy) { WEB_printf(req,"ERROR: configuration is busy"); return; }
     if (action && !strcmp(action,"reboot")) {
         WEB_printf(req,"OK");
@@ -8968,6 +9138,7 @@ void CGI_device_state(http_req *req)
     }
     WEB_printf(req, ",\"uptime\":%u,\"last_restart\":\"%s\"", (unsigned int)(cyg_current_time() / 100),
         restart_reason_text(restart_reason_last(0)));
+    { extern unsigned int CFG_revision(void); WEB_printf(req, ",\"settings_rev\":\"%08x\"", CFG_revision()); }
     wifi_ui_crash_json(req);
     WEB_printf(req, ",\"interfaces\":[");
     device_state_interfaces(req);
@@ -9277,6 +9448,7 @@ void CGI_fw_apply(http_req *req)
     size_t l;
 
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     rules = WEB_query(req, "RULES");
     if (!rules) { WEB_printf(req,"ERROR: RULES missing (the whole list, one rule per line; empty for none)"); return; }
     out = malloc(FW_RULES_MAX * sizeof *out);
@@ -9415,6 +9587,7 @@ void CGI_port_fwd_apply(http_req *req)
     int n, i;
 
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     rules = WEB_query(req, "RULES");
     if (!rules) { WEB_printf(req,"ERROR: RULES missing (the whole list, one rule per line; empty for none)"); return; }
     r = malloc(PFWD_MAX * sizeof *r);
@@ -9484,6 +9657,7 @@ void CGI_routes_apply(http_req *req)
     int n, i, rc = 0;
 
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     routes = WEB_query(req, "ROUTES");
     if (!routes) { WEB_printf(req,"ERROR: ROUTES missing (the whole list, one route per line; empty for none)"); return; }
     n = cgi_lines(req, routes, RT_ROUTES_MAX, "routes", rt_apply_line, r);
@@ -9597,6 +9771,7 @@ void CGI_group_apply(http_req *req)
     int i, on;
 
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    if (cfg_page_stale(req)) return;
     if (sync && !strcmp(sync, "1")) { group_sync_now(); WEB_printf(req,"OK"); return; }
     if (cmd) {
         char *mac = WEB_query(req,"MAC");

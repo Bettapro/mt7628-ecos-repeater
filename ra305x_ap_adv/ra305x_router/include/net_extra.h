@@ -12,9 +12,16 @@ void net_extra_apply(void);
 void net_extra_fw_rules(void (*set)(char *));
 void net_extra_fw_ready(void);
 void net_extra_fw_flushed(void);
+void net_extra_nat_forget(void);
+void net_extra_nat_restore(void);
 int net_extra_via_wg(int n);
+/* The tunnel address (SYS_WG_ADDR): 0 the prefix (/8-/30) is the tunnel network, 1 /31 or /32
+ * (its /24 stands for it), -1 not usable. net_extra_wg_net: the one in use, from the settings. */
+int net_extra_wg_parse(const char *s, unsigned long *ip, unsigned long *mask);
+int net_extra_wg_net(unsigned long *ip, unsigned long *mask);
 int net_extra_bridge_base(void);
 void net_extra_lan_changed(void);
+void net_extra_dns_refresh(void);
 unsigned long net_extra_dns(void);
 unsigned long net_extra_dns2(void);
 int net_extra_eth_net(void);
@@ -25,5 +32,19 @@ void net_extra_upstream_check(void);
 int net_extra_rescue_net_in(int bridge, unsigned long ip, unsigned long mask);
 int net_extra_rescue_net(unsigned long ip, unsigned long mask);
 #define NET_EXTRA_ETH "eth1" /* the physical Ethernet port (all switch ports) */
+
+#define NET_DNS_MAX 2 /* DNS servers of a NAT network (SYS_NETn_DNS) */
+/* the addresses that decide whether a client of a NAT network can use a DNS server (network
+ * order, 0: none) */
+struct net_dns_site {
+	unsigned long ip[NET_EXTRA_MAX], mask[NET_EXTRA_MAX];	/* NAT network n + 1: the device there */
+	unsigned long lan, lan_mask;	/* the LAN; bridge-based, the address from the main router */
+	unsigned long wan, wan_mask;	/* router modes */
+	unsigned long wg, wg_mask;	/* the device in the tunnel */
+	unsigned long rescue;
+};
+int net_extra_dns_parse(const char *s, unsigned long *a);
+const char *net_extra_dns_refused(const struct net_dns_site *s, int n, unsigned long a, int internet, int via_wg, int isolated, const char *reach);
+int net_extra_own_dns(int n, unsigned long *a);
 
 #endif

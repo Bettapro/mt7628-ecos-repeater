@@ -80,6 +80,9 @@ typedef struct _RTMP_CHIP_CAP RTMP_CHIP_CAP;
 #endif
 
 #include "mcu/mcu.h"
+#ifdef MAC_REPEATER_SUPPORT
+#include "os/lvwr_rept_retry.h"
+#endif
 
 
 #ifdef CONFIG_ANDES_SUPPORT
@@ -2882,6 +2885,10 @@ typedef struct _REPEATER_CLIENT_ENTRY {
 	UCHAR MatchLinkIdx;
 	UCHAR MacTabWCID;
 	UCHAR CliConnectState; /* 0: disconnect 1: connecting 2: connected */
+	/* LV-WR01M: attempts after the first one failed (RTMPRepeaterRetryCheck) */
+	UCHAR CliRetry;		/* new attempts made, 0 once connected */
+	BOOLEAN CliWanted;	/* packets of this address arrived since the last attempt */
+	BOOLEAN CliFailLogged;	/* the failure is in the log, the recovery is not yet */
 
 	ULONG CtrlCurrState;
 	ULONG SyncCurrState;
@@ -3032,6 +3039,8 @@ typedef struct _APCLI_STRUCT {
 #ifdef MAC_REPEATER_SUPPORT
 	REPEATER_CLIENT_ENTRY RepeaterCli[MAX_EXT_MAC_ADDR_SIZE];
 	REPEATER_CLIENT_ENTRY_MAP RepeaterCliMap[MAX_EXT_MAC_ADDR_SIZE];
+	/* LV-WR01M: addresses that wait before a new entry, under ReptCliEntryLock */
+	struct lvwr_rept_refused ReptRefused[LVWR_REPT_REFUSED_N];
 #endif /* MAC_REPEATER_SUPPORT */
 } APCLI_STRUCT, *PAPCLI_STRUCT;
 
@@ -9241,6 +9250,15 @@ VOID RTMPRemoveRepeaterEntry(
 
 VOID RTMPRepeaterReconnectionCheck(
 	IN RTMP_ADAPTER *pAd);
+
+VOID RTMPRepeaterRetryCheck(
+	IN RTMP_ADAPTER *pAd,
+	IN UCHAR apidx);
+
+VOID RTMPRepeaterRefused(
+	IN RTMP_ADAPTER *pAd,
+	IN UCHAR apidx,
+	IN UCHAR CliIdx);
 
 MAC_TABLE_ENTRY *RTMPInsertRepeaterMacEntry(
 	IN  RTMP_ADAPTER *pAd,

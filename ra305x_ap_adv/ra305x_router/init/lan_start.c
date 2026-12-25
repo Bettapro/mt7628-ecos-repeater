@@ -199,7 +199,7 @@ static void lan_rescue_spare(unsigned long *ip, unsigned long *mask)
 
 	v[0] = '\0';
 	CFG_get_str(CFG_SYS_WG_ADDR, v);
-	if (net_extra_parse(v, &wip, &wmask))
+	if (net_extra_wg_parse(v, &wip, &wmask) < 0)
 		wip = 0;
 	for (i = 0; i < 27; i++) {
 		a = htonl(i < 9 ? 0xc0a80001UL + ((21UL + i) << 8) :
@@ -212,9 +212,9 @@ static void lan_rescue_spare(unsigned long *ip, unsigned long *mask)
 	}
 }
 
-/* for the status page and the firewall: rescue address in use (network order), 0 if a NAT
+/* for the firewall: the rescue address in use or still to come (network order), 0 if a NAT
  * network has its range, or the device has another address of the same range (lan_rescue_alias) */
-unsigned long lan_rescue_ip(void)
+unsigned long lan_rescue_planned_ip(void)
 {
 	unsigned long ip, mask;
 	int n = lan_rescue_addr(&ip, &mask);
@@ -227,6 +227,13 @@ unsigned long lan_rescue_ip(void)
 		lan_rescue_spare(&ip, &mask);
 	}
 	return ip;
+}
+
+/* for the status page: the same, 0 also while the device has no address at all (no lease yet
+ * and SYS_RESCUE_WAIT not elapsed, or "off") */
+unsigned long lan_rescue_ip(void)
+{
+	return lan_up || lan_rescue ? lan_rescue_planned_ip() : 0;
 }
 
 /* The rescue address as the device's address. Returns the NAT network that has its range, 0 if
@@ -368,7 +375,7 @@ static void lan_dhcp_arm(int delay)
 void LAN_dhcp_retry(void)
 {
 	static int n;
-	int wait, moved;
+	int wait;
 
 	lan_dhcp_queued = 0;
 	lan_dhcp_active = 1;
@@ -390,7 +397,7 @@ void LAN_dhcp_retry(void)
 	wait = lan_rescue_wait();
 	if (!lan_up && wait >= 0 && n * 10 >= wait) {
 		/* No lease: keep the device reachable on the rescue address, keep asking. */
-		moved = lan_rescue_set(&primary_lan_ip_set);
+		lan_rescue_set(&primary_lan_ip_set);
 		primary_lan_ip_set.up = CONNECTED;
 		if (netif_cfg(LAN_NAME, &primary_lan_ip_set)) {
 			lan_up = true;
@@ -398,8 +405,8 @@ void LAN_dhcp_retry(void)
 			struct in_addr a;
 			a.s_addr = lan_rescue_ip();
 			diag_printf("LAN: no DHCP lease, using %s\n", inet_ntoa(a));
-			if (moved)
-				net_extra_lan_changed();	/* rules loaded without this address */
+			/* the lease's address is gone: rules and DNS choice made again */
+			net_extra_lan_changed();
 		}
 	}
 	/* without a DHCP server this repeats forever: first 3 tries, then 1 in 10 */
@@ -501,6 +508,12 @@ int lan_set_ip(void)
 		lan_up = true;
 		lan_rescue = 1;
 		diag_printf("LAN: no DHCP lease yet, using the rescue address meanwhile\n");
+	    } else if (primary_lan_ip_set.ip && !lan_rescue) {
+		/* a lost lease (at the start there is no address yet): it went with the
+		 * interface and none comes for now (SYS_RESCUE_WAIT), so it is forgotten,
+		 * and rules and DNS choice are made again without it */
+		primary_lan_ip_set.ip = primary_lan_ip_set.netmask = 0;
+		net_extra_lan_changed();
 	    }
         }
         else
@@ -570,13 +583,13 @@ int lan_set_ip(void)
 	 * gateway for its own traffic (SNTP, WireGuard). A static LAN
 	 * without a gateway (future routed mode) adds nothing. */
 	{
-		extern cyg_bool_t RT_add_default(const char *intf, unsigned int gw);
+		extern cyg_bool_t RT_set_default(const char *intf, unsigned int gw);
 		/* lan_ip_mode(1) == 0 exactly when the LAN is a bridge node; in
 		 * WISP router mode the default route comes from the WAN (apcli0),
 		 * and the LAN may report 255.255.255.255 as its gateway. */
 		if (lan_ip_mode(1) == 0 && primary_lan_ip_set.gw_ip &&
 		    primary_lan_ip_set.gw_ip != 0xffffffff &&
-		    RT_add_default(LAN_NAME, primary_lan_ip_set.gw_ip))
+		    RT_set_default(LAN_NAME, primary_lan_ip_set.gw_ip))
 			diag_printf("LAN: default route via %s\n", inet_ntoa(*(struct in_addr *)&primary_lan_ip_set.gw_ip));
 	}
     	show_ip_set(&primary_lan_ip_set);

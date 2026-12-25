@@ -8548,12 +8548,30 @@ INT Set_ApCli_Bssid_Proc(
 	UCHAR ifIndex;
 	BOOLEAN apcliEn;
 	POS_COOKIE pObj;
+	UCHAR mac[MAC_ADDR_LEN];
 
 	pObj = (POS_COOKIE) pAd->OS_Cookie;
 	if (pObj->ioctl_if_type != INT_APCLI)
 		return FALSE;
 
 	ifIndex = pObj->ioctl_if;
+
+	/* LV-WR01M: the address is read before anything changes: a value of the right length
+	 * that is not an address used to leave the uplink switched off */
+	NdisZeroMemory(mac, MAC_ADDR_LEN);
+	if(strlen(arg) == 17)  /* Mac address acceptable format 01:02:03:04:05:06 length 17 */
+	{
+		for (i=0, value = rstrtok(arg,":"); value; value = rstrtok(NULL,":"), i++)
+		{
+			if((strlen(value) != 2) || (!isxdigit(*value)) || (!isxdigit(*(value+1))) )
+				return FALSE;  /* Invalid */
+
+			AtoH(value, &mac[i], 1);
+		}
+
+		if(i != 6)
+			return FALSE;  /* Invalid */
+	}
 
 	apcliEn = pAd->ApCfg.ApCliTab[ifIndex].Enable;
 
@@ -8567,24 +8585,9 @@ INT Set_ApCli_Bssid_Proc(
 		ApCliIfDown(pAd);
 	}
 
-	NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid, MAC_ADDR_LEN);
-	NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].WantedBssid, MAC_ADDR_LEN);
-
-	if(strlen(arg) == 17)  /* Mac address acceptable format 01:02:03:04:05:06 length 17 */
-	{
-		for (i=0, value = rstrtok(arg,":"); value; value = rstrtok(NULL,":"), i++)
-		{
-			if((strlen(value) != 2) || (!isxdigit(*value)) || (!isxdigit(*(value+1))) )
-				return FALSE;  /* Invalid */
-
-			AtoH(value, &pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid[i], 1);
-		}
-
-		if(i != 6)
-			return FALSE;  /* Invalid */
-		COPY_MAC_ADDR(pAd->ApCfg.ApCliTab[ifIndex].WantedBssid,
-			pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid);
-	}
+	/* all zero (no filter) for a value of another length */
+	COPY_MAC_ADDR(pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid, mac);
+	COPY_MAC_ADDR(pAd->ApCfg.ApCliTab[ifIndex].WantedBssid, mac);
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Set_ApCli_Bssid_Proc (%2X:%2X:%2X:%2X:%2X:%2X)\n",
 		pAd->ApCfg.ApCliTab[ifIndex].CfgApCliBssid[0],

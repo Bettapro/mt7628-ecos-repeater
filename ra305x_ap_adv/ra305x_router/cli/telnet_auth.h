@@ -1,6 +1,6 @@
 /* Telnet login helpers for cli/cmd_proc.c: attempt limit, discard of the
  * input queued while a wrong password was being refused, option negotiation
- * parser and replies, input accepted before login, bounded output, idle limit,
+ * parser and replies, server side echo, input accepted before login, bounded output, idle limit,
  * pacing of the "still allowed" check and the arrow keys of the console.
  * Pure functions, so tools/telnet_auth_test.c can build them on the host. */
 #ifndef TELNET_AUTH_H
@@ -126,6 +126,10 @@ static inline int telnet_send_all(void *ctx, int (*wr)(void *, const char *, int
 struct telnet_iac {
 	unsigned char state;
 	unsigned char cmd;	/* WILL, WONT, DO or DONT waiting for its option */
+	/* TELNET_OPT_OFF/OFFERED/ON: ECHO and SUPPRESS-GO-AHEAD on this side */
+	unsigned char us_echo, us_sga;
+	/* SUPPRESS-GO-AHEAD on the client side */
+	unsigned char him_sga;
 	/* options already refused on this connection, one bit each */
 	unsigned char refused_do[32];
 	unsigned char refused_will[32];
@@ -173,24 +177,59 @@ static inline int telnet_iac_feed(struct telnet_iac *s, unsigned char c)
 #define TELNET_OPT_ECHO		1
 #define TELNET_OPT_SGA		3	/* suppress go ahead */
 
+#define TELNET_OPT_OFF		0
+#define TELNET_OPT_OFFERED	1	/* WILL sent, waiting for DO or DONT */
+#define TELNET_OPT_ON		2
+
+#define TELNET_OFFER_LEN	6
+
+/* Bytes to send when a client connects: the server does the echo, one character at a
+ * time. A client that never answers keeps echoing by itself (nothing is echoed here). */
+static inline int telnet_option_offer(struct telnet_iac *s, unsigned char *out)
+{
+	out[0] = TELNET_IAC;
+	out[1] = TELNET_WILL;
+	out[2] = TELNET_OPT_ECHO;
+	out[3] = TELNET_IAC;
+	out[4] = TELNET_WILL;
+	out[5] = TELNET_OPT_SGA;
+	s->us_echo = s->us_sga = TELNET_OPT_OFFERED;
+	return TELNET_OFFER_LEN;
+}
+
+/* 1 when the client accepted that the server echoes */
+static inline int telnet_echo_on(const struct telnet_iac *s)
+{
+	return s->us_echo == TELNET_OPT_ON;
+}
+
 /* Verb to answer with (IAC verb opt) after TELNET_IAC_OPTION, or 0 for no answer.
- * ECHO and SUPPRESS-GO-AHEAD are mirrored. Every other option is refused, once per
+ * ECHO and SUPPRESS-GO-AHEAD of this side and SUPPRESS-GO-AHEAD of the client are
+ * answered only when their state changes, and the answer to our own offer is not
+ * answered. Every other option (the echo of the client too) is refused, once per
  * option: DO gets WONT, WILL gets DONT, WONT and DONT get nothing, so no loop. */
 static inline unsigned char telnet_option_reply(struct telnet_iac *s, unsigned char opt)
 {
-	unsigned char *refused, bit = 1 << (opt & 7);
+	unsigned char *refused, *us, bit = 1 << (opt & 7);
+	unsigned char was;
 
-	if (opt == TELNET_OPT_ECHO || opt == TELNET_OPT_SGA) {
-		switch (s->cmd) {
-		case TELNET_DONT:
-			return TELNET_WONT;
-		case TELNET_DO:
-			return TELNET_WILL;
-		case TELNET_WONT:
-			return TELNET_DONT;
-		default:	/* TELNET_WILL */
-			return TELNET_DO;
+	if ((opt == TELNET_OPT_ECHO || opt == TELNET_OPT_SGA)
+	    && (s->cmd == TELNET_DO || s->cmd == TELNET_DONT)) {
+		us = opt == TELNET_OPT_ECHO ? &s->us_echo : &s->us_sga;
+		was = *us;
+		if (s->cmd == TELNET_DO) {
+			*us = TELNET_OPT_ON;
+			return was == TELNET_OPT_OFF ? TELNET_WILL : 0;
 		}
+		*us = TELNET_OPT_OFF;
+		return was == TELNET_OPT_ON ? TELNET_WONT : 0;
+	}
+	if (opt == TELNET_OPT_SGA) {
+		was = s->him_sga;
+		s->him_sga = s->cmd == TELNET_WILL;
+		if (was == s->him_sga)
+			return 0;
+		return s->cmd == TELNET_WILL ? TELNET_DO : TELNET_DONT;
 	}
 	if (s->cmd == TELNET_DO)
 		refused = s->refused_do;
@@ -202,6 +241,41 @@ static inline unsigned char telnet_option_reply(struct telnet_iac *s, unsigned c
 		return 0;
 	refused[opt >> 3] |= bit;
 	return s->cmd == TELNET_DO ? TELNET_WONT : TELNET_DONT;
+}
+
+#define TELNET_ECHO_NAME	0
+#define TELNET_ECHO_PASSWORD	1
+#define TELNET_ECHO_SHELL	2
+#define TELNET_ECHO_MAX		3
+
+/* What to echo for one input byte while the server does the echo; returns the number
+ * of bytes put in out. Enter is echoed as CR LF, and the LF or NUL that follows a CR
+ * (after_cr) as nothing. Before the login backspace erases only a typed character and
+ * the password shows as '*'; after the login the console draws the erase itself. */
+static inline int telnet_echo_bytes(int stage, unsigned char c, int after_cr,
+				    int login_len, int login_cap, char *out)
+{
+	if (c == 0 || (c == 0xa && after_cr) || c == TELNET_IAC)
+		return 0;
+	if (c == 0xd || c == 0xa) {
+		out[0] = 0xd;
+		out[1] = 0xa;
+		return 2;
+	}
+	if (c == 0x8 || c == 0x7f) {
+		if (stage == TELNET_ECHO_SHELL || login_len <= 0)
+			return 0;
+		out[0] = 0x8;
+		out[1] = ' ';
+		out[2] = 0x8;
+		return 3;
+	}
+	if (c < 0x20 && !(c == 0x9 && stage == TELNET_ECHO_SHELL))
+		return 0;
+	if (stage != TELNET_ECHO_SHELL && login_len >= login_cap - 1)
+		return 0;
+	out[0] = stage == TELNET_ECHO_PASSWORD ? '*' : c;
+	return 1;
 }
 
 #define CONSOLE_ESC_TEXT	0	/* not part of a sequence */

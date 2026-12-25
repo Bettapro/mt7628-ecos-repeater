@@ -433,7 +433,7 @@ extern unsigned long wg_ecos_unix_time(int sync);
 extern int net_extra_routed(int n, unsigned long *ip, unsigned long *mask);
 extern int net_extra_eth_net(void);
 extern int net_extra_reaches(int n, const char *item);
-extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
+extern int net_extra_wg_net(unsigned long *ip, unsigned long *mask);
 extern struct ifnet *ifunit(const char *name);
 extern void FW_flush(void);
 extern void FW_init(void);
@@ -556,12 +556,8 @@ static void fw_env_fill(struct fw_env *env)
 	}
 	v[0] = 0;
 	CFG_get_str(CFG_SYS_WG_EN, v);
-	if (!strcmp(v, "1")) {
-		v[0] = 0;
-		CFG_get_str(CFG_SYS_WG_ADDR, v);
-		if (v[0])
-			net_extra_parse(v, &env->wg_ip, &env->wg_mask);
-	}
+	if (!strcmp(v, "1"))
+		net_extra_wg_net(&env->wg_ip, &env->wg_mask);
 }
 
 /* which rules apply now (bit i: rule i); rules: the parsed rules (may be 0: only the

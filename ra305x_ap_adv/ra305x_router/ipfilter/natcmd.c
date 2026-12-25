@@ -744,7 +744,8 @@ static void napt_init(void)
 					/* networks sent through the tunnel: NAT to the wg0 address,
 					 * the only source the WireGuard server accepts from us */
 					if (net_extra_via_wg(num) && ifunit("wg0")) {
-						sprintf(naptcmd, "map wg0 fromif %s 0/0 -> 0/32 portmap tcp/udp %d:%d\n", src[q], plo, plo + 3499);
+						/* TCP through the tunnel: segments that fit its MTU (1420 - 40) */
+						sprintf(naptcmd, "map wg0 fromif %s 0/0 -> 0/32 portmap tcp/udp %d:%d mssclamp 1380\n", src[q], plo, plo + 3499);
 						NAT_setrule(naptcmd);
 						sprintf(naptcmd, "map wg0 fromif %s 0/0 -> 0/32 icmpidmap icmp %d:%d\n", src[q], ilo, ilo + 1399);
 						NAT_setrule(naptcmd);
@@ -861,9 +862,12 @@ nat_flushall:
 		/* flush all rule */
 		flushtable(O_RDWR, OPT_CLEAR|OPT_FLUSH);
 		{
-			/* the port forwarding rdr rules went with the rest */
+			/* the port forwarding rdr rules and the map rules of the routed
+			 * networks of a bridge setup went with the rest */
 			extern void pf_nat_forget(void);
+			extern void net_extra_nat_forget(void);
 			pf_nat_forget();
+			net_extra_nat_forget();
 		}
 #ifdef CONFIG_SUPERDMZ
 		if(superdmz_mac)

@@ -244,9 +244,40 @@ static void test_del(void)
 	assert(cfg_list.num == 1);
 }
 
+/* a value in a block that ends at its terminator, of every length modulo 4: nothing is read
+ * past it (AddressSanitizer), the object is padded with zeros */
+static void test_string_bounds(void)
+{
+	int n, i, step;
+
+	for (n = 1; n <= 12; n++) {
+		reset();
+		assert(set(SYS_STR(1), text(64, 'o')) == CFG_INSERT);
+		assert(set(SYS_STR(2), text(8, 'z')) == CFG_INSERT);
+		/* insert, replace longer to shorter, same size, shorter to longer */
+		for (step = 0; step < 4; step++) {
+			int id = step ? SYS_STR(1) : SYS_STR(0);
+			int len = step == 1 ? n : step == 3 ? n + 20 : n;
+			char *v = malloc(len + 1);
+			cfgobj *p;
+
+			memset(v, 'a' + step, len);
+			v[len] = 0;
+			assert(set(id, v) == (step ? CFG_CHANGE : CFG_INSERT));
+			p = cfg_find((char *)cfg_list.head, cfg_list.len, id);
+			assert(p && p->len == ((len + 1 + 3) & ~3) && !strcmp((char *)(p + 1), v));
+			for (i = len; i < p->len; i++)
+				assert(!((char *)(p + 1))[i]);
+			free(v);
+		}
+		assert(!strcmp((char *)(cfg_find((char *)cfg_list.head, cfg_list.len, SYS_STR(2)) + 1), text(8, 'z')));
+	}
+}
+
 int main(void)
 {
 	test_del();
+	test_string_bounds();
 	test_all_lists_full();
 	test_limit();
 	test_parse_too_large();

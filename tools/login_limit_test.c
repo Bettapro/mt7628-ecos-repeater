@@ -2,6 +2,7 @@
  * cut from the source by tools/test_wifi_ui.py and pasted at IMPLEMENTATION. */
 #include <arpa/inet.h>
 #include <assert.h>
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,14 +56,27 @@ static void diag_printf(const char *fmt, ...)
 	va_end(ap);
 }
 
-/* the credentials of the test are in clear: a call means that the password was looked at */
-static int base64_decode(char *in, char *out, size_t size)
+/* the decoder of the firmware (lib/base64.c), pasted by tools/test_wifi_ui.py */
+/* BASE64 */
+
+/* the credentials of the test are in clear: a call means that the password was looked at.
+ * test_bad_header uses the real decoder */
+static int real_base64;
+static const char *left_over;	/* what the buffer holds when the decoder fails */
+static int test_base64_decode(char *in, char *out, size_t size)
 {
 	checked++;
+	if (left_over) {
+		snprintf(out, size, "%s", left_over);
+		return -1;
+	}
+	if (real_base64)
+		return base64_decode(in, out, size);
 	snprintf(out, size, "%s", in);
 	return strlen(out);
 }
 
+#define base64_decode	test_base64_decode
 /* IMPLEMENTATION */
 
 static int ask(unsigned int ip, const char *credentials)
@@ -184,11 +198,36 @@ static void test_no_password(void)
 	assert(auth_fail_slot(A, 0) < 0);
 }
 
+/* a header that does not decode leaves authinfo as the stack was: after a login that is the
+ * user and the password, and "admin:" decoded over it gave them back to the check */
+static void test_bad_header(void)
+{
+	static const char *const bad[] = { "YWRtaW46!", "YWRtaW46*", "", "!", "====", "YWRtaW46YQ" };
+	unsigned int i;
+
+	clear();
+	strcpy(userinfo[0].passwd, "secret");
+	/* the decoder fails and the buffer holds the right credentials: not looked at */
+	left_over = RIGHT;
+	assert(ask(A, "x") == HTTP_UNAUTHORIZED);
+	left_over = NULL;
+	/* the same with the firmware's decoder, on the real stack (this part needs a build
+	 * without sanitizers to see the defect) */
+	real_base64 = 1;
+	for (i = 0; i < sizeof bad / sizeof *bad; i++) {
+		assert(ask(A, "YWRtaW46c2VjcmV0") == 0);	/* admin:secret */
+		assert(ask(A + 1, bad[i]) == HTTP_UNAUTHORIZED);
+	}
+	assert(ask(A, "YWRtaW46c2VjcmV0") == 0);
+	real_base64 = 0;
+}
+
 int main(void)
 {
 	test_refusal();
 	test_table_full();
 	test_no_password();
+	test_bad_header();
 	puts("PASS: HTTP login limiter (refusal and doubling, one check a second, full table)");
 	return 0;
 }

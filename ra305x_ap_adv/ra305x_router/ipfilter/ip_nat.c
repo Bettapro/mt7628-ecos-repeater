@@ -2014,11 +2014,10 @@ u_32_t append;
 	{
 		if (*natp) {
 			for(;(*natp)->nat_hnext[0]; natp=&((*natp)->nat_hnext[0]));
-			(*natp)->nat_hnext[0] = nat;
-		
-		} else {
-			*natp = nat;
+			/* the back pointer is the link in the last entry, not the link to that entry */
+			natp = &((*natp)->nat_hnext[0]);
 		}
+		*natp = nat;
 		nat->nat_phnext[0] = natp;
 	}
 	else
@@ -2035,10 +2034,10 @@ u_32_t append;
 	{
 		if (*natp) {
 			for(;(*natp)->nat_hnext[1]; natp=&((*natp)->nat_hnext[1]));
-			(*natp)->nat_hnext[1] = nat;
-		} else {
-			*natp = nat;
+			/* the back pointer is the link in the last entry, not the link to that entry */
+			natp = &((*natp)->nat_hnext[1]);
 		}
+		*natp = nat;
 		nat->nat_phnext[1] = natp;
 	}
 	else

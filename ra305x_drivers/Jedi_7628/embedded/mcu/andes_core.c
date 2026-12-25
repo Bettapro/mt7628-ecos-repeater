@@ -15,6 +15,8 @@
 */
 #include "rt_config.h"
 
+extern void complete(RTMP_OS_COMPLETION *comp);	/* os/ecos/rt_ecos.c, no header declares it */
+
 struct cmd_msg *AndesAllocCmdMsg(RTMP_ADAPTER *ad, unsigned int length)
 {
 	struct cmd_msg *msg = NULL;
@@ -603,52 +605,67 @@ VOID AndesCtrlExit(RTMP_ADAPTER *pAd)
 }
 
 
-static INT32 AndesDequeueAndKickOutCmdMsgs(RTMP_ADAPTER *ad)
+/* LV-WR01M: sends the commands of txq in order, one unanswered command at a time. Several threads
+ * send commands (MLME, command thread, web server, CLI): the one found here may belong to another
+ * caller, so it is never dropped. While a command waits for its answer the next ones stay in txq;
+ * whoever ends that wait (AndesMTRxProcessEvent, or the time limit in AndesWaitForCompleteTimeout)
+ * calls this function again. The scheduler lock keeps two threads from both finding ackq empty.
+ * A command that cannot be sent is freed, or its waiting caller is woken with tx_kickout_fail. */
+INT32 AndesDequeueAndKickOutCmdMsgs(RTMP_ADAPTER *ad)
 {
 	struct cmd_msg *msg = NULL;
 	PNDIS_PACKET net_pkt = NULL;
 	struct MCU_CTRL *ctl = &ad->MCUCtrl;
 	int ret = NDIS_STATUS_SUCCESS;
+	int err;
 
-	while ((msg = AndesDequeueCmdMsg(ctl, &ctl->txq)) != NULL) {
+	while (1) {
+		NdisAcquireSpinLock(&ctl->txq_lock);
+		if (AndesQueueLen(ctl, &ctl->ackq) > 0
+				|| (msg = AndesDequeueCmdMsg(ctl, &ctl->txq)) == NULL) {
+			NdisReleaseSpinLock(&ctl->txq_lock);
+			break;
+		}
+
+		err = NDIS_STATUS_SUCCESS;
+		net_pkt = msg->net_pkt;
+
 		if (!RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_MCU_SEND_IN_BAND_CMD)
 				|| RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_NIC_NOT_EXIST)
 				|| RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_SUSPEND)) {
-			if (!msg->need_wait)
-				AndesForceFreeCmdMsg(msg);
-			continue;
-		}
+			err = NDIS_STATUS_FAILURE;
+		} else {
+			if (msg->state != tx_retransmit) {
+				if (msg->need_wait)
+					msg->seq = AndesGetCmdMsgSeq(ad);
+				else
+					msg->seq = 0;
 
-             // jeffrey : Do not put the msg back to txq, this may cause busy loop, and should not happend
-             // we free this msg instead and return error
-		if (AndesQueueLen(ctl, &ctl->ackq) > 0) {
-                    AndesFreeCmdMsg(msg);
-			ret = NDIS_STATUS_FAILURE;
-			break;
-		}
-
-		net_pkt = msg->net_pkt;
-
-		if (msg->state != tx_retransmit) {
-			if (msg->need_wait)
-				msg->seq = AndesGetCmdMsgSeq(ad);
-			else
-				msg->seq = 0;
-
-            if (ad->chipOps.andes_fill_cmd_header != NULL)
-                ad->chipOps.andes_fill_cmd_header(msg, net_pkt);
-		}
-
+				if (ad->chipOps.andes_fill_cmd_header != NULL)
+					ad->chipOps.andes_fill_cmd_header(msg, net_pkt);
+			}
 
 #ifdef RTMP_PCI_SUPPORT
-		if (ad->chipOps.pci_kick_out_cmd_msg != NULL)
-			ret = ad->chipOps.pci_kick_out_cmd_msg(ad, msg);
+			if (ad->chipOps.pci_kick_out_cmd_msg != NULL)
+				err = ad->chipOps.pci_kick_out_cmd_msg(ad, msg);
 #endif
+		}
+		NdisReleaseSpinLock(&ctl->txq_lock);
 
-
-		if (ret) {
+		/* once sent, msg belongs to the queues: it may already be freed here */
+		if (err) {
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("kick out msg fail\n"));
-			break;
+			AndesIncErrorCount(ctl, error_tx_kickout_fail);
+			ret = NDIS_STATUS_FAILURE;
+			if (!msg->need_wait) {
+				AndesForceFreeCmdMsg(msg);
+			} else {
+				if (msg->net_pkt)
+					RTMPFreeNdisPacket(ad, msg->net_pkt);
+				msg->net_pkt = NULL;
+				msg->state = tx_kickout_fail;
+				RTMP_OS_COMPLETE(&msg->ack_done);
+			}
 		}
 	}
 
@@ -659,10 +676,17 @@ static INT32 AndesDequeueAndKickOutCmdMsgs(RTMP_ADAPTER *ad)
 
 
 
+/* LV-WR01M: when it returns 0 (no answer) msg is out of every queue and the next command has been
+ * sent: nobody else can reach msg or its rsp_payload any more. */
 static INT32 AndesWaitForCompleteTimeout(struct cmd_msg *msg, long timeout)
 {
 	int ret = 0;
 	long expire = timeout ? RTMPMsecsToJiffies(timeout) : RTMPMsecsToJiffies(CMD_MSG_TIMEOUT);
+	RTMP_ADAPTER *ad = (RTMP_ADAPTER *)msg->priv;
+	struct MCU_CTRL *ctl = &ad->MCUCtrl;
+	BOOLEAN queued = (msg->state == tx_start);	/* behind another command, not sent yet */
+	BOOLEAN linked;
+	unsigned long flags;
 #ifdef __ECOS
 	if(in_interrupt())				
 	{	
@@ -671,6 +695,29 @@ static INT32 AndesWaitForCompleteTimeout(struct cmd_msg *msg, long timeout)
 	}	
 #endif
 	ret = RTMP_OS_WAIT_FOR_COMPLETION_TIMEOUT(&msg->ack_done, expire);
+
+	/* the command ahead used up the time: this one was sent only now */
+	if (!ret && queued)
+		ret = RTMP_OS_WAIT_FOR_COMPLETION_TIMEOUT(&msg->ack_done, expire);
+
+	if (!ret) {
+		RTMP_SPIN_LOCK_IRQSAVE(&ctl->ackq_lock, &flags);
+		linked = (msg->list.Next != NULL);
+		if (linked)
+			_AndesUnlinkCmdMsg(msg, &ctl->ackq);
+		RTMP_SPIN_UNLOCK_IRQRESTORE(&ctl->ackq_lock, &flags);
+
+		if (linked) {
+			/* still here only when the command was never sent */
+			if (msg->net_pkt)
+				RTMPFreeNdisPacket(ad, msg->net_pkt);
+			msg->net_pkt = NULL;
+			AndesDequeueAndKickOutCmdMsgs(ad);
+		} else {
+			/* the receive thread took msg just now: it is about to complete it */
+			ret = RTMP_OS_WAIT_FOR_COMPLETION_TIMEOUT(&msg->ack_done, expire);
+		}
+	}
 
 	return ret;
 }
@@ -713,9 +760,9 @@ INT32 AndesSendCmdMsg(PRTMP_ADAPTER ad, struct cmd_msg *msg)
 	AndesQueueTailCmdMsg(&ctl->txq, msg, tx_start);
 
 retransmit:
-	if (AndesDequeueAndKickOutCmdMsgs(ad) != NDIS_STATUS_SUCCESS) {
-            goto bailout;
-       }
+	/* a waiting caller learns of a failure from msg->state; a command left in txq is sent later */
+	if (AndesDequeueAndKickOutCmdMsgs(ad) != NDIS_STATUS_SUCCESS && !need_wait)
+		Ret = NDIS_STATUS_FAILURE;
 
 	/* Wait for response */
 	if (need_wait) {
@@ -729,15 +776,6 @@ retransmit:
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("ackq qlen = %d\n", AndesQueueLen(ctl, &ctl->ackq)));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("tx_doneq.qlen = %d\n", AndesQueueLen(ctl, &ctl->tx_doneq)));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("rx_done qlen = %d\n", AndesQueueLen(ctl, &ctl->rx_doneq)));
-			if (OS_TEST_BIT(MCU_INIT, &ctl->flags)) {
-				if (msg->state == wait_cmd_out_and_ack) {
-
-					AndesUnlinkCmdMsg(msg, &ctl->ackq);
-				} else if (msg->state == wait_ack) {
-					AndesUnlinkCmdMsg(msg, &ctl->ackq);
-				}
-			}
-
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s: msg state = %d\n", __FUNCTION__, msg->state));
 			AndesIncErrorCount(ctl, error_tx_timeout_fail);
 			state = tx_timeout_fail;
@@ -752,17 +790,15 @@ retransmit:
 				{
 					MtPsSendToken(ad, msg->wcid);
 				}
-				if ((msg->cmd_type == EXT_CID) &&
-					(msg->ext_cmd_type == EXT_CMD_PWR_SAVING))
-				{
-					CmdPsClearReq(ad, msg->wcid, TRUE);
-				}
-
+				/* LV-WR01M: a "PS clear" (EXT_CMD_PWR_SAVING) is not sent again from
+				 * here: that call nested once for every unanswered command, without end.
+				 * MtPsStuckCheck sends it again while the client still waits. */
 			}
 #endif /* MT_PS */
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("msg->retransmit_times = %d\n", msg->retransmit_times));
 		} else {
 			if (msg->state == tx_kickout_fail) {
+				Ret = NDIS_STATUS_FAILURE;
 				state = tx_kickout_fail;
 				msg->retransmit_times--;
 			} else {
@@ -786,8 +822,6 @@ retransmit:
 			AndesFreeCmdMsg(msg);
 		}
 	}
-
-bailout:
 
 	return Ret;
 }

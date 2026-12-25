@@ -39,7 +39,7 @@ struct lease { unsigned char mac[6]; unsigned long ip; long expires; };
 struct net {
 	char ifname[8];
 	struct ifnet *ifp;
-	unsigned long ip, mask, dns; /* network byte order */
+	unsigned long ip, mask, dns, dns2; /* network byte order */
 	unsigned long first, last; /* configured range, host order; first 0: automatic */
 	int sock;
 	/* the Ethernet port when it is part of this network (same pool and
@@ -305,7 +305,7 @@ static void reply(struct net *n, const struct dhcpd *req, int type, unsigned lon
 			unsigned long dns[2];
 
 			dns[0] = n->dns ? n->dns : net_extra_dns();
-			dns[1] = n->dns ? 0 : net_extra_dns2();
+			dns[1] = n->dns ? n->dns2 : net_extra_dns2();
 			if (dns[0]) dhcpd_add_option(d->options, DHCP_DNS_SERVER, dns[1] ? 8 : 4, dns);
 		}
 	}
@@ -459,8 +459,9 @@ static void set_range(struct net *n, const char *range)
 }
 
 /* Serve ifname (already configured with ip/mask). dns: offered DNS server,
- * 0 for none; range: see set_range. Calling again for the same interface updates it. */
-int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns, const char *range)
+ * 0 for the upstream ones, dns2: a second one after dns (0: none); range: see set_range.
+ * Calling again for the same interface updates it. */
+int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, unsigned long dns, unsigned long dns2, const char *range)
 {
 	struct net *n = 0;
 	int i;
@@ -489,12 +490,28 @@ int DHCPS_net_start(const char *ifname, unsigned long ip, unsigned long mask, un
 		n->ip = ip;
 		n->mask = mask;
 		n->dns = dns;
+		n->dns2 = dns2;
 		set_range(n, range);
 	}
 	cyg_mutex_unlock(&lock);
 	if (!n || !n->ifp) { diag_printf("dhcps %s: not started\n", ifname); return -1; }
 	diag_printf("dhcps %s: serving %s\n", ifname, inet_ntoa(*(struct in_addr *)&ip));
 	return 0;
+}
+
+/* Other DNS servers (as in DHCPS_net_start) for a pool already running; the leases stay. */
+void DHCPS_net_set_dns(const char *ifname, unsigned long dns, unsigned long dns2)
+{
+	int i;
+
+	if (!started) return;	/* no pool, and the lock is not there yet */
+	cyg_mutex_lock(&lock);
+	for (i = 0; i < n_nets; i++)
+		if (!strcmp(nets[i]->ifname, ifname)) {
+			nets[i]->dns = dns;
+			nets[i]->dns2 = dns2;
+		}
+	cyg_mutex_unlock(&lock);
 }
 
 /* The pool of ifname (started with DHCPS_net_start) also serves port, an

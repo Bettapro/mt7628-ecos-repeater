@@ -42,6 +42,7 @@
 #include <cfg_boot.h>
 #include <cfg_hdr.h>
 #include <version.h>
+#include <static_rt.h>
 
 #ifdef	CONFIG_LED
 #include <led.h>
@@ -287,6 +288,31 @@ cfgobj * cfg_find( char * from, int len, int cid)
             return p;
     }
     return 0;
+}
+
+/* Revision of the user settings: a hash (FNV-1a) of the list, without what the firmware
+ * changes by itself (state keys, random seed, group generation and managed list, DNS taken
+ * from DHCP, the keys derived or generated after the request). The page sends back the value it was filled from: a save over newer settings is
+ * refused. No counter, so it also holds across a restart. Never 0. */
+unsigned int CFG_revision(void)
+{
+    cfgobj *p, *end;
+    unsigned int h = 2166136261U;
+    const unsigned char *b, *e;
+
+    CFG_LOCK();
+    end = (cfgobj *)((char *)cfg_list.head + cfg_list.len);
+    for (p = cfg_list.head; p < end; p = (cfgobj *)((char *)(p + 1) + p->len)) {
+        if (p->cid <= CFG_ID_HEADER || p->cid >= CFG_ID_CHKSUM || cfg_is_state_key(p->cid) ||
+            p->cid == CFG_SYS_RND_SEED || p->cid == CFG_SYS_GROUP_GEN ||
+            p->cid == CFG_SYS_GROUP_MANAGED || p->cid == CFG_DNS_DEF ||
+            p->cid == CFG_SYS_GROUP_KEY || p->cid == CFG_SYS_GROUP_SALT || p->cid == CFG_SYS_WG_KEY)
+            continue;
+        for (b = (const unsigned char *)p, e = (const unsigned char *)(p + 1) + p->len; b < e; b++)
+            h = (h ^ *b) * 16777619U;
+    }
+    CFG_UNLOCK();
+    return h ? h : 1;
 }
 
 
@@ -634,6 +660,7 @@ static int cfg_set(int id, void *val, int event)
     int rc=-1;
     int i;
     int newsz;
+    int copy;       /* bytes of val: the rest of the object is padded with zeros */
     const char * result_str[]={ "same", "insert", "replace" };
 
     switch ( CFG_ID_TYPE(cid))
@@ -641,8 +668,10 @@ static int cfg_set(int id, void *val, int event)
         case CFG_TYPE_STR:
             //newsz=CFG_STR_MAX_SZ;
             newsz=strlen(val);
+            copy=0;
             if (newsz)
             {
+                copy=newsz+1;
                 newsz=(newsz+1+3)&~3;   // round to word boundary
                 if (newsz > CFG_MAX_OBJ_SZ)
 				{
@@ -654,13 +683,13 @@ static int cfg_set(int id, void *val, int event)
             break;
 
         case CFG_TYPE_MAC:
-            newsz=8;
+            copy=newsz=8;
             break;
 
         default:
 			if (id==CFG_LAN_IP)
 				cfg_verify_mark();
-			newsz=4;
+			copy=newsz=4;
             break;
     }
 
@@ -689,7 +718,6 @@ static int cfg_set(int id, void *val, int event)
             cfg_list.num ++ ;
             p->cid=cid;
             p->len=newsz;
-            memcpy( (p+1), val, newsz );
             rc = CFG_INSERT;
             break;
         }
@@ -722,12 +750,10 @@ static int cfg_set(int id, void *val, int event)
                     rc=CFG_OK;
                     break;
                 }   
-                memcpy((p+1), val, newsz);
             }
             else
             if (newsz < p->len )
             {
-                memcpy((p+1), val, newsz);                
                 // pull the next item (p+8+p->len) to (p->len - newsz) bytes forward
                 memmove( (void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len ) ;   /* overlapping */
             }
@@ -740,7 +766,6 @@ static int cfg_set(int id, void *val, int event)
                 }
                 // push the next item (p+8+p->len) to (newsz - p->len) bytes later
                 memmove((void *)((unsigned int)(p+1)+newsz), (void *)((unsigned int)(p+1)+p->len), move_len );
-                memcpy((p+1), val, newsz);
             }
             cfg_list.len += ( newsz - p->len ); 
             p->len=newsz;
@@ -761,6 +786,12 @@ static int cfg_set(int id, void *val, int event)
     else
     {
         cfg_log("CFG_set: %s [%d] cid=%x,@ %x\n", result_str[rc], i, (int)cid, (p+1)); 
+        /* val may end right after its terminator: newsz is rounded to a word */
+        if (rc != CFG_OK)
+        {
+            memcpy((p+1), val, copy);
+            memset((char *)(p+1) + copy, 0, newsz - copy);
+        }
         lastp = (cfgobj *)( (unsigned int) cfg_list.head +  cfg_list.len ) ;
         lastp->cid = CFG_ID_END ;
     }
@@ -1792,6 +1823,8 @@ int CFG_read_prof(char * file, int size)
     int rc=0;
 	int len;
 	int num=0;
+	int routes=0;
+	struct rt_route route;
 	struct ether_addr *mac;
 
 	for (sp=ep=file;(ep < (file+size));)
@@ -1822,6 +1855,10 @@ int CFG_read_prof(char * file, int size)
             cid=CFG_DNS_SVR+2;
         else
 	        cid=CFG_str2id(var);
+
+        /* a backup of 3.6.26 or older wrote the static routes as UNKNOWN=, in their order */
+        if (cid==0 && !strcmp(var, "UNKNOWN") && routes < RT_ROUTES_MAX && !rt_entry_parse(val, &route))
+            cid=CFG_RT_ENTRY + ++routes;
 
         if (cid==0) continue; // a invalid cfgid, skip
 
@@ -1885,26 +1922,36 @@ int CFG_read_prof(char * file, int size)
 //      the cfgid in (int) format.
 //
 //------------------------------------------------------------------------------
-int CFG_str2id(char * var)
+static int cfg_name_id(const char *var, int len)
 {
-    int i,dig;
-    int len=strlen(var);
-    int id=0;
-	char tmpc=0;
-
-    if (len==0)
-        return 0;
+    int i;
 
     for (i=0; i<CFG_ID_STR_NUM; i++)
     {
-		if (!strcmp(var, cfgid_str_table[i].str))
-		{
-			id=cfgid_str_table[i].id;
-			break;
-		}
+		if (!strncmp(var, cfgid_str_table[i].str, len) && !cfgid_str_table[i].str[len])
+			return cfgid_str_table[i].id;
     }
 
-    return id;
+    return 0;
+}
+
+/* NAME, or NAME.n for the entry n (1-255) of an indexed key. The dot keeps the names apart
+ * from the NAME1 lines of profile.txt (SYS_ADMPASS1 and so on), which stay ignored */
+int CFG_str2id(char * var)
+{
+    const char *dot;
+    char *end;
+    long n;
+    int id=cfg_name_id(var, strlen(var));
+
+    if (id || (dot=strchr(var, '.')) == NULL || !isdigit((unsigned char)dot[1]))
+        return id;
+    n=strtol(dot+1, &end, 10);
+    id=cfg_name_id(var, dot-var);
+    if (*end || n<1 || n>255 || !id || CFG_ID_IDX(id))
+        return 0;
+
+    return id + n;
 }
 
 
@@ -1927,7 +1974,7 @@ int CFG_str2id(char * var)
 //------------------------------------------------------------------------------
 char * CFG_id2str(int id)
 {
-    static char str[32];
+    static char str[48];
     int i;
     int index;
     int found=0;
@@ -1939,6 +1986,16 @@ char * CFG_id2str(int id)
 			sprintf(str, "%s", cfgid_str_table[i].str );
 			found++;
 			break;
+		}
+	}
+
+    /* an entry of an indexed key (static routes, leases): the name of the key and the index */
+    for (i = 0; !found && CFG_ID_IDX(id) && i<CFG_ID_STR_NUM; i++)
+    {
+		if ((id - CFG_ID_IDX(id)) == cfgid_str_table[i].id)
+		{
+			snprintf(str, sizeof str, "%s.%d", cfgid_str_table[i].str, CFG_ID_IDX(id));
+			found++;
 		}
 	}
 
@@ -2213,6 +2270,28 @@ static int cfg_area_blank(int off, int len)
     return 1;
 }
 
+/* Takes the saved DHCP leases out of the snapshot of CFG_save: len bytes of objects followed
+ * by the checksum object, which moves down with them. Returns the new len; *dropped: leases. */
+static int cfg_drop_leases(char *snap, int len, int *dropped)
+{
+    cfgobj *p;
+    int from, to=0, size;
+
+    *dropped = 0;
+    for (from = 0; from < len; from += size) {
+        p = (cfgobj *)(snap + from);
+        size = sizeof(*p) + p->len;
+        if ((p->cid & 0xffffff00U) == (CFG_LAN_DHCPD_DLEASE & 0xffffff00U)) {
+            (*dropped)++;
+            continue;
+        }
+        memmove(snap + to, p, size);
+        to += size;
+    }
+    memmove(snap + to, snap + len, sizeof(*p) + 4);
+    return to;
+}
+
 int CFG_save(int id)
 {
     int rc =-1;
@@ -2225,6 +2304,7 @@ int CFG_save(int id)
     int vpos, writing_started=0, verified=0;
     char *snap = NULL;
     int erase;
+    int dropped = 0;
 
     if (!flsh_config_is_open() || cfg_save_owner != cyg_thread_self()) return -1;
 
@@ -2234,7 +2314,7 @@ int CFG_save(int id)
     CFG_LOCK();
     p=cfg_find((char*)cfg_list.head, cfg_list.len, CFG_ID_CHKSUM );  // this is the first read-only variable
     len = p ? (int)((unsigned int)p - (unsigned int)cfg_list.head) : 0;
-    if (p && len <= (int)(flsh_cfg_sz-12))
+    if (p)
     {
         CFG_UNLOCK();
         snap = malloc(len + sizeof(*p) + 4);
@@ -2243,6 +2323,10 @@ int CFG_save(int id)
         if (snap && p && (int)((unsigned int)p - (unsigned int)cfg_list.head) == len)
         {
             memcpy(snap, cfg_list.head, len + sizeof(*p) + 4);
+            /* too large for the window: the settings of the user come before the saved
+             * leases, which stay in RAM and are only left out of the record */
+            if (len > (int)(flsh_cfg_sz-12))
+                len = cfg_drop_leases(snap, len, &dropped);
             chksum=chk_sum((int *)snap, len);
             *(unsigned int*)(p+1) = chksum ;
             p=(cfgobj*)(snap + len);
@@ -2273,6 +2357,8 @@ int CFG_save(int id)
         diag_printf("CFG_save: no memory for the snapshot (%d bytes)\n", len);
         goto err;
     }
+    if (dropped)
+        diag_printf("CFG_save: settings too large, %d saved lease(s) left out\n", dropped);
     diag_printf("CFG_save: write %d bytes to flash:", len);
     diag_printf("CFG_CHKSUM=%08x, len=%d\n", chksum , len);
     len += ( sizeof(*p) + 4) ;

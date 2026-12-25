@@ -110,6 +110,7 @@ typedef struct http_req_t{
 	char* useragent;
 	char* origin;		/* Origin header ("" if missing): CSRF check on POST */
 	int xhr;		/* 1 with X-Requested-With: request from the page, 401 without the browser dialog */
+	char* settings_rev;	/* X-Settings-Rev header of the page, NULL without it */
 	int accept_gzip;	/* 1 if Accept-Encoding allows gzip: WEBP_GZIP copies are sent as stored */
 	char* remoteuser;
 	usockaddr client_addr;

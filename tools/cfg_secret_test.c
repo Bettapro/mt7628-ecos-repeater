@@ -10,7 +10,7 @@ int main(void)
 	char out[32];
 	static const char *const secret[] = { "WLN_WPAPSK1", "WLN_ApCliWPAPSK", "SYS_WG_PSK", "wln_wpapsk1", "SYS_ADMPASS", "SYS_PASS",
 		"WLN_WPA_PASSPHASE", "WLN_WEP_KEY", "SYS_WG_KEY", "SYS_GROUP_KEY", "WLN_RADIUS_SECRETE", "SYS_USERS", "WLN_WapiPsk1", "POE_PASS", "WLN_WscPinCode",
-		"WLN_RADIUS_Key", "WLN_Key1Str", "WLN_Wds1Key", "WLN_ApCliKey1Str", "WLN_WEP_KEY", "SYS_WG_WSS_KEY", "DDNS_SET", "DDNS_SET2", "ddns_set10", "SYS_RND_SEED" };
+		"WLN_RADIUS_Key", "WLN_Key1Str", "WLN_Wds1Key", "WLN_ApCliKey1Str", "WLN_WEP_KEY", "SYS_WG_WSS_KEY", "DDNS_SET", "DDNS_SET2", "ddns_set10", "DDNS_SET.3", "SYS_ADMPASS.1", "SYS_RND_SEED" };
 	static const char *const plain[] = { "WLN_SSID1", "LAN_IP", "SYS_OPMODE", "WLN_Channel", "SYS_NET2_IP", "DNS_SRV1", "", "WLN_AuthMode",
 		/* hold a number or a type, not a key: readable */
 		"WLN_WEP_KEYMODE", "WLN_WEP_KEYSET", "LAN_DHCPD_PASS_WDN", "POE_PASSWDALG", "wln_wep_keymode", "WLN_WPA_REKEYTIME",

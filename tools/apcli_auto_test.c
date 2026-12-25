@@ -234,6 +234,28 @@ static void access_point_set_by_the_user(void)
 	assert(UP.CfgApCliBssid[5] == 0x22);
 }
 
+/* a value of the right length that is not an address changes nothing: the uplink used to stay off */
+static void access_point_not_an_address(void)
+{
+	static const char *bad[] = { "00:00:00:00:00:zz", "00-00-00-00-00-22", "00:00:00:00:0::22", "00:00:00:00:00 22" };
+	unsigned i;
+
+	reset("Home");
+	user_pin("00:00:00:00:00:11");
+	for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+		char arg[32];
+		COOKIE saved = cookie;
+
+		assert(strlen(bad[i]) == 17);
+		strcpy(arg, bad[i]);
+		cookie.ioctl_if = 0;
+		cookie.ioctl_if_type = INT_APCLI;
+		assert(!Set_ApCli_Bssid_Proc(&ad, arg));
+		cookie = saved;
+		assert(UP.Enable && UP.CfgApCliBssid[5] == 0x11 && UP.WantedBssid[5] == 0x11);
+	}
+}
+
 static void whole_name(void)
 {
 	reset("Home");
@@ -313,6 +335,7 @@ int main(void)
 {
 	outage_with_cookie_on_another_interface();
 	access_point_set_by_the_user();
+	access_point_not_an_address();
 	whole_name();
 	full_candidate_table();
 	scan_that_never_ends();

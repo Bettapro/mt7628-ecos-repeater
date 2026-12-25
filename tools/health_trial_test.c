@@ -39,6 +39,7 @@ static int cyg_flash_read(unsigned int addr, void *buf, unsigned int len, cyg_fl
 int restart_reason_last(int *detail) { (void)detail; return last; }
 void restart_reason_set(int r, int detail) { (void)detail; reason = r; }
 static int renews;
+static unsigned char router = 1;	/* last byte of the uplink's BSSID */
 void DHCPC_uplink_up(void) { renews++; }
 static void mon_snd_cmd(int cmd) { assert(cmd == MON_CMD_REBOOT); reboots++; }
 
@@ -51,6 +52,7 @@ int wifi_ui_get_uplink(void *dev, struct wifi_ui_uplink *u)
 {
 	(void)dev;
 	memset(u, 0, sizeof(*u));
+	u->bssid[5] = router;
 	return linked;
 }
 
@@ -122,6 +124,11 @@ int main(void)
 	SCENARIO(rounds(30, 30); assert(!renews));
 	SCENARIO(rounds(60, 30); assert(!renews); linked = 1; health_uplink(&linked, 90); assert(renews == 1);
 		health_uplink(&linked, 120); assert(renews == 1));
+	/* another router with no round without a link: asked once, also after a lost link */
+	SCENARIO(rounds(30, 30); assert(!renews); router = 2; health_uplink(&linked, 60); assert(renews == 1);
+		health_uplink(&linked, 90); assert(renews == 1);
+		linked = 0; health_uplink(&linked, 120); linked = 1; router = 3; health_uplink(&linked, 150);
+		assert(renews == 2); health_uplink(&linked, 180); assert(renews == 2));
 	/* no Wi-Fi uplink configured */
 	SCENARIO(apcli = 0; last = RR_RAM_TEST; flash_image(sys_build_time - 90000); rounds(3570, 0); assert(!reboots));
 	/* no firmware to go back to (install interrupted), or the flash cannot be read */

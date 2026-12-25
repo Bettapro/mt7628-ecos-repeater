@@ -69,7 +69,7 @@ static void cyg_thread_delay(int n) {}
 void DNS_config(void) {}
 static void net_extra_upstream_check(void) {}
 static void net_extra_lan_changed(void) { reloads++; }
-cyg_bool_t RT_add_default(const char *intf, unsigned gw) { return 0; }
+cyg_bool_t RT_set_default(const char *intf, unsigned gw) { return 0; }
 static void show_ip_set(struct ip_set *s) {}
 #include "lan_rescue_parts.h"
 
@@ -140,6 +140,15 @@ int main(void)
 	strcpy(cfg[CFG_SYS_WG_ADDR], "192.168.22.2/24");
 	lan_set_ip();
 	assert(!strcmp(primary, "192.168.23.1"));
+	/* a /32 or /31 tunnel address takes the /24 around it, as for the rules */
+	start("3", "", "192.168.11.1/24", "");
+	strcpy(cfg[CFG_SYS_WG_ADDR], "192.168.21.200/32");
+	lan_set_ip();
+	assert(!strcmp(primary, "192.168.22.1"));
+	start("3", "", "192.168.11.1/24", "");
+	strcpy(cfg[CFG_SYS_WG_ADDR], "192.168.21.6/31");
+	lan_set_ip();
+	assert(!strcmp(primary, "192.168.22.1"));
 	/* everything taken: an address all the same */
 	start("3", "", "192.168.0.1/16", "10.0.0.1/8");
 	strcpy(cfg[CFG_SYS_WG_ADDR], "172.16.0.1/12");
@@ -155,6 +164,60 @@ int main(void)
 	for (i = 0; i < 3; i++) LAN_dhcp_retry();
 	assert(!strcmp(primary, "192.168.21.1") && events == 1 && reloads == 1);
 	RESCUE_IS("192.168.21.1");
+
+	/* a wait without a conflict: nothing is shown before the address is configured, while the
+	 * rules already count it */
+	start("3", "", "10.0.2.1/24", "");
+	strcpy(cfg[CFG_SYS_RESCUE_WAIT], "30");
+	bound = 1;
+	LAN_dhcp_retry();	/* a lease seen once: the count of tries starts again */
+	bound = 0;
+	lan_set_ip();
+	assert(!primary[0] && !strcmp(text(lan_rescue_planned_ip()), "192.168.11.1"));
+	RESCUE_IS("0.0.0.0");
+	LAN_dhcp_retry();
+	RESCUE_IS("0.0.0.0");
+	LAN_dhcp_retry();
+	LAN_dhcp_retry();
+	assert(!strcmp(primary, "192.168.11.1") && reloads == 1);	/* also without a conflict */
+	RESCUE_IS("192.168.11.1");
+	lease();
+	RESCUE_IS("192.168.11.1");
+	/* "never": not in use until a lease, then next to it */
+	start("3", "", "", "");
+	strcpy(cfg[CFG_SYS_RESCUE_WAIT], "off");
+	lan_set_ip();
+	for (i = 0; i < 20; i++) LAN_dhcp_retry();
+	assert(!primary[0]);
+	RESCUE_IS("0.0.0.0");
+	lease();
+	assert(!strcmp(alias, "192.168.11.1"));
+	RESCUE_IS("192.168.11.1");
+
+	/* a lost lease with no address for now ("never", or a wait): the lease's address is
+	 * forgotten and rules and DNS choice are made again; at the start there is nothing to do */
+	for (i = 0; i < 2; i++) {
+		start("3", "", "10.0.2.1/24", "");
+		strcpy(cfg[CFG_SYS_RESCUE_WAIT], i ? "30" : "off");
+		lan_set_ip();
+		assert(!reloads && !primary_lan_ip_set.ip);
+		lease();
+		assert(reloads == 1 && primary_lan_ip_set.ip);
+		bound = 0;
+		lan_set_ip();	/* MON_CMD_LAN_INIT after the DHCP client's stop */
+		assert(reloads == 2 && !primary_lan_ip_set.ip && !primary_lan_ip_set.netmask);
+		assert(!strcmp(text(lan_rescue_planned_ip()), "192.168.11.1"));
+		RESCUE_IS("0.0.0.0");
+	}
+	/* at once (the default): the rescue address takes its place, one reload */
+	start("3", "", "10.0.2.1/24", "");
+	lan_set_ip();
+	lease();
+	reloads = 0;
+	bound = 0;
+	lan_set_ip();
+	assert(!strcmp(primary, "192.168.11.1") && reloads == 1);
+	RESCUE_IS("192.168.11.1");
 
 	/* fixed address on the page */
 	start("3", "", "192.168.11.1/24", "");

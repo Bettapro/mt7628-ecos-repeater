@@ -84,6 +84,8 @@ struct wifi_ui_reorder {
 	unsigned int free;			/* blocks left to hold others */
 	unsigned int timeout;		/* frames released because the missing one did not come, since start */
 	int uplink_ba;				/* normal traffic to the main router aggregated: 1 yes, 0 no, -1 no link */
+	unsigned long rx_drops;		/* received frames of network 1 discarded by the driver, since start */
+	unsigned int entries;		/* stations in the radio table now (clients, uplink, repeater entries) */
 };
 
 /* Driver: 1 and data in *r, 0 if not available. */

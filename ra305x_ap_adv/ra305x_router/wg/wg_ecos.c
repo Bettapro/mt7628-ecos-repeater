@@ -44,6 +44,8 @@ extern void CFG_get_mac(int id, char *dp);
 #define REKEY_TIMEOUT   5    /* s: retry an unanswered initiation */
 #define SILENCE_REKEY   15  /* s: data sent and nothing back: start a new handshake */
 #define SILENCE_RETRY   90  /* s: retried this long, then only the timers above */
+#define WSS_SNTP_TRIES  3   /* wss: network time asked this many times before connecting without it */
+#define WSS_TIME_RETRY  300 /* s: wss without the time: a new connection asks the server again */
 
 static volatile int state = WG_OFF;
 static char status[128] = "Disabled";
@@ -62,6 +64,8 @@ static long unanswered = -1;
 static uint64_t last_tai_ns;
 static unsigned long clock_base_unix;
 static long clock_base_up; /* unix = base_unix + (uptime - base_up), modulo 2^32 */
+static int clock_server; /* the time is the WSS server's: SNTP is still wanted */
+extern const unsigned int sys_build_time; /* init/version.c */
 static int if_attached; /* wg0 is in the interface list: it cannot be attached again */
 static int if_ready; /* wg0 has its address */
 
@@ -208,6 +212,7 @@ static int sntp_ask(const char *server, const char **why, cyg_tick_count_t start
 		cyg_scheduler_lock();
 		clock_base_unix = nu;
 		clock_base_up = nb;
+		clock_server = 0;
 		cyg_scheduler_unlock();
 		d = wg_time_diff(nu, old);
 		if (old && (d > 2 || d < -2))
@@ -283,8 +288,8 @@ unsigned long wg_ecos_unix_time(int sync)
 		seed_renew_pending = 0;
 		seed_renew();
 	}
-	if (sync && (!clock_base_unix || uptime() - last_sync >= 6 * 3600)) {
-		int was = clock_base_unix != 0;
+	if (sync && (!clock_base_unix || clock_server || uptime() - last_sync >= 6 * 3600)) {
+		int was = clock_base_unix != 0 && !clock_server;
 		last_sync = uptime();
 		if (sntp_sync(1) == 0 && !was) diag_printf("time: clock synchronized\n");
 	}
@@ -304,6 +309,30 @@ static void timestamp(uint8_t out[12])
 	if (ns <= last_tai_ns) ns = last_tai_ns + 1;
 	last_tai_ns = ns;
 	wg_tai64n(out, ns / 1000000000ULL, (uint32_t)(ns % 1000000000ULL));
+}
+
+/* A network that lets only TCP 443 out blocks NTP too: the Date header of the WSS server's
+ * answer then gives the time. Only call after tls_handshake, which has proved that the server
+ * holds the pinned key. SNTP wins: the server's time is used only until SNTP answers. A later
+ * correction cannot take the handshake timestamps back (timestamp() above). */
+static void server_time(const unsigned char *head, size_t len)
+{
+	unsigned long t;
+	int was = clock_base_unix != 0;
+
+	if (was && !clock_server) return;
+	if (wg_http_date(head, len, &t) || !wg_date_plausible(t, sys_build_time)) {
+		if (!was) diag_printf("wg: no usable Date from the WSS server (missing, before the build or over 10 years after it)\n");
+		return;
+	}
+	cyg_scheduler_lock();
+	if (!clock_base_unix || clock_server) { /* SNTP may have answered meanwhile */
+		clock_base_unix = t;
+		clock_base_up = uptime();
+		clock_server = 1;
+	}
+	cyg_scheduler_unlock();
+	if (!was) diag_printf("wg: clock set from the WSS server\n");
 }
 
 /* ------------------------------------------------------------ tunnel */
@@ -406,6 +435,7 @@ static int wss_connect(void)
 		close(fd);
 		return -1;
 	}
+	server_time(ws->rx, end);
 	wss_rx_len -= end;
 	memmove(ws->rx, ws->rx + end, wss_rx_len);
 	{
@@ -510,7 +540,7 @@ static long wss_recv(uint8_t *d, size_t cap)
 		errno = 0;
 		r = tls_read(&ws->conn, ws->rx + wss_rx_len, sizeof ws->rx - wss_rx_len);
 		if (r == TLS_AGAIN) return 0;
-		if (r < 0) { wss_why = "TLS read failed"; return -1; }
+		if (r < 0) { wss_why = r == TLS_CLOSED ? "server closed the connection" : "TLS read failed"; return -1; }
 		wss_rx_len += (size_t)r;
 	}
 }
@@ -595,7 +625,9 @@ static void rx_thread(cyg_addrword_t arg)
 		watchdog_tick();
 		/* ws: the settings ask for WSS, UDP only stands in and the two take turns */
 		if (ws) {
-			switch (wg_transport_step(&tr, uptime(), wss, state == WG_CONNECTED, reach)) {
+			/* without the time only WSS can bring it, and UDP could not send a
+			 * handshake: the turns wait for it */
+			switch (wg_transport_step(&tr, uptime(), wss, state == WG_CONNECTED, reach && clock_base_unix)) {
 			case WG_T_TO_UDP:
 				wss_to_udp();
 				break;
@@ -620,6 +652,8 @@ static void rx_thread(cyg_addrword_t arg)
 				 * not within REKEY_TIMEOUT of the last one if the connection keeps dropping */
 				new_path = 1;
 				init_time = init_sent;
+				if (!clock_base_unix)
+					set_status(WG_CLOCK, "WSS connected, but no usable time from the server; waiting for network time (SNTP)");
 			}
 			n = wss_recv(io->rx_buf, sizeof io->rx_buf);
 			if (n < 0) {
@@ -672,7 +706,8 @@ static void rx_thread(cyg_addrword_t arg)
 		/* a restarted peer has lost the session and drops our data without a word; its
 		 * answer to data is at the latest a keepalive after 10 s */
 		silent = unanswered < 0 ? 0 : now - unanswered;
-		if (new_path || !wg.have_session || now - sess_time >= REKEY_AFTER || (silent >= SILENCE_REKEY && silent < SILENCE_REKEY + SILENCE_RETRY)) {
+		/* never a handshake without the time: its timestamp must not go back */
+		if (clock_base_unix && (new_path || !wg.have_session || now - sess_time >= REKEY_AFTER || (silent >= SILENCE_REKEY && silent < SILENCE_REKEY + SILENCE_RETRY))) {
 			if (init_time < 0 || now - init_time >= REKEY_TIMEOUT) {
 				send_initiation();
 				init_sent = now;
@@ -684,6 +719,9 @@ static void rx_thread(cyg_addrword_t arg)
 			set_status(WG_HANDSHAKE, "Session expired; peer not answering handshakes");
 			expired = wss;
 		}
+		/* still no time: connect again now and then (the server's clock may have been
+		 * wrong, the TCP path may have died without a word) */
+		if (wss && !clock_base_unix && now - wss_up >= WSS_TIME_RETRY) expired = 1;
 		if (keepalive && session_usable() && now - last_tx >= (long)keepalive)
 			send_raw(io->tx_buf, wg_encrypt(&wg, io->tx_plain, 0, io->tx_buf));
 		cyg_mutex_unlock(&lock);
@@ -742,9 +780,13 @@ static int if_setup(struct ip_set *addr)
 		if_attached = 1;
 	}
 	if (!if_ready && netif_alias_cfg("wg0", addr)) {
+		extern void net_extra_nat_restore(void);
 		extern void pf_nat_resync(void);
+		extern void pf_fw_wg_up(void);
 		if_ready = 1;
+		net_extra_nat_restore();	/* NAT networks through the tunnel (init/net_extra.c) */
 		pf_nat_resync();	/* port forwarding from the tunnel (init/port_fwd.c) */
+		pf_fw_wg_up();	/* and its filter lines, after the NAT rules */
 	}
 	return if_ready;
 }
@@ -856,7 +898,9 @@ static void boot(void)
 	for (tries = 0; ; tries++) {
 		watchdog_tick();
 		if (!clock_base_unix && sntp_sync(0) == 0) diag_printf("wg: clock synchronized\n");
-		if (clock_base_unix && !dns_resolve(host, ip)) break;
+		/* wss does not need the time to connect: where NTP is blocked the server's
+		 * answer brings it (server_time) */
+		if ((clock_base_unix || (wss && tries >= WSS_SNTP_TRIES - 1)) && !dns_resolve(host, ip)) break;
 		cyg_thread_delay(tries < 6 ? 500 : 3000);
 	}
 	memset(&peer_addr, 0, sizeof peer_addr);
@@ -920,9 +964,11 @@ static void boot_reap(void)
 	free(stk);
 }
 
-/* wg0 is created at start-up (not after the ~5 s entropy collection) so
- * that NAT and firewall rules naming wg0 (routed networks sent through the
- * tunnel) find the interface when they are loaded. */
+/* wg0 is created at start-up, not after the ~5 s entropy collection. Wi-Fi starts before
+ * (init/main.c): in a bridge setup the NAT rules of the routed networks are loaded while
+ * wg0 does not exist yet, so if_setup() adds the ones through the tunnel. Until then the
+ * Internet traffic of those networks is dropped: there is no route to the tunnel
+ * (ip_input.c). */
 static void early_interface(void)
 {
 	char val[64];

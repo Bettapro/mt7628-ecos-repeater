@@ -1,5 +1,5 @@
 /* Host test for cli/telnet_auth.h: attempt limit, discard of queued input,
- * option negotiation parser and replies, input accepted before login, bounded
+ * option negotiation parser and replies, server side echo, input accepted before login, bounded
  * output, idle limit, pacing of the "still allowed" check and console arrow keys.
  * Built by tools/test_wifi_ui.py with -DCMD_PROC_AUTH_HOST_TEST and -I cli. */
 #include <assert.h>
@@ -240,18 +240,27 @@ static int reply(struct telnet_iac *s, int cmd, int opt)
 static void test_option_reply(void)
 {
 	struct telnet_iac s;
-	int i, opt;
+	int opt;
 
+	/* without an offer: ECHO and SUPPRESS-GO-AHEAD answered only on a change */
 	telnet_iac_reset(&s);
-
-	/* ECHO and SUPPRESS-GO-AHEAD: mirrored, every time */
-	for (i = 0; i < 2; i++)
-		for (opt = 1; opt <= 3; opt += 2) {
-			assert(reply(&s, TELNET_DO, opt) == TELNET_WILL);
-			assert(reply(&s, TELNET_WILL, opt) == TELNET_DO);
-			assert(reply(&s, TELNET_DONT, opt) == TELNET_WONT);
-			assert(reply(&s, TELNET_WONT, opt) == TELNET_DONT);
-		}
+	for (opt = 1; opt <= 3; opt += 2) {
+		assert(reply(&s, TELNET_DONT, opt) == 0);
+		assert(reply(&s, TELNET_DO, opt) == TELNET_WILL);
+		assert(reply(&s, TELNET_DO, opt) == 0);
+		assert(reply(&s, TELNET_DONT, opt) == TELNET_WONT);
+		assert(reply(&s, TELNET_DONT, opt) == 0);
+	}
+	assert(reply(&s, TELNET_WONT, TELNET_OPT_SGA) == 0);
+	assert(reply(&s, TELNET_WILL, TELNET_OPT_SGA) == TELNET_DO);
+	assert(reply(&s, TELNET_WILL, TELNET_OPT_SGA) == 0);
+	assert(reply(&s, TELNET_WONT, TELNET_OPT_SGA) == TELNET_DONT);
+	assert(reply(&s, TELNET_WONT, TELNET_OPT_SGA) == 0);
+	/* the echo of the client is refused, so nothing is echoed twice */
+	assert(reply(&s, TELNET_WILL, TELNET_OPT_ECHO) == TELNET_DONT);
+	assert(reply(&s, TELNET_WILL, TELNET_OPT_ECHO) == 0);
+	assert(reply(&s, TELNET_WONT, TELNET_OPT_ECHO) == 0);
+	assert(!telnet_echo_on(&s));
 
 	/* all the others: refused once, WONT and DONT never answered */
 	for (opt = 0; opt < 256; opt++) {
@@ -268,6 +277,98 @@ static void test_option_reply(void)
 	/* a new connection is answered again */
 	telnet_iac_reset(&s);
 	assert(reply(&s, TELNET_DO, 31) == TELNET_WONT && reply(&s, TELNET_WILL, 31) == TELNET_DONT);
+}
+
+/* feed client bytes one at a time, as split packets arrive; collects the replies */
+static int negotiate(struct telnet_iac *s, const char *in, int n, unsigned char *out)
+{
+	int i, len = 0;
+
+	for (i = 0; i < n; i++) {
+		unsigned char c = in[i], verb;
+
+		if (telnet_iac_feed(s, c) != TELNET_IAC_OPTION)
+			continue;
+		verb = telnet_option_reply(s, c);
+		if (verb) {
+			out[len++] = TELNET_IAC;
+			out[len++] = verb;
+			out[len++] = c;
+		}
+	}
+	return len;
+}
+
+#define NEG(str) negotiate(&s, str, sizeof(str) - 1, out)
+
+static void test_offer(void)
+{
+	struct telnet_iac s;
+	unsigned char offer[TELNET_OFFER_LEN], out[64];
+
+	/* at connection: WILL ECHO, WILL SUPPRESS-GO-AHEAD */
+	telnet_iac_reset(&s);
+	assert(telnet_option_offer(&s, offer) == 6);
+	assert(!memcmp(offer, "\xff\xfb\x01\xff\xfb\x03", 6));
+	/* a client that never answers (nc, a script): nothing is echoed */
+	assert(!telnet_echo_on(&s));
+
+	/* PuTTY passive or Windows telnet accept: no answer to the answer, echo on.
+	 * The first packet stops in the middle of a command */
+	assert(NEG("\xff\xfd") == 0 && !telnet_echo_on(&s));
+	assert(NEG("\x01\xff") == 0 && telnet_echo_on(&s));
+	assert(NEG("\xfd\x03") == 0);
+
+	/* PuTTY active: its own requests crossing the offer */
+	telnet_iac_reset(&s);
+	telnet_option_offer(&s, offer);
+	assert(NEG("\xff\xfb\x1f\xff\xfd\x01\xff\xfb\x03\xff\xfd\x03") == 6);
+	assert(!memcmp(out, "\xff\xfe\x1f\xff\xfd\x03", 6));
+	assert(telnet_echo_on(&s));
+	/* repeated acknowledgements are not answered: no loop */
+	assert(NEG("\xff\xfd\x01\xff\xfd\x03\xff\xfb\x03\xff\xfb\x1f") == 0);
+
+	/* the client refuses the offer: no answer, no echo */
+	telnet_iac_reset(&s);
+	telnet_option_offer(&s, offer);
+	assert(NEG("\xff\xfe\x01\xff\xfe\x03") == 0 && !telnet_echo_on(&s));
+}
+
+/* echo of a whole login or command line */
+static void echo_line(int stage, const char *in, const char *want, int want_len)
+{
+	char out[64], text[16];
+	int len = 0, after_cr = 0, o = 0;
+
+	for (; *in; in++) {
+		unsigned char c = *in;
+
+		o += telnet_echo_bytes(stage, c, after_cr, len, sizeof(text), out + o);
+		after_cr = c == '\r';
+		if (c != '\r' && c != '\n')
+			telnet_login_input(c, text, &len, sizeof(text));
+	}
+	assert(o == want_len && !memcmp(out, want, o));
+}
+
+#define ECHO_IS(stage, in, want) echo_line(stage, in, want, sizeof(want) - 1)
+
+static void test_echo(void)
+{
+	char out[TELNET_ECHO_MAX];
+
+	ECHO_IS(TELNET_ECHO_NAME, "admin\r\n", "admin\r\n");
+	ECHO_IS(TELNET_ECHO_NAME, "admin\n", "admin\r\n");
+	/* the password never shows, also with CR NUL (NUL is the end of the string here) */
+	ECHO_IS(TELNET_ECHO_PASSWORD, "pa;s\r\n", "****\r\n");
+	assert(telnet_echo_bytes(TELNET_ECHO_PASSWORD, 0, 1, 4, 16, out) == 0);
+	/* erase only what was typed: no star and nothing erased from the prompt */
+	ECHO_IS(TELNET_ECHO_PASSWORD, "\x7f" "a\b\x7f", "*\b \b");
+	ECHO_IS(TELNET_ECHO_PASSWORD, "\x1b\t\x03", "");
+	/* text over the buffer is not echoed */
+	ECHO_IS(TELNET_ECHO_PASSWORD, "0123456789abcdefgh", "***************");
+	/* after the login the console draws the erase */
+	ECHO_IS(TELNET_ECHO_SHELL, "a\b\x7f;\t\x1b\r\n", "a;\t\r\n");
 }
 
 /* 'T' text, 'P' part of a sequence, 'F' final byte */
@@ -345,6 +446,8 @@ int main(void)
 	test_send_and_idle();
 	test_allowed_check();
 	test_option_reply();
+	test_offer();
+	test_echo();
 	test_console_esc();
 
 	printf("PASS\n");

@@ -1155,6 +1155,8 @@ static void handle_request(struct httpmsg *msg)
 	/* Initialize the request variables. */
 	req = &request;
 
+	request_init(req);
+
 	req->ip = msg->ip;
 	req->conn_fd = msg->fd;
 	req->listenif = msg->lif;
@@ -1162,8 +1164,6 @@ static void handle_request(struct httpmsg *msg)
 	httpd_req_authed = 0;
 	httpd_out_start(req->conn_fd);
 	req->cp = NULL;
-
-	request_init(req);
 
 	/* request line and headers: read before any check, so bounded in size and in time
 	 * (HTTPD_daemon hands the connection over only when data has arrived) */
@@ -1217,6 +1217,7 @@ static void handle_request(struct httpmsg *msg)
 	req->protocol = strpbrk( req->path, " \t\n\r" );
 
 	if ( req->protocol == (char *) 0 ) {
+		req->protocol = "HTTP/1.0";
 		send_error(req, HTTP_BAD_REQUEST, "Bad Request", (char *) 0,
 			   "Can't parse request." );
 		goto err;
@@ -1270,6 +1271,10 @@ static void handle_request(struct httpmsg *msg)
 			req->origin = cp;
 		} else if (strncasecmp(line, "X-Requested-With:", 17) == 0) {
 			req->xhr = 1;
+		} else if (strncasecmp(line, "X-Settings-Rev:", 15) == 0) {
+			cp = &line[15];
+			cp += strspn(cp, " \t");
+			req->settings_rev = cp;
 		} else if (strncasecmp(line, "Accept-Encoding:", 16) == 0) {
 			req->accept_gzip = http_accepts_gzip(&line[16]);
 		} else if (strncasecmp(line, "User-Agent:", 11) == 0) {
@@ -1452,6 +1457,10 @@ err:
 //------------------------------------------------------------------------------
 static void request_init(http_req *req)
 {
+	/* the request lives on the HTTPD_process stack, over what earlier calls left there:
+	 * every field starts as zero, so none can be forgotten */
+	memset(req, 0, sizeof(*req));
+
 	req->remoteuser = (char *) 0;
 	req->method = -1;
 	req->path = (char *) 0;
@@ -1475,6 +1484,7 @@ static void request_init(http_req *req)
 	req->useragent = "";
 	req->origin = "";
 	req->xhr = 0;
+	req->settings_rev = NULL;
 	req->accept_gzip = 0;
 
 	req->content = NULL;

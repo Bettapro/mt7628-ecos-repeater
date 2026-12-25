@@ -87,9 +87,10 @@ static VOID ApCliAuthTimeoutExt(
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Repeater Cli AUTH - AuthTimeout\n"));
 
 	pAd = pRepeaterCliEntry->pAd;
-	ifIndex = (64 + (16*pRepeaterCliEntry->MatchApCliIdx) + pRepeaterCliEntry->MatchLinkIdx);
+	ifIndex = (64 + (MAX_EXT_MAC_ADDR_SIZE*pRepeaterCliEntry->MatchApCliIdx) + pRepeaterCliEntry->MatchLinkIdx);
 
-	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, (" (%s) ifIndex = %d, CliIdx = %d !!!\n",
+	/* LV-WR01M: the new attempts (RTMPRepeaterRetryCheck) do not fill the log */
+	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, (pRepeaterCliEntry->CliRetry ? DBG_LVL_TRACE : DBG_LVL_ERROR), (" (%s) ifIndex = %d, CliIdx = %d !!!\n",
 				__FUNCTION__, pRepeaterCliEntry->MatchApCliIdx, pRepeaterCliEntry->MatchLinkIdx));
 
 
@@ -573,7 +574,7 @@ static VOID ApCliPeerDeauthAction(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 		if ((pAd->ApCfg.bMACRepeaterEn == TRUE) && (ifIndex >= 64))
 		{
 			RTMP_MLME_HANDLER(pAd);
-			ifIndex = ((ifIndex - 64) / 16);
+			ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
 			//RTMPRemoveRepeaterEntry(pAd, ifIndex, CliIdx);
 		}
 #endif /* MAC_REPEATER_SUPPORT */

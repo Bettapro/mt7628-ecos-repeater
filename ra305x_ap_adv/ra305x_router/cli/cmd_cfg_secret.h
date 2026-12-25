@@ -38,14 +38,14 @@ static inline int cfg_ci_eq(const char *a, const char *b)
 	return *a == *b;
 }
 
-/* 1 if name is word, optionally followed by digits only (an indexed item: DDNS_SET2) */
+/* 1 if name is word, optionally followed by digits only (an indexed item: DDNS_SET2, DDNS_SET.2) */
 static inline int cfg_ci_item(const char *name, const char *word)
 {
 	size_t n = strlen(word), i;
 	char head[48];
 
 	if (strlen(name) < n || n >= sizeof head) return 0;
-	for (i = n; name[i]; i++)
+	for (i = n + (name[n] == '.'); name[i]; i++)
 		if (name[i] < '0' || name[i] > '9') return 0;
 	memcpy(head, name, n);
 	head[n] = 0;

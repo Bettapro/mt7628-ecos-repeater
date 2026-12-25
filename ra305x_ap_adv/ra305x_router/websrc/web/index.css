@@ -67,6 +67,8 @@ button.secondary{background:transparent;color:var(--accent)}
 button.danger{background:transparent;color:var(--bad);border-color:var(--bad)}
 button:disabled{opacity:.55;cursor:wait}
 button.risk{background:var(--bad);border-color:var(--bad);color:var(--card)}
+/* a button that opens a panel below it is lit and pressed in while the panel is open (the network headers have their arrow) */
+button[aria-expanded=true]:not(.net-head){background:color-mix(in srgb,var(--accent) 18%,var(--card));color:var(--accent);box-shadow:inset 0 2px 4px rgba(0,0,0,.25)}
 dialog{width:440px;max-width:calc(100% - 32px);padding:4px 22px 20px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg);overflow-wrap:anywhere}
 dialog::backdrop{background:rgba(0,0,0,.5)}
 .toast{position:fixed;left:16px;right:16px;bottom:16px;z-index:20;max-width:560px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.25)}

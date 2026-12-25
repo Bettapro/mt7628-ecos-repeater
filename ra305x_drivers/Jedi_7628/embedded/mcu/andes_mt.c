@@ -584,8 +584,16 @@ static VOID CmdPsClearRsp(struct cmd_msg *msg, char *Data, UINT16 Len)
 
 	EvtPsClear = (struct _CMD_AP_PS_CLEAR_STRUC_T *)Data;
 	WlanIndex = le2cpu32(EvtPsClear->u4WlanIdx);
+	if (WlanIndex >= MAX_LEN_OF_MAC_TABLE)
+		return;
         pEntry = &ad->MacTab.Content[WlanIndex];
 	tr_entry = &ad->MacTab.tr_entry[WlanIndex];
+
+	/* LV-WR01M: only for a client still waiting. The command can be sent twice (recovery
+	 * after a DMA reset or after a long wait) and the client can associate again: a late
+	 * answer must not end a retrieve started meanwhile */
+	if (tr_entry->ps_state != APPS_RETRIEVE_WAIT_EVENT)
+		return;
 
 
 	if (ad->MacTab.tr_entry[WlanIndex].PsMode == PWR_ACTIVE)
@@ -797,6 +805,16 @@ INT32 CmdPsClearReq(RTMP_ADAPTER *ad, UINT32 wlanidx, BOOLEAN p_wait)
 	struct cmd_msg *msg;
 	struct _CMD_AP_PS_CLEAR_STRUC_T CmdPsClear;
 	int ret = 0;
+
+	/* LV-WR01M: a request that waited in the queue while the client woke up and went to
+	 * sleep again: the clear would reach the firmware in the middle of the new retrieve */
+	if (wlanidx < MAX_LEN_OF_MAC_TABLE) {
+		UCHAR state = ad->MacTab.tr_entry[wlanidx].ps_state;
+
+		if (state == APPS_RETRIEVE_CR_PADDING || state == APPS_RETRIEVE_START_PS
+				|| state == APPS_RETRIEVE_GOING)
+			return 0;
+	}
 
 	msg = AndesAllocCmdMsg(ad, sizeof(struct _CMD_AP_PS_CLEAR_STRUC_T));
 
@@ -3448,6 +3466,10 @@ static VOID AndesMTRxProcessEvent(RTMP_ADAPTER *pAd, struct cmd_msg *rx_msg)
 #ifdef RTMP_PCI_SUPPORT
 		RTMP_SPIN_UNLOCK_IRQRESTORE(&ctl->ackq_lock, &flags);
 #endif
+
+		/* LV-WR01M: commands of other callers that arrived during the wait for this answer */
+		if (AndesQueueLen(ctl, &ctl->txq) > 0)
+			AndesDequeueAndKickOutCmdMsgs(pAd);
 	}
 }
 

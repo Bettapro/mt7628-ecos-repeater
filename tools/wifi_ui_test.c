@@ -17,8 +17,11 @@ int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask)
     return 0;
 }
 typedef int cyg_handle_t; typedef int cyg_thread; typedef int cyg_sem_t; typedef unsigned long cyg_addrword_t;
-typedef struct { int method; } http_req;
-#define METHOD_POST 1
+/* the request as the web server has it, with its request_init (httpd/, cut by tools/test_wifi_ui.py) */
+#include <netinet/in.h>
+#include <time.h>
+/* HTTP_REQ */
+static unsigned int test_rev = 0x12ab; unsigned int CFG_revision(void) { return test_rev; }
 static const char *names[32], *values[32];
 static char cfg[256][256], output[8192];	/* 256: the constants are numbered 1..N (more than 100 since v29) */
 static int sets, fail_at=-1;
@@ -208,6 +211,11 @@ static int routes_removed, routes_applied;
 static void diag_printf(const char *fmt, ...) { (void)fmt; }
 void rt_routes_remove(void) { routes_removed++; }
 void rt_routes_apply(void) { routes_applied++; }
+/* the stored routes, as init/static_rt.c reads them (the DNS check of a save, init/net_extra.c) */
+int rt_routes_get(int i, struct rt_route *r)
+{
+ return i >= 0 && i < RT_ROUTES_MAX && cfg[slot(CFG_RT_ENTRY + i + 1)][0] ? rt_entry_parse(cfg[slot(CFG_RT_ENTRY + i + 1)], r) : -1;
+}
 /* CFG_del: the entry goes and the later ones of the group move down by one (cfg/cfg_prof.c, cfg_del with adjustment) */
 static int CFG_del(int id) {
  int g = slot(CFG_RT_ENTRY + 1), last = slot(CFG_RT_ENTRY + RT_ROUTES_MAX), k = slot(id), j;
@@ -243,8 +251,16 @@ void btn_reload(void) { applies++; }
 static int wifi_ui_restart(void) { return 0; }
 static int uplink_up=1;
 static int wifi_ui_uplink_connected(void) { return uplink_up; }
-static http_req post={METHOD_POST};
+/* a request starts over whatever the stack held: 0xdeadbeef here, then request_init as in the
+ * web server, so a handler reading a field nobody sets stops the test */
+static http_req post, get;
+static void fresh(http_req *req, int method) {
+ size_t i;
+ for(i=0;i<sizeof *req;i++)((unsigned char *)req)[i]="\xef\xbe\xad\xde"[i&3];
+ request_init(req);req->method=method;
+}
 static void setup(const char *mode) {
+ fresh(&post,METHOD_POST);fresh(&get,METHOD_GET);
  int i; const char *n[]={"MODE","SSID","PASSWORD","CHANNEL","UPLINK_SSID","UPLINK_PASSWORD","UPLINK_SECURITY",NULL};
  const char *v[]={mode,"Test AP","test-pass-123","6","Test uplink","uplink-pass-123","wpa2",NULL};
  for(i=0;i<12;i++){names[i]=i<8?n[i]:NULL;values[i]=i<8?v[i]:NULL;}
@@ -268,7 +284,7 @@ static void query_(const char *k, ...) {
 static int starts(const char *prefix) { return !strncmp(output,prefix,strlen(prefix)); }
 static void rejected(void) { CGI_wifi_apply(&post);assert(!strncmp(output,"ERROR:",6));assert(sets==0); }
 int main(void) {
- int i; http_req get={0};
+ int i;
  setup("invalid");rejected();
  setup("ap");values[2]="short";rejected();
  setup("ap");values[1]="bad\nSSID";rejected();
@@ -346,6 +362,28 @@ int main(void) {
  WG("1","10.8.0.30/24",WGK,"br.example","51820","9999","");CGI_wg_apply(&post);assert(strstr(output,"keepalive"));assert(sets==0);
  WG("1","10.8.0.30/24",WGK,"br.example","51820","25","bad");CGI_wg_apply(&post);assert(strstr(output,"preshared"));assert(sets==0);
  WG("1","10.8.0.30/24",WGK,"br.example","51820","25","");CGI_wg_apply(&get);assert(strstr(output,"POST required"));assert(sets==0);
+ /* /32 and /31 (as in most configuration files), /30 and /24, last octet 0, 1, 3 and 255 */
+#define WGA(addr) do{WG("1",addr,WGK,"br.example","51820","25","");strcpy(cfg[CFG_SYS_ADMPASS],"x");CGI_wg_apply(&post);}while(0)
+ {
+  int k;	/* WG() uses i */
+  static const char *const good[]={"10.8.0.0/32","10.8.0.1/32","10.8.0.3/32","10.8.0.255/32","10.8.0.0/31","10.8.0.1/31","10.8.0.3/31","10.8.0.255/31","10.8.0.1/30","10.8.0.1/24","10.8.0.3/24"};
+  static const char *const bad[]={"10.8.0.0/30","10.8.0.3/30","10.8.0.255/30","10.8.0.0/24","10.8.0.255/24"};
+  for(k=0;k<(int)(sizeof good/sizeof *good);k++){WGA(good[k]);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_WG_ADDR],good[k]));}
+  for(k=0;k<(int)(sizeof bad/sizeof *bad);k++){WGA(bad[k]);assert(!strncmp(output,"ERROR: address must be a host address",37));assert(sets==0&&reboots==0);}
+ }
+ /* the tunnel network must not take the addresses of the device's networks; disabled, anything goes */
+#define WGN(addr,en) do{WG(en,addr,WGK,"br.example","51820","25","");strcpy(cfg[CFG_SYS_ADMPASS],"x");strcpy(cfg[CFG_SYS_OPMODE],"2");strcpy(cfg[CFG_WLN_ApCliEnable],"1");strcpy(cfg[CFG_LAN_IP],"10.0.1.1");strcpy(cfg[CFG_LAN_MSK],"255.255.255.0");strcpy(cfg[CFG_WLN_BssidNum],"2");strcpy(cfg[CFG_SYS_NET2_IP],"10.0.2.1/24");CGI_wg_apply(&post);}while(0)
+ WGN("10.0.1.200/32","1");assert(!strcmp(output,"ERROR: address: the tunnel network 10.0.1.0/24 overlaps the LAN"));assert(sets==0);
+ WGN("10.0.2.9/32","1");assert(!strcmp(output,"ERROR: address: the tunnel network 10.0.2.0/24 overlaps network 2"));assert(sets==0);
+ WGN("10.0.9.9/16","1");assert(strstr(output,"10.0.0.0/16 overlaps the LAN"));assert(sets==0);
+ up_ip=inet_addr("192.168.50.7");up_mask=inet_addr("255.255.255.0");
+ WGN("192.168.50.200/31","1");assert(!strcmp(output,"ERROR: address: the tunnel network 192.168.50.0/24 overlaps the main router's network"));assert(sets==0);
+ WGN("10.0.3.9/32","1");assert(!strcmp(output,"OK"));
+ up_ip=0;
+ WGN("10.0.2.9/32","0");assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_WG_ADDR],"10.0.2.9/32"));
+ /* the Wi-Fi setup: the LAN must not take the tunnel network while WireGuard is on */
+ setup("gateway");names[8]="DEVICE_SECURITY";values[8]="open";values[2]="";strcpy(cfg[CFG_SYS_WG_ADDR],"192.168.11.7/32");strcpy(cfg[CFG_SYS_WG_EN],"1");CGI_wifi_apply(&post);assert(!strcmp(output,"ERROR: LAN_ADDRESS overlaps the WireGuard network"));assert(sets==0);
+ setup("gateway");names[8]="DEVICE_SECURITY";values[8]="open";values[2]="";strcpy(cfg[CFG_SYS_WG_ADDR],"192.168.11.7/32");strcpy(cfg[CFG_SYS_WG_EN],"0");CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));
  setup("ap");strcpy(cfg[CFG_SYS_WG_EN],"1");strcpy(cfg[CFG_SYS_WG_PSK],"secret-psk");CGI_wifi_state(&post);assert(strstr(output,"\"wireguard\":{\"enabled\":1"));assert(strstr(output,"\"state\":\"connected\""));assert(strstr(output,"\"preshared_key_set\":1"));assert(strstr(output,"\"handshake_age\":12"));assert(strstr(output,"\"rx_bytes\":436,\"tx_bytes\":380,\"rx_total\":[1,436],\"tx_total\":[2,380]}"));assert(!strstr(output,"secret-psk"));
  /* Startup script */
 #define SU(a,b) do{setup("ap");for(i=0;i<32;i++)names[i]=NULL;names[0]="COMMAND1";values[0]=(a);names[1]="COMMAND3";values[1]=(b);}while(0)
@@ -399,6 +437,13 @@ int main(void) {
  assert(!strcmp(cfg[CFG_WLN_WPAPSK3],"iot-pass-123"));assert(!strcmp(cfg[CFG_SYS_NET3_REACH],"lan,net2"));assert(!strcmp(cfg[CFG_SYS_NET2_INTERNET],"1"));
  NETSETUP();Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("ADDRESS2","10.0.1.129/25");CGI_networks_apply(&post);assert(strstr(output,"overlaps the LAN"));assert(sets==0);
  NETSETUP();Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("ADDRESS2","10.8.0.1/16");CGI_networks_apply(&post);assert(strstr(output,"WireGuard"));assert(sets==0);
+ /* a /32 or /31 tunnel address reserves its /24 only while WireGuard is on; a written prefix always */
+#define NETWG(addr,en) do{NETSETUP();strcpy(cfg[CFG_SYS_WG_ADDR],addr);strcpy(cfg[CFG_SYS_WG_EN],en);Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("ADDRESS2","10.8.0.1/24");CGI_networks_apply(&post);}while(0)
+ NETWG("10.8.0.30/32","1");assert(strstr(output,"WireGuard"));assert(sets==0);
+ NETWG("10.8.0.255/31","1");assert(strstr(output,"WireGuard"));assert(sets==0);
+ NETWG("10.8.0.30/32","0");assert(!strcmp(output,"OK"));
+ NETWG("10.8.0.30/24","0");assert(strstr(output,"WireGuard"));
+ NETWG("10.8.0.0/24","1");assert(!strcmp(output,"OK"));	/* not usable: it reserves nothing */
  NETSETUP();Q("COUNT","3");Q("SSID2","a");Q("SECURITY2","open");Q("ADDRESS2","10.0.2.1/24");Q("SSID3","b");Q("SECURITY3","open");Q("ADDRESS3","10.0.2.200/24");CGI_networks_apply(&post);assert(strstr(output,"overlaps ADDRESS2"));assert(sets==0);
  NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"3");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("ADDRESS2","10.0.2.1/24");CGI_networks_apply(&post);assert(strstr(output,"router mode"));assert(sets==0);
  NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"3");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_IP],""));
@@ -426,9 +471,59 @@ int main(void) {
  NET2("");Q("POOL2","junk");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_POOL],"10.0.2.20-10.0.2.60"));
  NET2("10.0.2.1/24");strcpy(cfg[CFG_WLN_BssidNum],"2");CGI_wifi_state(&post);assert(strstr(output,"\"pool\":\"10.0.2.20-10.0.2.60\""));
 #undef NET2
+ /* DNS servers DNSn of a NAT network: absent keeps them, empty clears them; refused when the clients
+  * of the network could not use them, checked against the settings of the same save */
+#define DNS2(v) do{NETSETUP();strcpy(cfg[CFG_SYS_NET2_DNS],"9.9.9.9");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("ADDRESS2","10.0.2.1/24");if(v)Q("DNS2",v);}while(0)
+#define DNS_OK(want) do{CGI_networks_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_DNS],want));}while(0)
+#define DNS_NO(why) do{CGI_networks_apply(&post);assert(!strcmp(output,why));assert(sets==0&&reboots==0);}while(0)
+ DNS2(NULL);DNS_OK("9.9.9.9");
+ DNS2("");DNS_OK("");
+ DNS2("1.1.1.1,10.0.1.53");DNS_OK("1.1.1.1,10.0.1.53");
+ DNS2("1.1.1");DNS_NO("ERROR: DNS2 must be one IPv4 address, or two separated by a comma");
+ DNS2("1.1.1.1,224.0.0.1");DNS_NO("ERROR: DNS2 must be one IPv4 address, or two separated by a comma");
+ DNS2("10.0.2.1");DNS_NO("ERROR: DNS2: 10.0.2.1 is an address of this device, which is not a DNS server");
+ DNS2("9.9.9.9,10.0.1.1");DNS_NO("ERROR: DNS2: 10.0.1.1 is an address of this device, which is not a DNS server");
+ DNS2("10.0.2.255");DNS_NO("ERROR: DNS2: 10.0.2.255 is not a host address of this network");
+ DNS2("10.0.2.53");DNS_OK("10.0.2.53");
+ DNS2("10.0.2.53");Q("ISOLATE2","1");DNS_NO("ERROR: DNS2: 10.0.2.53 is in this network, whose clients cannot see each other");
+ DNS2("10.0.2.53");strcpy(cfg[CFG_WLN_NoForwarding],"0;1");DNS_NO("ERROR: DNS2: 10.0.2.53 is in this network, whose clients cannot see each other");
+ DNS2("10.0.2.53");strcpy(cfg[CFG_WLN_NoForwarding],"0;1");Q("ISOLATE2","0");DNS_OK("10.0.2.53");
+ DNS2("10.8.0.1");DNS_NO("ERROR: DNS2: 10.8.0.1 is in the WireGuard network, which this network may not reach");
+ DNS2("10.8.0.1");Q("REACH2","wg");DNS_OK("10.8.0.1");
+ DNS2("10.0.1.53");Q("VIA2","wg");DNS_NO("ERROR: DNS2: 10.0.1.53 is outside the WireGuard tunnel, which the DNS queries of this network must take");
+ DNS2("9.9.9.9,10.8.0.1");Q("VIA2","wg");DNS_OK("9.9.9.9,10.8.0.1");
+ DNS2("172.20.0.53");Q("VIA2","wg");strcpy(cfg[CFG_RT_ENTRY+1],"172.20.0.0;255.255.0.0;10.0.1.2;;;1");DNS_NO("ERROR: DNS2: 172.20.0.53 is outside the WireGuard tunnel, which the DNS queries of this network must take");
+ DNS2("172.20.0.53");Q("VIA2","wg");DNS_OK("172.20.0.53");
+ DNS2("9.9.9.9");Q("INTERNET2","0");DNS_NO("ERROR: DNS2: 9.9.9.9 cannot be reached: this network has no Internet and may not reach it");
+ DNS2("10.0.1.53");Q("INTERNET2","0");DNS_NO("ERROR: DNS2: 10.0.1.53 cannot be reached: this network has no Internet and may not reach it");
+ DNS2("10.0.1.53");Q("INTERNET2","0");Q("REACH2","lan");DNS_OK("10.0.1.53");
+ /* bridged: no DNS of its own, the stored one stays */
+ NETSETUP();strcpy(cfg[CFG_SYS_NET2_DNS],"9.9.9.9");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("ADDRESS2","");Q("DNS2","junk");DNS_OK("9.9.9.9");
+ DNS2(NULL);strcpy(cfg[CFG_WLN_BssidNum],"2");CGI_wifi_state(&post);assert(strstr(output,"\"dns\":\"9.9.9.9\""));
+#undef DNS2
+#undef DNS_OK
+#undef DNS_NO
  puts("PASS: router mode, per-SSID list preservation, networks validation/overlaps/apply and state");
  /* unified setup: uplink cable|wifi, each network nat|bridge */
 #define S1(up) do{NETSETUP();Q("UPLINK",up);Q("CHANNEL","6");Q("COUNT","1");Q("SSID1","home");Q("SECURITY1","wpa2");Q("PASSWORD1","12345678");}while(0)
+ /* network 1 as the main LAN cannot go through WireGuard: refused, nothing changed */
+#define LAN1(up,via) do{S1(up);if(!strcmp(up,"wifi")){Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","open");Q("ETHERNET","net1");}Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("VIA1",via);CGI_setup_apply(&post);}while(0)
+ LAN1("cable","wg");assert(strstr(output,"ERROR: VIA1=wg: with every network NAT, network 1 is the LAN"));assert(sets==0&&reboots==0);
+ LAN1("wifi","wg");assert(strstr(output,"ERROR: VIA1=wg"));assert(sets==0&&reboots==0);
+ /* nor be cut off; its "May reach" is not kept */
+ S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("INTERNET1","0");CGI_setup_apply(&post);assert(strstr(output,"ERROR: INTERNET1=0: with every network NAT, network 1 is the LAN"));assert(sets==0&&reboots==0);
+ S1("cable");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("INTERNET1","1");Q("REACH1","lan");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET1_REACH],"device")&&!strcmp(cfg[CFG_SYS_NET1_INTERNET],"1"));
+ LAN1("cable","wan");assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET1_VIA],"wan"));
+#undef LAN1
+ /* bridged: network 1 is a NAT network of its own and may */
+ S1("wifi");Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","open");Q("ETHERNET","internet");Q("TYPE1","nat");Q("ADDRESS1","10.0.5.1/24");Q("VIA1","wg");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET1_VIA],"wg"));
+ S1("wifi");Q("UPLINK_SSID","AP31");Q("UPLINK_SECURITY","open");Q("ETHERNET","internet");Q("TYPE1","nat");Q("ADDRESS1","10.0.5.1/24");Q("INTERNET1","0");Q("REACH1","lan");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET1_INTERNET],"0")&&!strcmp(cfg[CFG_SYS_NET1_REACH],"lan"));
+ /* networks_apply has no VIA1: refused where it could never work, else ignored as before */
+ NETSETUP();Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("VIA1","wg");CGI_networks_apply(&post);assert(strstr(output,"ERROR: VIA1=wg"));assert(sets==0&&reboots==0);
+ NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"1");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("VIA1","wg");CGI_networks_apply(&post);assert(strstr(output,"ERROR: VIA1=wg"));assert(sets==0);
+ NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"3");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("VIA1","wg");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));
+ NETSETUP();Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("INTERNET1","0");CGI_networks_apply(&post);assert(strstr(output,"ERROR: INTERNET1=0"));assert(sets==0&&reboots==0);
+ NETSETUP();strcpy(cfg[CFG_SYS_OPMODE],"3");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("INTERNET1","0");CGI_networks_apply(&post);assert(!strcmp(output,"OK"));
  /* HIDDENn: WLN_HideSSID always has seven items; absent keeps the saved one */
  S1("cable");strcpy(cfg[CFG_WLN_HideSSID],"0;1");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_HideSSID],"0;1;0;0;0;0;0"));
  S1("cable");strcpy(cfg[CFG_WLN_HideSSID],"0;1;0;0");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");Q("HIDDEN1","1");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_HideSSID],"1;1;0;0;0;0;0"));
@@ -446,6 +541,8 @@ int main(void) {
  S1("cable");strcpy(cfg[CFG_WLN_ApCliEnable],"0");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(strstr(output,"ERROR: ADDRESS1 is"));assert(sets==0);
  up_ip=inet_addr("10.0.1.37");UPNET("AP31","10.0.1.1/24");assert(strstr(output,"ERROR: ADDRESS1 is")&&strstr(output,"192.168.101.1/24"));
  up_ip=0;UPNET("AP31","192.168.11.1/24");assert(!strcmp(output,"OK"));
+ S1("cable");strcpy(cfg[CFG_SYS_WG_ADDR],"192.168.11.9/32");strcpy(cfg[CFG_SYS_WG_EN],"1");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(strstr(output,"ADDRESS1 overlaps the WireGuard network"));assert(sets==0);
+ S1("cable");strcpy(cfg[CFG_SYS_WG_ADDR],"192.168.11.9/32");strcpy(cfg[CFG_SYS_WG_EN],"0");Q("TYPE1","nat");Q("ADDRESS1","192.168.11.1/24");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));
  cable_loop=1;up_overlap=6;CGI_wifi_state(&post);assert(strstr(output,"\"cable_loop\":1,\"net_overlap\":6"));cable_loop=0;up_overlap=0;
  puts("PASS: NAT network in the main router's range refused at save, network conflicts in the state");
  /* the rescue address and a NAT network, every mode: refused in all the saves, whichever comes second */
@@ -486,6 +583,17 @@ int main(void) {
  MODERES("router","3","","10.0.2.1/24","192.168.11.1/24");assert(!strcmp(output,"OK"));
  MODERES("repeater","2","192.168.11.1/24","",(char *)0);assert(starts("ERROR: network 1 is in the range of the rescue"));assert(sets==0);	/* NAT again */
  MODERES("ap","3","","192.168.11.1/24",(char *)0);assert(!strcmp(output,"OK"));	/* same mode: an old conflict does not stop this form */
+ /* BU139: a page that shows older settings writes nothing; the current revision and no header pass */
+ {void (*const applies_[])(http_req *)={CGI_wifi_apply,CGI_setup_apply,CGI_networks_apply,CGI_admin_apply,CGI_wg_apply,CGI_startup_apply,CGI_fw_apply,CGI_port_fwd_apply,CGI_routes_apply};
+  for(unsigned k=0;k<sizeof applies_/sizeof *applies_;k++){setup("ap");post.settings_rev="00000001";applies_[k](&post);assert(!strcmp(output,"ERROR: the settings changed since this page was loaded: reload the page, then make the change again"));assert(sets==0&&!saves&&!reboots);}
+  setup("ap");post.settings_rev="000012ab";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));
+  setup("ap");post.settings_rev="";CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));
+  post.settings_rev=NULL;setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"settings_rev\":\"000012ab\""));}
+ /* BS140 c: the LAN of the router modes must not take the range of a saved NAT network 2-7 */
+ MODERES("router","3","","10.0.1.9/24",(char *)0);assert(!strcmp(output,"ERROR: LAN_ADDRESS overlaps network 2: choose another, or change the range of network 2 first"));assert(sets==0&&!saves&&!reboots);	/* default LAN */
+ MODERES("router","2","","10.0.9.1/24","10.0.1.1/16");assert(starts("ERROR: LAN_ADDRESS overlaps network 2"));assert(sets==0);	/* same mode too */
+ MODERES("gateway","3","","10.0.9.1/24","10.0.8.200/28");assert(!strcmp(output,"OK"));	/* ranges apart */
+ MODERES("gateway","3","","10.0.9.1/24","10.0.9.2/24");assert(starts("ERROR: LAN_ADDRESS overlaps network 2"));assert(sets==0);
 #define RESCUEM(mode,lan,address) do{setup("ap");strcpy(cfg[CFG_SYS_OPMODE],mode);strcpy(cfg[CFG_WLN_ApCliEnable],"1");strcpy(cfg[CFG_LAN_IP],lan);strcpy(cfg[CFG_WLN_BssidNum],"2");strcpy(cfg[CFG_SYS_NET1_IP],"");strcpy(cfg[CFG_SYS_NET2_IP],"192.168.11.9/24");query("ACTION","rescue","ADDRESS",address);sys_actions(&post);}while(0)
  for(int k=1;k<=3;k++){const char *mode=k==1?"1":k==2?"2":"3";
 #define RESCUE(address) RESCUEM(mode,"10.0.1.1",address)
@@ -550,6 +658,18 @@ int main(void) {
  Q("POOL2","10.0.2.90-10.0.2.99");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_POOL],"10.0.2.90-10.0.2.99"));
  assert(!strcmp(cfg[CFG_SYS_GROUP_ROLE],"member")&&!strcmp(cfg[CFG_SYS_GROUP_MANAGED],"wifi:2"));
  assert(!strcmp(cfg[CFG_SYS_NET2_IP],"10.0.2.1/24")&&!strcmp(cfg[CFG_WLN_SSID2],"guest"));
+ /* DNS servers in the unified setup */
+ SNET2();Q("DNS2","9.9.9.9,1.1.1.1");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_DNS],"9.9.9.9,1.1.1.1"));
+ SNET2();strcpy(cfg[CFG_SYS_NET2_DNS],"9.9.9.9");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET2_DNS],"9.9.9.9"));
+ SNET2();strcpy(cfg[CFG_SYS_NET2_DNS],"9.9.9.9");Q("DNS2","");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!cfg[CFG_SYS_NET2_DNS][0]);
+ SNET2();Q("DNS2","10.0.2.1");CGI_setup_apply(&post);assert(!strcmp(output,"ERROR: DNS2: 10.0.2.1 is an address of this device, which is not a DNS server"));assert(sets==0);
+ SNET2();Q("DNS2","192.168.11.53");Q("VIA2","wg");CGI_setup_apply(&post);assert(strstr(output,"ERROR: DNS2: 192.168.11.53 is outside the WireGuard tunnel"));assert(sets==0);
+ SNET2();Q("DNS1","9.9.9.9");CGI_setup_apply(&post);assert(!strcmp(output,"ERROR: DNS1: with every network NAT, network 1 is the LAN: it has no DNS setting"));assert(sets==0);
+ /* with a bridged network, network 1 is a NAT network like the others */
+#define BR2() do{S1("cable");Q("TYPE1","nat");Q("ADDRESS1","10.0.1.1/24");values[2]="2";Q("SSID2","house");Q("SECURITY2","open");Q("TYPE2","bridge");}while(0)
+ BR2();Q("DNS1","9.9.9.9");CGI_setup_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_NET1_DNS],"9.9.9.9"));
+ BR2();Q("DNS1","10.0.1.1");CGI_setup_apply(&post);assert(!strcmp(output,"ERROR: DNS1: 10.0.1.1 is an address of this device, which is not a DNS server"));assert(sets==0);
+#undef BR2
 #undef SNET2
  /* seven networks with passwords and a VLAN: about 70 changed items, all in the rollback list
   * (32 query fields at most here: one VLAN) */
@@ -574,7 +694,7 @@ int main(void) {
  /* a write that fails halfway: every value goes back */
  UNDONE(WG("1","10.8.0.30/24",WGK,"br.example","51820","25",WGK);Q("DNS","9.9.9.9");Q("WATCHDOG","30");Q("TRANSPORT","wss");Q("WSS_PATH","/x");Q("WSS_NAME","a.example");Q("WSS_KEY","00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"),CGI_wg_apply(&post));
  UNDONE(SU("uname","version"),CGI_startup_apply(&post));
- UNDONE(NETSETUP();Q("COUNT","3");Q("SSID2","guest");Q("SECURITY2","wpa2");Q("PASSWORD2","guest-pass-1");Q("ADDRESS2","10.0.2.1/24");Q("POOL2","10.0.2.20-10.0.2.60");Q("SSID3","iot");Q("SECURITY3","open"),CGI_networks_apply(&post));
+ UNDONE(NETSETUP();Q("COUNT","3");Q("SSID2","guest");Q("SECURITY2","wpa2");Q("PASSWORD2","guest-pass-1");Q("ADDRESS2","10.0.2.1/24");Q("POOL2","10.0.2.20-10.0.2.60");Q("DNS2","9.9.9.9");Q("SSID3","iot");Q("SECURITY3","open"),CGI_networks_apply(&post));
  UNDONE(setup("ap");query("ACTION","time","TZ","60","NTP","time.example"),sys_actions(&post));
  UNDONE(setup("ap");query("ACTION","logging","SERIAL","10","DRIVER","1"),sys_actions(&post));
  UNDONE(setup("ap");strcpy(cfg[CFG_WLN_Channel],"13");query("ACTION","region","COUNTRY","US"),sys_actions(&post));

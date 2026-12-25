@@ -652,7 +652,7 @@ void mt7628_ephy_init(void)
 void mt7628_ephy_init(void)
 {
 	int i;
-	cyg_uint32 phy_val;
+	int phy_val;	/* -1: the register could not be read, so it is not written back */
 	mii_write_register(0, 31, 0x2000); //change G2 page
 	mii_write_register(0, 26, 0x0000);
 
@@ -662,8 +662,8 @@ void mt7628_ephy_init(void)
 
 #if defined (CONFIG_RAETH_8023AZ_EEE)	//2014-10-15:not support yet in eCos MT7628K now.
 		phy_val=mii_read_register(i, 26);// EEE setting
-		phy_val |= (1 << 5);
-		mii_write_register(i, 26, phy_val);
+		if (phy_val >= 0)
+			mii_write_register(i, 26, phy_val | (1 << 5));
 #else
 		//disable EEE
 		mii_write_register(i, 13, 0x7);
@@ -680,8 +680,8 @@ void mt7628_ephy_init(void)
 		mii_write_register(i, 28, 0x6111);
 
 		phy_val=mii_read_register(i, 4);
-		phy_val |= (1 << 10);
-		mii_write_register(i, 4, phy_val);// turn FC
+		if (phy_val >= 0)
+			mii_write_register(i, 4, phy_val | (1 << 10));// turn FC
 	}
 
         //100Base AOI setting
@@ -704,7 +704,8 @@ void mt7628_ephy_init(void)
 	 * may never end. A port with link (kept across a RAM load) is left alone. */
 	for(i=0; i<5; i++){
 		mii_read_register(i, PHY_STATUS_REG);	//link bit latched low: the second read is current
-		if (!(mii_read_register(i, PHY_STATUS_REG) & PHY_STATUS_LINK_OK))
+		phy_val = mii_read_register(i, PHY_STATUS_REG);
+		if (phy_val >= 0 && !(phy_val & PHY_STATUS_LINK_OK))
 			mii_write_register(i, 0, 0x3300);
 	}
 }
@@ -879,11 +880,48 @@ static void enable_mdio(int enable)
 
 
 /*=============================================================*
- *  ra305x_mii_readreg:
+ *  ra305x_mdio_wait:
+ *=============================================================*/
+/* An access lasts some tens of microseconds. The wait runs with the interrupts off, also
+ * in the alarm ra305x_phy_watch: without a limit a controller that never answers stops the
+ * whole device. 1 ms is far above an access and below the 10 ms clock tick. */
+#define MDIO_TIMEOUT_US		1000
+
+static int ra305x_mdio_wait(cyg_uint32 done, cyg_uint32 *status)
+{
+	int us;
+
+	for (us = 0; ; us++) {
+		*status = RAESW_REG(RAESW_PHY_CTRL1_REG);
+		if (*status & done)
+			return 0;
+		if (us >= MDIO_TIMEOUT_US)
+			return -1;
+		HAL_DELAY_US(1);
+	}
+}
+
+
+/*=============================================================*
+ *  ra305x_mdio_failed:
+ *=============================================================*/
+static void ra305x_mdio_failed(int phyaddr, int regnum)
+{
+	static unsigned int count;
+
+	count++;
+	if (!(count & (count - 1)))	/* 1, 2, 4, 8...: a dead bus must not fill the log */
+		diag_printf("ifra305x: MDIO timeout, phy %d register %d (%u so far)\n", phyaddr, regnum, count);
+}
+
+
+/*=============================================================*
+ *  ra305x_mii_readreg: the value of the register, or -1 on timeout
  *=============================================================*/
 static int ra305x_mii_readreg(int phyaddr, int regnum)
 {
 	cyg_uint32 status;
+	int ret = 0;
 //	cyg_uint32 oldint;
 	
 //	HAL_DISABLE_INTERRUPTS(oldint);
@@ -899,11 +937,10 @@ static int ra305x_mii_readreg(int phyaddr, int regnum)
 		status = RAESW_REG(RAESW_PHY_CTRL0_REG);
 	} while ((status & (1<<31)));
 #else
+	status = RAESW_REG(RAESW_PHY_CTRL1_REG);	/* clears a "done" left by a late access */
 	RAESW_REG(RAESW_PHY_CTRL0_REG) = RAESW_PHY_MII_READ | phyaddr
 		 | (regnum << RAESW_PHY_MII_REGNUM_SHIFT);
-	 do {
-		status = RAESW_REG(RAESW_PHY_CTRL1_REG);
-	} while (!(status & RAESW_PHY_MII_READOK));
+	ret = ra305x_mdio_wait(RAESW_PHY_MII_READOK, &status);
 #endif
 	enable_mdio(0);
 //	HAL_RESTORE_INTERRUPTS(oldint);
@@ -911,7 +948,7 @@ static int ra305x_mii_readreg(int phyaddr, int regnum)
 #if defined(CONFIG_RT7620_ASIC)
 	return (status & 0xffff);
 #else
-	return (status >> RAESW_PHY_MII_DATA_SHIFT);
+	return ret ? -1 : (int)(status >> RAESW_PHY_MII_DATA_SHIFT);
 #endif
 }
 
@@ -919,9 +956,10 @@ static int ra305x_mii_readreg(int phyaddr, int regnum)
 /*=============================================================*
  *  ra305x_mii_writereg:
  *=============================================================*/
-static void ra305x_mii_writereg(int phyaddr, int regnum, int val)
+static int ra305x_mii_writereg(int phyaddr, int regnum, int val)
 {
 	cyg_uint32 status;
+	int ret = 0;
 //	cyg_uint32 oldint;
 
 //	HAL_DISABLE_INTERRUPTS(oldint);
@@ -939,32 +977,54 @@ static void ra305x_mii_writereg(int phyaddr, int regnum, int val)
 	} while ((status & (1<<31)));
 
 #else
+	status = RAESW_REG(RAESW_PHY_CTRL1_REG);	/* clears a "done" left by a late access */
 	RAESW_REG(RAESW_PHY_CTRL0_REG) = RAESW_PHY_MII_WRITE | phyaddr 
-		| (val<<RAESW_PHY_MII_DATA_SHIFT) | (regnum << RAESW_PHY_MII_REGNUM_SHIFT);
+		| ((cyg_uint32)val<<RAESW_PHY_MII_DATA_SHIFT) | (regnum << RAESW_PHY_MII_REGNUM_SHIFT);
 
-	while (!(RAESW_REG(RAESW_PHY_CTRL1_REG) & RAESW_PHY_MII_WRITEOK));
+	ret = ra305x_mdio_wait(RAESW_PHY_MII_WRITEOK, &status);
 #endif
 	enable_mdio(0);
 //	HAL_RESTORE_INTERRUPTS(oldint);
+	return ret;
 }
 
 
 /*=============================================================*
- *  mii_read_register:
+ *  mii_read_register: 0..0xffff, or -1 if the PHY could not be read
  *=============================================================*/
 #ifdef BRANCH_STD
 static
 #endif // BRANCH_STD //
 int mii_read_register(int phyaddr, int regnum)
 {
-	cyg_uint32 val;
+	int val;
 	cyg_uint32 oldint;
 	
 	HAL_DISABLE_INTERRUPTS(oldint);
 	val = ra305x_mii_readreg(phyaddr, regnum);
 	HAL_RESTORE_INTERRUPTS(oldint);
 
-	return (val & 0xffff);
+	if (val < 0)
+		ra305x_mdio_failed(phyaddr, regnum);
+	return val;
+}
+
+
+/*=============================================================*
+ *  ra305x_mii_write: as mii_write_register, -1 on timeout
+ *=============================================================*/
+static int ra305x_mii_write(int phyaddr, int regnum, int val)
+{
+	cyg_uint32 oldint;
+	int ret;
+
+	HAL_DISABLE_INTERRUPTS(oldint);
+	ret = ra305x_mii_writereg(phyaddr, regnum, val&0xffff);
+	HAL_RESTORE_INTERRUPTS(oldint);
+
+	if (ret)
+		ra305x_mdio_failed(phyaddr, regnum);
+	return ret;
 }
 
 
@@ -976,11 +1036,7 @@ static
 #endif // BRANCH_STD //
 void mii_write_register(int phyaddr, int regnum, int val)
 {
-	cyg_uint32 oldint;
-
-	HAL_DISABLE_INTERRUPTS(oldint);
-	ra305x_mii_writereg(phyaddr, regnum, val&0xffff);
-	HAL_RESTORE_INTERRUPTS(oldint);
+	ra305x_mii_write(phyaddr, regnum, val);
 }
 
 /*=============================================================*
@@ -1323,9 +1379,10 @@ static void ra305x_esw_init(void)
 	for(i=0;i<5;i++)
      {
 		//LSB=1 enable PHY
-		phy_val = ra305x_mii_readreg(i, 26);
-		phy_val |= 0x0001;
-		ra305x_mii_writereg(i, 26, phy_val);
+		int reg = ra305x_mii_readreg(i, 26);
+
+		if (reg >= 0)
+			ra305x_mii_writereg(i, 26, reg | 0x0001);
 	 }
 #endif
 	DBGPRINTF(DBG_INITMORE, "ifra305x: ese init done\n");
@@ -1452,6 +1509,8 @@ static int ra305x_esw_setphymode(int port, int mode)
 
 	/* with the interrupts off: ra305x_phy_watch uses the same bus from an alarm */
 	anar = mii_read_register(port, PHY_AUTONEG_ADVERT);
+	if (anar < 0)
+		return -1;
 	old_cap = anar & PHY_AUTONEG_CAP_MASK;
 
 	switch (mode)
@@ -1497,6 +1556,20 @@ static int ra305x_esw_setphymode(int port, int mode)
 
 #if defined(CONFIG_MT7628_ASIC)
 /*=============================================================*
+ *  ra305x_phy_control: change bits of the control register of a port
+ *=============================================================*/
+/* -1 if the PHY cannot be reached: nothing is then built on a value that was never read */
+static int ra305x_phy_control(int port, int set, int clear)
+{
+	int ctrl = mii_read_register(port, PHY_CONTROL_REG);
+
+	if (ctrl < 0 || ctrl == 0xffff)
+		return -1;
+	return ra305x_mii_write(port, PHY_CONTROL_REG, (ctrl & ~clear) | set);
+}
+
+
+/*=============================================================*
  *  ra305x_phy_watch: once a second (alarm, DSR context)
  *=============================================================*/
 static void ra305x_phy_watch(cyg_handle_t alarm, cyg_addrword_t data)
@@ -1504,7 +1577,7 @@ static void ra305x_phy_watch(cyg_handle_t alarm, cyg_addrword_t data)
 	static struct phy_recover port[5];
 	extern int ra305x_act_portmask;
 	cyg_uint32 link;
-	int i, up, page, ctrl, event;
+	int i, up, page, event;
 
 	if (!phy_watch_on)
 		return;
@@ -1515,18 +1588,21 @@ static void ra305x_phy_watch(cyg_handle_t alarm, cyg_addrword_t data)
 		up = (link >> i) & 1;
 		/* page received from the other end: 0 without a cable; all ones is a failed read */
 		page = up ? 0 : mii_read_register(i, PHY_AUTONEG_REMOTE);
+		/* a failed access says nothing about the cable: the port waits for the next second.
+		 * A port switched off does not need the page: it has to be switched on anyway */
+		if (page < 0 && !port[i].off)
+			continue;
 		switch (phy_recover_step(&port[i], up, page != 0 && page != 0xffff, &event)) {
 		case PHY_DO_NEGOTIATE:
-			ctrl = mii_read_register(i, PHY_CONTROL_REG);
-			mii_write_register(i, PHY_CONTROL_REG, ctrl | PHY_CONTROL_AUTONEG_EN | PHY_CONTROL_AUTONEG_RST);
+			ra305x_phy_control(i, PHY_CONTROL_AUTONEG_EN | PHY_CONTROL_AUTONEG_RST, 0);
 			break;
 		case PHY_DO_POWER_OFF:
-			ctrl = mii_read_register(i, PHY_CONTROL_REG);
-			mii_write_register(i, PHY_CONTROL_REG, ctrl | PHY_CONTROL_POWERDOWN);
+			ra305x_phy_control(i, PHY_CONTROL_POWERDOWN, 0);
 			break;
 		case PHY_DO_POWER_ON:
-			ctrl = mii_read_register(i, PHY_CONTROL_REG);
-			mii_write_register(i, PHY_CONTROL_REG, (ctrl & ~PHY_CONTROL_POWERDOWN) | PHY_CONTROL_AUTONEG_EN | PHY_CONTROL_AUTONEG_RST);
+			/* a port must never stay switched off: again at the next second */
+			if (ra305x_phy_control(i, PHY_CONTROL_AUTONEG_EN | PHY_CONTROL_AUTONEG_RST, PHY_CONTROL_POWERDOWN) < 0)
+				port[i].off = 1;
 			break;
 		}
 		if (event == PHY_EV_STUCK)

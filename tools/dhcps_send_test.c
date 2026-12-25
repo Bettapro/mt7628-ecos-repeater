@@ -47,7 +47,7 @@ static void send_block(struct ifnet *out, struct net *n, unsigned char *dst_mac,
 #define OPT_LEN 1
 #define OPT_DATA 2
 #define DHCPD_DIAG(...) ((void)0)
-struct dns_net { unsigned long dns; };
+struct dns_net { unsigned long dns, dns2; };
 struct dhcpd { unsigned char options[308]; };
 static unsigned int upstream[2];
 /* net_extra.c, with the address type of the target (32 bits) */
@@ -89,6 +89,8 @@ static void test_dns_option(void)
 	assert(dns_option(&upstream_net, got) == 8 && !memcmp(got, &a, 4) && !memcmp(got + 4, &b, 4));
 	fixed.dns = c;
 	assert(dns_option(&fixed, got) == 4 && !memcmp(got, &c, 4));
+	fixed.dns2 = b;
+	assert(dns_option(&fixed, got) == 8 && !memcmp(got, &c, 4) && !memcmp(got + 4, &b, 4));
 }
 
 int main(void)

@@ -81,11 +81,9 @@ socklen_t sa_client_len = sizeof(sa_client);
 #define TRUE 1
 
 static int haveAuth = TELNET_WITHOUT_AUTH;
-static int isEACOMode = FALSE;
 static int tn_cr;  /* ultimo byte do telnet foi CR */
 static int telnet_listener_start(void);
 static char admps[256];
-static char telnet_CR_LF[2]={'\r', '\n'};
 static char *userName = "Login as:";
 static char *userNameError = "Invalid User Name\r\n";
 static char *password = "Password:";
@@ -463,15 +461,20 @@ static void get_cmd(char *buf, char *promt)
                 telnet_lost = ioctl(fd_client, FIONBIO, &nonblock) < 0;
             }
 
+            telnet_iac_reset(&telnet_iac);
+            {
+                unsigned char offer[TELNET_OFFER_LEN];
+
+                /* the client leaves the echo to us, so the password is not shown */
+                telnet_write(offer, telnet_option_offer(&telnet_iac, offer));
+            }
             telnet_write(userName, strlen(userName));
             telnet_conn_fails = 0;
             tn_cr = 0;
             telnet_login_len = 0;
-            telnet_iac_reset(&telnet_iac);
             telnet_last_rx = cyg_current_time();
             select_timeout.tv_sec = 2;
             haveAuth = TELNET_WITHOUT_AUTH;
-            isEACOMode = FALSE;
             FD_CLR(fd_telnet, &fd_rd);
             FD_SET(fd_client, &fd_rd);
             continue;
@@ -500,11 +503,6 @@ static void get_cmd(char *buf, char *promt)
             {
                 unsigned char ResponseOption[3];
 
-                if (c == TELNET_ECHO)
-                {                
-                    if ((telnet_iac.cmd == TELNET_WILL) || (telnet_iac.cmd == TELNET_DO))
-                        isEACOMode = TRUE;                    
-                }
                 ResponseOption[0] = TELNET_IAC;
                 ResponseOption[1] = telnet_option_reply(&telnet_iac, c);
                 ResponseOption[2] = c;
@@ -513,20 +511,19 @@ static void get_cmd(char *buf, char *promt)
                 continue;
             }
 
-            if ((isEACOMode == TRUE)
-                && (c != TELNET_IAC) 
-                && (c != 0xd))
+            if (telnet_echo_on(&telnet_iac))
             {
-                if (c == 0xa)
-                    telnet_write(telnet_CR_LF, 2);
-                else if (haveAuth == TELNET_WITHOUT_AUTH)
-                    telnet_write(&c, 1);
-                else if (haveAuth == TELNET_IN_AUTH)
-                    telnet_write("*", 1);
-                else {
-                    telnet_write(&c, 1);
+                char echo[TELNET_ECHO_MAX];
+                int n = telnet_echo_bytes(haveAuth == TELNET_PASS_AUTH ? TELNET_ECHO_SHELL
+                                          : haveAuth == TELNET_IN_AUTH ? TELNET_ECHO_PASSWORD
+                                          : TELNET_ECHO_NAME,
+                                          c, tn_cr, telnet_login_len, sizeof(telnet_login), echo);
+
+                if (n)
+                    telnet_write(echo, n);
+                /* typed text on the serial console too; the console draws Enter and erase */
+                if (haveAuth == TELNET_PASS_AUTH && c >= 0x20 && c != 0x7f && c != TELNET_IAC)
                     write(ser0, &c, 1);
-                }
             }
 
             if (c == 0 || (c == 0xa && tn_cr))

@@ -45,7 +45,7 @@ typedef struct {
 	struct dhcpc rxpkt;
 	cyg_uint32 server, req_ip;
 	unsigned char dns[16];
-	int dns_num, unapplied;
+	int dns_num, unapplied, reconfirm;
 	struct dhcp_lease lease;
 } dhcpc_if;
 

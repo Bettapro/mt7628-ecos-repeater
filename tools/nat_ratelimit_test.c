@@ -68,11 +68,40 @@ static void test_nat_drop(void)
 	CHECK(lvwr_rl_drops_get(cli, &d, &u) == 0 && u == 24, "up drops counted");
 }
 
+/* 64 clients keep their own bucket; one more replaces only the least recent */
+static void test_table(void)
+{
+	unsigned char m[6] = { 0x02, 0, 0, 0, 1, 0 };
+	unsigned long d, u;
+	int i, j, known = 0;
+
+	lvwr_rl_set(1, 1);
+	for (j = 0; j < 2; j++)
+		for (i = 0; i < 64; i++) {
+			m[5] = i;
+			lvwr_rl_nat("ra1", 0, m, 0, 1500, 0);
+		}
+	for (i = 0; i < 64; i++) {
+		m[5] = i;
+		known += lvwr_rl_drops_get(m, &d, &u) == 0;
+	}
+	CHECK(known == 64, "64 clients all kept");
+	CHECK(lvwr_rl_tab[0].used && lvwr_rl_tab[0].mac[5] == 0, "entries fill from the start");
+	m[5] = 64;
+	lvwr_rl_nat("ra1", 0, m, 0, 1500, 0);
+	CHECK(lvwr_rl_drops_get(m, &d, &u) == 0, "65th client added");
+	m[5] = 0;
+	CHECK(lvwr_rl_drops_get(m, &d, &u) < 0, "least recent client replaced");
+	m[5] = 1;
+	CHECK(lvwr_rl_drops_get(m, &d, &u) == 0, "the others stay");
+}
+
 int main(void)
 {
 	test_off();
 	test_bridge_untouched();
 	test_nat_drop();
+	test_table();
 	if (fails)
 		return 1;
 	printf("nat_ratelimit_test: OK\n");

@@ -453,6 +453,9 @@ int wifi_ui_get_reorder(void *dev, struct wifi_ui_reorder *r)
 	r->held = BaReorderHeld(pAd);
 	r->free = MAX_REORDERING_MPDU_NUM - r->held;
 	r->timeout = BaReorderTimeoutFrames();
+	/* aligned counters, read without lock */
+	r->rx_drops = pAd->ApCfg.MBSSID[0].RxDropCount;
+	r->entries = pAd->MacTab.Size;
 	r->uplink_ba = -1;
 #ifdef APCLI_SUPPORT
 	NdisAcquireSpinLock(&pAd->MacTabLock);

@@ -221,6 +221,9 @@ int dhcpc_rcv(int fd, struct timeval *tv)
         goto bad;
 
     udp =  (struct udphdr *) ((char *)ip + (ip->ip_hl << 2));
+    /* the UDP header must be inside the packet: a shorter one gave a negative length */
+    if(info->len-(ip->ip_hl << 2) < (int)sizeof(*udp))
+        goto bad;
     if((info->len-(ip->ip_hl << 2)) != ntohs(udp->uh_ulen))
         goto bad;
 

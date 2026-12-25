@@ -1106,8 +1106,10 @@ m_pullup2(n, len)
 		if (m == NULL)
 			goto bad; 
 		MCLGET(m, M_DONTWAIT);
-		if ((m->m_flags & M_EXT) == 0)
+		if ((m->m_flags & M_EXT) == 0) {
+			(void)m_free(m);	/* bad frees only the chain n */
 			goto bad;
+		}
 		m->m_len = 0;
 		if (n->m_flags & M_PKTHDR) {
 			/* M_COPY_PKTHDR(m, n);*//* Too many adverse side effects. */

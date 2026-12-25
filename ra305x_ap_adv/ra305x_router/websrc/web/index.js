@@ -23,6 +23,7 @@ glob.fetch = function (url, opt) {
   return nativeFetch.call(glob, url, opt).then(function (r) {
     if (r && (r.status === 401 || r.status === 403)) {
       signedOut = true;
+      $('session-reload').textContent = 'Sign in again';
       $('session-text').textContent = r.status === 401
         ? 'You are signed out of this page (the browser no longer sends the password). Automatic updates are paused.'
         : 'Access refused: too many wrong passwords from this device, or another device is signed in. Wait a few minutes.';
@@ -537,7 +538,7 @@ function stateInit() {
   var i = 0;
   function attempt() {
     i++;
-    return fetchState().then(function (s) { setState(s); return true; }, function () {
+    return fetchState().then(function (s) { settingsRev = s.settings_rev || ''; setState(s); return true; }, function () {
       if (signedOut) return false;
       msg($('st-apply'), 'Reading the device settings…');
       return delay(Math.min(i * 2000, 10000)).then(attempt);
@@ -562,13 +563,87 @@ function post(url, body, timeout) {
   if (!guard) return send(url, body, timeout);
   return guard.then(function (ok) { return ok ? send(url, body, timeout) : 'ERROR: Not saved.'; });
 }
+/* The revision of the settings the forms were filled from (settings_rev of the first
+ * /wifi_state.html: a refresh never updates it). A save sends it and the device refuses it if
+ * the settings changed since. After a save of this page the new one is read; the next save
+ * waits for that. revDoubt: a save got no answer, or the new revision could not be read: the
+ * page cannot tell its own change from one made by someone else, so the next save reads the
+ * revision first and asks before it takes a new one. doubtShown: the banner says so. */
+var settingsRev = '', revBusy = null, revDoubt = false, doubtShown = false;
+function savesSettings(url, body) {
+  function has(k) { return body && typeof body.get === 'function' ? body.get(k) : null; }
+  if (!/^\/[a-z_]+_apply\.html$/.test(url)) return false;
+  if (url === '/group_apply.html') return !has('SYNC') && !has('CMD');
+  if (url !== '/system_apply.html') return true;
+  return !/^(reboot|factory|diag|trace|counters)$/.test(has('ACTION')) && has('OP') !== 'disconnect';
+}
+function staleBanner() {
+  doubtShown = false;
+  $('session-text').textContent = 'The settings changed on the device since this page was loaded. Nothing was saved: reload the page, then make the change again.';
+  $('session-reload').textContent = 'Reload';
+  $('session-banner').hidden = false;
+}
+function revAfter(text) {
+  if (/^ERROR: the settings changed since/.test(text)) return staleBanner();
+  if (!/^(OK|ERROR)/.test(text) || /^ERROR: HTTP /.test(text)) return;
+  return readRev().then(function (rev) {
+    if (rev) settingsRev = rev; else revDoubt = true;
+    if (doubtShown && !signedOut) { $('session-banner').hidden = true; doubtShown = false; }
+  });
+}
+/* the revision of the settings now on the device, '' if it cannot be read */
+function readRev() {
+  return fetch('/device_state.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(3000)}).then(function (r) { return r.json(); })
+    .then(function (d) { return d.settings_rev || ''; }).then(null, function () { return ''; });
+}
+/* A save without an answer: it may be stored or not. The form is left as it is. */
+function saveUnconfirmed() {
+  revDoubt = true;
+  return readRev().then(function (rev) {
+    if (restarting || signedOut) return;	/* a restarting save tells its own outcome */
+    $('session-text').textContent = 'The last save is not confirmed: the device did not answer. ' + (!rev ? 'Its settings could not be read either: check the connection, then save again.' :
+      rev === settingsRev ? 'Its settings have not changed: save again.' :
+      'Its settings have changed since this page was loaded, by that save or by someone else: reload to check them (the changes in the form are lost), or save again to write what the form shows.');
+    $('session-reload').textContent = 'Reload';
+    $('session-banner').hidden = false;
+    doubtShown = true;
+  });
+}
 function send(url, body, timeout) {
-  return fetch(url, {method: 'POST', body: body, signal: AbortSignal.timeout(timeout || 8000)}).then(function (r) {
-    return r.text().then(function (t) {
-      var text = t.trim();
-      /* an error page of the server (413, 431, 500...) is not a message for the user */
-      if (r.ok === false && !/^(OK|ERROR)/.test(text)) return 'ERROR: HTTP ' + r.status;
-      return text;
+  var saves = !!settingsRev && savesSettings(url, body), done = null;
+  if (saves && revBusy) return revBusy.then(function () { return send(url, body, timeout); });
+  if (saves) revBusy = new Promise(function (r) { done = r; });
+  function free() { if (done) { revBusy = null; done(); } }
+  function put() {
+    var opt = {method: 'POST', body: body, signal: AbortSignal.timeout(timeout || 8000)};
+    if (saves) opt.headers = {'X-Settings-Rev': settingsRev};
+    var answer = fetch(url, opt).then(function (r) {
+      return r.text().then(function (t) {
+        var text = t.trim();
+        /* an error page of the server (413, 431, 500...) is not a message for the user */
+        if (r.ok === false && !/^(OK|ERROR)/.test(text)) return 'ERROR: HTTP ' + r.status;
+        return text;
+      });
+    });
+    if (saves) answer.then(function (text) { var p = revAfter(text); if (p) p.then(free); else free(); },
+      function (err) { if (netError(err)) saveUnconfirmed().then(free, free); else free(); });
+    return answer;
+  }
+  if (!saves || !revDoubt) return put();
+  return readRev().then(function (rev) {
+    if (!rev) { free(); return 'ERROR: Not saved: the device does not answer, and the last save is not confirmed.'; }
+    function go() {
+      settingsRev = rev;
+      revDoubt = false;
+      return put();
+    }
+    function notSaved() { free(); return 'ERROR: Not saved.'; }
+    if (rev === settingsRev) return go();
+    if (asked) return notSaved();	/* another question is open */
+    return new Promise(function (resolve) {
+      ask({title: 'Save anyway?', text: 'The last save of this page was not confirmed, and the settings on the device have changed since: ' +
+          'by that save or by someone else. Saving now writes what this form shows.', action: 'Save anyway', risk: true},
+        function () { resolve(go()); }, function () { resolve(notSaved()); });
     });
   });
 }

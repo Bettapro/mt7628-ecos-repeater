@@ -438,10 +438,12 @@ static void test_start(void)
 {
 	struct net *n;
 
-	assert(!DHCPS_net_start("ra1", ip("192.168.6.1"), ip("255.255.255.0"), 0, "192.168.6.20-192.168.6.29") && n_nets == 1);
+	assert(!DHCPS_net_start("ra1", ip("192.168.6.1"), ip("255.255.255.0"), ip("9.9.9.9"), ip("1.1.1.1"), "192.168.6.20-192.168.6.29") && n_nets == 1);
 	n = nets[0];
+	assert(n->dns == ip("9.9.9.9") && n->dns2 == ip("1.1.1.1"));
 	check_pool(n, "192.168.6.20", "192.168.6.29");
-	assert(!DHCPS_net_start("ra1", ip("192.168.6.1"), ip("255.255.255.0"), 0, "") && n_nets == 1);
+	assert(!DHCPS_net_start("ra1", ip("192.168.6.1"), ip("255.255.255.0"), 0, 0, "") && n_nets == 1);
+	assert(!n->dns && !n->dns2);	/* updated: the upstream servers again */
 	check_pool(n, "192.168.6.100", "192.168.6.199");
 	free(n);
 }

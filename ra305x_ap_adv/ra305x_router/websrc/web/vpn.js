@@ -7,7 +7,7 @@ var $ = P.$, copyText = P.copyText, msg = P.msg, saveRestart = P.saveRestart;
 var ask = P.ask;
 var badField = P.badField, unbad = P.unbad;
 /* the start of a device error -> the field it is about */
-var DEVICE_ERR = [['address must ', 'wg-address'], ['peer public key ', 'wg-peer'], ['endpoint ', 'wg-endpoint'], ['port ', 'wg-port'],
+var DEVICE_ERR = [['address', 'wg-address'], ['peer public key ', 'wg-peer'], ['endpoint ', 'wg-endpoint'], ['port ', 'wg-port'],
   ['keepalive ', 'wg-keepalive'], ['preshared key ', 'wg-psk'], ['WATCHDOG ', 'wg-watchdog'], ['DNS ', 'wg-dns'],
   ['WSS path ', 'wg-wss-path'], ['WSS needs a path', 'wg-wss-path'], ['WSS TLS name ', 'wg-wss-name'],
   ['WSS key ', 'wg-wss-key'], ['WSS needs the server', 'wg-wss-key']];
@@ -58,7 +58,14 @@ $('wg-form').addEventListener('submit', function (e) {
   body.set('WSS_NAME', wname); body.set('WSS_KEY', wkey);
   body.set('DNS', dns || '1.1.1.1');
   body.set('WATCHDOG', String(+wd));
-  return ask({title: 'Save the WireGuard settings?', text: 'The device restarts to apply them.', action: 'Save and restart', from: $('wg-save')}, function () { return saveRestart(out, $('wg-save'), '/wg_apply.html', body, {text: 'Saved. Restarting…', after: function () { $('wg-psk').value = ''; }, failed: function (text) {
+  /* networks sent through the tunnel have no Internet while it is off: saved, but said first */
+  var cut = [];
+  if (!en) (state.networks || []).forEach(function (x, i) {
+    /* network 1 is one of them only as a NAT network of the bridged layouts */
+    if (x.enabled && x.type === 'nat' && x.via === 'wg' && x.internet !== 0 && (i || /^(ap|repeater)$/.test(state.mode))) cut.push((i + 1) + (x.ssid ? ' (' + x.ssid + ')' : ''));
+  });
+  var warn = cut.length ? 'Warning: without WireGuard, network ' + cut.join(', network ') + ' will have no Internet: it is set to go through it. ' : '';
+  return ask({title: 'Save the WireGuard settings?', text: warn + 'The device restarts to apply them.', action: 'Save and restart', from: $('wg-save')}, function () { return saveRestart(out, $('wg-save'), '/wg_apply.html', body, {text: 'Saved. Restarting…', after: function () { $('wg-psk').value = ''; }, failed: function (text) {
     DEVICE_ERR.some(function (d) {
       if (String(text).indexOf(d[0]) !== 0) return false;
       bad(d[1], text);

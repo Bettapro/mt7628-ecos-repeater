@@ -29,6 +29,13 @@ function currentUplink() { var r = setupForm.querySelector('input[name=UPLINK]:c
 function isRepeater() { return currentUplink() === 'wifi'; } /* has a Wi-Fi uplink */
 var RSSI_STEPS = [-60, -65, -70, -75, -80, -85, -90]; /* minimum client signal menu, dBm */
 var NET_MAX = 7; /* 8 beacons on the radio, one kept for a Wi-Fi uplink */
+/* shown under the Internet choice of a network sent through a tunnel that cannot carry it (netNoTunnel) */
+var WG_CUT = 'WireGuard is off or has no address (VPN tab): this network has no Internet until it is set up.';
+/* shown when the saved settings send network 1 through WireGuard while it is the main LAN */
+var WG_LAN = 'The saved settings send network 1 through WireGuard, but the main LAN cannot use the tunnel: its traffic goes to the Internet directly. Save the networks to clear this.';
+/* shown when the saved settings cut network 1 off while it is the main LAN */
+var LAN_LIMIT = 'The saved settings limit what network 1 may reach, but the main LAN cannot be limited: its clients have Internet access and reach this device. Save the networks to clear this.';
+var net1Aside = ''; /* "No Internet" or "Through WireGuard" of network 1, set aside while it is the main LAN */
 var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6, 7].map(function (n) { return ['net' + n, 'Network ' + n]; }), [['lan', 'Local network on the Internet side'], ['wg', 'WireGuard']]);
 (function () {
   var list = $('net-list');
@@ -134,8 +141,11 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     var keep = fs; fs = nat;
     input('net' + n + '-address', 'Address/prefix', {maxLength: 18, spellcheck: false, autocomplete: 'off', placeholder: n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24'});
     if (n === 1) check('net1-dhcp', 'Hand out addresses (DHCP)');
-    select('net' + n + '-inet', 'Internet', [['none', 'No Internet'], ['wan', 'Direct'], ['wg', 'Through WireGuard']]);
-    var p = document.createElement('p'); p.className = 'hint'; p.textContent = 'Clients of this network may also reach:'; add(p);
+    var inetSel = select('net' + n + '-inet', 'Internet', [['none', 'No Internet'], ['wan', 'Direct'], ['wg', 'Through WireGuard']]);
+    var noWg = document.createElement('small'); noWg.id = 'net' + n + '-wg-warn'; noWg.className = 'warn-text'; noWg.textContent = WG_CUT; noWg.hidden = true; add(noWg);
+    /* a choice made by hand replaces the one set aside (net1Aside) */
+    if (n === 1) inetSel.addEventListener('change', function () { net1Aside = ''; });
+    var p = document.createElement('p'); p.className = 'hint'; p.id = 'net' + n + '-reach-hint'; p.textContent = 'Clients of this network may also reach:'; add(p);
     var box = document.createElement('div'); box.className = 'checks'; box.id = 'net' + n + '-reach'; add(box);
     REACH.forEach(function (rr) {
       if (rr[0] === 'net' + n) return;
@@ -144,6 +154,10 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
       t.id = 'net' + n + '-reach-txt-' + rr[0]; t.textContent = rr[1];
       l.appendChild(c); l.appendChild(document.createTextNode(' ')); l.appendChild(t); box.appendChild(l);
     });
+    var dnsBox = document.createElement('div'); dnsBox.id = 'net' + n + '-dns-box'; add(dnsBox);
+    fs = dnsBox;
+    var dn = input('net' + n + '-dns', 'DNS server (optional)', {maxLength: 33, pattern: '\\s*(\\d{1,3}\\.){3}\\d{1,3}(\\s*,\\s*(\\d{1,3}\\.){3}\\d{1,3})?\\s*', spellcheck: false, autocomplete: 'off', placeholder: '9.9.9.9, 149.112.112.112'});
+    var dnh = document.createElement('small'); dnh.id = 'net' + n + '-dns-hint'; dn.setAttribute('aria-describedby', dnh.id); dnh.textContent = 'Empty: default. Up to two, comma separated; clients get them at their next lease.'; add(dnh);
     fs = body;
     var pool = document.createElement('div'); pool.id = 'net' + n + '-pool-box'; add(pool);
     fs = pool;
@@ -203,14 +217,36 @@ function netIsGuest(n) {
   REACH.forEach(function (rr) { if (netReached(n, rr[0], count)) any = true; });
   return $('net' + n + '-type').value === 'nat' && $('net' + n + '-inet').value === 'wan' && !any && $('net' + n + '-isolate').checked;
 }
-/* the "Off" hint only while the network is switched off; the guest button only while it is not a guest network yet */
+/* NAT network 2-7 that has the Ethernet port (Wi-Fi uplink): switched off, by hand or by schedule, the cable stops too */
+function netHasPort(n) {
+  return n > 1 && n <= +$('net-count').value && isRepeater() && $('ethernet').value === 'net' + n && $('net' + n + '-type').value === 'nat';
+}
+/* the "Off" hint only while the network is switched off (or has the Ethernet port, which goes off with it); the guest
+ * button only while it is not a guest network yet */
 function netGuestUi() {
   for (var n = 1; n <= NET_MAX; n++) {
-    $('net' + n + '-on-hint').hidden = $('net' + n + '-on').checked;
+    var on = $('net' + n + '-on').checked, cable = netHasPort(n), hint = $('net' + n + '-on-hint');
+    hint.hidden = on && !cable;
+    if (n > 1) {
+      var away = ((state.networks || [])[n - 1] || {}).off_by_schedule;
+      hint.textContent = !cable ? 'Off: not broadcast at all.' : on ? 'Switching it off also stops the Ethernet port.' : 'Off: not broadcast at all; the Ethernet port is off too.';
+      $('net' + n + '-sched-hint').textContent = (away ? 'Off now (outside its window).' : 'Empty: always on. The window may cross midnight, e.g. 22:00-06:00.') +
+        (!cable ? '' : away ? ' The Ethernet port is off too.' : ' Outside the window the Ethernet port stops too.');
+    }
     $('net' + n + '-guest').disabled = netIsGuest(n);
   }
+  /* network 1 cannot be a guest network where it is (or would become) the main LAN: the LAN reaches this page */
+  $('net1-guest').hidden = net1Alone();
 }
 function netSums() { netGuestUi(); for (var n = 1; n <= NET_MAX; n++) if ($('net' + n + '-body').hidden) netSum(n); }
+/* A network set "Through WireGuard" while the tunnel, as saved, is off or has no address has no
+ * Internet: it can be saved, with this said next to the choice and again before saving.
+ * Network 1 is meant only as a NAT network next to a bridged one (else it is the LAN). */
+function netNoTunnel(n, bridged) {
+  var wg = state.wireguard || {};
+  return (n > 1 || bridged) && n <= +$('net-count').value && $('net' + n + '-type').value === 'nat' &&
+    $('net' + n + '-inet').value === 'wg' && !(wg.enabled && wg.address);
+}
 /* "May reach": only the active networks, named with their live SSID; a hidden one keeps its box (and value) */
 function netReach() {
   var count = +$('net-count').value, n, m;
@@ -228,6 +264,23 @@ function pwShow(n, on) {
   $('net' + n + '-password').type = on ? 'text' : 'password';
   $('net' + n + '-pw-show').textContent = on ? 'Hide' : 'Show';
 }
+/* what the saved settings ask of the main LAN (router and gateway modes) and nothing does: the warning for it,
+ * '' if there is none. An empty saved "May reach" is the default. */
+function net1Saved() {
+  var x = (state.networks || [])[0] || {};
+  if (state.mode !== 'router' && state.mode !== 'gateway') return '';
+  if (x.internet === 0 || (x.reach && x.reach.split(',').indexOf('device') < 0)) return LAN_LIMIT;
+  return x.via === 'wg' ? WG_LAN : '';
+}
+/* no network next to network 1 is bridged, by type or by the Ethernet port: network 1 as NAT is then the main LAN */
+function net1Alone() {
+  var count = +$('net-count').value, m;
+  if (isRepeater() && $('ethernet').value === 'internet') return false;
+  for (m = 2; m <= count; m++) if ($('net' + m + '-type').value === 'bridge') return false;
+  return true;
+}
+/* network 1 is the main LAN (router and gateway setups): NAT, and no network bridged */
+function net1Lan() { return $('net1-type').value === 'nat' && net1Alone(); }
 /* Internet choice <-> INTERNETn (0/1) and VIAn (wan/wg) */
 function netInetMode(x) { return x.internet === 0 ? 'none' : x.via === 'wg' ? 'wg' : 'wan'; }
 /* a way back to this page when network 1 does not reach the device (as the form is now): another network that is
@@ -329,6 +382,7 @@ function fillNetwork() {
     $('net' + n + '-type').value = x.type === 'bridge' ? 'bridge' : 'nat';
     $('net' + n + '-address').value = x.address || (n === 1 ? '192.168.11.1/24' : '10.0.' + n + '.1/24');
     $('net' + n + '-pool').value = x.pool || '';
+    $('net' + n + '-dns').value = x.dns || '';
     $('net' + n + '-inet').value = netInetMode(x);
     var reach = (x.reach || (n === 1 ? 'device' : '')).split(',');
     REACH.forEach(function (rr) { var c = $('net' + n + '-reach-' + rr[0]); if (c) c.checked = reach.indexOf(rr[0]) >= 0; });
@@ -336,12 +390,12 @@ function fillNetwork() {
     $('net' + n + '-hidden').checked = !!x.hidden;
     if (n > 1) {
       $('net' + n + '-sched').value = x.schedule || '';
-      $('net' + n + '-sched-hint').textContent = x.off_by_schedule ? 'Off now (outside its window).' : 'Empty: always on. The window may cross midnight, e.g. 22:00-06:00.';
       $('net' + n + '-vlan').value = x.vlan || '';
     }
   }
   $('net1-dhcp').checked = state.lan ? !!state.lan.dhcp : true;
-  for (n = 1; n <= NET_MAX; n++) netShow(n, n === 1 && +$('net-count').value < 2);
+  for (n = 1; n <= NET_MAX; n++) netShow(n, n === 1 && (+$('net-count').value < 2 || !!net1Saved()));
+  net1Aside = '';
   netCount = +$('net-count').value;
   update();
   listsOpen();
@@ -355,17 +409,30 @@ function update() {
   $('uplink-password-hint').hidden = upOpen;
   $('channel').disabled = rep;
   $('channel-hint').textContent = rep ? 'With a Wi-Fi uplink the channel follows the selected network.' : '2.4 GHz channel for all networks.';
-  /* with every network NAT, network 1 is the main LAN: its DHCP server has no range setting */
+  /* with every network NAT, network 1 is the main LAN: its DHCP server has no range and no DNS setting */
   var bridged = rep && $('ethernet').value === 'internet';
   for (var m = 1; m <= count; m++) if ($('net' + m + '-type').value === 'bridge') bridged = true;
+  /* network 1 as the main LAN cannot be limited: only "Direct" and no "May reach"; what was chosen comes back
+   * with a bridged network */
+  var lan1 = net1Lan(), inet1 = $('net1-inet');
+  inet1.children[0].hidden = inet1.children[0].disabled = lan1;
+  inet1.children[2].hidden = inet1.children[2].disabled = lan1;
+  $('net1-reach-hint').hidden = $('net1-reach').hidden = lan1;
+  if (lan1 && inet1.value !== 'wan') { net1Aside = inet1.value; inet1.value = 'wan'; }
+  else if (!lan1 && net1Aside) { if (inet1.value === 'wan') inet1.value = net1Aside; net1Aside = ''; }
   for (var n = 1; n <= NET_MAX; n++) {
     var nat = $('net' + n + '-type').value === 'nat';
     var range = nat && (n > 1 || bridged);
     $('net' + n + '-pool-box').hidden = !range;
     $('net' + n + '-pool').disabled = !range;
+    $('net' + n + '-dns-box').hidden = !range;
+    $('net' + n + '-dns').disabled = !range;
     if (netCount && n > netCount && n <= count) netShow(n, true);
     $('net' + n + '-box').hidden = n > count;
     $('net' + n + '-nat').hidden = !nat;
+    var lanSaved = n === 1 && lan1 ? net1Saved() : '';
+    $('net' + n + '-wg-warn').textContent = lanSaved || WG_CUT;
+    $('net' + n + '-wg-warn').hidden = !(lanSaved || netNoTunnel(n, bridged));
     $('net' + n + '-password').disabled = $('net' + n + '-security').value === 'open';
     $('net' + n + '-pw-hint').hidden = $('net' + n + '-security').value === 'open';
     if (n > 1) { $('net' + n + '-vlan-box').hidden = rep || nat; $('net' + n + '-vlan').disabled = rep || nat; }
@@ -567,10 +634,17 @@ setupForm.addEventListener('submit', function (e) {
         if (pool && !/^(\d{1,3}\.){3}\d{1,3}-(\d{1,3}\.){3}\d{1,3}$/.test(pool)) return bad('net' + n + '-pool', 'Network ' + n + ': address range first-last, for example 10.0.' + n + '.100-10.0.' + n + '.199, or empty.');
         body.set('POOL' + n, pool);
       }
-      var inet = $('net' + n + '-inet').value;
-      body.set('INTERNET' + n, inet === 'none' ? '0' : '1');
-      body.set('VIA' + n, inet === 'wg' || (inet === 'none' && x.via === 'wg') ? 'wg' : 'wan');
-      body.set('REACH' + n, REACH.filter(function (rr) { return netReached(n, rr[0], count); }).map(function (rr) { return rr[0]; }).join(','));
+      /* a saved server is sent every time: the device refuses one the clients can no longer use */
+      var dns = $('net' + n + '-dns').value.trim().replace(/\s*,\s*/g, ',');
+      if (!$('net' + n + '-dns-box').hidden && (dns || dns !== (x.dns || ''))) {
+        if (dns && !/^(\d{1,3}\.){3}\d{1,3}(,(\d{1,3}\.){3}\d{1,3})?$/.test(dns)) return bad('net' + n + '-dns', 'Network ' + n + ': DNS server: an IPv4 address, two separated by a comma, or empty.');
+        body.set('DNS' + n, dns);
+      }
+      /* network 1 as the main LAN: Internet, directly, and this device, whatever the form holds aside */
+      var inet = $('net' + n + '-inet').value, lan = n === 1 && net1Lan();
+      body.set('INTERNET' + n, inet === 'none' && !lan ? '0' : '1');
+      body.set('VIA' + n, !lan && (inet === 'wg' || (inet === 'none' && x.via === 'wg')) ? 'wg' : 'wan');
+      body.set('REACH' + n, lan ? 'device' : REACH.filter(function (rr) { return netReached(n, rr[0], count); }).map(function (rr) { return rr[0]; }).join(','));
     }
     body.set('ISOLATE' + n, $('net' + n + '-isolate').checked ? '1' : '0');
     body.set('HIDDEN' + n, $('net' + n + '-hidden').checked ? '1' : '0');
@@ -588,18 +662,23 @@ setupForm.addEventListener('submit', function (e) {
   }
   body.set('DHCP1', $('net1-dhcp').checked ? '1' : '0');
   /* network 1 NAT that does not reach this page: something else must */
-  if (body.get('TYPE1') === 'nat' && !$('net1-reach-device').checked && !netWayBack()) return bad('net1-reach-device', WAY_BACK);
+  if (body.get('TYPE1') === 'nat' && !net1Lan() && !$('net1-reach-device').checked && !netWayBack()) return bad('net1-reach-device', WAY_BACK);
   if (rep && $('ethernet').value === 'net1' && bridged) return bad('ethernet', 'Ethernet “part of network 1” needs network 1 as NAT and no bridged network.');
   var en = rep ? /^net([2-7])$/.exec($('ethernet').value) : null;
   if (en && (+en[1] > count || $('net' + en[1] + '-type').value !== 'nat')) return bad('ethernet', 'Ethernet “part of network ' + en[1] + '” needs network ' + en[1] + ' active and NAT.');
   /* the address of the device changes with network 1 (NAT address, or NAT <-> bridged): no reload */
   var ipOf = function (a) { return String(a || '').replace(/\/.*/, ''); }, cur1 = (state.networks || [])[0] || {};
   var nat1 = body.get('TYPE1') === 'nat', moved = nat1 !== (cur1.type === 'nat') || (nat1 && ipOf(body.get('ADDRESS1')) !== ipOf(cur1.address));
-  return ask({title: 'Save the uplink and network settings?', text: 'The device restarts to apply them.', action: 'Save and restart', from: $('apply')}, function () { return saveRestart(out, $('apply'), '/setup_apply.html', body, {
+  var cut = [];
+  for (var w = 1; w <= count; w++) if (netNoTunnel(w, bridged)) cut.push(w + ' (' + $('net' + w + '-ssid').value + ')');
+  var warn = cut.length ? 'Warning: WireGuard is off or has no address, so network ' + cut.join(', network ') + ' will have no Internet. ' : '';
+  var cleared = net1Lan() ? net1Saved() : '';
+  if (cleared) warn += 'Network 1 is saved as going directly to the Internet' + (cleared === WG_LAN ? ': the main LAN cannot use WireGuard. ' : ' and reaching this device: the main LAN cannot be limited. ');
+  return ask({title: 'Save the uplink and network settings?', text: warn + 'The device restarts to apply them.', action: 'Save and restart', from: $('apply')}, function () { return saveRestart(out, $('apply'), '/setup_apply.html', body, {
     text: 'Saved. Restarting…',
     moved: moved ? (nat1 ? 'The address changes: reconnect, then open http://' + ipOf(body.get('ADDRESS1')) + '/ in about a minute.' : 'The address changes: reconnect, find the device on the main router and open it in about a minute.') : '',
     failed: function (text) {
-      var el = replyField(text, {SSID: 'net#-ssid', SECURITY: 'net#-security', PASSWORD: 'net#-password', ADDRESS: 'net#-address', POOL: 'net#-pool',
+      var el = replyField(text, {SSID: 'net#-ssid', SECURITY: 'net#-security', PASSWORD: 'net#-password', ADDRESS: 'net#-address', POOL: 'net#-pool', DNS: 'net#-dns',
         RSSI: 'net#-rssi', SCHED: 'net#-sched', VLAN: 'net#-vlan', UPLINK_SSID: 'uplink', UPLINK_PASSWORD: 'uplink-password', UPLINK_BSSID: 'uplink-bssid',
         ETHERNET: 'ethernet'});
       if (el) bad(el.id, text);
@@ -702,15 +781,16 @@ function addForm(id, o) {
     if (/ bad/.test(out.className)) msg(out, '');
     close();
   }
-  /* something typed and not added yet: neither Save nor the button that opens the form may lose it */
+  /* something typed and not added yet: Save may not lose it */
   function pending() {
     if (!o.typed()) return false;
     msg(out, 'The new ' + o.what + ' is not in the list yet: press Add to include it or Cancel to discard it.', 'bad');
     $(id + '-add').focus();
     return true;
   }
+  /* the button is lit while the form is open; pressed again it is Cancel */
   open.addEventListener('click', function () {
-    if (form.hidden) { show(true); $(o.first).focus(); } else if (!pending()) close();
+    if (form.hidden) { show(true); $(o.first).focus(); } else cancel();
   });
   $(id + '-cancel').addEventListener('click', cancel);
   form.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.preventDefault(); cancel(); } });

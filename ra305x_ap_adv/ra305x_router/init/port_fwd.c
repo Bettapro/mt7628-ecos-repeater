@@ -325,7 +325,7 @@ int pf_rule_fw_lines(const struct pf_rule *r, const struct pf_env *env, void (*s
 extern int net_extra_routed(int n, unsigned long *ip, unsigned long *mask);
 extern int net_extra_eth_net(void);
 extern int net_extra_via_wg(int n);
-extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
+extern int net_extra_wg_parse(const char *s, unsigned long *ip, unsigned long *mask);
 extern struct ifnet *ifunit(const char *name);
 extern int NAT_setrule(char *natcmd);
 extern int NAT_delrule(char *natcmd);
@@ -433,7 +433,7 @@ static void pf_env_fill(struct pf_env *env)
 	if (atoi(v) == 1 && ifunit("wg0")) {
 		v[0] = 0;
 		CFG_get_strn(CFG_SYS_WG_ADDR, v, sizeof v);
-		if (v[0] && net_extra_parse(v, &env->wg_ip, &wg_mask) == 0)
+		if (v[0] && net_extra_wg_parse(v, &env->wg_ip, &wg_mask) >= 0)
 			strcpy(env->wg_if, "wg0");
 		else
 			env->wg_ip = 0;
@@ -594,12 +594,11 @@ void pf_fw_load(void (*set)(char *))
 			pf_rule_fw_lines(&r, &env, set);
 }
 
-void pf_reload(void)
+/* the filter lines of the targets: as fw_rules_reload() */
+static void pf_fw_reload(void)
 {
 	int s, val = 1;
 
-	pf_nat_sync();
-	/* the filter lines of the targets: as fw_rules_reload() */
 	fw_reload_lock();
 	CFG_get(CFG_FW_EN, &val);
 	if (val == 0) {
@@ -616,5 +615,27 @@ void pf_reload(void)
 		splx(s);
 	}
 	fw_reload_unlock();
+}
+
+void pf_reload(void)
+{
+	pf_nat_sync();
+	pf_fw_reload();
+}
+
+/* wg0 is ready (wg/wg_ecos.c): the filter lines of the connections forwarded from the tunnel
+ * name it and could not be loaded before. Nothing else reloads them with a static LAN
+ * address. */
+void pf_fw_wg_up(void)
+{
+	char line[CFG_STR_MAX_SZ + 1];
+	struct pf_rule r;
+	int i;
+
+	for (i = 0; i < PFWD_MAX; i++)
+		if (pf_rules_get(i, line, sizeof line) == 0 && !pf_rule_parse(line, &r, 0, 0) && r.from_wg) {
+			pf_fw_reload();
+			return;
+		}
 }
 #endif

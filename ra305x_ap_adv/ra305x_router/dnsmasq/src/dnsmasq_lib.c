@@ -382,6 +382,14 @@ static int interfaceGet(int port)
 			addr.in = *((struct sockaddr_in *) &ifr->ifr_addr);
 			addr.in.sin_port = htons(port);
 
+			/* recv_infaces holds no more: the addresses left get no relay */
+			if (recv_infaces_num >= MAXRECVINFACE)
+			{
+				strcpy(ipbuf , inet_ntoa (addr.in.sin_addr));
+				diag_printf("%s(): no DNS relay on %s and later addresses, limit %d\n", __FUNCTION__, ipbuf, MAXRECVINFACE);
+				break;
+			}
+
 			// add new interface.
 			fd = socket(addr.sa.sa_family, SOCK_DGRAM, 0);
 			if (fd == -1)

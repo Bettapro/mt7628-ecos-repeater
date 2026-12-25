@@ -178,6 +178,7 @@ extern cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp);
 
 extern cyg_bool_t RT_add_default(const char *intf, unsigned int gw);
 extern cyg_bool_t RT_del_default(const char *intf, unsigned int gw);
+extern cyg_bool_t RT_set_default(const char *intf, unsigned int gw);
 
 extern void RT_ifp_flush(char *ifname);
 extern void RT_ifa_flush(unsigned int ipaddr);
@@ -278,10 +279,10 @@ void config_wans(void)
     				if(primary_wan_ip_set[i].server_ip && 
     					(primary_wan_ip_set[i].gw_ip == primary_wan_ip_set[i].ip)) {
     						SysLog(LOG_USER|SYS_LOG_INFO|LOGM_SYSTEM, "set server IP as gateway");
-    						RT_add_default(primary_wan_ip_set[i].ifname, primary_wan_ip_set[i].server_ip);
+    						RT_set_default(primary_wan_ip_set[i].ifname, primary_wan_ip_set[i].server_ip);
     					}
     				else
-					RT_add_default(primary_wan_ip_set[i].ifname, primary_wan_ip_set[i].gw_ip);
+					RT_set_default(primary_wan_ip_set[i].ifname, primary_wan_ip_set[i].gw_ip);
 			}
 		}
 
@@ -299,6 +300,7 @@ void config_wans(void)
 		show_ip_set(&primary_wan_ip_set[i]);
 		primary_wan_ip_set[i].flags |= IPSET_FG_IFCONFIG;
 		net_extra_upstream_check();
+		net_extra_dns_refresh();	/* the own DNS of a NAT network: chosen by the uplink */
 		WAN_DBG("interface %s init_net successed!\n", primary_wan_ip_set[i].ifname);
 
 #ifdef RALINK_1X_SUPPORT

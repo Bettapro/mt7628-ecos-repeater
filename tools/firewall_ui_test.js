@@ -337,6 +337,34 @@ function fill(f, v) {
   assert(f.els['fwr-add'].disabled); f.els['fwr-add'].listeners.click();
   assert(!f.els['fwr-name'].focused && f.els['fwr-msg'].textContent === 'At most 24 rules.');
 
+  /* the button that opened the editor is lit, and pressed again closes it like Cancel */
+  {
+    f = await fixture(sample);
+    const lit = () => ['fwr-add', 'fwr-r0-edit', 'fwr-r1-edit', 'fwr-r2-edit'].filter(id => { const b = f.els[id] || f.rows()[id]; return b && b.attrs['aria-expanded'] === 'true'; }).join();
+    const click = id => (f.els[id] || f.rows()[id]).listeners.click();
+    const open = () => !f.els['fwr-edit'].hidden;
+    assert(!open() && lit() === '');
+    assert.strictEqual(f.rows()['fwr-r1-edit'].attrs['aria-controls'], 'fwr-edit');
+    click('fwr-add'); assert(open() && lit() === 'fwr-add');
+    click('fwr-add'); assert(!open() && lit() === '' && f.posts().length === 0, 'second press: closed, nothing sent');
+    click('fwr-r1-edit'); assert(open() && lit() === 'fwr-r1-edit');
+    click('fwr-r0-edit'); assert(open() && lit() === 'fwr-r0-edit' && f.els['fwr-name'].value === 'Block_Guest_LAN', 'another rule: the editor moves to it');
+    click('fwr-add'); assert(open() && lit() === 'fwr-add' && f.els['fwr-name'].value === '', 'from an edit to a new rule');
+    click('fwr-r0-edit'); click('fwr-r0-edit'); assert(!open() && lit() === '');
+    click('fwr-r0-edit'); click('fwr-cancel'); assert(!open() && lit() === '');
+    /* the editor follows its rule when the list moves it, and saves over that rule */
+    click('fwr-r0-edit'); await f.rows()['fwr-r0-down'].listeners.click();
+    assert(open() && lit() === 'fwr-r1-edit' && f.els['h-fwr-edit'].textContent === 'Edit rule 2', lit());
+    fill(f, {name: 'Moved'}); await submit(f);
+    assert.deepStrictEqual(f.body(1).split('\n').map(l => l.split(';')[1]), ['Web', 'Moved', 'Night']);
+    /* a rule before it deleted: still its own; its own rule deleted: the editor closes */
+    f = await fixture(sample, {confirm: true});
+    click('fwr-r2-edit'); await f.rows()['fwr-r0-del'].listeners.click(); await f.settle();
+    assert(open() && lit() === 'fwr-r1-edit' && f.els['fwr-name'].value === 'Night', lit());
+    await f.rows()['fwr-r1-del'].listeners.click(); await f.settle();
+    assert(!open() && lit() === '', 'its rule is gone');
+  }
+
   /* A stored rule whose source became bridged can still be edited without changing it */
   f = await fixture(Object.assign({}, sample, {rules: [Object.assign({}, sample.rules[0], {src: 'net3', status: 'source not NAT'})]}));
   assert(f.rows()['fwr-r0-badge'].className.includes('bad'));

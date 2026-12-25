@@ -442,6 +442,14 @@
 #define CFG_SYS_DEV14	CFG_SYS_(239,CFG_TYPE_STR)
 #define CFG_SYS_DEV15	CFG_SYS_(240,CFG_TYPE_STR)
 #define CFG_SYS_DEV16	CFG_SYS_(241,CFG_TYPE_STR)
+/* DNS servers of a NAT network: "a.b.c.d[,e.f.g.h]", empty for the default (init/net_extra.c) */
+#define CFG_SYS_NET1_DNS	CFG_SYS_(242,CFG_TYPE_STR)
+#define CFG_SYS_NET2_DNS	CFG_SYS_(243,CFG_TYPE_STR)
+#define CFG_SYS_NET3_DNS	CFG_SYS_(244,CFG_TYPE_STR)
+#define CFG_SYS_NET4_DNS	CFG_SYS_(245,CFG_TYPE_STR)
+#define CFG_SYS_NET5_DNS	CFG_SYS_(246,CFG_TYPE_STR)
+#define CFG_SYS_NET6_DNS	CFG_SYS_(247,CFG_TYPE_STR)
+#define CFG_SYS_NET7_DNS	CFG_SYS_(248,CFG_TYPE_STR)
 /* Static routes of the page: the SDK's RT_ENTRY1..16 (init/static_rt.c, include/static_rt.h) */
 /* WireGuard client (wg/wg_ecos.c) */
 #define CFG_SYS_WG_EN	CFG_SYS_(50,CFG_TYPE_STR)

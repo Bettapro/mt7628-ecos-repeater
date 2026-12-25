@@ -254,6 +254,7 @@ static void health_uplink(void *dev, unsigned long up)
 	static int was_up = -1;
 	static unsigned long down_since;
 	static int trial_over;		/* uplink seen since the start, or the trial already judged */
+	static unsigned char was_bssid[6];	/* router of the last round with a link */
 	struct wifi_ui_uplink u;
 	char v[CFG_STR_MAX_SZ + 1];
 	int linked, minutes;
@@ -286,8 +287,15 @@ static void health_uplink(void *dev, unsigned long up)
 		}
 		was_up = linked;
 		down_since = linked ? 0 : up;
+	} else if (linked && memcmp(was_bssid, u.bssid, sizeof(was_bssid))) {
+		/* moved to another router with no round without a link in between: maybe
+		 * another network. The same network (repeaters with one name) answers with
+		 * what is applied, and nothing is restarted */
+		extern void DHCPC_uplink_up(void);
+		DHCPC_uplink_up();
 	}
 	if (linked) {
+		memcpy(was_bssid, u.bssid, sizeof(was_bssid));
 		trial_over = 1;
 		return;
 	}
@@ -395,7 +403,8 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
 /* one log line every BUF_LOG_ROUNDS rounds (1 hour) with the cluster memory in use, its peak
  * (bytes in, KB out) and the failed allocations since start, then the Wi-Fi frames waiting in
  * the reordering lists, the blocks left, the frames released by the timeout and whether the
- * uplink aggregates ("-": no uplink), to follow them over time in a downloaded log; no event */
+ * uplink aggregates ("-": no uplink), the received frames discarded on ra0 since start and the
+ * stations in the radio table, to follow them over time in a downloaded log; no event */
 #define BUF_LOG_ROUNDS	120
 
 static void health_buf_log(unsigned int used, unsigned int total, unsigned int peak, unsigned long drops,
@@ -406,9 +415,10 @@ static void health_buf_log(unsigned int used, unsigned int total, unsigned int p
 	if (++round < BUF_LOG_ROUNDS)
 		return;
 	round = 0;
-	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full; reorder %u held, %u free, %u timed out, uplink BA %s\n",
+	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full; reorder %u held, %u free, %u timed out, uplink BA %s; ra0 rx dropped %lu, %u stations\n",
 		used / 1024, total / 1024, peak / 1024, drops, r->held, r->free, r->timeout,
-		r->uplink_ba < 0 ? "-" : r->uplink_ba ? "yes" : "no");
+		r->uplink_ba < 0 ? "-" : r->uplink_ba ? "yes" : "no",
+		r->rx_drops, r->entries);
 }
 
 /* Failed handshake events are rate-limited per device: one device retrying with a wrong

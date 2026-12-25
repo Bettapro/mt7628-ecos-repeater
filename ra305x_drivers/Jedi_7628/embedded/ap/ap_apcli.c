@@ -464,6 +464,12 @@ BOOLEAN ApCliLinkUp(RTMP_ADAPTER *pAd, UCHAR ifIndex)
 #ifdef MAC_REPEATER_SUPPORT
 			if (CliIdx != 0xFF)
 			{
+				/* LV-WR01M: the entry can have been freed while this thread was held up */
+				if (pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliEnable == FALSE)
+				{
+					MacTableDeleteEntry(pAd, pMacEntry->wcid, pMacEntry->Addr);
+					break;
+				}
 				pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].MacTabWCID = pMacEntry->Aid;
 				pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliValid = TRUE;
 				pMacEntry->bReptCli = TRUE;
@@ -1240,6 +1246,7 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 					}
 				}
 			}
+			RTMPRepeaterRetryCheck(pAd, index);
 		}
 #endif /* MAC_REPEATER_SUPPORT */
 

@@ -84,6 +84,7 @@ struct udp_dhcpc_packet
 #define CMD_TIMEOUT             4
 #define CMD_CHANGE_STATE            5
 #define CMD_DO_REBIND           6
+#define CMD_DO_LINK             7 // made by the DHCP thread itself: the cable is back
 
 #define STACK_SIZE (CYGNUM_HAL_STACK_SIZE_TYPICAL)*2
 
@@ -135,6 +136,8 @@ typedef struct t_dhcpc_if
     unsigned char dns[DHCPC_DNS_MAX * 4];
     int dns_num;
     int unapplied;	/* the command to the monitor was not accepted */
+    int link_lost;	/* stopped for lack of link, not because it was asked to */
+    int reconfirm;	/* the address asked again is still the applied one */
 } dhcpc_if;
 
 #define DHCPC_IFFG_NODNS_UPDATE         0x0001

@@ -1623,8 +1623,9 @@ VOID PeerPairMsg3Action(
 #ifdef MAC_REPEATER_SUPPORT
 		if (CliIdx != 0xFF)
 		{
-			ifIndex = ((ifIndex - 64) / 16);
-			pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliConnectState = 2;
+			ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
+			if ((ifIndex < MAX_APCLI_NUM) && (CliIdx < MAX_EXT_MAC_ADDR_SIZE))
+				pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliConnectState = 2;
 		}
 #endif /* MAC_REPEATER_SUPPORT */
 
@@ -2097,8 +2098,9 @@ VOID	PeerGroupMsg1Action(
 #ifdef MAC_REPEATER_SUPPORT
 	if (CliIdx != 0xFF)
 	{
-		ifIndex = ((ifIndex - 64) / 16);
-		pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliConnectState = 2;
+		ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
+		if ((ifIndex < MAX_APCLI_NUM) && (CliIdx < MAX_EXT_MAC_ADDR_SIZE))
+			pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliConnectState = 2;
 	}
 #endif /* MAC_REPEATER_SUPPORT */
 

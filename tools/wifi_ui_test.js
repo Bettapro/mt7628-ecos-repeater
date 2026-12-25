@@ -707,6 +707,67 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(asked.some(t => /^Change a setting that comes from the group\? From the group: Wi-Fi network 2\..* The address range stays on this device\.$/.test(t)), asked.join('|'));
   }
 
+  /* DNS server of a NAT network: beside the other NAT settings (locked with them), sent when set or cleared */
+  {
+    const nets = fnets.map(x => Object.assign({}, x));
+    nets[1] = {id: 2, enabled: 1, ssid: 'guest', security: 'open', isolate: 0, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan', dns: '9.9.9.9'};
+    nets[2] = {id: 3, enabled: 1, ssid: 'iot', security: 'open', isolate: 0, type: 'nat', address: '10.0.3.1/24', reach: '', internet: 1, via: 'wan'};
+    const st = Object.assign({}, fbase, {networks: nets});
+    const saved = async g => { await submit(g); return g.posts()[0].options.body; };
+    const edited = async (field, value, state) => { const g = await fixture(state || st); g.els[field].value = value; g.els['setup-form'].listeners.change(); return g; };
+    f = await fixture(st);
+    assert.strictEqual(f.els['net2-dns'].value, '9.9.9.9'); assert.strictEqual(f.els['net3-dns'].value, '');
+    assert(f.els['net1-dns-box'].hidden && f.els['net1-dns'].disabled, 'every network NAT: network 1 is the LAN, no DNS setting');
+    assert(!f.els['net2-dns-box'].hidden && !f.els['net2-dns'].disabled);
+    assert(f.els['net2-nat'].contains(f.els['net2-dns']), 'with the address of the network');
+    assert(/next lease/.test(f.els['net2-dns-hint'].textContent)); assert.strictEqual(f.els['net2-dns'].attrs['aria-describedby'], 'net2-dns-hint');
+    let p = await saved(f);
+    assert(p.get('DNS2') === '9.9.9.9' && !p.has('DNS1') && !p.has('DNS3'), 'a saved server is checked again, an empty one not sent');
+    assert.strictEqual((await saved(await edited('net3-dns', ' 1.1.1.1 , 8.8.8.8 '))).get('DNS3'), '1.1.1.1,8.8.8.8');
+    assert.strictEqual((await saved(await edited('net2-dns', ''))).get('DNS2'), '', 'emptied: cleared');
+    f = await edited('net2-type', 'bridge');
+    assert(f.els['net2-dns-box'].hidden && f.els['net2-dns'].disabled && !f.els['net1-dns-box'].hidden, 'bridge: no DNS; network 1 is served like the others');
+    f.els['net1-dns'].value = '9.9.9.10';
+    p = await saved(f);
+    assert(!p.has('DNS2') && p.get('DNS1') === '9.9.9.10');
+    for (const bad of ['9.9.9', 'dns.example', '1.1.1.1,2.2.2.2,3.3.3.3', '1.1.1.1;2.2.2.2']) {
+      f = await edited('net2-dns', bad); await submit(f);
+      assert(!f.posts().length && /Network 2: DNS server/.test(f.els['setup-msg'].textContent) && f.els['net2-dns'].focused, bad);
+    }
+    f = await fixture(st, {reply: 'ERROR: DNS2: 10.0.2.1 is an address of this device, which is not a DNS server\n'});
+    await submit(f);
+    assert(/address of this device/.test(f.els['setup-msg'].textContent) && f.els['net2-dns'].focused, 'a refused server: its field');
+    f = await fixture(Object.assign({}, st, {group_role: 'member', group_managed: 'wifi:2', admin_password_set: 1}));
+    assert(f.els['net2-lock-top'].disabled && f.els['net2-lock-top'].contains(f.els['net2-dns']), 'shared by the group: locked with the address');
+  }
+
+  /* a NAT network with the Ethernet port (Wi-Fi uplink): switched off or outside its hours, the cable stops too */
+  {
+    const nets = fnets.map(x => Object.assign({}, x));
+    [2, 3].forEach(i => { nets[i - 1] = {id: i, enabled: 1, ssid: 'net' + i, security: 'open', isolate: 0, type: 'nat', address: '10.0.' + i + '.1/24', reach: '', internet: 1, via: 'wan'}; });
+    const st = Object.assign({}, fbase, {mode: 'extender', uplink_type: 'wifi', uplink: 'Home', ethernet: 'net2', networks: nets});
+    const hint = (g, n) => g.els['net' + n + '-on-hint'], sched = (g, n) => g.els['net' + n + '-sched-hint'].textContent;
+    f = await fixture(st);
+    assert(!hint(f, 2).hidden && hint(f, 2).textContent === 'Switching it off also stops the Ethernet port.');
+    assert(hint(f, 3).hidden && hint(f, 1).hidden, 'only the network with the port says it');
+    assert(/^Empty: always on\..* Outside the window the Ethernet port stops too\.$/.test(sched(f, 2)), sched(f, 2));
+    assert(!/Ethernet/.test(sched(f, 3)));
+    f.els['net2-on'].checked = false; f.els['setup-form'].listeners.change();
+    assert(!hint(f, 2).hidden && hint(f, 2).textContent === 'Off: not broadcast at all; the Ethernet port is off too.');
+    f.els.ethernet.value = 'net3'; f.els['setup-form'].listeners.change();
+    assert(!hint(f, 2).hidden && hint(f, 2).textContent === 'Off: not broadcast at all.' && !/Ethernet/.test(sched(f, 2)), 'the port moved away');
+    assert(!hint(f, 3).hidden && /Ethernet port stops too/.test(sched(f, 3)));
+    f.els['net3-type'].value = 'bridge'; f.els['setup-form'].listeners.change();
+    assert(hint(f, 3).hidden && !/Ethernet/.test(sched(f, 3)), 'bridged: the port is not the network\'s own');
+    const away = nets.map(x => Object.assign({}, x)); away[1].off_by_schedule = 1;
+    f = await fixture(Object.assign({}, st, {networks: away}));
+    assert.strictEqual(sched(f, 2), 'Off now (outside its window). The Ethernet port is off too.');
+    f = await fixture(Object.assign({}, st, {networks: away, ethernet: 'net1'}));
+    assert.strictEqual(sched(f, 2), 'Off now (outside its window).'); assert(hint(f, 2).hidden);
+    f = await fixture(Object.assign({}, fbase, {networks: nets, ethernet: 'net2'}));
+    assert(hint(f, 2).hidden && !/Ethernet/.test(sched(f, 2)), 'cable uplink: the port is the uplink');
+  }
+
   /* Network box: header row (name, summary, switch, chevron) and body, the switch in the header, the guest preset */
   {
     const gnets = fnets.map(x => Object.assign({}, x));
@@ -788,9 +849,104 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const q = () => f.posts().pop().options.body;
     assert.deepStrictEqual([1, 2, 3].map(n => q().get('INTERNET' + n) + '/' + q().get('VIA' + n)), ['1/wan', '0/wg', '1/wg'], 'unchanged: as saved');
     f.els['net1-inet'].value = 'none'; f.els['net2-inet'].value = 'wan'; f.els['net3-inet'].value = 'wan'; await submit(f);
-    assert.deepStrictEqual([1, 2, 3].map(n => q().get('INTERNET' + n) + '/' + q().get('VIA' + n)), ['0/wan', '1/wan', '1/wan']);
+    assert.deepStrictEqual([1, 2, 3].map(n => q().get('INTERNET' + n) + '/' + q().get('VIA' + n)), ['1/wan', '1/wan', '1/wan'], 'network 1 is the LAN here: always Internet');
     f.els['net1-inet'].value = 'wg'; f.els['net2-inet'].value = 'none'; await submit(f);
-    assert.deepStrictEqual([1, 2].map(n => q().get('INTERNET' + n) + '/' + q().get('VIA' + n)), ['1/wg', '0/wg'], 'none keeps the saved via');
+    assert.deepStrictEqual([1, 2].map(n => q().get('INTERNET' + n) + '/' + q().get('VIA' + n)), ['1/wan', '0/wg'], 'none keeps the saved via; network 1 is the LAN here: never wg');
+  }
+  /* A network through WireGuard while the tunnel is off or has no address: it can be saved, and the
+   * page says that it has no Internet, next to the choice and before saving (both pages) */
+  {
+    const nets = [1, 2, 3].map(i => ({id: i, enabled: 1, ssid: 'n' + i, security: 'open', isolate: 0, type: 'nat', address: i === 1 ? '192.168.11.1/24' : '10.0.' + i + '.1/24', reach: i === 1 ? 'device' : '', internet: 1, via: 'wan'}));
+    nets[1].via = 'wg'; nets[0].via = 'wg';
+    const wgState = (enabled, address) => Object.assign({}, fbase, {admin_password_set: 1, networks: nets,
+      wireguard: {enabled, address, peer_public_key: 'YrZ7dX/8XFcP54QatyBWLDXipzhGnLWtvf1iPwG9bCA=', endpoint: 'br.example', port: 51820, keepalive: 25, preshared_key_set: 0, public_key: 'cfMO=', state: 'off', status: 'Disabled', handshake_age: -1, rx_bytes: 0, tx_bytes: 0}});
+    for (const [enabled, address] of [[0, '10.8.0.30/32'], [1, ''], [0, '']]) {
+      const conf = [];
+      f = await fixture(wgState(enabled, address), {confirms: conf});
+      /* network 1 is the LAN here (every network NAT, gateway): its saved "wg" has a warning of its own */
+      assert.deepStrictEqual([1, 2, 3].map(n => f.els['net' + n + '-wg-warn'].hidden), [false, false, true]);
+      assert(/no Internet/.test(f.els['net2-wg-warn'].textContent));
+      await submit(f);
+      assert(/^Save the uplink and network settings\? Warning: .*network 2 \(n2\) will have no Internet\./.test(conf[0]), conf[0]);
+      assert.strictEqual(f.posts()[0].options.body.get('VIA2'), 'wg', 'saved all the same');
+      f.els['net2-inet'].value = 'wan'; f.els['setup-form'].listeners.change();
+      assert(f.els['net2-wg-warn'].hidden);
+    }
+    const conf = [];
+    f = await fixture(wgState(1, '10.8.0.30/32'), {confirms: conf});
+    assert.deepStrictEqual([1, 2, 3].map(n => f.els['net' + n + '-wg-warn'].hidden), [false, true, true], 'only the LAN, whose saved "wg" is never applied');
+    await submit(f); assert(!/Warning/.test(conf[0]));
+    /* switching WireGuard off while a network goes through it */
+    f.els['wg-enabled'].checked = false; await f.els['wg-form'].listeners.submit({preventDefault() {}});
+    assert(/Warning: without WireGuard, network 2 \(n2\) will have no Internet/.test(conf[1]), conf[1]);
+    assert.strictEqual(f.posts()[1].options.body.get('ENABLED'), '0', 'saved all the same');
+    f.els['wg-enabled'].checked = true; f.els['wg-address'].value = '10.8.0.30/32'; await f.els['wg-form'].listeners.submit({preventDefault() {}});
+    assert(!/Warning/.test(conf[2]), 'no warning while it stays on');
+    /* bridged layout: network 1 is a NAT network of its own */
+    const rep = [];
+    f = await fixture(Object.assign(wgState(1, '10.8.0.30/24'), {mode: 'repeater'}), {confirms: rep});
+    f.els['wg-enabled'].checked = false; await f.els['wg-form'].listeners.submit({preventDefault() {}});
+    assert(/network 1 \(n1\), network 2 \(n2\) will have no Internet/.test(rep[0]), rep[0]);
+  }
+  /* network 1 as the main LAN has no tunnel: no such choice, and saved settings that ask for it are told */
+  {
+    const nets = fnets.map(x => Object.assign({}, x));
+    nets[0] = Object.assign({}, nets[0], {via: 'wg'});
+    nets[1] = {id: 2, enabled: 1, ssid: 'lab', security: 'open', isolate: 0, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan'};
+    const st = mode => Object.assign({}, fbase, {mode, networks: nets, wireguard: {enabled: 1, address: '10.8.0.30/24'}});
+    const conf = [];
+    f = await fixture(st('gateway'), {confirms: conf});
+    const wgOpt = () => f.els['net1-inet'].children[2], warn = f.els['net1-wg-warn'], q = () => f.posts().pop().options.body;
+    const retype = t => { f.els['net2-type'].value = t; f.els['setup-form'].listeners.change(); };
+    assert(wgOpt().hidden && wgOpt().disabled && f.els['net1-inet'].value === 'wan', 'no "Through WireGuard" for the LAN');
+    assert(!f.els['net2-inet'].children[2].hidden, 'the other NAT networks keep it');
+    assert(!warn.hidden && /main LAN cannot use the tunnel/.test(warn.textContent), warn.textContent);
+    assert(!f.els['net1-body'].hidden, 'network 1 opened, so the warning is seen');
+    await submit(f);
+    assert.strictEqual(q().get('VIA1'), 'wan');
+    assert(/the main LAN cannot use WireGuard/.test(conf[0]), conf[0]);
+    /* a bridged network makes network 1 a routed one: the choice is back, with the saved value */
+    retype('bridge');
+    assert(!wgOpt().hidden && !wgOpt().disabled && f.els['net1-inet'].value === 'wg' && warn.hidden);
+    await submit(f); assert.strictEqual(q().get('VIA1'), 'wg');
+    retype('nat'); assert.strictEqual(f.els['net1-inet'].value, 'wan');
+    retype('bridge'); assert.strictEqual(f.els['net1-inet'].value, 'wg', 'set aside, not lost');
+    /* a choice made by hand meanwhile stays */
+    retype('nat'); f.els['net1-inet'].value = 'none'; f.els['net1-inet'].listeners.change(); retype('bridge');
+    assert.strictEqual(f.els['net1-inet'].value, 'none');
+    nets[0].via = 'wan';
+    f = await fixture(st('router'));
+    assert(f.els['net1-inet'].children[2].hidden && f.els['net1-wg-warn'].hidden, 'nothing saved, nothing told');
+    nets[0].via = 'wg';
+    f = await fixture(Object.assign(st('repeater'), {uplink_type: 'wifi', uplink: 'AP31', ethernet: 'internet'}));
+    assert(!f.els['net1-inet'].children[2].hidden && f.els['net1-inet'].value === 'wg' && f.els['net1-wg-warn'].hidden, 'bridged: network 1 is routed');
+  }
+  /* Network 1 as the main LAN cannot be limited: no "No Internet", no "May reach", neither shown nor sent */
+  {
+    const nets = fnets.map(x => Object.assign({}, x));
+    nets[0] = Object.assign({}, nets[0], {internet: 0, reach: 'lan'});
+    nets[1] = {id: 2, enabled: 1, ssid: 'lab', security: 'open', isolate: 0, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan'};
+    const st = mode => Object.assign({}, fbase, {mode, networks: nets});
+    const conf = [];
+    f = await fixture(st('router'), {confirms: conf});
+    const e = f.els, none = () => e['net1-inet'].children[0], q = () => f.posts().pop().options.body;
+    const retype = t => { e['net2-type'].value = t; e['setup-form'].listeners.change(); };
+    const reachHidden = () => [e['net1-reach-hint'].hidden, e['net1-reach'].hidden];
+    assert(none().hidden && none().disabled && e['net1-inet'].value === 'wan', 'no "No Internet" for the LAN');
+    assert.deepStrictEqual(reachHidden(), [true, true], 'no "May reach" for the LAN');
+    assert(!e['net2-inet'].children[0].hidden && !e['net2-reach'].hidden, 'the other NAT networks keep both');
+    assert(!e['net1-wg-warn'].hidden && /main LAN cannot be limited/.test(e['net1-wg-warn'].textContent), e['net1-wg-warn'].textContent);
+    assert(!e['net1-body'].hidden, 'network 1 opened, so the warning is seen');
+    await submit(f);
+    assert.deepStrictEqual(['INTERNET1', 'VIA1', 'REACH1'].map(k => q().get(k)), ['1', 'wan', 'device'], e['setup-msg'].textContent);
+    assert(/the main LAN cannot be limited/.test(conf[0]), conf[0]);
+    retype('bridge');
+    assert(!none().hidden && !none().disabled && e['net1-inet'].value === 'none' && e['net1-wg-warn'].hidden, 'routed: the saved choice is back');
+    assert.deepStrictEqual(reachHidden(), [false, false]);
+    assert(e['net1-reach-lan'].checked && !e['net1-reach-device'].checked);
+    nets[0] = Object.assign({}, nets[0], {internet: 1, reach: ''});
+    f = await fixture(st('gateway'));
+    assert(f.els['net1-wg-warn'].hidden && f.els['net1-reach'].hidden, 'defaults saved: nothing to tell');
   }
   /* "Make it a guest network": the preset, nothing saved; network 1 first asks and needs a way back */
   {
@@ -801,6 +957,13 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const conf = [];
     f = await fixture(Object.assign({}, fbase, {networks: un}), {confirms: conf});
     assert(f.els['net1-guest'] && f.els['net7-guest'] && f.els['net2-guest'].textContent === 'Make it a guest network' && f.els['net2-guest'].className.includes('mini'));
+    assert(!f.els['net1-guest'].hidden, 'network 2 bridged: network 1 can be a guest network');
+    /* without it network 1 is the LAN, or would become it: the LAN reaches this page, so no guest preset there */
+    f.els['net2-guest'].listeners.click(); f.els['setup-form'].listeners.input();
+    assert(f.els['net1-guest'].hidden && !f.els['net2-guest'].hidden, 'no network bridged: no preset on network 1');
+    f.els['net2-type'].value = 'bridge'; f.els['setup-form'].listeners.input();
+    assert(!f.els['net1-guest'].hidden, 'a network bridged again: the preset is back');
+    f = await fixture(Object.assign({}, fbase, {networks: un}), {confirms: conf});
     /* network 2: bridge -> NAT on 10.0.2.1 is used by network 3, so 10.0.3.1; Direct; reaches nothing; isolated; opens; no confirm */
     f.els['net2-guest'].listeners.click();
     assert.strictEqual(f.els['net2-type'].value, 'nat'); assert.strictEqual(f.els['net2-address'].value, '10.0.3.1/24'); assert.strictEqual(f.els['net2-inet'].value, 'wan');
@@ -859,15 +1022,20 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     await okNet1([un[0], nat2, un[2]], 'another NAT network that reaches the device');
     await okNet1([un[0], un[1], Object.assign({}, un[2], {reach: ''})], 'a bridged network: the rescue address exists (empty field: the default)');
     await okNet1([un[0], nat2], 'WireGuard enabled', {wireguard: {enabled: 1}});
-    /* Save: network 1 NAT that does not reach this page needs the same way back (a later edit cannot bypass it) */
+    /* Save: network 1 NAT that does not reach this page needs the same way back (a later edit cannot bypass it);
+     * as the main LAN it always reaches it */
     f = await fixture(Object.assign({}, fbase, {networks: [Object.assign({}, un[0], {reach: 'lan'}), nat2]}));
+    await submit(f); assert.strictEqual(f.posts().length, 1, 'the main LAN: saved');
+    const routed = (other, extra) => fixture(Object.assign({}, fbase, {mode: 'extender', uplink_type: 'wifi', ethernet: 'internet', uplink: 'AP31',
+      networks: [Object.assign({}, un[0], {reach: 'lan'}), other]}, extra || {}));
+    f = await routed(nat2);
     await submit(f); assert.strictEqual(f.posts().length, 0);
-    assert(f.els['setup-msg'].className.includes('bad') && f.els['setup-msg'].textContent.startsWith('Keep a way back first'));
+    assert(f.els['setup-msg'].className.includes('bad') && f.els['setup-msg'].textContent.startsWith('Keep a way back first'), f.els['setup-msg'].textContent);
     assert(f.els['net1-reach-device'].focused && !f.els['net1-body'].hidden, 'the field is shown');
     f.els['net2-reach-device'].checked = true; await submit(f); assert.strictEqual(f.posts().length, 1, 'another NAT network reaches the device: saved');
-    f = await fixture(Object.assign({}, fbase, {networks: [Object.assign({}, un[0], {reach: 'lan'}), un[1]]}));
+    f = await routed(un[1]);
     await submit(f); assert.strictEqual(f.posts().length, 1, 'a bridged network: saved');
-    f = await fixture(Object.assign({}, fbase, {networks: [Object.assign({}, un[0], {reach: 'lan'}), nat2], wireguard: {enabled: 1}}));
+    f = await routed(nat2, {wireguard: {enabled: 1}});
     await submit(f); assert.strictEqual(f.posts().length, 1, 'WireGuard: saved');
     /* a guest network 2-7 that this page is open through: confirm first (cancelled: nothing changes) */
     const un2 = [un[0], Object.assign({}, un[1], {type: 'nat', address: '10.0.7.1/24', reach: 'device'})];
@@ -1716,8 +1884,12 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f = await openForm([{mac: 'aa:bb:cc:dd:ee:01', name: 'TV', acc: 'DDDDDDD', ip: {}, off: {}}]);
     assert.strictEqual(f.els['dv-use'].textContent, '1 of at most ' + DEVICES_MAX + ' devices.');
     f.els['dv-mac'].value = 'aa:bb:cc:dd:ee:05'; f.els['dv-name'].value = 'Cam';
-    /* Save, or the button of the form, with a device typed and not added: said, nothing sent, nothing lost */
-    for (const id of ['dv-save', 'dv-open']) {
+    /* the button pressed again is Cancel, with something typed too */
+    f.els['dv-mac'].value = 'aa:bb:cc:dd:ee:09'; f.els['dv-name'].value = 'Gone'; f.click('dv-open'); f.closed('the button is Cancel');
+    assert.strictEqual(f.posts().length, 0); assert.strictEqual(f.els['dv-list'].children.length, 1);
+    f.click('dv-open'); f.els['dv-mac'].value = 'aa:bb:cc:dd:ee:05'; f.els['dv-name'].value = 'Cam';
+    /* Save with a device typed and not added: said, nothing sent, nothing lost */
+    for (const id of ['dv-save']) {
       f.els['dv-add'].focused = false; await f.click(id);
       assert.strictEqual(f.posts().length, 0, id); assert(!f.els['dv-form'].hidden && f.els['dv-add'].focused, id); assert.strictEqual(f.els['dv-mac'].value, 'aa:bb:cc:dd:ee:05', id);
       assert(f.els['dv-msg'].className.includes('bad') && f.els['dv-msg'].textContent.includes('press Add to include it or Cancel'), id);
@@ -1736,6 +1908,14 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const css = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.css'), 'utf8');
     assert(css.includes('.net-hd input.net-tog{position:absolute;right:46px;'), 'switch selector as specific as input.fwr-switch');
     assert(/\ninput,select,textarea\{[^}]*scroll-margin-top:\d+px/.test(css), 'a focused field keeps its label in view');
+    /* the buttons that open a panel: all with aria-expanded and aria-controls in the page, lit by one rule that
+     * changes no size; the network headers keep their arrow */
+    const openers = (page.match(/<button[^>]*aria-expanded[^>]*>/g) || []).map(b => / id="([^"]+)"/.exec(b)[1] + ' ' + / aria-controls="([^"]+)"/.exec(b)[1]);
+    assert.deepStrictEqual(openers, ['dv-open dv-form', 'fwr-add fwr-edit', 'pf-open pf-form', 'rt-open rt-form']);
+    assert.strictEqual((css.match(/button\[aria-expanded/g) || []).length, 1, 'one rule');
+    const lit = /\nbutton\[aria-expanded=true\]:not\(\.net-head\)\{([^}]*)\}/.exec(css);
+    assert(lit && /^background:color-mix\(in srgb,var\(--accent\) \d+%,var\(--card\)\);color:var\(--accent\);box-shadow:inset [^;]+$/.test(lit[1]), 'lit: colours and shadow only, not the look of a primary button');
+    assert(css.indexOf('button.secondary{') < css.indexOf(lit[0]) && /button:focus\{outline:2px solid var\(--accent\);outline-offset:1px\}/.test(css), 'the focus ring stays around it');
     const pr = css.slice(css.indexOf('@media print'));
     assert(pr.includes('.refresh-bar,#session-banner,button:not(.net-head),') && !/[,{]button[,{]/.test(pr), 'print: the network headers stay');
   }
@@ -2404,9 +2584,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     opened(); fill(); el(t.bad[0]).value = t.bad[1]; click(id('add'));
     assert(!el(id('form')).hidden && el(id('msg')).className.includes('bad') && lines() === 1); assert.strictEqual(el(t.bad[0]).value, t.bad[1]); assert.strictEqual(el(t.first).value, t.fill[t.first]);
     click(id('cancel')); closed('Cancel'); assert.strictEqual(text(), ''); assert.strictEqual(lines(), 1);
-    /* Save, or the button of the form, with something typed: said, nothing sent, nothing lost */
+    /* the button pressed again is Cancel, with something typed too */
+    opened(); fill(); click(id('open')); closed('the button is Cancel'); assert.strictEqual(lines(), 1); assert.strictEqual(f.posts().length, 0);
+    /* Save with something typed: said, nothing sent, nothing lost */
     opened(); fill();
-    for (const b of ['save', 'open']) {
+    for (const b of ['save']) {
       el(id('add')).focused = false; await click(id(b));
       assert.strictEqual(f.posts().length, 0, b); assert(kept() && !el(id('form')).hidden && el(id('add')).focused, b);
       assert(el(id('msg')).className.includes('bad') && text() === 'The new ' + t.what + ' is not in the list yet: press Add to include it or Cancel to discard it.', b);
@@ -3080,6 +3262,81 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       assert.deepStrictEqual(marked(f), id ? [id] : [], error);
       assert.strictEqual(f.els['wg-msg'].textContent, error);
     }
+  }
+  /* BU139: a save carries the revision of the settings the page was filled from */
+  {
+    let rev = 'aaaa0002';
+    const grab = {'/system.js': src => src.replace('init: function (P) {', 'init: function (P) { globalThis.testP = P;')};
+    const o = {modPatch: grab, json: {'/device_state.html': () => ({uptime: 100, settings_rev: rev})}};
+    const s = await fixture(Object.assign({}, base, {settings_rev: 'aaaa0001', device_name: 'x'}), o);
+    const tick = () => new Promise(r => setImmediate(r));
+    const sent = () => s.posts().pop().options.headers['X-Settings-Rev'];
+    const act = a => s.ctx.testP.post('/system_apply.html', new URLSearchParams({ACTION: a}));
+    assert.strictEqual(await act('name'), 'OK'); assert.strictEqual(sent(), 'aaaa0001');
+    await tick();
+    const both = [act('time'), act('log')];	/* the second waits for the revision of the first */
+    await Promise.all(both); await tick();
+    assert.deepStrictEqual(s.posts().slice(-2).map(c => c.options.headers['X-Settings-Rev']), ['aaaa0002', 'aaaa0002']);
+    for (const a of ['reboot', 'diag', 'trace', 'counters', 'factory']) { await act(a); assert.strictEqual(sent(), undefined, a); }
+    await s.ctx.testP.post('/firmware_apply.html?ACTION=check', 'x'); assert.strictEqual(sent(), undefined);
+    o.reply = 'ERROR: the settings changed since this page was loaded: reload the page, then make the change again';
+    rev = 'aaaa0003';
+    assert(s.els['session-banner'].hidden !== false || !s.els['session-text'].textContent.includes('changed on the device'));
+    await act('name'); await tick();
+    assert(!s.els['session-banner'].hidden && /changed on the device.*reload the page/.test(s.els['session-text'].textContent));
+    assert.strictEqual(s.els['session-reload'].textContent, 'Reload');
+    await act('name'); assert.strictEqual(sent(), 'aaaa0002', 'after a refusal the page stays on its old revision');
+    /* a save without an answer: said so, the revision read again, and a revision changed
+     * meanwhile is taken only when the user says so */
+    for (const stored of [true, false, null]) {	/* null: the revision cannot be read either */
+      let drev = 'bbbb0001', down = false, lose = false;
+      const confirms = [];
+      const lost = {modPatch: grab, confirms, json: {'/device_state.html': () => { if (down) throw new TypeError('Failed to fetch'); return {uptime: 100, settings_rev: drev}; }},
+        postFail: () => lose ? new TypeError('Failed to fetch') : null};
+      const u = await fixture(Object.assign({}, base, {settings_rev: 'bbbb0001', device_name: 'x'}), lost);
+      const send = () => u.ctx.testP.post('/system_apply.html', new URLSearchParams({ACTION: 'name'}));
+      const last = () => u.posts().pop().options.headers['X-Settings-Rev'];
+      const banner = () => u.els['session-banner'].hidden ? '' : u.els['session-text'].textContent;
+      lose = true;
+      if (stored) drev = 'bbbb0002';
+      down = stored === null;
+      await assert.rejects(send(), /Failed to fetch/); await tick(); await tick();
+      assert(/not confirmed/.test(banner()), 'the lost answer is told');
+      assert(stored === null ? /could not be read/.test(banner()) : stored ? /have changed.*someone else/.test(banner()) : /have not changed/.test(banner()), banner());
+      assert.strictEqual(u.loc.reloads, 0);
+      lose = false;
+      if (stored === null) {
+        assert(/^ERROR: Not saved: the device does not answer/.test(await send()));
+        assert.strictEqual(u.posts().length, 1, 'nothing sent without the revision');
+        down = false; drev = 'bbbb0002';
+      }
+      if (stored !== false) {
+        lost.confirm = false;
+        assert.strictEqual(await send(), 'ERROR: Not saved.');
+        assert.strictEqual(u.posts().length, 1, 'a change on the device is not taken in silence');
+        lost.confirm = true;
+      }
+      const asked = confirms.length;
+      assert.strictEqual(await send(), 'OK'); await tick(); await tick();
+      assert.strictEqual(last(), stored === false ? 'bbbb0001' : 'bbbb0002');
+      assert.strictEqual(confirms.length, stored === false ? 0 : asked + 1);
+      assert.strictEqual(banner(), '', 'gone after a confirmed save');
+    }
+    /* answered, but the new revision could not be read: the next save asks, it is not refused */
+    {
+      let drev = 'cccc0001', down = true;
+      const confirms = [];
+      const u = await fixture(Object.assign({}, base, {settings_rev: 'cccc0001', device_name: 'x'}),
+        {modPatch: grab, confirms, json: {'/device_state.html': () => { if (down) throw new TypeError('Failed to fetch'); return {uptime: 100, settings_rev: drev}; }}});
+      const send = () => u.ctx.testP.post('/system_apply.html', new URLSearchParams({ACTION: 'name'}));
+      assert.strictEqual(await send(), 'OK'); await tick(); await tick();
+      down = false; drev = 'cccc0002';
+      assert.strictEqual(await send(), 'OK');
+      assert.strictEqual(confirms.length, 1);
+      assert.strictEqual(u.posts().pop().options.headers['X-Settings-Rev'], 'cccc0002');
+    }
+    const n = await fixture(Object.assign({}, base, {device_name: 'x'}), {modPatch: grab});
+    await n.ctx.testP.post('/system_apply.html', new URLSearchParams({ACTION: 'name'})); assert.strictEqual(n.posts()[0].options.headers['X-Settings-Rev'], undefined);
   }
   console.log('PASS: field errors next to the field (text, ARIA, removal, device errors)');
 

@@ -14,6 +14,7 @@ var PROTO = {any: 'Any traffic', tcp: 'TCP', udp: 'UDP', tcpudp: 'TCP/UDP', icmp
 var DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 var BADGE = {applied: 'good', 'outside schedule': 'warn', 'time unknown': 'warn', 'destination unknown': 'warn', 'same bridge': 'bad', 'source not NAT': 'bad', invalid: 'bad'};
 var data = {max: 24, networks: [], rules: []}, rules = [], editing = -1, busy = false, loaded = false;
+var editButtons = [];	/* the Edit button of each rule, as listed */
 
 function mk(tag, cls, text, id) {
   var e = document.createElement(tag);
@@ -112,6 +113,7 @@ function errField(err) {
 function render() {
   var list = $('fwr-list');
   list.textContent = '';
+  editButtons = [];
   $('fwr-count').textContent = loaded ? rules.length + ' of ' + max() : '';
   $('fwr-add').disabled = busy || !loaded || rules.length >= max();
   if (!rules.length) list.appendChild(mk('p', 'fwr-empty', loaded ? 'No rules: all traffic follows the networks\' “May reach” settings.' : 'Loading…'));
@@ -142,7 +144,9 @@ function render() {
     });
     var e = ctl.appendChild(mk('button', 'mini secondary', 'Edit', p + 'edit'));
     e.type = 'button'; e.disabled = busy;
-    e.addEventListener('click', function () { openEdit(i); });
+    e.setAttribute('aria-controls', 'fwr-edit');
+    editButtons.push(e);
+    e.addEventListener('click', function () { if (!$('fwr-edit').hidden && editing === i) closeEdit(); else openEdit(i); });
     var del = ctl.appendChild(mk('button', 'mini danger', 'Delete', p + 'del'));
     del.type = 'button'; del.disabled = busy;
     del.addEventListener('click', function () {
@@ -152,6 +156,7 @@ function render() {
     });
     list.appendChild(row);
   });
+  lit();
   var c = $('fwr-clock');
   if (!loaded) c.textContent = '';
   else if (+data.time_known) c.textContent = 'Device time: ' + (DAYS[(+data.weekday || 1) - 1] || '') + ' ' + (data.time || '') + '.';
@@ -207,10 +212,17 @@ function openEdit(i) {
   syncForm();
   msg($('fwr-edit-msg'), '');
   $('fwr-edit').hidden = false;
+  lit();
   if ($('fwr-edit').scrollIntoView) $('fwr-edit').scrollIntoView({behavior: 'smooth'});
   $('fwr-name').focus();
 }
-function closeEdit() { editing = -1; $('fwr-edit').hidden = true; }
+function closeEdit() { editing = -1; $('fwr-edit').hidden = true; lit(); }
+/* the button the editor was opened with is lit while it is open */
+function lit() {
+  var open = !$('fwr-edit').hidden;
+  $('fwr-add').setAttribute('aria-expanded', open && editing < 0 ? 'true' : 'false');
+  editButtons.forEach(function (b, i) { b.setAttribute('aria-expanded', open && editing === i ? 'true' : 'false'); });
+}
 function fromForm() {
   var ports = hasPorts($('fwr-proto').value), any = $('fwr-dest').value === 'any', from = $('fwr-from').value, to = $('fwr-to').value, days = '';
   for (var d = 1; d <= 7; d++) if ($('fwr-day' + d).checked) days += d;
@@ -230,12 +242,20 @@ function apply(next, out, done) {
   body.set('RULES', next.map(line).join('\n'));
   msg(out, 'Saving…');
   return post('/fw_apply.html', body, 10000).then(function (text) {
-    if (text === 'OK') { ok = true; rules = next; msg(out, done, 'good'); }
+    if (text === 'OK') { ok = true; follow(next); rules = next; msg(out, done, 'good'); }
     else msg(out, /^ERROR/.test(text) ? text : 'ERROR: ' + (text || 'no answer'), 'bad');
   }).then(null, function (e) { msg(out, 'Not saved: ' + e.message, 'bad'); }).then(function () {
     busy = false; render();
     return ok ? load() : null;
   }).then(function () { return ok; });
+}
+/* the editor stays on its rule when the list moves it or a rule before it is deleted */
+function follow(next) {
+  if (editing < 0) return;
+  var at = next.indexOf(rules[editing]);
+  if (at >= 0) editing = at;
+  else if (next.length !== rules.length) return closeEdit();	/* that rule is gone */
+  $('h-fwr-edit').textContent = 'Edit rule ' + (editing + 1);
 }
 function load() {
   if (busy) return Promise.resolve();
@@ -247,6 +267,7 @@ function load() {
 }
 
 $('fwr-add').addEventListener('click', function () {
+  if (!$('fwr-edit').hidden && editing < 0) return closeEdit();
   if (rules.length >= max()) return msg($('fwr-msg'), 'At most ' + max() + ' rules.', 'bad');
   openEdit(-1);
 });

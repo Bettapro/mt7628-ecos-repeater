@@ -375,7 +375,7 @@
 </ul>
 <p id="fwr-clock" class="hint"></p>
 <div id="fwr-list"><p class="fwr-empty">Loading…</p></div>
-<div class="row"><button type="button" id="fwr-add" disabled>Add rule</button></div>
+<div class="row"><button type="button" id="fwr-add" class="secondary" aria-expanded="false" aria-controls="fwr-edit" disabled>Add rule</button></div>
 <p id="fwr-msg" class="msg" role="status" aria-live="polite"></p>
 <div id="fwr-edit" hidden>
 <h3 id="h-fwr-edit">Rule</h3>
@@ -493,7 +493,7 @@
 <small>Add this key as a peer on the server, with the tunnel address below as its allowed IP. The private key is generated on the device and never leaves it.</small>
 <label for="wg-address">Tunnel address</label>
 <input id="wg-address" aria-describedby="wg-address-hint" maxlength="18" autocomplete="off" spellcheck="false" placeholder="10.8.0.30/24">
-<small id="wg-address-hint">This device's address and prefix inside the tunnel; the whole prefix is routed through it.</small>
+<small id="wg-address-hint">This device's address and prefix inside the tunnel; the whole prefix is routed through it. With /32 or /31, as in most configuration files, the /24 around the address counts as the tunnel network, but this page and Telnet do not answer from the VPN: use /24 for that.</small>
 <label for="wg-peer">Server public key</label>
 <input id="wg-peer" maxlength="44" autocomplete="off" spellcheck="false" placeholder="44 base64 characters">
 <div class="grid2 wide-first">
@@ -519,7 +519,7 @@
 <small id="wg-psk-hint">Leave empty for none.</small>
 <label class="check" id="wg-psk-remove-box" hidden><input type="checkbox" id="wg-psk-remove"> Remove the preshared key</label>
 <label class="check"><input type="checkbox" id="wg-wss" aria-describedby="wg-wss-hint"> Carry WireGuard over HTTPS (wstunnel, TCP 443)</label>
-<small id="wg-wss-hint">For networks that block UDP. The server must run wstunnel and forward to the server port above. Without a session for 3 minutes, UDP and HTTPS are tried in turn.</small>
+<small id="wg-wss-hint">For networks that block UDP. The server must run wstunnel and forward to the server port above. Without a session for 3 minutes, UDP and HTTPS are tried in turn. Without SNTP the time comes from this server.</small>
 <div id="wg-wss-fields">
 <label for="wg-wss-path">WebSocket path</label>
 <input id="wg-wss-path" maxlength="95" autocomplete="off" spellcheck="false" placeholder="/wstunnel/events">
@@ -574,7 +574,7 @@
 <fieldset id="grp-share" hidden><legend>Shared with the members</legend>
 <label class="check"><input type="checkbox" id="grp-c-wifi"> Wi-Fi networks</label>
 <div class="checks" id="grp-nets"></div>
-<small>Name, security, password, hidden, client isolation, on/off; for networks 2–7 also address, schedule, access to other networks and VLAN (used only with a cable uplink and the network bridged). The members' other networks stay theirs.</small>
+<small>Name, security, password, hidden, client isolation, on/off; for networks 2–7 also address, DNS server, schedule, access to other networks and VLAN (used only with a cable uplink and the network bridged). The members' other networks stay theirs.</small>
 <label class="check"><input type="checkbox" id="grp-c-clients"> Devices (names, fixed addresses, access) and client limits</label>
 <label class="check"><input type="checkbox" id="grp-c-fw"> Traffic rules</label>
 <label class="check"><input type="checkbox" id="grp-c-time"> Time, LEDs and buttons (time zone, LED mode and functions, button actions)</label>

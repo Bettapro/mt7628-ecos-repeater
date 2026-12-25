@@ -832,6 +832,12 @@ static VOID ApCliCtrlProbeRspAction(
 	wdev = &pApCliEntry->wdev;
 
 #ifdef MAC_REPEATER_SUPPORT
+	/* LV-WR01M: the entry can have been freed while this message waited in the queue */
+	if ((CliIdx != 0xFF) && (pApCliEntry->RepeaterCli[CliIdx].CliEnable == FALSE))
+		return;
+#endif /* MAC_REPEATER_SUPPORT */
+
+#ifdef MAC_REPEATER_SUPPORT
 	if (CliIdx != 0xFF)
 		pCurrState = &pApCliEntry->RepeaterCli[CliIdx].CtrlCurrState;
 	else
@@ -871,7 +877,7 @@ static VOID ApCliCtrlProbeRspAction(
 		AuthReq.CliIdx = CliIdx;
 		if (CliIdx != 0xFF)
 		{
-			ifIndex = (64 + 16*ifIndex + CliIdx);
+			ifIndex = (64 + MAX_EXT_MAC_ADDR_SIZE*ifIndex + CliIdx);
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("(%s) Repeater Cli Trigger Auth Req ifIndex = %d, CliIdx = %d !!!\n",
 							__FUNCTION__, ifIndex, CliIdx));
 		}
@@ -1295,8 +1301,9 @@ static VOID ApCliCtrlAssocRspAction(
 #ifdef MAC_REPEATER_SUPPORT
 			if (CliIdx != 0xFF)
 			{
-				ifIndex = ((ifIndex - 64) / 16);
-				pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliValid = FALSE;
+				ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
+				if ((ifIndex < MAX_APCLI_NUM) && (CliIdx < MAX_EXT_MAC_ADDR_SIZE))
+					pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliValid = FALSE;
 			}
 			else
 #endif /* MAC_REPEATER_SUPPORT */
@@ -1573,7 +1580,7 @@ static VOID ApCliCtrlDisconnectReqAction(
 #ifdef MAC_REPEATER_SUPPORT
 	if (CliIdx != 0xFF)
 	{
-		ifIndex = ((ifIndex - 64) / 16);
+		ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
 		RTMPRemoveRepeaterEntry(pAd, ifIndex, CliIdx);			
 	}
 	else
@@ -1654,6 +1661,12 @@ static VOID ApCliCtrlPeerDeAssocReqAction(
 #endif /* MAC_REPEATER_SUPPORT */
 
 #ifdef MAC_REPEATER_SUPPORT
+	/* LV-WR01M: while the entry and its place in the client table are still there */
+	if (CliIdx != 0xFF)
+		RTMPRepeaterRefused(pAd, ifIndex, CliIdx);
+#endif /* MAC_REPEATER_SUPPORT */
+
+#ifdef MAC_REPEATER_SUPPORT
 	if (CliIdx != 0xFF)
 		bValid = pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliValid;
 	else
@@ -1684,7 +1697,7 @@ static VOID ApCliCtrlPeerDeAssocReqAction(
 #ifdef MAC_REPEATER_SUPPORT
 	if (CliIdx != 0xFF)
 	{
-		ifIndex = ((ifIndex - 64) / 16);
+		ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
 		RTMPRemoveRepeaterEntry(pAd, ifIndex, CliIdx);		
 	}
 	else
@@ -1768,7 +1781,7 @@ static VOID ApCliCtrlDeAssocAction(
 #ifdef MAC_REPEATER_SUPPORT
 	if (CliIdx != 0xFF)
 	{
-		ifIndex = ((ifIndex - 64) / 16);
+		ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
 		RTMPRemoveRepeaterEntry(pAd, ifIndex, CliIdx);			
 	}
 	else
@@ -1859,7 +1872,7 @@ static VOID ApCliCtrlDeAuthAction(
 #ifdef MAC_REPEATER_SUPPORT
 	if (CliIdx != 0xFF)
 	{
-		ifIndex = ((ifIndex - 64) / 16);
+		ifIndex = ((ifIndex - 64) / MAX_EXT_MAC_ADDR_SIZE);
 		//RTMPDelRepeaterCliAsicEntry(pAd, CliIdx);
 		RTMPRemoveRepeaterEntry(pAd, ifIndex, CliIdx);		
 	}

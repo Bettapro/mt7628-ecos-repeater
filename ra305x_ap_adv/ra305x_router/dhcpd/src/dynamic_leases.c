@@ -46,9 +46,25 @@
 //
 //
 //------------------------------------------------------------------------------
-static void dleases2cfg(char *buf, int id)
+struct saved_leases { int num, bytes, full; };
+
+static void dleases2cfg(char *buf, int id, void *arg)
 {
-    CFG_set(CFG_LAN_DHCPD_DLEASE+id, buf);
+    struct saved_leases *s = arg;
+    /* header and string, rounded to a word, as cfg_set stores it */
+    int size = 8 + ((strlen(buf) + 1 + 3) & ~3);
+
+    /* no lease after the first one left out: the entries are numbered without holes */
+    if (s->full || s->bytes + size > DHCPD_SAVED_BYTES) {
+        s->full = 1;
+        return;
+    }
+    if (CFG_set(CFG_LAN_DHCPD_DLEASE+id, buf) < 0) {
+        s->full = 1;
+        return;
+    }
+    s->bytes += size;
+    s->num = id;
 }
 
 //------------------------------------------------------------------------------
@@ -69,11 +85,13 @@ void DHCPD_WriteDynLeases(void)
 {
     char lease_str[100];
     int oldnum=0, newnum;
+    struct saved_leases saved = {0, 0, 0};
 
     while (CFG_get_strn(CFG_LAN_DHCPD_DLEASE+oldnum+1, lease_str, sizeof(lease_str)) != -1)
         oldnum++;
 
-    newnum = DHCPD_dumplease(dleases2cfg, SHOW_DYNAMIC | SHOW_NEWEST, NULL);
+    DHCPD_dumplease(dleases2cfg, SHOW_DYNAMIC | SHOW_NEWEST, &saved);
+    newnum = saved.num;
 
     while (newnum < oldnum)
     {

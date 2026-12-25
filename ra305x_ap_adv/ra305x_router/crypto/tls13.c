@@ -55,7 +55,8 @@ static int fill_rec(tls_conn *c, size_t want)
 		long r = x_read(c->fd, c->rec + c->got, want - c->got);
 		if (r == -EINTR) continue;
 		if (r == -EAGAIN || r == -EWOULDBLOCK || r == -ETIMEDOUT) return TLS_AGAIN;
-		if (r <= 0) return -1;
+		if (!r) return TLS_CLOSED;
+		if (r < 0) return -1;
 		c->got += (size_t)r;
 	}
 	return 0;
@@ -173,7 +174,7 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
 	hs.b = c->buf.hs; /* shares memory with c->buf.out: nothing is sealed before hs is empty */
 	hs.n = 0;
 	hs.deadline = deadline;
-	if (random_bytes(rnd, sizeof rnd)) return "sem aleatorio";
+	if (random_bytes(rnd, sizeof rnd)) return "no random data";
 	x25519_base(pub, rnd + 64);
 
 	/* ClientHello: mesmas extensoes e ordem do tls13.zig */
@@ -186,7 +187,7 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
 	};
 	size_t ext_len = sizeof exts + 32 + 4 + 5 + hl;
 	size_t body = 2 + 32 + 1 + 32 + 4 + 2 + 2 + ext_len;
-	if (5 + 4 + body > sizeof ch) return "nome grande demais";
+	if (5 + 4 + body > sizeof ch) return "server name too long";
 #define PUT(v) (ch[w++] = (uint8_t)(v))
 	PUT(22), PUT(3), PUT(1), PUT((4 + body) >> 8), PUT(4 + body);
 	PUT(1), PUT(0), PUT(body >> 8), PUT(body);
@@ -201,7 +202,7 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
 	PUT(0), PUT(0), PUT((hl + 5) >> 8), PUT(hl + 5), PUT((hl + 3) >> 8), PUT(hl + 3), PUT(0), PUT(hl >> 8), PUT(hl);
 	for (size_t i = 0; i < hl; i++) PUT(host[i]);
 #undef PUT
-	if (write_all(fd, ch, w)) return "escrita";
+	if (write_all(fd, ch, w)) return "write failed";
 
 	sha256_ctx th;
 	sha256_init(&th);
@@ -209,20 +210,20 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
 
 	/* ServerHello (em claro) */
 	size_t m = hs_next(&hs, c, 0);
-	if (!m || hs.b[0] != 2) return "sem ServerHello";
+	if (!m || hs.b[0] != 2) return "no ServerHello";
 	rd r = { hs.b + 4, m - 4, 0, 0 };
 	static const uint8_t hrr[32] = { 0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
 	                                 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c };
-	if (get(&r, 2) != 0x0303) return "versao";
+	if (get(&r, 2) != 0x0303) return "wrong version";
 	const uint8_t *srand = take(&r, 32);
 	if (srand && eq(srand, hrr, 32)) return "HelloRetryRequest";
 	size_t sl = get(&r, 1);
 	const uint8_t *sid = take(&r, sl);
 	if (!sid || sl != 32 || !eq(sid, rnd + 32, 32)) return "session id";
-	if (get(&r, 2) != 0x1303 || get(&r, 1) != 0) return "cifra";
+	if (get(&r, 2) != 0x1303 || get(&r, 1) != 0) return "wrong cipher suite";
 	size_t el = get(&r, 2);
 	rd e = { take(&r, el), el, 0, 0 };
-	if (r.bad || !e.b) return "ServerHello truncado";
+	if (r.bad || !e.b) return "truncated ServerHello";
 	int tls13 = 0;
 	const uint8_t *spub = 0;
 	while (e.i < e.n && !e.bad) {
@@ -232,7 +233,7 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
 		if (typ == 43) tls13 = get(&x, 2) == 0x0304;
 		if (typ == 51 && get(&x, 2) == 0x1d && get(&x, 2) == 32) spub = take(&x, 32);
 	}
-	if (e.bad || !tls13 || !spub) return "ServerHello sem TLS 1.3/x25519";
+	if (e.bad || !tls13 || !spub) return "ServerHello without TLS 1.3/x25519";
 	uint8_t shared[32];
 	x25519(shared, rnd + 64, spub);
 	wipe(rnd + 64, 32);
@@ -261,17 +262,17 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
 	static const uint8_t order[4] = { 8, 11, 15, 20 };
 	for (int k = 0; k < 4; k++) {
 		m = hs_next(&hs, c, 1);
-		if (!m || hs.b[0] != order[k]) return "handshake fora de ordem";
+		if (!m || hs.b[0] != order[k]) return "handshake out of order";
 		rd b = { hs.b + 4, m - 4, 0, 0 };
 		if (order[k] == 11) {
-			if (get(&b, 1) != 0) return "certificado";
+			if (get(&b, 1) != 0) return "bad certificate";
 			size_t ll = get(&b, 3);
 			rd list = { take(&b, ll), ll, 0, 0 };
 			size_t cl = get(&list, 3);
 			const uint8_t *got = take(&list, cl);
-			if (!got) return "certificado";
+			if (!got) return "bad certificate";
 			if (cert) {
-				if (cl != cert_len || !eq(got, cert, cl)) return "certificado nao e o fixado";
+				if (cl != cert_len || !eq(got, cert, cl)) return "certificate is not the pinned one";
 			} else {
 				/* pin by key: the certificate's Ed25519 SubjectPublicKeyInfo must
 				 * hold cert_key; CertificateVerify below proves possession */
@@ -279,10 +280,10 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
 				int found = 0;
 				for (size_t i = 0; !found && i + 12 + 32 <= cl; i++)
 					if (eq(got + i, spki, 12) && eq(got + i + 12, cert_key, 32)) found = 1;
-				if (!found) return "chave do certificado nao e a fixada";
+				if (!found) return "certificate key is not the pinned one";
 			}
 		} else if (order[k] == 15) {
-			if (get(&b, 2) != 0x0807 || get(&b, 2) != 64) return "assinatura nao Ed25519";
+			if (get(&b, 2) != 0x0807 || get(&b, 2) != 64) return "signature is not Ed25519";
 			const uint8_t *sig = take(&b, 64);
 			uint8_t hash[32];
 			sha256_final(&th, hash);
@@ -300,12 +301,12 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
 			sha256_final(&th, hash);
 			hmac_sha256(want, fk, 32, hash, 32, 0, 0);
 			const uint8_t *got = take(&b, 32);
-			if (!got || !eq(got, want, 32)) return "Finished do servidor";
+			if (!got || !eq(got, want, 32)) return "bad server Finished";
 		}
 		sha256_update(&th, hs.b, m);
 		hs_consume(&hs, m);
 	}
-	if (hs.n) return "sobra no handshake";
+	if (hs.n) return "extra data in the handshake";
 
 	/* segredos de aplicacao (transcricao ate o Finished do servidor) */
 	uint8_t master[32], cap[32], sap[32], fk[32], fin[4 + 32];
@@ -317,11 +318,11 @@ const char *tls_handshake(tls_conn *c, int fd, const char *host,
 
 	/* ChangeCipherSpec de compatibilidade + nosso Finished */
 	static const uint8_t ccs[] = { 20, 3, 3, 0, 1, 1 };
-	if (write_all(fd, ccs, sizeof ccs)) return "escrita";
+	if (write_all(fd, ccs, sizeof ccs)) return "write failed";
 	hkdf_label(fk, chs, "finished", 0, 0, 32);
 	fin[0] = 20, fin[1] = 0, fin[2] = 0, fin[3] = 32;
 	hmac_sha256(fin + 4, fk, 32, hh, 32, 0, 0);
-	if (seal(c, 22, fin, sizeof fin)) return "escrita";
+	if (seal(c, 22, fin, sizeof fin)) return "write failed";
 
 	set_keys(c->ckey, c->civ, c->csec, &c->cseq, cap);
 	set_keys(c->skey, c->siv, c->ssec, &c->sseq, sap);
@@ -377,7 +378,8 @@ long tls_read(tls_conn *c, uint8_t *out, size_t n)
 			if (post_handshake(c, c->rec + 5, len)) return -1;
 			return 0;
 		} else {
-			return -1; /* alerta (close_notify ou erro) */
+			/* alert: close_notify (description 0) is a normal end, the others are errors */
+			return typ == 21 && len >= 2 && !c->rec[6] ? TLS_CLOSED : -1;
 		}
 	}
 	size_t k = c->len - c->pos < n ? c->len - c->pos : n;

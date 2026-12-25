@@ -141,7 +141,7 @@ int auth_check( http_req *req)
     char authinfo[100];
     char* authpass;
     int l, i;
-    int idletime;
+    int idletime = 0;
     int addr;
 #ifdef CONFIG_LOG_CUSTOMIZED_LINKSYS
     int cfg_log_item;
@@ -194,13 +194,11 @@ int auth_check( http_req *req)
 
     /* Decode it. */
     l = base64_decode( &(req->authorization[6]), authinfo, sizeof(authinfo) );
-	 if (l <sizeof (authinfo) && l > 0)
-       authinfo[l] = '\0';
-	 else 
-	 	{
-		diag_printf("%s:%d out of array size\n",__FUNCTION__,__LINE__);
-		authinfo[sizeof(authinfo) - 1 ]='\0';
-	 	}
+	/* -1 (not Base64), empty or too long: authinfo is not the text of this header. It holds
+	 * what is left on the stack, an earlier login included: never compared */
+	if (l <= 0 || l >= (int)sizeof (authinfo))
+		goto send_auth;
+	authinfo[l] = '\0';
     /* Split into user and password. */
     authpass = strchr( authinfo, ':' );
     if ( authpass == (char*) 0 )

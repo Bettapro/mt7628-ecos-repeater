@@ -216,6 +216,15 @@ inline  cyg_bool_t RT_del_default(const char *intf, unsigned int gw)
 	return RT_add_del(intf, &dst, &mask, (struct in_addr *)&gw, 0, 0,ROUTE_DEL);
 }
 
+/* The default route of a network applied again without a stop (a renewed lease with another
+ * gateway) is still there and the add fails: it is then removed and the new one added. Nothing
+ * is removed when the add works */
+cyg_bool_t RT_set_default(const char *intf, unsigned int gw)
+{
+	return RT_add_default(intf, gw) ||
+		(RT_del_default(intf, gw) && RT_add_default(intf, gw));
+}
+
 
 //------------------------------------------------------------------------------
 // FUNCTION
@@ -405,8 +414,11 @@ static int staticrt_delete( struct radix_node *rn, void *vifp )
 	
 	if((rt->rt_flags & RTF_STATIC) && !(rt->rt_flags & RTF_LLINFO))
 	{
-		rtrequest(RTM_DELETE, rt_key(rt), rt->rt_gateway, rt_mask(rt),
-              0, NULL);
+		/* the delete also frees the routes cloned from this one, maybe the walk's
+		 * next entry: stop the walk here, the caller starts it again */
+		if (rtrequest(RTM_DELETE, rt_key(rt), rt->rt_gateway, rt_mask(rt),
+              0, NULL) == 0)
+			return 1;
 	}
 	return 0;
 }
@@ -429,13 +441,16 @@ static int staticrt_delete( struct radix_node *rn, void *vifp )
 void RT_staticrt_flush(void)
 {
 	struct radix_node_head *rnh;
-	int i;
+	int i, s;
 
+	s = splnet();	/* the network threads add and remove routes meanwhile */
 	for (i = 1; i <= AF_MAX; i++) {
         if ((rnh = rt_tables[i]) != NULL) {
-            rnh->rnh_walktree(rnh, staticrt_delete, NULL);
+            while (rnh->rnh_walktree(rnh, staticrt_delete, NULL) > 0)
+                ;
         }
     }
+	splx(s);
 }
 
 
@@ -481,6 +496,9 @@ static int ifprt_delete( struct radix_node *rn, void *ifp )
 	
 	if(rt->rt_ifp == ifp)
 	{
+		/* no prune of the cloned routes here: it would free entries the walk still
+		 * holds, and the walk reaches them by itself (as in_ifadownkill does) */
+		rt->rt_flags &= ~(RTF_CLONING | RTF_PRCLONING);
 		rtrequest(RTM_DELETE, rt_key(rt), rt->rt_gateway, rt_mask(rt),
               rt->rt_flags, NULL);
 	}
@@ -505,16 +523,17 @@ static int ifprt_delete( struct radix_node *rn, void *ifp )
 void RT_ifp_flush(char *ifname)
 {
 	struct radix_node_head *rnh;
-	int i;
+	int i, s;
 	struct ifnet *ifp;
 	
 	ifp = ifunit(ifname);
+	s = splnet();	/* the network threads add and remove routes meanwhile */
 	for (i = 1; i <= AF_MAX; i++) {
         if ((rnh = rt_tables[i]) != NULL) {
             rnh->rnh_walktree(rnh, ifprt_delete, ifp);
         }
     }
-	
+	splx(s);
 }
 
 
@@ -562,16 +581,17 @@ static int ifart_delete( struct radix_node *rn, struct in_addr *addr )
 void RT_ifa_flush(unsigned int ipaddr)
 {
 	struct radix_node_head *rnh;
-	int i;
+	int i, s;
 	struct in_addr addr;
 	
 	addr.s_addr = ipaddr;
+	s = splnet();
 	for (i = 1; i <= AF_MAX; i++) {
         if ((rnh = rt_tables[i]) != NULL) {
             rnh->rnh_walktree(rnh, ifart_delete, &addr);
         }
     }
-	
+	splx(s);
 }
 
 

@@ -17,6 +17,7 @@
 #include <network.h>
 #include <cfg_net.h>
 #include <errno.h>
+#include <stddef.h>
 #include <cfg_def.h>
 #include <cfg_dns.h>
 #include <eventlog.h>
@@ -317,39 +318,51 @@ static int receive_packet(dhcpc_if *difp)
 {
     int s, datalen;
     struct timeval tv;
-
-    tv.tv_sec = difp->secs;
-    tv.tv_usec = 0;
+    /* one deadline for each transmission: a packet for another host, or a bad one, only
+     * uses up the time left, so it neither resends ours nor puts the next one off */
+    cyg_tick_count_t deadline = cyg_current_time() + difp->secs * 100, now;
 
     // Set next receive timeval
     difp->secs += 2 + (arc4random() & 3);
 
-    s = dhcpc_rcv(difp->listen_socket, &tv);
-    if (s == 0 || s == -1)
+    while ((now = cyg_current_time()) < deadline)
     {
-        if (--difp->countdown == 0) //timeout
-            return 2;
+        tv.tv_sec = ((int)(deadline - now) + 99) / 100;
+        tv.tv_usec = 0;
 
-        return 3;
+        s = dhcpc_rcv(difp->listen_socket, &tv);
+        if (s == 0)
+            break;
+        if (s == -1)
+            continue;
+
+        datalen = LIB_rcvinfo_read(s, (char *)&difp->rxpkt, sizeof(struct dhcpc));
+        LIB_rcvinfo_close(s);
+        if (datalen < 0)
+        {
+            diag_printf("couldn't read on listening socket, ignoring\n");
+            continue;
+        }
+        /* shorter than the fixed part and the cookie: its fields would be read from the
+         * packet received before */
+        if (datalen < (int)offsetof(struct dhcpc, options))
+            continue;
+        /* the options of that packet are not part of this one */
+        memset((char *)&difp->rxpkt + datalen, 0, sizeof(struct dhcpc) - datalen);
+
+        if (difp->rxpkt.xid   == difp->xid   &&
+            difp->rxpkt.htype == difp->txpkt.htype &&
+            difp->rxpkt.hlen  == difp->txpkt.hlen  &&
+            !bcmp( &difp->rxpkt.chaddr, &difp->txpkt.chaddr, difp->txpkt.hlen))
+        {
+            return 0;
+        }
     }
 
-    datalen = LIB_rcvinfo_read(s, (char *)&difp->rxpkt, sizeof(struct dhcpc));
-    LIB_rcvinfo_close(s);
-    if (datalen < 0)
-    {
-        diag_printf("couldn't read on listening socket, ignoring\n");
-        return 1;
-    }
+    if (--difp->countdown == 0) //timeout
+        return 2;
 
-    if (difp->rxpkt.xid   != difp->xid   ||
-        difp->rxpkt.htype != difp->txpkt.htype ||
-        difp->rxpkt.hlen  != difp->txpkt.hlen  ||
-        bcmp( &difp->rxpkt.chaddr, &difp->txpkt.chaddr, difp->txpkt.hlen))
-    {
-        return 1;
-    }
-
-    return 0;
+    return 3;
 }
 
 static void free_dhcpc(dhcpc_if *ifp)
@@ -403,7 +416,7 @@ void do_dhcpc(dhcpc_if *difp)
     struct ip_set *setp = difp->setp;
     int rc;
     int cmd = 0;
-    int confirm = 0;	/* the ACK answers a renewal or a rebind */
+    int confirm;	/* the ACK answers a renewal or a rebind */
     cyg_uint32 val;
 
     /* a command that left the client bound (a late timer, a rebind without link) has no
@@ -414,6 +427,9 @@ void do_dhcpc(dhcpc_if *difp)
     difp->listen_socket = 0;
     if ((difp->listen_socket = LIB_pktsocket_create(intf, dhcpc_check)) == 0)
         return;
+
+    confirm = difp->reconfirm;
+    difp->reconfirm = 0;
 
     reset_countdown(difp);
 
@@ -812,21 +828,98 @@ dhcpc_out:
     return;
 }
 
+/* Cable uplink (bridge without a Wi-Fi uplink): the server is behind the Ethernet port, so
+ * its link is followed. A router changed on the cable is asked about the address at once, and
+ * a client that stopped at a renewal while the cable was out is started again */
+#define DHCPC_LINK_POLL_S   2	/* the link is read this often */
+#define DHCPC_LINK_STEADY   2	/* reads with link in a row before acting */
+#define DHCPC_LINK_GAP      15	/* reads between two actions: a flapping link asks twice a minute at most */
+
+struct dhcpc_link_watch { unsigned char down, up, wait; };
+
+/* one read of the link; 1 when it is back and steady after having been lost */
+static int dhcpc_link_back(struct dhcpc_link_watch *w, int link)
+{
+    if (w->wait)
+        w->wait--;
+    if (!link)
+    {
+        w->down = 1;
+        w->up = 0;
+        return 0;
+    }
+    if (w->up < DHCPC_LINK_STEADY)
+        w->up++;
+    if (!w->down || w->up < DHCPC_LINK_STEADY || w->wait)
+        return 0;
+    w->down = 0;
+    w->wait = DHCPC_LINK_GAP;
+    return 1;
+}
+
+static int dhcpc_cable_uplink(char *ifn)
+{
+    int opmode = 0, apcli = 0;
+
+    if (strcmp(ifn, LAN_NAME))
+        return 0;
+    CFG_get(CFG_SYS_OPMODE, &opmode);
+    CFG_get(CFG_WLN_ApCliEnable, &apcli);
+    return opmode == 3 && !apcli;
+}
+
+/* the next command of the client: from the mailbox or, with a cable uplink, CMD_DO_LINK */
+static unsigned int dhcpc_next_command(dhcpc_if *ifp, struct dhcpc_link_watch *w)
+{
+    unsigned int cmd;
+
+    if (!dhcpc_cable_uplink(ifp->ifname))
+        return (unsigned int)cyg_mbox_get(ifp->mbox_id);
+    while (!(cmd = (unsigned int)cyg_mbox_timed_get(ifp->mbox_id,
+            cyg_current_time() + DHCPC_LINK_POLL_S * 100)))
+    {
+        if (dhcpc_link_back(w, dhcpc_link_check(ifp->ifname)))
+            return CMD_DO_LINK;
+    }
+    return cmd;
+}
+
+/* The cable is back, maybe to another router; 0 when there is nothing to do. Bound: the lease
+ * is confirmed, as after a change of Wi-Fi uplink. Stopped for lack of link: the address is
+ * asked again without the server id, as after a restart, so another router answers with a NAK */
+static int dhcpc_link_action(dhcpc_if *difp)
+{
+    if (difp->state == DHCPSTATE_BOUND)
+        difp->state = DHCPSTATE_REBINDING;
+    else if (difp->state == DHCPSTATE_STOPPED && difp->link_lost && difp->setp->ip)
+    {
+        difp->link_lost = 0;
+        difp->server = 0;
+        difp->reconfirm = 1;
+        difp->state = DHCPSTATE_REQUESTING;
+    }
+    else
+        return 0;
+    return 1;
+}
+
 void DHCPC_daemon( cyg_addrword_t data)
 {
     int val=0;
     dhcpc_if *ifp = (dhcpc_if *)data;
     unsigned int cmd;
+    struct dhcpc_link_watch watch = { 0, 0, 0 };
 
     diag_printf("%s\n", __FUNCTION__);
     while ( 1 )
     {
-        cmd = (unsigned int)cyg_mbox_get( ifp->mbox_id );
+        cmd = dhcpc_next_command(ifp, &watch);
 
         switch (cmd)
         {
             case CMD_DO_RELEASE:
                 ifp->user_flag = 1;     // User want to stop main thread
+                ifp->link_lost = 0;
                 if (ifp->state == DHCPSTATE_BOUND)
                 {
                     ifp->state = DHCPSTATE_DO_RELEASE;
@@ -838,13 +931,17 @@ void DHCPC_daemon( cyg_addrword_t data)
                 break;
 
             case CMD_FREE:
+                ifp->link_lost = 0;
                 ifp->state = DHCPSTATE_FREE;
                 break;
 
             case CMD_DO_RENEW:
                 ifp->user_flag = 0;
+                ifp->link_lost = 0;
                 if (ifp->state == DHCPSTATE_BOUND)
                 {
+                    /* the lease and its timers stay: with no answer the address is
+                     * renewed again at T1 or T2 and expires, as without this request */
                     ifp->state = DHCPSTATE_RENEWING;
                 }
                 else
@@ -855,10 +952,13 @@ void DHCPC_daemon( cyg_addrword_t data)
                     else
 #endif
                         ifp->state = DHCPSTATE_INIT;
+                    no_lease(ifp);	/* clear the old lease */
                 }
+                break;
 
-                // Do clear old lease anyway!
-                no_lease(ifp);
+            case CMD_DO_LINK:
+                if (!dhcpc_link_action(ifp))
+                    continue;
                 break;
 
             case CMD_DO_REBIND:
@@ -921,6 +1021,13 @@ void DHCPC_daemon( cyg_addrword_t data)
         }
         else if (ifp->state == DHCPSTATE_FREE)
         {
+            if (cmd != CMD_FREE)
+            {
+                /* no link: a cable uplink waits for it (dhcpc_link_action) */
+                ifp->link_lost = 1;
+                watch.down = 1;
+                watch.up = 0;
+            }
             free_dhcpc(ifp);
         }
     }

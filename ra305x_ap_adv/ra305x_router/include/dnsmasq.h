@@ -27,7 +27,8 @@
 #define PACKETSZ	512		/* maximum packet size */
 #define RRFIXEDSZ	10		/* #/bytes of fixed data in r record */
 
-#define MAXRECVINFACE	6
+/* one socket per IPv4 address: loopback, LAN, WAN, wg0, six NAT networks, rescue address */
+#define MAXRECVINFACE	12
 #define MAXDNSSERVER	6
 
 #define MAXHOSTSENTRY	16

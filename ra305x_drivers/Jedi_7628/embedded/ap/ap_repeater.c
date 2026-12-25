@@ -30,6 +30,7 @@
 #ifdef MAC_REPEATER_SUPPORT
 
 #include "rt_config.h"
+#include "os/lvwr_rept_retry.h"
 
 
 REPEATER_CLIENT_ENTRY *RTMPLookupRepeaterCliEntry(
@@ -84,9 +85,10 @@ VOID RTMPInsertRepeaterEntry(
 	IN UCHAR apidx,
 	IN PUCHAR pAddr)
 {
-	INT CliIdx, idx;
+	INT CliIdx, FreeIdx = MAX_EXT_MAC_ADDR_SIZE, idx;
 	UCHAR HashIdx;
 	BOOLEAN Cancelled;
+	ULONG Now;
 	UCHAR tempMAC[MAC_ADDR_LEN];
 	APCLI_CTRL_MSG_STRUCT ApCliCtrlMsg;
 	PREPEATER_CLIENT_ENTRY pReptCliEntry = NULL, pCurrEntry = NULL;
@@ -100,6 +102,10 @@ VOID RTMPInsertRepeaterEntry(
 
 	
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, (" %s.\n", __FUNCTION__));
+
+	/* LV-WR01M: never write outside ApCliTab */
+	if (apidx >= MAX_APCLI_NUM)
+		return;
 
 	pMacEntry = MacTableLookup(pAd, pAddr);
 
@@ -140,12 +146,24 @@ VOID RTMPInsertRepeaterEntry(
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("\n  receive mac :%02x:%02x:%02x:%02x:%02x:%02x !!!\n", 
 						pAddr[0], pAddr[1], pAddr[2], pAddr[3], pAddr[4], pAddr[5]));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, (" duplicate Insert !!!\n"));
+			pReptCliEntry->CliWanted = TRUE;
 			NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
 			return ;
 		}
 
-		if (pReptCliEntry->CliEnable == FALSE)
-			break;
+		/* LV-WR01M: the first free one, but only after the whole table: an entry still
+		 * connecting behind a free place was inserted twice */
+		if ((pReptCliEntry->CliEnable == FALSE) && (FreeIdx == MAX_EXT_MAC_ADDR_SIZE))
+			FreeIdx = CliIdx;
+	}
+	CliIdx = FreeIdx;
+
+	/* LV-WR01M: refused a moment ago: the packet is dropped, like while an entry is connecting */
+	NdisGetSystemUpTime(&Now);
+	if (lvwr_rept_refused_held(pAd->ApCfg.ApCliTab[apidx].ReptRefused, pAddr, Now, OS_HZ))
+	{
+		NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+		return ;
 	}
 
 	if (CliIdx >= MAX_EXT_MAC_ADDR_SIZE)
@@ -171,6 +189,9 @@ VOID RTMPInsertRepeaterEntry(
 	pReptCliEntry->AuthReqCnt = 0;
 	pReptCliEntry->AssocReqCnt = 0;
 	pReptCliEntry->CliTriggerTime = 0;
+	pReptCliEntry->CliRetry = 0;
+	pReptCliEntry->CliWanted = FALSE;
+	pReptCliEntry->CliFailLogged = FALSE;
 	pReptCliEntry->pNext = NULL;
 	pReptCliMap->pReptCliEntry = pReptCliEntry;
 	pReptCliMap->pNext = NULL;
@@ -265,6 +286,10 @@ VOID RTMPRemoveRepeaterEntry(
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, (" %s.\n", __FUNCTION__));
 
+	/* LV-WR01M: never write outside ApCliTab and RepeaterCli */
+	if ((func_tb_idx >= MAX_APCLI_NUM) || (CliIdx >= MAX_EXT_MAC_ADDR_SIZE))
+		return;
+
 	AsicRemoveRepeaterEntry(pAd, CliIdx);
 
 	NdisAcquireSpinLock(&pAd->ApCfg.ReptCliEntryLock);
@@ -356,6 +381,8 @@ done:
 	/* set the apcli interface be invalid. */
 	pAd->ApCfg.ApCliTab[func_tb_idx].RepeaterCli[CliIdx].CliValid = FALSE;
 	pAd->ApCfg.ApCliTab[func_tb_idx].RepeaterCli[CliIdx].CliEnable = FALSE;
+	/* LV-WR01M: the control messages still queued for the entry find no action */
+	pAd->ApCfg.ApCliTab[func_tb_idx].RepeaterCli[CliIdx].CtrlCurrState = APCLI_CTRL_DISCONNECTED;
 
 	if ((bVaild == TRUE) && (pAd->ApCfg.RepeaterCliSize > 0))
 		pAd->ApCfg.RepeaterCliSize--;
@@ -545,6 +572,157 @@ MAC_TABLE_ENTRY *RTMPInsertRepeaterMacEntry(
 	rtmp_tx_burst_set(pAd);
 
 	return pEntry;
+}
+
+/* LV-WR01M: called every second for an uplink. An entry that did not connect to the main router is
+ * tried again (see lvwr_rept_retry.h) in its place: the other entries and the uplink are not touched.
+ * The entry of this unit's own address is always tried again; the one of a client, after the third
+ * attempt, only while the client sends packets, otherwise it is freed and its next packet makes a new
+ * one. */
+VOID RTMPRepeaterRetryCheck(
+	IN PRTMP_ADAPTER pAd,
+	IN UCHAR apidx)
+{
+	APCLI_STRUCT *pApCliEntry = &pAd->ApCfg.ApCliTab[apidx];
+	REPEATER_CLIENT_ENTRY *pEntry;
+	APCLI_CTRL_MSG_STRUCT ApCliCtrlMsg;
+	BOOLEAN bUplink, bOwn, bFree, bLog, Cancelled;
+	UCHAR CliIdx;
+
+	bUplink = (pApCliEntry->Valid == TRUE) && (pApCliEntry->CtrlCurrState == APCLI_CTRL_CONNECTED)
+		&& VALID_WCID(pApCliEntry->MacTabWCID)
+		&& (pAd->MacTab.tr_entry[pApCliEntry->MacTabWCID].PortSecured == WPA_802_1X_PORT_SECURED);
+
+	/* a main router that restarted is asked at once */
+	if (!bUplink)
+	{
+		NdisAcquireSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+		NdisZeroMemory(pApCliEntry->ReptRefused, sizeof(pApCliEntry->ReptRefused));
+		NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+	}
+
+	for (CliIdx = 0; CliIdx < MAX_EXT_MAC_ADDR_SIZE; CliIdx++)
+	{
+		pEntry = &pApCliEntry->RepeaterCli[CliIdx];
+		if (pEntry->CliEnable == FALSE)
+			continue;
+
+		if (pEntry->CliValid)
+		{
+			if (!VALID_WCID(pEntry->MacTabWCID) ||
+				(pAd->MacTab.tr_entry[pEntry->MacTabWCID].PortSecured != WPA_802_1X_PORT_SECURED))
+				continue;
+			if (pEntry->CliFailLogged)
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("repeater: %s %02x:%02x:%02x:%02x:%02x:%02x connected to the main router (new attempts: %d)\n",
+					MAC_ADDR_EQUAL(pEntry->OriginalAddress, pAd->ApCfg.BridgeAddress) ? "own address" : "client",
+					PRINT_MAC(pEntry->OriginalAddress), pEntry->CliRetry));
+			pEntry->CliFailLogged = FALSE;
+			pEntry->CliRetry = 0;
+			NdisAcquireSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+			lvwr_rept_refused_clear(pApCliEntry->ReptRefused, pEntry->OriginalAddress);
+			NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+			continue;
+		}
+
+		if (!bUplink)
+		{
+			/* short delays again when the main router is back */
+			pEntry->CliRetry = 0;
+			continue;
+		}
+
+		/* off channel no answer can arrive */
+		if (ApScanRunning(pAd))
+			return;
+
+		NdisAcquireSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+		/* CONNECTED without CliValid: the MLME thread is removing it right now */
+		if ((pEntry->CliEnable == FALSE) || pEntry->CliValid || (pEntry->CtrlCurrState == APCLI_CTRL_CONNECTED) ||
+			!lvwr_rept_retry_due(pEntry->CliRetry, pEntry->CtrlCurrState != APCLI_CTRL_DISCONNECTED,
+				(LONG)(pAd->Mlme.Now32 - pEntry->CliTriggerTime), OS_HZ))
+		{
+			NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+			continue;
+		}
+
+		RTMPCancelTimer(&pEntry->ApCliAuthTimer, &Cancelled);
+		RTMPCancelTimer(&pEntry->ApCliAssocTimer, &Cancelled);
+		pEntry->CtrlCurrState = APCLI_CTRL_DISCONNECTED;
+		pEntry->AuthCurrState = APCLI_AUTH_REQ_IDLE;
+		pEntry->AssocCurrState = APCLI_ASSOC_IDLE;
+		pEntry->AuthReqCnt = 0;
+		pEntry->AssocReqCnt = 0;
+
+		bOwn = MAC_ADDR_EQUAL(pEntry->OriginalAddress, pAd->ApCfg.BridgeAddress);
+		/* a client is freed only after the third new attempt: one that sends a packet now and then
+		 * would otherwise start from the short delays every time */
+		bFree = !bOwn && !pEntry->CliWanted && (pEntry->CliRetry >= 3);
+		bLog = FALSE;
+		if (!bFree)
+		{
+			if (pEntry->CliRetry < 255)
+				pEntry->CliRetry++;
+			pEntry->CliWanted = FALSE;
+			pEntry->CliTriggerTime = pAd->Mlme.Now32;
+			/* one line for each failure; a client gets it at the third attempt, since a device
+			 * the main router refuses comes back again and again */
+			bLog = !pEntry->CliFailLogged && (bOwn || (pEntry->CliRetry >= 3));
+			if (bLog)
+				pEntry->CliFailLogged = TRUE;
+			/* also the address filter of the radio: with a wrong one no answer is received */
+			AsicInsertRepeaterEntry(pAd, CliIdx, pEntry->CurrentAddress);
+		}
+		/* full table: a new address takes the place, not this one with its next packet */
+		else if (pAd->ApCfg.RepeaterCliSize >= MAX_EXT_MAC_ADDR_SIZE)
+			lvwr_rept_refused_add(pApCliEntry->ReptRefused, pEntry->OriginalAddress,
+				pAd->Mlme.Now32)->count = LVWR_REPT_REFUSED_MAX;
+		NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+
+		if (bFree)
+		{
+			RTMPRemoveRepeaterEntry(pAd, apidx, CliIdx);
+			continue;
+		}
+
+		if (bLog)
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("repeater: %s %02x:%02x:%02x:%02x:%02x:%02x did not connect to the main router, trying again (at most every %d s)\n",
+				bOwn ? "own address" : "client", PRINT_MAC(pEntry->OriginalAddress), lvwr_rept_retry_delay(255)));
+
+		NdisZeroMemory(&ApCliCtrlMsg, sizeof(APCLI_CTRL_MSG_STRUCT));
+		ApCliCtrlMsg.Status = MLME_SUCCESS;
+		COPY_MAC_ADDR(&ApCliCtrlMsg.SrcAddr[0], pEntry->CurrentAddress);
+		ApCliCtrlMsg.BssIdx = apidx;
+		ApCliCtrlMsg.CliIdx = CliIdx;
+		MlmeEnqueue(pAd, APCLI_CTRL_STATE_MACHINE, APCLI_CTRL_MT2_AUTH_REQ,
+			sizeof(APCLI_CTRL_MSG_STRUCT), &ApCliCtrlMsg, apidx);
+		RTMP_MLME_HANDLER(pAd);
+	}
+}
+
+/* LV-WR01M: the main router de-authenticated (or disassociated) an entry. Before the handshake was
+ * done this is a refusal, and the address is held for a while. A connected entry is not one, nor is
+ * anything without the uplink: a main router that restarts is asked again at once. */
+VOID RTMPRepeaterRefused(
+	IN PRTMP_ADAPTER pAd,
+	IN UCHAR apidx,
+	IN UCHAR CliIdx)
+{
+	APCLI_STRUCT *pApCliEntry = &pAd->ApCfg.ApCliTab[apidx];
+	REPEATER_CLIENT_ENTRY *pEntry = &pApCliEntry->RepeaterCli[CliIdx];
+	ULONG Now;
+
+	if ((pApCliEntry->Valid != TRUE) || !VALID_WCID(pApCliEntry->MacTabWCID) ||
+		(pAd->MacTab.tr_entry[pApCliEntry->MacTabWCID].PortSecured != WPA_802_1X_PORT_SECURED))
+		return;
+
+	if (pEntry->CliValid && VALID_WCID(pEntry->MacTabWCID) &&
+		(pAd->MacTab.tr_entry[pEntry->MacTabWCID].PortSecured == WPA_802_1X_PORT_SECURED))
+		return;
+
+	NdisGetSystemUpTime(&Now);
+	NdisAcquireSpinLock(&pAd->ApCfg.ReptCliEntryLock);
+	lvwr_rept_refused_add(pApCliEntry->ReptRefused, pEntry->OriginalAddress, Now);
+	NdisReleaseSpinLock(&pAd->ApCfg.ReptCliEntryLock);
 }
 
 VOID RTMPRepeaterReconnectionCheck(

@@ -48,6 +48,10 @@ unsigned char *dhcpc_get_option(struct dhcpc *packet, int code, int dest_len, vo
             return 0;
         }
 
+        /* any option but the padding and the end has a length byte: inside the field */
+        if (ptr[i + OPT_CODE] != DHCP_PADDING && ptr[i + OPT_CODE] != DHCP_END && i + 1 >= length)
+            return 0;
+
         if (ptr[i + OPT_CODE] == code)
         {
             if (i + 1 + ptr[i + OPT_LEN] >= length)
@@ -78,8 +82,9 @@ unsigned char *dhcpc_get_option(struct dhcpc *packet, int code, int dest_len, vo
                 if (i + 1 + ptr[i + OPT_LEN] >= length)
                     return 0;
 
-                over = ptr[i + 3];
-                i += ptr[OPT_LEN] + 2;
+                if (ptr[i + OPT_LEN])
+                    over = ptr[i + OPT_DATA];
+                i += ptr[i + OPT_LEN] + 2;
                 break;
 
             case DHCP_END:

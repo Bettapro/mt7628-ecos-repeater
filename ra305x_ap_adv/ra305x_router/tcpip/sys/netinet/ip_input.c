@@ -1777,6 +1777,7 @@ ip_forward(m, srcrt)
 	n_long dest;
 	struct ifnet *destifp;
 	struct route policy_ro;
+	struct ifnet *tunnel_ifp = NULL;	/* interface of the policy route */
 	struct route *fro;		/* route used, from ipfwd_route() */
 	u_int32_t ehdr[(60 + 8) / 4];	/* IP header and 8 bytes, for an ICMP error */
 	int elen, epktlen, eflags;
@@ -1832,8 +1833,10 @@ ip_forward(m, srcrt)
 			bzero(&policy_ro, sizeof(policy_ro));
 			*(struct sockaddr_in *)&policy_ro.ro_dst = *sin;
 			policy_ro.ro_rt = rtalloc1((struct sockaddr *)&nhs, 0, 0UL);
-			if (policy_ro.ro_rt == 0 || satosin(rt_key(policy_ro.ro_rt))->sin_addr.s_addr == 0) {
-				/* tunnel route missing: drop rather than leak to the WAN */
+			if (policy_ro.ro_rt == 0 || satosin(rt_key(policy_ro.ro_rt))->sin_addr.s_addr == 0 ||
+			    strcmp(policy_ro.ro_rt->rt_ifp->if_name, "wg")) {
+				/* tunnel route missing, or a tunnel subnet that overlaps another network
+				 * (the route then leaves by another interface): drop rather than leak */
 				if (policy_ro.ro_rt)
 					RTFREE(policy_ro.ro_rt);
 				ipstat.ips_cantforward++;
@@ -1906,6 +1909,8 @@ ip_forward(m, srcrt)
 	}
 
 	if (policy_ro.ro_rt) {
+		/* kept before the route is released: its MTU goes into the ICMP error */
+		tunnel_ifp = policy_ro.ro_rt->rt_ifp;
 		error = ip_output(m, (struct mbuf *)0, &policy_ro, IP_FORWARDING, 0);
 		if (policy_ro.ro_rt)
 			RTFREE(policy_ro.ro_rt);
@@ -1913,18 +1918,22 @@ ip_forward(m, srcrt)
 			ipstat.ips_cantforward++;
 		else
 			ipstat.ips_forward++;
-		return;
-	}
-	/* (no ipflow_create() here any more: nothing calls ipflow_fastforward()) */
-	error = ip_output(m, (struct mbuf *)0, fro, IP_FORWARDING, 0);
-	if (error)
-		ipstat.ips_cantforward++;
-	else {
-		ipstat.ips_forward++;
-		if (type)
-			ipstat.ips_redirectsent++;
-		else
+		/* only "does not fit" is answered, or the sender never learns the tunnel
+		 * MTU; other errors stay silent. ip_output() has released the packet */
+		if (error != EMSGSIZE)
 			return;
+	} else {
+		/* (no ipflow_create() here any more: nothing calls ipflow_fastforward()) */
+		error = ip_output(m, (struct mbuf *)0, fro, IP_FORWARDING, 0);
+		if (error)
+			ipstat.ips_cantforward++;
+		else {
+			ipstat.ips_forward++;
+			if (type)
+				ipstat.ips_redirectsent++;
+			else
+				return;
+		}
 	}
 	/* an ICMP error (or redirect) to send: the copy of the header */
 	MGETHDR(mcopy, M_DONTWAIT, etype);
@@ -2010,6 +2019,8 @@ ip_forward(m, srcrt)
 			}
 		}
 #endif /*IPSEC*/
+		if (tunnel_ifp)		/* not the interface of the unused default route */
+			destifp = tunnel_ifp;
 		ipstat.ips_cantfrag++;
 		break;
 

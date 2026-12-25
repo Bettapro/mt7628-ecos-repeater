@@ -233,7 +233,7 @@ static int grp_list_keys(const char *const *list, unsigned cat, grp_key_cb cb, v
 static int grp_keys(const struct group_set *g, grp_key_cb cb, void *ctx)
 {
 	/* VLAN applies only with a cable uplink and the network bridged: ignored elsewhere */
-	static const char *const net_keys[] = { "IP", "REACH", "INTERNET", "VIA", "SCHED", "VLAN" };
+	static const char *const net_keys[] = { "IP", "REACH", "INTERNET", "VIA", "SCHED", "VLAN", "DNS" };
 	char name[32];
 	int n, i;
 
@@ -326,7 +326,7 @@ static int grp_in_list(const char *const *list, const char *name)
  * instead of about 150 sprintf) */
 static unsigned grp_key_cat(const struct group_set *g, const char *name)
 {
-	static const char *const net_keys[] = { "IP", "REACH", "INTERNET", "VIA", "SCHED", "VLAN" };
+	static const char *const net_keys[] = { "IP", "REACH", "INTERNET", "VIA", "SCHED", "VLAN", "DNS" };
 	const char *hash = strchr(name, '#');
 	unsigned cat = 0;
 	int n = 0, i;

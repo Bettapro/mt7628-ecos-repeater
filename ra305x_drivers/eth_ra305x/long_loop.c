@@ -39,7 +39,7 @@ int read_max_gain_flag(int port_num)
 	//need delay???
 	val_out = mii_read_register(port_num, 22);
 
-	if(val_out&0x0400)
+	if(val_out >= 0 && (val_out&0x0400))
 		return 1;
 	else
 		return 0;
@@ -55,6 +55,8 @@ int read_signal_detect_flag(int port_num)
 	mii_write_register(port_num, 31, 0x8000);
 	//need delay???
 	val_out = mii_read_register(port_num, 28);
+	if (val_out < 0)	// not read: no conclusion about the port
+		return 0;
 
 	if ((val_out & 0x0001) == 0x0001 ){ // link up
 		if(Up2Down_cnt[port_num] > 0)
@@ -78,7 +80,7 @@ int read_link_status(int port_num)
 	//need delay???
 	val_out = mii_read_register(port_num, 28);
 
-	if(val_out&0x0001)
+	if(val_out&0x0001)	// also when not read (-1): a failed read is not a lost link
 		return 1;
 	else
 		return 0;

@@ -71,17 +71,17 @@ int main(void)
 		health_buf_log(20480, 262144, 153600, 2, &ro);
 	assert(log_calls == 0);
 	/* bytes, as net_buf_stats gives them: 128 clusters of 2048 bytes */
-	ro = (struct wifi_ui_reorder){ 3, 253, 12, 0 };
+	ro = (struct wifi_ui_reorder){ 3, 253, 12, 0, 2500, 4 };
 	health_buf_log(24576, 262144, 194560, 7, &ro);
-	assert(log_calls == 1 && !strcmp(log_last, "health: net buffers 24/256 KB, peak 190 KB, 7 times full; reorder 3 held, 253 free, 12 timed out, uplink BA no\n"));
+	assert(log_calls == 1 && !strcmp(log_last, "health: net buffers 24/256 KB, peak 190 KB, 7 times full; reorder 3 held, 253 free, 12 timed out, uplink BA no; ra0 rx dropped 2500, 4 stations\n"));
 	ro.uplink_ba = 1;
 	for (b.next = 0; b.next < 2 * BUF_LOG_ROUNDS; b.next++)
 		health_buf_log(20480, 262144, 194560, 7, &ro);
-	assert(log_calls == 3 && strstr(log_last, "uplink BA yes\n"));
+	assert(log_calls == 3 && strstr(log_last, "uplink BA yes; "));
 	ro.uplink_ba = -1;
 	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
 		health_buf_log(20480, 262144, 194560, 7, &ro);
-	assert(log_calls == 4 && strstr(log_last, "uplink BA -\n"));
+	assert(log_calls == 4 && strstr(log_last, "uplink BA -; "));
 	puts("PASS: network buffer peak and drop events, periodic log line");
 	return 0;
 }

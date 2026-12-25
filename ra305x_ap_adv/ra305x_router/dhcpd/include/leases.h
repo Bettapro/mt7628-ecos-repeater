@@ -59,6 +59,10 @@ int fix_lease_error(void);
 
 /* the saved dynamic leases share the settings' flash window */
 #define DHCPD_SAVED_LEASES      64
+/* Bytes of the settings list the saved leases may take. The list is larger than the settings
+ * window in flash (CFG_OBJ_SIZE, CFG_FLSH_CONF_SZ): the leases stay in that difference, so
+ * they never make a setting that fits in flash be refused as "list full" */
+#define DHCPD_SAVED_BYTES       5632
 
 void DHCPD_WriteDynLeases(void);
 void DHCPD_LoadDynLeases(void);

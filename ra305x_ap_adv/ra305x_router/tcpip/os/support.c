@@ -1166,18 +1166,24 @@ static void _show_hwaddr(const char *name, pr_fun *pr)
 	}
 }
 
+/* if_indextoname() knows nothing of an interface without a link address (wg0) */
+static void
+_ifp_name(struct ifnet *ifp, char *name, int len)
+{
+	memset(name, 0, len);
+	if_indextoname(ifp->if_index, name, len);
+	if (!name[0])
+		diag_snprintf(name, len, "%s%d", ifp->if_name, ifp->if_unit);
+	name[len - 1] = '\0';
+}
+
 static void
 _show_ifp(struct ifnet *ifp, pr_fun *pr)
 {
 	struct ifaddr *ifa;
 	char name[64], addr[64], netmask[64], broadcast[64];
 
-	memset(name , 0, sizeof (name));
-	if_indextoname(ifp->if_index, name, 64);
-	if (strlen(name) <64)
-		name[strlen(name)]= '\0';
-	else
-		name[sizeof (name)-1]='\0';
+	_ifp_name(ifp, name, sizeof (name));
 
 	TAILQ_FOREACH(ifa, &ifp->if_addrlist, ifa_list) {
 		//if (ifa->ifa_addr->sa_family != AF_LINK) 
@@ -1274,7 +1280,7 @@ _dumpentry(struct radix_node *rn, void *vw)
 	if ((rt->rt_flags & RTF_MODIFIED)) *cp++ = 'M';
         *cp = '\0';
         (*pr)("%-8s ", addr);  // Flags
-        if_indextoname(rt->rt_ifp->if_index, addr, 64);
+        _ifp_name(rt->rt_ifp, addr, sizeof(addr));
         (*pr)("%-8s ", addr);
         (*pr)("\n");
     }
@@ -1314,8 +1320,7 @@ show_network_interface(pr_fun *pr, char * intf)
 
     cyg_scheduler_lock();
     for (ifp = ifnet.tqh_first; ifp; ifp = ifp->if_link.tqe_next) {
-	memset(name, 0, 64);
-	if_indextoname(ifp->if_index, name, 64);
+	_ifp_name(ifp, name, sizeof(name));
 	if (name != NULL)	
 		if ((intf == NULL) || (intf && (!strcmp(intf, name))))
 			_show_ifp(ifp, pr);

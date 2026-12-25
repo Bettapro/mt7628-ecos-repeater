@@ -87,7 +87,7 @@ static int CFG_get_strn(int id, char *val, int sz)
 	snprintf(val, sz, "%s", cfg[id]);
 	return 0;
 }
-static void CFG_set(int id, const char *val) { strcpy(cfg[id], val); }
+static int CFG_set(int id, const char *val) { strcpy(cfg[id], val); return 1; }
 static void CFG_del(int id) { cfg[id][0] = '\0'; }
 static void CFG_commit(int event) { (void)event; }
 static void diag_printf(const char *fmt, ...) { (void)fmt; }
