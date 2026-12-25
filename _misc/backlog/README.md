@@ -1,10 +1,10 @@
 # Open items (backlog)
 
-Updated 25/12/2026: 3.6.26 released (in flash on the test unit only); 3.6.25 installed on one production unit. 34 open items.
+Updated 25/12/2026: 3.6.27 built and noted; 3.6.26 released; 3.6.25 installed on one production unit. 31 open items: no development is pending, what is left are tests and observations.
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 141. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 144. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
@@ -31,18 +31,15 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BN108](BN108.md) | WireGuard WSS mode: the watchdog is not reached while DNS fails | Light | P2 | to test |
 | [BN109](BN109.md) | WireGuard UDP: the peer name is resolved once per boot | Light | P2 | to test |
 | [BN113](BN113.md) | Router modes: the management page answers at the WAN address | Light | P2 | to test |
-| [BN115](BN115.md) | Repeater mode: no ping to the upstream LAN from a WireGuard network | Light | P4 | to test |
 | [BN128](BN128.md) | Saved DHCP leases can fill the settings window in router mode | Light | P3 | to test |
-| [BN131](BN131.md) | WireGuard: the wg0 interface can be attached twice | Light | P4 | to test |
-| [BS137](BS137.md) | Static routes are lost when a settings file is restored (3.6.27) | Light | P1 | to do |
-| [BS140](BS140.md) | Small corrections found during the 3.6.25 and 3.6.26 work | Light | P3 | to do |
-| [IS141](IS141.md) | Doubts to verify: power-save answers and restart record | Light | P4 | to do |
+| [BS140](BS140.md) | Small corrections found during the 3.6.25 and 3.6.26 work | Light | P3 | to test |
+| [IS141](IS141.md) | Doubts to verify: power-save answers and restart record | Light | P4 | to test |
 | [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 | to test |
 | [EG062](EG062.md) | Group member restart (owner request 10/12/2026): a member... | Medium | P3 | to test |
 | [BS065](BS065.md) | Network buffers event is blind to peaks: `health_resources`... | Medium | P2 | to test |
-| [EN136](EN136.md) | Custom DNS per NAT network | Medium | P4 | to do |
-| [BN138](BN138.md) | WireGuard does not start without the network time | Medium | P2 | to do |
+| [EN136](EN136.md) | Custom DNS per NAT network | Medium | P4 | to test |
 | [EU067](EU067.md) | Repeater name (owner request 10/12/2026, accepted as... | Page (UI) | P2 | to test |
-| [BU139](BU139.md) | An old open page can overwrite newer settings | Page (UI) | P3 | to do |
-| [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing | Wi-Fi behaviour | P1 | to do |
+| [BU139](BU139.md) | An old open page can overwrite newer settings | Page (UI) | P3 | to test |
+| [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing | Wi-Fi behaviour | P1 | observe |
+| [BW144](BW144.md) | Repeater entry of the unit got no answer from the main router (trigger unknown) | Wi-Fi behaviour | P2 | observe |
 | [EW081](EW081.md) | After an uplink drop all AP clients are disassociated and... | Wi-Fi behaviour | P2 | to test |
