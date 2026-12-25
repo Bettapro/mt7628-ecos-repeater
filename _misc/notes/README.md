@@ -84,6 +84,7 @@ Publishing a version adds `_misc/notes/<version>.md` and one row here.
 | [3.6.23](3.6.23.md) | 18/12/2026 | power-save queue hardening in the Wi-Fi driver, per-client speed limit on the NAT networks (built, not tried on the device) |
 | [3.6.24](3.6.24.md) | 23/12/2026 | variable power-save queue, web server and Telnet hardening, checked settings restore, DHCP address ranges |
 | [3.6.25](3.6.25.md) | 24/12/2026 | 3.6.25 (24/12/2026): uplink fixes, devices list per network, WireGuard, DHCP and power-save recovery, group restarts |
+| [3.6.26](3.6.26.md) | 24/12/2026 | 3.6.26 (24/12/2026): NAT, bridge and Wi-Fi driver fixes, port forwarding from WireGuard and other NAT networks, forms on demand |
 
 ## Sections not tied to a version
 

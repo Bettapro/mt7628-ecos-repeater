@@ -1,10 +1,10 @@
 # Open items (backlog)
 
-Updated 23/12/2026: 3.6.24 released, installed on the test unit and on one production unit; backlog reduced by owner decision (items dropped, merged or closed without a device test).
+Updated 25/12/2026: 3.6.26 released (in flash on the test unit only); 3.6.25 installed on one production unit. 34 open items.
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 135. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 141. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. Review reports of 07/12/2026 (critical review, reviews of patches 0030-0032) were in the work folder of that session; their open points are copied here.
 
@@ -18,7 +18,6 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BS101](BS101.md) | Telnet and log leftovers of the console review | Light | P4 | to test |
 | [BS017](BS017.md) | From the survey: `sched_net_apply` without a lock between... | Light | P2 | to test |
 | [VN018](VN018.md) | Tests still to do on the device: B8/B9 (a drop rule on an... | Light | P3 | to test |
-| [EN024](EN024.md) | DHCP of the NAT networks is not configurable... | Light | P3 | partly done |
 | [EU025](EU025.md) | Page layout: the "Who may connect" part of the "Client... | Light | P3 | to test |
 | [EG027](EG027.md) | Cards managed by the group (member device): today a yellow... | Light | P3 | to test |
 | [BU030](BU030.md) | Interface counters leave out the NAT networks (seen on... | Light | P2 | to test |
@@ -35,11 +34,15 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BN115](BN115.md) | Repeater mode: no ping to the upstream LAN from a WireGuard network | Light | P4 | to test |
 | [BN128](BN128.md) | Saved DHCP leases can fill the settings window in router mode | Light | P3 | to test |
 | [BN131](BN131.md) | WireGuard: the wg0 interface can be attached twice | Light | P4 | to test |
-| [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 | to do |
-| [EG062](EG062.md) | Group member restart (owner request 10/12/2026): a member... | Medium | P3 | to do |
+| [BS137](BS137.md) | Static routes are lost when a settings file is restored (3.6.27) | Light | P1 | to do |
+| [BS140](BS140.md) | Small corrections found during the 3.6.25 and 3.6.26 work | Light | P3 | to do |
+| [IS141](IS141.md) | Doubts to verify: power-save answers and restart record | Light | P4 | to do |
+| [EN061](EN061.md) | Devices list, settings per network in one entry (owner... | Medium | P3 | to test |
+| [EG062](EG062.md) | Group member restart (owner request 10/12/2026): a member... | Medium | P3 | to test |
 | [BS065](BS065.md) | Network buffers event is blind to peaks: `health_resources`... | Medium | P2 | to test |
+| [EN136](EN136.md) | Custom DNS per NAT network | Medium | P4 | to do |
+| [BN138](BN138.md) | WireGuard does not start without the network time | Medium | P2 | to do |
 | [EU067](EU067.md) | Repeater name (owner request 10/12/2026, accepted as... | Page (UI) | P2 | to test |
-| [EU097](EU097.md) | Graphic state of networks that are off in the traffic table | Page (UI) | P4 | to test |
-| [EU135](EU135.md) | One dialog for every confirmation and prompt of the page | Page (UI) | P3 | to do |
+| [BU139](BU139.md) | An old open page can overwrite newer settings | Page (UI) | P3 | to do |
 | [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing | Wi-Fi behaviour | P1 | to do |
 | [EW081](EW081.md) | After an uplink drop all AP clients are disassociated and... | Wi-Fi behaviour | P2 | to test |
