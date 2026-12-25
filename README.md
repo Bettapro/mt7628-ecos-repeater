@@ -12,16 +12,17 @@ Based on the MediaTek/Ralink eCos SDK published as `icplus/mtk7628_eCos`.
 - **Rescue address**: `192.168.11.1/24` is always added to the LAN. If no DHCP
   lease arrives in ~2 minutes it becomes the primary address, so a PC with a
   static `192.168.11.x` on the cable can always reach the device.
-- **Reset button** (GPIO45, active low): short press reboots; hold > 3.2 s and
+- **Reset button** (GPIO45, active low): short press reboots; hold 5 s or more and
   release restores factory defaults *and saves them to flash*.
-- Factory defaults: bridged AP, DHCP client, no DHCP server, WPA2 (`88888888`).
+- Factory defaults: Ethernet router mode, open network `Extender-<Wi-Fi MAC>` at
+  `192.168.11.1/24` with DHCP server, no admin password, Telnet off.
 - English web UI for AP / repeater setup, `/llms.txt`.
 - `ramboot` CLI command: download a uImage by TFTP and boot it from RAM, or
   install it to the firmware partition only (`ramboot install <tftp-ip> <file> CONFIRM-FLASH`).
   U-Boot, its environment, the config sector and the Wi-Fi calibration are never touched.
 - Hardware watchdog kept alive; a test image that hangs falls back to the flash image.
 
-## LV-WR01M support and improvements (patches 0001-0010, version 3.4.x)
+## LV-WR01M support and improvements (since version 3.2.0)
 
 Developed and tested on an **LV-WR01M-V1.1** repeater (MT7628KN, 8 MB RAM,
 GigaDevice GD25Q16C 2 MB flash, reset button on GPIO38). The original HX7628_L2
@@ -131,6 +132,8 @@ From a running build: `python3 tools/ramboot_client.py <device-ip> <tftp-ip> eCo
 Always test in RAM before installing.
 
 ## Default credentials
-Web and telnet: `admin` / `admin`. Change them.
+None: after a factory reset the web page has no password and the Wi-Fi network is
+open. Set an admin password (user `admin`) and a Wi-Fi password at once. Telnet
+stays closed until both are set.
 
 No warranty. Keep a full flash backup before installing anything.

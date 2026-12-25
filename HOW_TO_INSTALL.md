@@ -14,14 +14,18 @@ Total time: about 45 minutes, 15 of them for the backup.
 
 | File | Purpose |
 |---|---|
-| `_misc/release/eCos_LV-WR01M_v18.img` | firmware to install (the version installed and verified on the first device) |
+| `_misc/release/eCos_LV-WR01M_<version>.img` | firmware to install: the latest published version (see below) |
 | `_misc/release/stock_zxrouter_2.1.2.121.img` | original firmware, to go back |
-| `_misc/release/SHA256SUMS.txt` | hashes of the two images |
+| `_misc/release/SHA256SUMS.txt` | hashes of the images |
 | `_misc/tools/dump.py` | flash backup over the serial port |
 | `_misc/tools/verify_backup.py` | backup check |
 | `_misc/tools/tftpd.py` | read-only TFTP server |
 | `_misc/tools/ramtest2.py` | starts the firmware from RAM through U-Boot |
 | `_misc/tools/sercmd.py` | sends a command over the serial port |
+
+`<version>` stands for the latest published version, for example `3.6.26`: replace it in every command below. The published versions are listed in [_misc/notes/](_misc/notes/README.md). Before choosing one, read "Before installing" and "Verification" in its notes: they say what was tried on a device and what was not.
+
+If `_misc/release/` is not on your PC, download `eCos_LV-WR01M_<version>.img` and `SHA256SUMS.txt` from the GitHub release `v<version>` of this repository and put them in that folder. Do not take the `HX7628_L2` image: it is for another board. The GitHub image is a separate build, so its hash differs from the local one: check each image against the `SHA256SUMS.txt` that comes with it. The original firmware is not in the GitHub releases.
 
 The scripts use port **COM5**. If your adapter has another number, change `"COM5"` at the top of each script.
 
@@ -87,10 +91,10 @@ Leave the server running. The first time, Windows may ask whether to allow Pytho
 In a second terminal:
 
 ```bash
-python _misc/tools/ramtest2.py _misc/release/eCos_LV-WR01M_v18.img 192.168.11.100 192.168.11.20 _misc/build/ramtest.log 200
+python _misc/tools/ramtest2.py _misc/release/eCos_LV-WR01M_<version>.img 192.168.11.100 192.168.11.20 _misc/build/ramtest.log 200
 ```
 
-When the script prints `Spegni e riaccendi il ripetitore...` ("power cycle the repeater"), unplug the power and plug it back in.
+When the script prints `Power cycle the repeater...`, unplug the power and plug it back in.
 The script enters the U-Boot CLI by itself, loads the image at `0x804FFFC0` and starts it with `go 0x80500000`.
 
 Why not menu option 1 or `bootm`: when starting from RAM, this U-Boot **does not copy** the image to its run address and jumps into stale data. The firmware hangs without any message.
@@ -104,7 +108,7 @@ flash: GD25Q16C
 reset key init====icplus
 ```
 
-The firmware finds no DHCP server. After about 2 minutes it switches to the rescue address **192.168.11.1**.
+The firmware finds no DHCP server and answers at the rescue address **192.168.11.1** (at once by default; the first versions waited about 2 minutes).
 Open http://192.168.11.1 and check that the page works. If it asks for credentials, they are those of the original web page; usually `admin` / `admin`.
 
 Note: on first start the new firmware rewrites the configuration sector (0x30000). This is normal, and the original is in the backup.
@@ -114,7 +118,7 @@ Note: on first start the new firmware rewrites the configuration sector (0x30000
 Over the serial port, with the new firmware running from RAM:
 
 ```bash
-python _misc/tools/sercmd.py "ramboot install-check 192.168.11.100 eCos_LV-WR01M_v18.img" 30
+python _misc/tools/sercmd.py "ramboot install-check 192.168.11.100 eCos_LV-WR01M_<version>.img" 30
 ```
 
 It must answer `image validated` and `boot/config/calibration preserved`.
@@ -134,7 +138,7 @@ They must match. If they do not, **stop**.
 ## 7. Install to flash
 
 ```bash
-python _misc/tools/sercmd.py "ramboot install 192.168.11.100 eCos_LV-WR01M_v18.img CONFIRM-FLASH" 240
+python _misc/tools/sercmd.py "ramboot install 192.168.11.100 eCos_LV-WR01M_<version>.img CONFIRM-FLASH" 240
 ```
 
 It writes only the firmware partition (from 0x50000 to about 0x110000) and reads it back. **Do not cut the power** while writing, which takes a few minutes and shows a row of dots. Then check:
@@ -156,7 +160,7 @@ Instead of step 7 you can use the web page, section **Firmware update** (Check â
 - On the Status tab check the "Connection to the main router" box: if the signal is "weak" or worse, move the repeater closer.
 - Choose the **Wi-Fi region**, for example Italy, and the **Time zone**, for example Rome with automatic summer time.
 - Configure the network to repeat in the Uplink card.
-- Factory defaults (button held for more than about 3 seconds): open network "Extender-<MAC>", no admin password, Telnet off, IP 192.168.11.1.
+- Factory defaults (button held for 5 seconds or more, then released): open network "Extender-<MAC>", no admin password, Telnet off, IP 192.168.11.1.
 
 ## Going back to the original firmware
 
