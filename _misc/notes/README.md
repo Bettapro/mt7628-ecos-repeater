@@ -89,6 +89,7 @@ Publishing a version adds `_misc/notes/<version>.md` and one row here.
 | [3.6.29](3.6.29.md) | 26/12/2026 | 3.6.29: saved Wi-Fi password and QR code of the networks, dates in the events, rx dropped counter, backlog closed |
 | [3.6.30](3.6.30.md) | 26/12/2026 | 3.6.30: Wi-Fi clients of the whole group, read-only API tokens, QR code button in the header |
 | [3.6.31](3.6.31.md) | 26/12/2026 | 3.6.31: interfaces table on a phone, refresh on return to the Status tab |
+| [3.6.32](3.6.32.md) | 26/12/2026 | blocked Wi-Fi transmission, checks on received frames, watchdog during an install |
 
 ## Sections not tied to a version
 
