@@ -920,6 +920,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const before = box(); assert(before[0] && before[1] === 'false');
     await f.els['net2-qr'].listeners.click(); await tick();
     assert('open' in f.els['qr-dlg'].attrs); assert.deepStrictEqual(box(), before);
+    f.els['qr-close'].listeners.click();
   }
   /* May reach: only the active networks, live SSID, plain words; a hidden network keeps its box but is not saved */
   {
@@ -3450,6 +3451,69 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   console.log('PASS: channel occupancy, port forwarding, static routes and LED cards (night setting, LED functions)');
   console.log('PASS: Group tab (group.js loaded with the tab, banners and save confirmation on a member, role, passphrase shown, generated, copied and checked, what the controller shares and a member accepts, state, devices heard with their data and commands)');
   console.log('PASS: status rendering, mode, scan parsing and selection, tabs and collapsible panes (defaults, remembered state, links, attention, validation), client limits, Internet (cable/Wi-Fi) and networks (NAT/bridge) setup, admin, WireGuard and startup script validation, POST fields, system actions');
+  /* "Whole group" in the Wi-Fi clients card */
+  {
+    const tick = () => new Promise(r => setImmediate(r)), flush = async () => { for (let i = 0; i < 4; i++) await tick(); };
+    const mem = init => { const kept = Object.assign({}, init); return {kept, getItem: k => k in kept ? kept[k] : null, setItem: (k, v) => { kept[k] = String(v); }}; };
+    const sta = (mac, more) => Object.assign({mac, network: 1, ssid: 'Home', ip: '', name: '', rssi: -50, connected: 61, idle: 0, tx: 0, rx: 0, tx_total: 0, rx_total: 0}, more);
+    const here = sta('02:11:00:00:00:01', {name: 'laptop'}), moved = sta('02:11:00:00:00:02', {name: 'phone'});
+    const far = (mac, node, more) => Object.assign({mac, node, self: false, network: 2, ssid: 'Guest', ip: '192.168.20.9', name: '', rssi: -60, connected: 620, idle: 3}, more);
+    const self = {name: 'repeater-a', mac: '02:00:00:00:00:01', self: true, state: 'ok', age: 0};
+    const peer = (name, n, state) => ({name, mac: '02:00:00:00:00:0' + n, self: false, state, age: 4});
+    const answer = {error: '', group: true, complete: true, nodes: [self, peer('repeater-b', 2, 'ok')], clients: [
+      {mac: here.mac, node: self.mac, self: true}, far(moved.mac.toUpperCase(), '02:00:00:00:00:02', {name: 'phone'}),
+      far('02:11:00:00:00:03', '02:00:00:00:00:02', {name: '<img src=x onerror=alert(1)>', ssid: '<b>Guest</b>'})]};
+    const o = {json: {'/clients.html': () => ({clients: [here, moved]}), '/group_clients.html': () => o.group()}, group: () => answer};
+    const member = Object.assign({}, base, {group_role: 'controller'});
+    const load = async f => { f.els['refresh-now'].listeners.click(); await flush(); };
+    const flip = async (f, on) => { const box = f.els['cl-group']; box.checked = on; box.listeners.change.call(box); await flush(); };
+    const rows = f => f.els['cl-list'].children;
+    const text = e => e.textContent + (e.children || []).map(text).join('|');
+    const asked = f => f.calls.filter(c => c.url.startsWith('/group_clients.html')).length;
+
+    let f = await fixture(Object.assign({}, base, {group_role: 'off'}), Object.assign({storage: mem({clGroup: '1'})}, o));
+    await load(f);
+    assert(f.els['cl-group-row'].hidden && f.els['cl-group-note'].hidden, 'no switch outside a group');
+    assert.strictEqual(asked(f), 0, 'and no new request');
+    assert.strictEqual(rows(f).length, 2); assert.strictEqual(f.els['h-clients'].textContent, 'Wi-Fi clients (2)');
+    assert(!text(rows(f)[0]).includes('this device'));
+
+    const st = mem({});
+    f = await fixture(member, Object.assign({storage: st}, o)); await load(f);
+    assert(!f.els['cl-group-row'].hidden && !f.els['cl-group'].checked, 'off the first time');
+    assert.strictEqual(asked(f), 0);
+    await flip(f, true);
+    assert.strictEqual(st.kept.clGroup, '1');
+    assert.strictEqual(asked(f), 1);
+    assert.strictEqual(rows(f).length, 3, 'a client the group moved is not listed twice');
+    assert.deepStrictEqual(rows(f).map(r => r.className || ''), ['', 'remote', 'remote']);
+    assert(text(rows(f)[0]).includes('this device') && text(rows(f)[1]).includes('on repeater-b') && text(rows(f)[1]).includes(moved.mac.toUpperCase()));
+    assert(text(rows(f)[2]).includes('<img src=x onerror=alert(1)>') && text(rows(f)[2]).includes('<b>Guest</b>'), 'as text');
+    assert(!/innerHTML[^;]*(c\.|r\.on|\.name|ssid)/.test(code), 'no text of a peer goes through innerHTML');
+    assert.strictEqual(rows(f)[1].children[6].children.length, 0, 'no actions on a remote row');
+    assert.strictEqual(f.els['h-clients'].textContent, 'Wi-Fi clients (1 here, 3 in the group)');
+    assert(f.els['cl-group-note'].hidden);
+    await flip(f, false);
+    assert.strictEqual(st.kept.clGroup, '0'); assert.strictEqual(rows(f).length, 2); assert.strictEqual(f.els['h-clients'].textContent, 'Wi-Fi clients (2)');
+
+    f = await fixture(member, Object.assign({storage: mem({clGroup: '1'})}, o));
+    assert(f.els['cl-group'].checked, 'the choice is remembered');
+    o.group = () => Object.assign({}, answer, {nodes: [self, peer('repeater-b', 2, 'stale'), peer('repeater-c', 3, 'no_data')]});
+    await load(f);
+    assert.strictEqual(f.els['cl-group-note'].textContent, 'repeater-b: client list out of date. repeater-c: client list not available.');
+    assert(!f.els['cl-group-note'].hidden);
+    assert.strictEqual(rows(f).length, 3, 'a stale device does not take a client that is here');
+    for (const failing of [() => { throw new Error('timeout'); }, () => ({error: 'busy'})]) {
+      o.group = failing; await load(f);
+      assert.strictEqual(rows(f).length, 2, 'the local clients stay'); assert(/only this device/.test(f.els['cl-group-note'].textContent) && !f.els['cl-group-note'].hidden);
+      assert.strictEqual(f.els['h-clients'].textContent, 'Wi-Fi clients (2)');
+    }
+    f = await fixture(member, Object.assign({}, o, {storage: {getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }}}));
+    o.group = () => answer; await flip(f, true); await load(f);
+    assert.strictEqual(rows(f).length, 3, 'works without storage');
+  }
+  console.log('PASS: Whole group switch (hidden outside a group, off at first, remembered, remote rows, moved client, warnings, failed request)');
+
   /* API tokens in System */
   {
     const tick = () => new Promise(r => setImmediate(r)), flush = async () => { for (let i = 0; i < 6; i++) await tick(); };

@@ -39,4 +39,6 @@ assert(html.slice(0, html.indexOf('</head>')).includes('<link rel="alternate" ty
 assert(!/<footer|Instructions for agents:/.test(html) && !/footer/.test(css), 'no footer line');
 assert(/\.side #subtitle\{order:9;margin:auto 0 0;/.test(m[1]), 'firmware details at the bottom of the sidebar');
 assert(/\.side header h1\{[^}]*overflow-wrap:anywhere/.test(m[1]), 'a long device name wraps, the sidebar does not widen');
+/* phone: the client cards fit the screen, without the minimum width of the scrolling tables */
+assert(/@media \(max-width:760px\)\{[^@]*#cl-table\{min-width:0\}/.test(css), 'client cards no wider than a phone');
 console.log('ui_layout_test: PASS');

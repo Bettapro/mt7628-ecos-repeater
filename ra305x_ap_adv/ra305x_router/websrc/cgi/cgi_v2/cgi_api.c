@@ -9737,6 +9737,50 @@ void CGI_group_state(http_req *req)
     free(buf);
 }
 
+/* GET /group_clients.html: the Wi-Fi clients of every device of the group, or of this one alone
+ * while the group is off (init/group.c). Also open to a read-only token. */
+void CGI_group_clients(http_req *req)
+{
+    struct group_snapshot *s;
+    int i;
+
+    if (req->method != METHOD_GET) { WEB_printf(req, "{\"error\":\"GET required\"}"); return; }
+    s = group_snapshot_get();
+    if (!s) { WEB_printf(req, "{\"error\":\"insufficient memory\"}"); return; }
+    WEB_printf(req, "{\"error\":\"\",\"group\":%s,\"complete\":%s,\"nodes\":[",
+        s->active ? "true" : "false", s->complete ? "true" : "false");
+    for (i = 0; i < s->n_nodes; i++) {
+        const struct group_node *d = &s->node[i];
+
+        WEB_printf(req, "%s{\"name\":", i ? "," : "");
+        wifi_ui_json(req, d->name);
+        /* age: -1 while no list was ever received from the node */
+        WEB_printf(req, ",\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"self\":%s,\"state\":\"%s\",\"age\":%ld}",
+            d->mac[0], d->mac[1], d->mac[2], d->mac[3], d->mac[4], d->mac[5], d->self ? "true" : "false",
+            d->state == GROUP_NODE_OK ? "ok" : d->state == GROUP_NODE_STALE ? "stale" : "no_data", d->age);
+    }
+    WEB_printf(req, "],\"clients\":[");
+    for (i = 0; i < s->n_clients; i++) {
+        const struct group_view_client *c = &s->client[i];
+        const unsigned char *node = s->node[c->node].mac;
+        char ipbuf[16];
+        struct in_addr a;
+
+        ipbuf[0] = '\0';
+        memcpy(&a.s_addr, c->ip, 4);
+        if (a.s_addr) strcpy(ipbuf, inet_ntoa(a));
+        WEB_printf(req, "%s{\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"node\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"self\":%s,\"network\":%d,\"ssid\":",
+            i ? "," : "", c->mac[0], c->mac[1], c->mac[2], c->mac[3], c->mac[4], c->mac[5],
+            node[0], node[1], node[2], node[3], node[4], node[5], c->self ? "true" : "false", c->net);
+        wifi_ui_json(req, c->ssid);
+        WEB_printf(req, ",\"ip\":\"%s\",\"name\":", ipbuf);
+        wifi_ui_json(req, c->name);
+        WEB_printf(req, ",\"rssi\":%d,\"connected\":%u,\"idle\":%u}", c->rssi, c->connected, c->idle);
+    }
+    WEB_printf(req, "]}");
+    group_snapshot_free(s);
+}
+
 /* Group settings written by one request: the old values are kept so that a failure further on
  * puts them all back (as CGI_wifi_apply does). Values are at most 96 characters (SET, ACCEPT). */
 #define GROUP_UNDO_MAX 10

@@ -14,6 +14,12 @@
  *                 categories and networks, flags, uplink signal and rate, Wi-Fi clients,
  *                 channel, CPU, free memory, MAC of a member with a command waiting);
  *                 the associated data are the magic, the id and the salt
+ *   client list   UDP broadcast as above, "LVGC" | group id (8) | nonce (12) |
+ *                 sealed(type 1, version 1, part, parts, MAC, boot id, sequence, challenge,
+ *                 counts; echoed challenges; SSIDs; up to 16 client records), in 1 or 2
+ *                 datagrams; the associated data are the first 24 bytes. A list is taken
+ *                 only if it echoes a recent challenge of the receiver, so a recorded one
+ *                 cannot be replayed; older firmware drops the datagrams
  *   transfer      the member connects to the controller's TCP port GROUP_PORT and sends
  *                 "LVG3" | group id | 2 | nonce_m (16) | MAC (6); the controller answers
  *                 "LVG3" | group id | nonce | length | sealed(generation | command | package),
@@ -55,6 +61,9 @@
 #include <cyg/infra/diag.h>
 #include <cfg_def.h>
 #include <cfg_id.h>
+#include <cyg/io/eth/eth_drv.h>
+#include <cyg/io/eth/netdev.h>
+#include <wifi_clients.h>
 #include <sys_status.h>
 #include <version.h>
 #include "crypto_ecos.h"
@@ -82,6 +91,7 @@ int ioctl(int, unsigned long, ...);
 
 static const unsigned char grp_magic[4] = { 'L', 'V', 'G', '3' };
 static const unsigned char grp_magic_v2[4] = { 'L', 'V', 'G', '2' };
+static const unsigned char grp_magic_cl[4] = { 'L', 'V', 'G', 'C' };
 
 /* by bit; bit 5 (0x20) is unused since the DHCP reservations joined "clients" */
 static const char *const grp_cat_names[] = { "wifi", "clients", "fw", "time", "admin", "", "maint" };
@@ -1061,6 +1071,325 @@ int group_announce_open(const unsigned char key[32], const unsigned char gid[8],
 	return 0;
 }
 
+/* ---- Wi-Fi client lists of the group (format and functions: group.h) ---- */
+#define GRP_CL_FIX	32	/* sealed header */
+#define GRP_CL_ECHO	(6 + GROUP_CL_CHAL_LEN)
+#define GRP_CL_SSIDS	(GROUP_NET_MAX * 32)
+#define GRP_CL_REC	50	/* MAC 6, network 1, signal 1, IP 4, connected 4, idle 2, name 32 */
+typedef char grp_cl_size[(GROUP_CL_HDR + GRP_CL_FIX + GROUP_CL_PEERS * GRP_CL_ECHO + GRP_CL_SSIDS
+			  + GROUP_CL_PART * GRP_CL_REC + 16 == GROUP_CL_LEN_MAX) ? 1 : -1];
+typedef char grp_cl_peers[(GROUP_CL_PEERS == GROUP_PEERS) ? 1 : -1];
+
+int group_clients_parts(int n)
+{
+	return n > GROUP_CL_PART ? 2 : 1;
+}
+
+/* records of one part of a list of total clients */
+static int grp_cl_count(int total, int part)
+{
+	if (part)
+		return total - GROUP_CL_PART;
+	return total > GROUP_CL_PART ? GROUP_CL_PART : total;
+}
+
+int group_clients_seal(const unsigned char key[32], const unsigned char gid[8], const unsigned char nonce[12],
+		       const struct group_chead *h, const struct group_list *l, int part, unsigned char *out)
+{
+	unsigned char *pl = out + GROUP_CL_HDR, *p;
+	int i, n, len;
+
+	if (l->n < 0 || l->n > GROUP_CL_MAX || part < 0 || part >= group_clients_parts(l->n)
+	    || h->n_echo < 0 || h->n_echo > GROUP_CL_PEERS)
+		return -1;
+	n = grp_cl_count(l->n, part);
+	for (i = 0; i < n; i++)
+		if (l->client[part * GROUP_CL_PART + i].net < 1 || l->client[part * GROUP_CL_PART + i].net > GROUP_NET_MAX)
+			return -1;
+	len = GRP_CL_FIX + h->n_echo * GRP_CL_ECHO + GRP_CL_SSIDS + n * GRP_CL_REC;
+	memcpy(out, grp_magic_cl, 4);
+	memcpy(out + 4, gid, 8);
+	memcpy(out + 12, nonce, 12);
+	memset(pl, 0, len);
+	pl[0] = 1;
+	pl[1] = 1;
+	pl[2] = (unsigned char)part;
+	pl[3] = (unsigned char)group_clients_parts(l->n);
+	memcpy(pl + 4, h->mac, 6);
+	put32(pl + 10, h->boot);
+	put32(pl + 14, h->seq);
+	memcpy(pl + 18, h->challenge, GROUP_CL_CHAL_LEN);
+	pl[26] = (unsigned char)h->n_echo;
+	pl[27] = (unsigned char)l->n;
+	pl[28] = (unsigned char)n;
+	p = pl + GRP_CL_FIX;
+	for (i = 0; i < h->n_echo; i++, p += GRP_CL_ECHO) {
+		memcpy(p, h->echo[i].mac, 6);
+		memcpy(p + 6, h->echo[i].challenge, GROUP_CL_CHAL_LEN);
+	}
+	for (i = 0; i < GROUP_NET_MAX; i++, p += 32)
+		strncpy((char *)p, l->ssid[i], 32);
+	for (i = 0; i < n; i++, p += GRP_CL_REC) {
+		const struct group_client *c = &l->client[part * GROUP_CL_PART + i];
+
+		memcpy(p, c->mac, 6);
+		p[6] = c->net;
+		p[7] = (unsigned char)c->rssi;
+		memcpy(p + 8, c->ip, 4);
+		put32(p + 12, c->connected);
+		put16(p + 16, c->idle);
+		strncpy((char *)p + 18, c->name, 32);
+	}
+	aead_seal(pl, key, nonce, out, GROUP_CL_HDR, pl, len);
+	return GROUP_CL_HDR + len + 16;
+}
+
+int group_clients_open(const unsigned char key[32], const unsigned char gid[8], unsigned char *in, int n,
+		       struct group_cmsg *m)
+{
+	unsigned char *pl = in + GROUP_CL_HDR, *p;
+	int i, len = n - GROUP_CL_HDR - 16;
+
+	if (n < GROUP_CL_HDR + GRP_CL_FIX + GRP_CL_SSIDS + 16 || n > GROUP_CL_LEN_MAX
+	    || memcmp(in, grp_magic_cl, 4) || memcmp(in + 4, gid, 8))
+		return -1;
+	if (aead_open(pl, key, in + 12, in, GROUP_CL_HDR, pl, len + 16))
+		return -1;
+	/* sealed by a holder of the key, still every count is checked against the length */
+	if (pl[0] != 1 || pl[1] != 1 || pl[26] > GROUP_CL_PEERS || pl[27] > GROUP_CL_MAX
+	    || pl[3] != group_clients_parts(pl[27]) || pl[2] >= pl[3] || pl[28] != grp_cl_count(pl[27], pl[2])
+	    || len != GRP_CL_FIX + pl[26] * GRP_CL_ECHO + GRP_CL_SSIDS + pl[28] * GRP_CL_REC)
+		return -1;
+	p = pl + GRP_CL_FIX + pl[26] * GRP_CL_ECHO + GRP_CL_SSIDS;
+	for (i = 0; i < pl[28]; i++)
+		if (p[i * GRP_CL_REC + 6] < 1 || p[i * GRP_CL_REC + 6] > GROUP_NET_MAX)
+			return -1;
+	memset(m, 0, sizeof *m);
+	m->part = pl[2];
+	m->parts = pl[3];
+	memcpy(m->head.mac, pl + 4, 6);
+	m->head.boot = get32(pl + 10);
+	m->head.seq = get32(pl + 14);
+	memcpy(m->head.challenge, pl + 18, GROUP_CL_CHAL_LEN);
+	m->head.n_echo = pl[26];
+	m->total = pl[27];
+	m->n = pl[28];
+	p = pl + GRP_CL_FIX;
+	for (i = 0; i < m->head.n_echo; i++, p += GRP_CL_ECHO) {
+		memcpy(m->head.echo[i].mac, p, 6);
+		memcpy(m->head.echo[i].challenge, p + 6, GROUP_CL_CHAL_LEN);
+	}
+	/* the strings may fill their field: the 33rd byte stays zero */
+	for (i = 0; i < GROUP_NET_MAX; i++, p += 32)
+		memcpy(m->ssid[i], p, 32);
+	for (i = 0; i < m->n; i++, p += GRP_CL_REC) {
+		struct group_client *c = &m->client[i];
+
+		memcpy(c->mac, p, 6);
+		c->net = p[6];
+		c->rssi = (signed char)p[7];
+		memcpy(c->ip, p + 8, 4);
+		c->connected = (unsigned int)get32(p + 12);
+		c->idle = (unsigned short)get16(p + 16);
+		memcpy(c->name, p + 18, 32);
+	}
+	return 0;
+}
+
+void group_clients_challenge(struct group_cstate *st, const unsigned char rnd[GROUP_CL_CHAL_LEN])
+{
+	memcpy(st->own[st->own_pos], rnd, GROUP_CL_CHAL_LEN);
+	st->own_pos = (st->own_pos + 1) % GROUP_CL_CHALS;
+	if (st->n_own < GROUP_CL_CHALS)
+		st->n_own++;
+}
+
+void group_clients_echo(const struct group_cstate *st, long now, struct group_chead *h)
+{
+	int i;
+
+	h->n_echo = 0;
+	for (i = 0; i < GROUP_CL_PEERS; i++) {
+		const struct group_cpeer *p = &st->peer[i];
+
+		if (!p->used || now - p->heard > GROUP_CL_AGE_S)
+			continue;
+		memcpy(h->echo[h->n_echo].mac, p->mac, 6);
+		memcpy(h->echo[h->n_echo].challenge, p->challenge, GROUP_CL_CHAL_LEN);
+		h->n_echo++;
+	}
+}
+
+static const struct group_cpeer *grp_cl_find(const struct group_cstate *st, const unsigned char mac[6])
+{
+	int i;
+
+	for (i = 0; i < GROUP_CL_PEERS; i++)
+		if (st->peer[i].used && !memcmp(st->peer[i].mac, mac, 6))
+			return &st->peer[i];
+	return NULL;
+}
+
+/* the entry of this node, else a free one, else the one silent longest */
+static struct group_cpeer *grp_cl_slot(struct group_cstate *st, const unsigned char mac[6])
+{
+	struct group_cpeer *p = (struct group_cpeer *)grp_cl_find(st, mac);
+	int i;
+
+	if (p)
+		return p;
+	p = &st->peer[0];
+	for (i = 0; i < GROUP_CL_PEERS && p->used; i++)
+		if (!st->peer[i].used || st->peer[i].heard < p->heard)
+			p = &st->peer[i];
+	free(p->list);
+	free(p->pend);
+	memset(p, 0, sizeof *p);
+	memcpy(p->mac, mac, 6);
+	p->used = 1;
+	return p;
+}
+
+/* does the sender answer one of the own recent challenges? */
+static int grp_cl_answers(const struct group_cstate *st, const struct group_chead *h, const unsigned char own_mac[6])
+{
+	int i, k;
+
+	for (i = 0; i < h->n_echo; i++)
+		if (!memcmp(h->echo[i].mac, own_mac, 6))
+			for (k = 0; k < st->n_own; k++)
+				if (!memcmp(h->echo[i].challenge, st->own[k], GROUP_CL_CHAL_LEN))
+					return 1;
+	return 0;
+}
+
+int group_clients_rx(struct group_cstate *st, const struct group_cmsg *m, const unsigned char own_mac[6], long now)
+{
+	const struct group_chead *h = &m->head;
+	struct group_cpeer *p;
+	struct group_list *l;
+	long at = now ? now : 1;
+	int bit = 1 << m->part, same;
+
+	if (!memcmp(h->mac, own_mac, 6))
+		return -1;
+	p = grp_cl_slot(st, h->mac);
+	if (!grp_cl_answers(st, h, own_mac)) {
+		/* its challenge is echoed so that it can answer, unless the node is verified:
+		 * then a recorded message must not replace the challenge it waits for */
+		if (!p->verified || now - p->verified > GROUP_CL_AGE_S) {
+			memcpy(p->challenge, h->challenge, GROUP_CL_CHAL_LEN);
+			p->heard = at;
+		}
+		return 0;
+	}
+	same = p->verified && h->boot == p->boot && h->seq == p->seq;
+	if (p->verified && h->boot == p->boot && (h->seq < p->seq || (same && (p->got & bit))))
+		return -1;
+	if (same && m->parts == 2 && p->got && (!p->pend || p->pend->n != m->total))
+		return -1;
+	if (m->parts == 1) {
+		if (!p->list && !(p->list = (struct group_list *)malloc(sizeof *p->list)))
+			return -1;
+		l = p->list;
+	} else {
+		if (!p->pend && !(p->pend = (struct group_list *)malloc(sizeof *p->pend)))
+			return -1;
+		l = p->pend;
+	}
+	if (!same) {
+		p->boot = h->boot;
+		p->seq = h->seq;
+		p->got = 0;
+	}
+	p->got |= bit;
+	memcpy(p->challenge, h->challenge, GROUP_CL_CHAL_LEN);
+	p->heard = p->verified = at;
+	l->n = m->total;
+	memcpy(l->ssid, m->ssid, sizeof l->ssid);
+	memcpy(l->client + m->part * GROUP_CL_PART, m->client, m->n * sizeof m->client[0]);
+	if (m->parts == 2) {
+		if (p->got != 3)
+			return 0;
+		p->pend = p->list;	/* the old one is the next buffer */
+		p->list = l;
+	}
+	p->at = at;
+	return 1;
+}
+
+void group_clients_clear(struct group_cstate *st)
+{
+	int i;
+
+	for (i = 0; i < GROUP_CL_PEERS; i++) {
+		free(st->peer[i].list);
+		free(st->peer[i].pend);
+	}
+	memset(st, 0, sizeof *st);
+}
+
+int group_clients_node_state(const struct group_cstate *st, const unsigned char mac[6], long now)
+{
+	const struct group_cpeer *p = grp_cl_find(st, mac);
+
+	if (!p || !p->at)
+		return GROUP_NODE_NO_DATA;
+	return now - p->at <= GROUP_CL_AGE_S ? GROUP_NODE_OK : GROUP_NODE_STALE;
+}
+
+const struct group_list *group_clients_list(const struct group_cstate *st, const unsigned char mac[6], long now,
+					     long *age)
+{
+	const struct group_cpeer *p = grp_cl_find(st, mac);
+
+	if (group_clients_node_state(st, mac, now) != GROUP_NODE_OK)
+		return NULL;
+	*age = now > p->at ? now - p->at : 0;
+	return p->list;
+}
+
+int group_clients_complete(const struct group_cstate *st, const unsigned char (*macs)[6], int n, long now, long up,
+			   int have_key)
+{
+	int i;
+
+	if (!have_key || up < GROUP_CL_START_S)
+		return 0;
+	for (i = 0; i < n; i++)
+		if (group_clients_node_state(st, macs[i], now) != GROUP_NODE_OK)
+			return 0;
+	return 1;
+}
+
+/* since when the lists are exchanged with the group in reach (0: they are not): a Wi-Fi
+ * uplink that is down hides the other nodes, so the start period begins again after it */
+long group_clients_since(long since, long now, int wifi_uplink, int connected)
+{
+	if (wifi_uplink && !connected)
+		return 0;
+	return since ? since : now ? now : 1;
+}
+
+int group_clients_wins(const struct group_src *src, int n, int s, int i)
+{
+	const struct group_client *c = &src[s].list->client[i], *d;
+	unsigned long long mine = (unsigned long long)c->connected + src[s].age, other;
+	int t, k;
+
+	for (t = 0; t < n; t++)
+		for (k = 0; k < src[t].list->n; k++) {
+			d = &src[t].list->client[k];
+			if ((t == s && k == i) || memcmp(c->mac, d->mac, 6))
+				continue;
+			other = (unsigned long long)d->connected + src[t].age;
+			if (other < mine || (other == mine && (d->idle < c->idle
+							      || (d->idle == c->idle && (t < s || (t == s && k < i))))))
+				return 0;
+		}
+	return 1;
+}
+
 const char *group_peer_state(const struct group_announce *p, const unsigned char ctl_hash[16], const struct group_set *ctl_set)
 {
 	struct group_set acc, both;
@@ -1557,6 +1886,168 @@ static struct grp_peer *group_peer_controller(struct grp_peer tab[][GROUP_PATHS]
 	return best;
 }
 
+/* ---------------- the client lists of the group ---------------- */
+
+/* 1 if the datagram is a client list: it is not an announcement */
+static int grp_cl_is(const unsigned char *in, int n)
+{
+	return n >= 4 && !memcmp(in, grp_magic_cl, 4);
+}
+
+/* a client list from the LAN, taken only from a device whose announcement was heard; in is
+ * decrypted in place. The result of group_clients_rx, -1 for anything refused */
+static int grp_cl_heard(struct group_cstate *st, struct grp_peer tab[][GROUP_PATHS], const unsigned char key[32],
+			const unsigned char gid[8], unsigned char *in, int n, const unsigned char own_mac[6], long now)
+{
+	static struct group_cmsg m;	/* one caller, the group thread: not on its stack */
+
+	if (group_clients_open(key, gid, in, n, &m) || !group_peer_row(tab, m.head.mac))
+		return -1;
+	return group_clients_rx(st, &m, own_mac, now);
+}
+
+/* sends list l (h: mac, boot and seq set), every datagram with its own nonce; out takes
+ * GROUP_CL_LEN_MAX bytes. Nothing more is sent without random numbers */
+static void grp_cl_send(struct group_cstate *st, const unsigned char key[32], const unsigned char gid[8],
+			struct group_chead *h, const struct group_list *l, long now, long (*rnd)(void *, size_t),
+			void (*send)(void *, const unsigned char *, int), void *ctx, unsigned char *out)
+{
+	unsigned char nonce[12];
+	int part, n;
+
+	if (rnd(h->challenge, sizeof h->challenge) < 0)
+		return;
+	group_clients_challenge(st, h->challenge);
+	group_clients_echo(st, now, h);
+	for (part = 0; part < group_clients_parts(l->n); part++) {
+		if (rnd(nonce, sizeof nonce) < 0)
+			return;
+		n = group_clients_seal(key, gid, nonce, h, l, part, out);
+		if (n > 0)
+			send(ctx, out, n);
+	}
+}
+
+/* the snapshot for group_snapshot_get: local is this node's list; tab NULL while the group
+ * is not active; up: seconds the exchange runs with the group in reach */
+static struct group_snapshot *grp_cl_snapshot(const struct group_cstate *st, struct grp_peer tab[][GROUP_PATHS],
+					      const unsigned char own_mac[6], const char *own_name,
+					      const struct group_list *local, long now, long up, int off)
+{
+	struct group_node node[GROUP_NODE_MAX];
+	struct group_src src[GROUP_NODE_MAX];
+	int src_node[GROUP_NODE_MAX];
+	unsigned char macs[GROUP_PEERS][6];
+	struct group_snapshot *v;
+	int i, k, s, n_src = 1, n_peers = 0, count = 0, pass;
+
+	memset(node, 0, sizeof node);
+	snprintf(node[0].name, sizeof node[0].name, "%s", own_name);
+	memcpy(node[0].mac, own_mac, 6);
+	node[0].self = 1;
+	node[0].state = GROUP_NODE_OK;
+	src[0].list = local;
+	src[0].age = 0;
+	src_node[0] = 0;
+	for (i = 0; tab && i < GROUP_PEERS; i++) {
+		struct grp_peer *p = group_peer_best(tab[i], now);
+		struct group_node *d;
+		long last = 0;
+
+		for (k = 0; k < GROUP_PATHS; k++)
+			if (tab[i][k].seen > last)
+				last = tab[i][k].seen;
+		if (!p || now - last > GROUP_PEER_AGE_S * 4)
+			continue;
+		memcpy(macs[n_peers], p->a.mac, 6);
+		d = &node[++n_peers];
+		snprintf(d->name, sizeof d->name, "%.32s", p->a.name);
+	}
+	/* a node whose list arrives without announcements (a controller whose save fails
+	 * does not announce) is still known */
+	for (s = 0; tab && s < GROUP_CL_PEERS && n_peers < GROUP_PEERS; s++) {
+		const struct group_cpeer *c = &st->peer[s];
+
+		if (!c->used || !c->verified || now - c->verified > GROUP_PEER_AGE_S * 4)
+			continue;
+		for (i = 0; i < n_peers && memcmp(macs[i], c->mac, 6); i++)
+			;
+		if (i < n_peers)
+			continue;
+		memcpy(macs[n_peers], c->mac, 6);
+		n_peers++;
+		/* the name of its last announcement, if still in the table */
+		for (i = 0; i < GROUP_PEERS; i++)
+			for (k = 0; k < GROUP_PATHS; k++)
+				if (tab[i][k].seen && !memcmp(tab[i][k].a.mac, c->mac, 6))
+					snprintf(node[n_peers].name, sizeof node[0].name, "%.32s", tab[i][k].a.name);
+	}
+	for (i = 0; i < n_peers; i++) {
+		struct group_node *d = &node[i + 1];
+
+		memcpy(d->mac, macs[i], 6);
+		d->state = (unsigned char)group_clients_node_state(st, d->mac, now);
+		d->age = -1;
+		for (k = 0; k < GROUP_CL_PEERS; k++)
+			if (st->peer[k].used && st->peer[k].at && !memcmp(st->peer[k].mac, d->mac, 6))
+				d->age = now - st->peer[k].at;
+		src[n_src].list = group_clients_list(st, d->mac, now, &src[n_src].age);
+		if (src[n_src].list)
+			src_node[n_src++] = i + 1;
+	}
+
+	/* first pass: how many clients; second: fill the one block */
+	v = NULL;
+	for (pass = 0; pass < 2; pass++) {
+		int out = 0;
+
+		for (s = 0; s < n_src; s++)
+			for (i = 0; i < src[s].list->n; i++) {
+				const struct group_client *cl = &src[s].list->client[i];
+				struct group_view_client *o;
+
+				if (!group_clients_wins(src, n_src, s, i))
+					continue;
+				if (!v) {
+					count++;
+					continue;
+				}
+				o = &v->client[out++];
+				o->node = (unsigned char)src_node[s];
+				o->self = !s;
+				o->net = cl->net;
+				o->rssi = cl->rssi;
+				memcpy(o->mac, cl->mac, 6);
+				memcpy(o->ip, cl->ip, 4);
+				o->idle = cl->idle;
+				o->connected = cl->connected;
+				if (cl->net >= 1 && cl->net <= GROUP_NET_MAX)
+					snprintf(o->ssid, sizeof o->ssid, "%.32s", src[s].list->ssid[cl->net - 1]);
+				snprintf(o->name, sizeof o->name, "%.32s", cl->name);
+			}
+		if (!v) {
+			v = malloc(sizeof *v + count * sizeof *v->client);
+			if (!v)
+				return NULL;
+			memset(v, 0, sizeof *v + count * sizeof *v->client);
+			v->client = (struct group_view_client *)(v + 1);
+			v->n_clients = count;
+		}
+	}
+	v->active = tab != NULL;
+	/* with every row taken there may be more nodes than the table holds */
+	v->complete = tab ? n_peers < GROUP_PEERS
+		&& group_clients_complete(st, (const unsigned char (*)[6])macs, n_peers, now, up, 1) : off;
+	v->n_nodes = 1 + n_peers;
+	memcpy(v->node, node, sizeof node);
+	return v;
+}
+
+void group_snapshot_free(struct group_snapshot *s)
+{
+	free(s);
+}
+
 #ifndef GROUP_HOST_TEST
 /* ---------------- on the device ---------------- */
 
@@ -1587,6 +2078,11 @@ static unsigned char g_hash[16];	/* of the package this node's settings make now
 static unsigned char g_ctl_hash[16];	/* member: of the controller's package applied */
 static unsigned char g_ref[16];		/* member: g_hash right after that package was applied */
 static struct grp_peer g_peers[GROUP_PEERS][GROUP_PATHS];
+/* g_cl_mx: g_cl and g_peers, written by the group thread and read by group_snapshot_get */
+static struct group_cstate g_cl;
+static cyg_mutex_t g_cl_mx;
+static int g_cl_mx_ok;
+static long g_cl_since;			/* group_clients_since, 0: not yet */
 static struct group_cmd g_cmds[GROUP_PEERS];	/* controller: commands waiting for members */
 static int g_cmd_last = -1;
 static unsigned g_unsaved;		/* member: GROUP_C_* applied in RAM whose save failed */
@@ -1770,6 +2266,139 @@ static void grp_mac(unsigned char mac[6])
 		memcpy(mac, m, 6);
 	else
 		memset(mac, 0, 6);
+}
+
+static void grp_cl_lock(void)
+{
+	if (g_cl_mx_ok)
+		cyg_mutex_lock(&g_cl_mx);
+}
+
+static void grp_cl_unlock(void)
+{
+	if (g_cl_mx_ok)
+		cyg_mutex_unlock(&g_cl_mx);
+}
+
+/* the client lists of the other nodes are dropped and their memory freed */
+static void grp_cl_forget(void)
+{
+	grp_cl_lock();
+	group_clients_clear(&g_cl);
+	g_cl_since = 0;
+	grp_cl_unlock();
+}
+
+/* another role or key: the devices heard and their lists belong to the old one */
+static void grp_peers_forget(void)
+{
+	grp_cl_lock();
+	memset(g_peers, 0, sizeof g_peers);
+	grp_cl_unlock();
+	grp_cl_forget();
+}
+
+/* the Wi-Fi clients of this node, with name and IP as the clients page finds them; -1 if
+ * there is no memory */
+static int grp_cl_local(struct group_list *l)
+{
+	static const int ssid_ids[GROUP_NET_MAX] = { CFG_WLN_SSID1, CFG_WLN_SSID2, CFG_WLN_SSID3, CFG_WLN_SSID4,
+						     CFG_WLN_SSID5, CFG_WLN_SSID6, CFG_WLN_SSID7 };
+	extern void netarp_get_one_by_mac(unsigned int *adr, char *buf);
+	cyg_netdevtab_entry_t *t;
+	struct wifi_ui_client *c;
+	int i, n = 0;
+
+	memset(l, 0, sizeof *l);
+	c = malloc(sizeof(*c) * WIFI_UI_MAX_CLIENTS);
+	if (!c)
+		return -1;
+	for (t = &__NETDEVTAB__[0]; t != &__NETDEVTAB_END__; t++) {
+		struct eth_drv_sc *sc = (struct eth_drv_sc *)t->device_instance;
+		if (!strcmp(sc->dev_name, "ra0")) {
+			n = WIFI_UI_CLIENT_LIST ? wifi_ui_get_clients(sc, c, WIFI_UI_MAX_CLIENTS) : 0;
+			break;
+		}
+	}
+	for (i = 0; i < n && l->n < GROUP_CL_MAX; i++) {
+		struct group_client *o;
+		unsigned int ip = 0;
+		int net = c[i].apidx + 1;
+
+		if (net < 1 || net > GROUP_NET_MAX)
+			continue;
+		o = &l->client[l->n++];
+		memcpy(o->mac, c[i].mac, 6);
+		o->net = (unsigned char)net;
+		o->rssi = c[i].rssi;
+		o->connected = c[i].connected;
+		o->idle = (unsigned short)(c[i].idle > 65535 ? 65535 : c[i].idle);
+		if (!l->ssid[net - 1][0])
+			CFG_get_strn(ssid_ids[net - 1], l->ssid[net - 1], sizeof l->ssid[0]);
+		if ((dhcp_snoop_lookup(c[i].mac, &ip, o->name, sizeof o->name) || !ip) && WIFI_UI_ARP_LOOKUP) {
+			unsigned int arp_ip = 0;
+			char mac[6];
+
+			memcpy(mac, c[i].mac, 6);
+			netarp_get_one_by_mac(&arp_ip, mac);
+			if (arp_ip)
+				ip = arp_ip;
+		}
+		memcpy(o->ip, &ip, 4);	/* network byte order */
+	}
+	free(c);
+	return 0;
+}
+
+static long grp_cl_since(long now)
+{
+	extern int rt28xx_apcli_connected(struct eth_drv_sc *net_dev);
+	extern int rt28xx_apcli_auth_pending(struct eth_drv_sc *net_dev);
+	cyg_netdevtab_entry_t *t;
+	char v[8];
+	int wifi, up = 0;
+
+	v[0] = 0;
+	CFG_get_strn(CFG_WLN_ApCliEnable, v, sizeof v);
+	wifi = atoi(v) != 0;
+	for (t = &__NETDEVTAB__[0]; wifi && t != &__NETDEVTAB_END__; t++) {
+		struct eth_drv_sc *sc = (struct eth_drv_sc *)t->device_instance;
+
+		/* associated, and the keys exchanged */
+		if (!strcmp(sc->dev_name, "ra0"))
+			up = rt28xx_apcli_auth_pending(sc) <= 0 && rt28xx_apcli_connected(sc) == 1;
+	}
+	return group_clients_since(g_cl_since, now, wifi, up);
+}
+
+struct group_snapshot *group_snapshot_get(void)
+{
+	struct group_list *local = malloc(sizeof *local);
+	struct group_snapshot *v;
+	unsigned char mac[6];
+	char name[33], role[32];
+	long now, since;
+	int active, off;
+
+	if (!local || grp_cl_local(local)) {
+		free(local);
+		return NULL;
+	}
+	grp_mac(mac);
+	name[0] = 0;
+	CFG_get_strn(CFG_SYS_MDNS_NAME, name, sizeof name);
+	/* the configured role: g_role is not loaded if the thread could not start */
+	role[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_ROLE, role, sizeof role);
+	off = !role[0] || !strcmp(role, "off");
+	grp_cl_lock();
+	active = g_started && g_role != GROUP_ROLE_OFF && g_have_key;
+	now = grp_now();
+	since = grp_cl_since(now);
+	v = grp_cl_snapshot(&g_cl, active ? g_peers : NULL, mac, name, local, now, since ? now - since : 0, off);
+	grp_cl_unlock();
+	free(local);
+	return v;
 }
 
 static void grp_load_cfg(void)
@@ -2085,7 +2714,7 @@ static void grp_key_store(const unsigned char key[32], const unsigned char salt[
 	group_cfg_unlock();
 	wipe(kh, sizeof kh);
 	grp_load_cfg();
-	memset(g_peers, 0, sizeof g_peers);
+	grp_peers_forget();
 	g_other_at = 0;
 }
 
@@ -2310,13 +2939,67 @@ static void grp_heard(const unsigned char *in, int n, unsigned long ip)
 	grp_mac(mac);
 	if (!memcmp(a.mac, mac, 6))
 		return;		/* our own broadcast */
+	grp_cl_lock();
 	group_peer_heard(g_peers, &a, ip, now, &joined);
+	grp_cl_unlock();
 	if (joined) {
 		char who[GROUP_LOG_LABEL];
 
 		group_log_label(a.name, a.mac, who, sizeof who);
 		diag_printf("group: %s %s joined\n", a.role == GROUP_ROLE_CONTROLLER ? "controller" : "member", who);
 	}
+}
+
+static void grp_cl_sendto(void *ctx, const unsigned char *out, int n)
+{
+	struct sockaddr_in to;
+
+	memset(&to, 0, sizeof to);
+	to.sin_len = sizeof to;
+	to.sin_family = AF_INET;
+	to.sin_port = htons(GROUP_PORT);
+	to.sin_addr.s_addr = SYS_lan_brstip ? SYS_lan_brstip : INADDR_BROADCAST;
+	sendto(*(int *)ctx, out, n, 0, (struct sockaddr *)&to, sizeof to);
+}
+
+/* the list of this node to the group, also with no client and while paused */
+static void grp_cl_announce(int s, long now)
+{
+	static unsigned char boot[4];
+	static int have_boot;
+	static unsigned long seq;
+	struct group_chead h;
+	struct {
+		struct group_list list;
+		unsigned char out[GROUP_CL_LEN_MAX];
+	} *b;
+
+	if (!have_boot) {
+		if (x_getrandom(boot, sizeof boot) < 0)
+			return;
+		have_boot = 1;
+	}
+	b = malloc(sizeof *b);
+	if (b && !grp_cl_local(&b->list)) {
+		memset(&h, 0, sizeof h);
+		grp_mac(h.mac);
+		h.boot = get32(boot);
+		h.seq = seq++;
+		grp_cl_send(&g_cl, g_key, g_gid, &h, &b->list, now, x_getrandom, grp_cl_sendto, &s, b->out);
+	}
+	free(b);
+}
+
+static void grp_cl_input(unsigned char *in, int n)
+{
+	unsigned char mac[6];
+
+	if (!g_have_key)
+		return;
+	grp_mac(mac);
+	grp_cl_lock();
+	grp_cl_heard(&g_cl, g_peers, g_key, g_gid, in, n, mac, grp_now());
+	grp_cl_unlock();
 }
 
 static struct grp_peer *grp_controller(int *count)
@@ -2947,10 +3630,11 @@ static void grp_entropy_time(void)
 
 static void group_thread(cyg_addrword_t arg)
 {
-	static unsigned char in[GROUP_ANN_LEN + 8];
+	static unsigned char in[GROUP_CL_LEN_MAX + 8];	/* the longest datagram: a client list */
 	char *buf = NULL;	/* package and transfer buffer, only while a role is set */
 	int us = -1, ts = -1;
 	long last_cfg = -1000, last_ann = -1000, last_pull = -1000;
+	long last_cl = -1000;
 	int pull_fails = 0;	/* failed fetches in a row (group_retry_wait) */
 	(void)arg;
 
@@ -2979,7 +3663,8 @@ static void group_thread(cyg_addrword_t arg)
 			grp_load_cfg();
 			grp_restart_option();
 			if (was != g_role) {
-				memset(g_peers, 0, sizeof g_peers);
+				grp_peers_forget();
+				last_cl = -1000;
 				g_have_wifi_ref = 0;
 				cyg_scheduler_lock();
 				memset(g_cmds, 0, sizeof g_cmds);
@@ -2998,6 +3683,7 @@ static void group_thread(cyg_addrword_t arg)
 		if (grp_pass_tick(now)) {	/* the key changed */
 			refresh = 1;
 			last_ann = -1000;
+			last_cl = -1000;
 			last_pull = -1000;
 			pull_fails = 0;
 		}
@@ -3018,6 +3704,7 @@ static void group_thread(cyg_addrword_t arg)
 			if (us >= 0) { close(us); us = -1; }
 			if (ts >= 0) { close(ts); ts = -1; }
 			if (buf) { free(buf); buf = NULL; }
+			grp_cl_forget();
 			g_state = g_role == GROUP_ROLE_OFF ? "off" : "no group passphrase";
 			cyg_thread_delay(g_ident_until ? 50 : 100);
 			continue;
@@ -3041,6 +3728,12 @@ static void group_thread(cyg_addrword_t arg)
 			grp_announce(us);
 			last_ann = now;
 		}
+		if (g_have_key)
+			g_cl_since = grp_cl_since(now);
+		if (g_have_key && now - last_cl >= GROUP_ANNOUNCE_S) {
+			grp_cl_announce(us, now);
+			last_cl = now;
+		}
 		FD_ZERO(&r);
 		FD_SET(us, &r);
 		maxfd = us;
@@ -3058,8 +3751,12 @@ static void group_thread(cyg_addrword_t arg)
 				int n = recvfrom(us, in, sizeof in, 0, (struct sockaddr *)&from, &fl);
 				if (n > 0)
 					grp_entropy_time();
-				if (n > 0 && grp_on_lan(from.sin_addr.s_addr))
-					grp_heard(in, n, from.sin_addr.s_addr);
+				if (n > 0 && grp_on_lan(from.sin_addr.s_addr)) {
+					if (grp_cl_is(in, n))
+						grp_cl_input(in, n);
+					else
+						grp_heard(in, n, from.sin_addr.s_addr);
+				}
 			}
 			if (ts >= 0 && FD_ISSET(ts, &r)) {
 				grp_entropy_time();
@@ -3131,6 +3828,10 @@ void group_start(void)
 
 	if (g_started)
 		return;
+	if (!g_cl_mx_ok) {	/* at boot, also without a role: the snapshot locks it */
+		cyg_mutex_init(&g_cl_mx);
+		g_cl_mx_ok = 1;
+	}
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_ROLE, v, sizeof v);
 	if (!v[0] || !strcmp(v, "off"))

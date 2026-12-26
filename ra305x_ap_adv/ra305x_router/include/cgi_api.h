@@ -650,6 +650,7 @@ extern void CGI_config_restore(http_req *req);
 extern void CGI_log_view(http_req *req);
 extern void CGI_device_state(http_req *req);
 extern void CGI_wifi_clients(http_req *req);
+extern void CGI_group_clients(http_req *req);
 extern void CGI_firmware_apply(http_req *req);
 extern void CGI_fw_rules(http_req *req);
 extern void CGI_fw_apply(http_req *req);
@@ -675,6 +676,7 @@ extern void CGI_token_apply(http_req *req);
 #define CGI_LOG_VIEW() CGI_log_view(req)
 #define CGI_DEVICE_STATE() CGI_device_state(req)
 #define CGI_WIFI_CLIENTS() CGI_wifi_clients(req)
+#define CGI_GROUP_CLIENTS() CGI_group_clients(req)
 #define CGI_FIRMWARE_APPLY() CGI_firmware_apply(req)
 #define CGI_FW_RULES() CGI_fw_rules(req)
 #define CGI_FW_APPLY() CGI_fw_apply(req)

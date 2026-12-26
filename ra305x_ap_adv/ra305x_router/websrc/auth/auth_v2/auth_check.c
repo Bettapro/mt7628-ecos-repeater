@@ -284,7 +284,7 @@ int auth_check( http_req *req)
 			return HTTP_UNAUTHORIZED;
 		}
 		if (req->method != METHOD_GET ||
-			strcmp(req->file, "clients.html"))
+			(strcmp(req->file, "clients.html") && strcmp(req->file, "group_clients.html")))
 			return HTTP_FORBIDDEN;
 		return 0;
 	}

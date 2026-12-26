@@ -105,11 +105,14 @@ meter{width:140px;height:14px;vertical-align:middle}
 #cl-table td.c-btn{width:1%;min-width:170px}.acts{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}.acts button.mini{margin:0}
 .rate-line{display:block;font-size:.88rem;font-weight:600;line-height:1.35;white-space:nowrap}
 .rate-sub{display:block;font-size:.75rem;color:var(--muted);line-height:1.3;margin-bottom:3px}
+#cl-group-row{min-height:44px;width:fit-content;margin:4px 0;cursor:pointer}#cl-group-row[hidden]{display:none}
+#cl-table td.c-dev{overflow-wrap:anywhere}#cl-table .sub.where{font-family:inherit}
 #token-list{list-style:none;margin:0;padding:0}#token-list li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)}#token-list span{min-width:0;overflow-wrap:anywhere}#token-list button{margin:0;flex:none}
 #token-value{user-select:all}#token code{overflow-wrap:anywhere}#token-create:disabled{cursor:not-allowed}
 @media (max-width:760px){
 #cl-table thead{display:none}
 #cl-table,#cl-table tbody{display:block}
+#cl-table{min-width:0}	/* not the 560px of the other scrolling tables */
 /* phone: one card per client; badge, device and signal on top, then rate on the left and
  * activity and connection time on the right, buttons side by side at the bottom */
 #cl-table tr{display:grid;grid-template-columns:auto 1fr 1fr auto;gap:8px 12px;align-items:start;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0}
@@ -119,7 +122,12 @@ meter{width:140px;height:14px;vertical-align:middle}
 #cl-table td.c-btn{grid-column:1/-1;grid-row:4;width:auto}
 #cl-table td.c-rate::before,#cl-table td.c-act::before,#cl-table td.c-conn::before{content:attr(data-label);display:block;font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
 #cl-table td.c-btn{text-align:left}#cl-table .acts{justify-content:flex-start}
+/* a client of another device has no traffic nor actions: its name and device take the whole width */
+#cl-table tr.remote td.c-rate,#cl-table tr.remote td.c-act,#cl-table tr.remote td.c-btn{display:none}
+#cl-table tr.remote td.c-sig{grid-column:3/5;justify-self:end}#cl-table tr.remote td.c-dev{grid-column:1/-1;grid-row:2}#cl-table tr.remote td.c-conn{grid-column:1/-1;grid-row:3}
 }
+/* narrower phones: the device takes a line of its own, so name, address and MAC are not broken up */
+@media (max-width:560px){#cl-table td.c-dev{grid-column:1/-1;grid-row:2}#cl-table td.c-rate{grid-row:3/5}#cl-table td.c-act{grid-row:3}#cl-table td.c-conn{grid-row:4}#cl-table td.c-btn{grid-row:5}}
 #dv-list tr{cursor:default}#dv-list td{vertical-align:middle}#dv-list input:not([type=checkbox]),#dv-list select{padding:5px 8px;min-width:7em}#dv-list .check{margin:0}.dv-line{display:grid;grid-template-columns:6em 9em minmax(0,1fr);gap:6px 10px;align-items:center;margin:4px 0}.dv-line small{margin:0}.dv-line>input{max-width:13em}.dv-line .warn-text,.dv-line>button{grid-column:2/-1;justify-self:start}.dv-line .field-err{grid-column:1/-1}
 .add-form .net-hd{padding:12px 14px}#dv-new .dv-line{grid-template-columns:minmax(0,14em) 9em minmax(0,1fr);margin:10px 0}#dv-new .dv-line>span{font-weight:600;overflow-wrap:anywhere}@media (max-width:560px){#dv-new .dv-line{grid-template-columns:1fr 1fr}#dv-new .dv-line>span{grid-column:1/-1}}
 #dv-list td.dv-nets{white-space:nowrap}#dv-list td.dv-nets .check{display:inline-flex;margin:0 8px 0 0;font-weight:400}

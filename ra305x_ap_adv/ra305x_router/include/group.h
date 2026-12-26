@@ -153,6 +153,147 @@ int group_announce_open(const unsigned char key[32], const unsigned char gid[8],
 /* an LVG2 announcement: the old protocol, which is not spoken any more (nothing else is said of it) */
 int group_is_v2_announce(const unsigned char *in, int n);
 
+/* Wi-Fi client list of a node (UDP broadcast to the LAN, same port and key as the
+ * announcement, its own magic):
+ * "LVGC" | group id (8) | nonce (12) | sealed(header, echo, SSIDs, client records) + tag (16);
+ * the associated data are the first 24 bytes. A list of more than GROUP_CL_PART clients
+ * travels as 2 datagrams with the same boot id and sequence number. */
+#define GROUP_CL_MAX		32	/* clients of one node */
+#define GROUP_CL_PART		16	/* client records in one datagram */
+#define GROUP_CL_PEERS		8	/* nodes whose list is kept */
+#define GROUP_CL_CHALS		3	/* own challenges still accepted in an echo */
+#define GROUP_CL_CHAL_LEN	8
+#define GROUP_CL_AGE_S		35	/* a list not renewed for this long is stale */
+#define GROUP_CL_START_S	30	/* the group list is not complete before this */
+#define GROUP_CL_HDR		24
+#define GROUP_CL_LEN_MAX	1208	/* largest datagram */
+struct group_client {
+	unsigned char mac[6];
+	unsigned char net;		/* Wi-Fi network 1..7 */
+	signed char rssi;		/* dBm, 0 if unknown */
+	unsigned char ip[4];		/* network byte order, zero if unknown */
+	unsigned int connected;		/* seconds since association */
+	unsigned short idle;		/* seconds without data traffic */
+	char name[33];
+};
+struct group_list {
+	char ssid[GROUP_NET_MAX][33];	/* [net - 1] */
+	int n;				/* clients used */
+	struct group_client client[GROUP_CL_MAX];
+};
+struct group_chead {
+	unsigned char mac[6];		/* sender */
+	unsigned long boot;		/* random, new at every boot */
+	unsigned long seq;		/* one more at every send, the same for both parts */
+	unsigned char challenge[GROUP_CL_CHAL_LEN];
+	int n_echo;			/* challenges heard from the peers, sent back to them */
+	struct {
+		unsigned char mac[6];
+		unsigned char challenge[GROUP_CL_CHAL_LEN];
+	} echo[GROUP_CL_PEERS];
+};
+/* one opened datagram */
+struct group_cmsg {
+	struct group_chead head;
+	int part, parts, total;		/* total: clients of the whole list */
+	int n;				/* records in this part */
+	char ssid[GROUP_NET_MAX][33];
+	struct group_client client[GROUP_CL_PART];
+};
+struct group_cpeer {
+	unsigned char mac[6];
+	unsigned char used;
+	unsigned char got;		/* parts received of boot/seq */
+	unsigned char challenge[GROUP_CL_CHAL_LEN];	/* to echo */
+	long heard;			/* when that challenge arrived */
+	long verified;			/* last message answering a challenge of ours, 0: never */
+	long at;			/* when list became visible, 0: never */
+	unsigned long boot, seq;
+	struct group_list *list;	/* last complete list */
+	struct group_list *pend;	/* a list in 2 parts being received */
+};
+/* all zero is the initial state */
+struct group_cstate {
+	unsigned char own[GROUP_CL_CHALS][GROUP_CL_CHAL_LEN];
+	int n_own, own_pos;
+	struct group_cpeer peer[GROUP_CL_PEERS];
+};
+/* datagrams needed for n clients */
+int group_clients_parts(int n);
+/* seals part 0.. of list l into out (GROUP_CL_LEN_MAX bytes) and returns its length, or -1
+ * for bad input. Every datagram needs a fresh random nonce, the second part too. */
+int group_clients_seal(const unsigned char key[32], const unsigned char gid[8], const unsigned char nonce[12],
+		       const struct group_chead *h, const struct group_list *l, int part, unsigned char *out);
+/* checks and opens a datagram; it is decrypted in place, so in is changed. 0 or -1 */
+int group_clients_open(const unsigned char key[32], const unsigned char gid[8], unsigned char *in, int n,
+		       struct group_cmsg *m);
+/* before each send: rnd becomes the newest own challenge */
+void group_clients_challenge(struct group_cstate *st, const unsigned char rnd[GROUP_CL_CHAL_LEN]);
+/* fills n_echo and echo of h with the challenges of the peers heard recently */
+void group_clients_echo(const struct group_cstate *st, long now, struct group_chead *h);
+/* an opened datagram, from a node the caller knows as a member (announcement heard): 1 the
+ * list of that node was renewed, 0 noted only (not yet verified, or a part is missing),
+ * -1 ignored (own, replayed, inconsistent, no memory) */
+int group_clients_rx(struct group_cstate *st, const struct group_cmsg *m, const unsigned char own_mac[6], long now);
+/* frees the lists and forgets everything, own challenges included */
+void group_clients_clear(struct group_cstate *st);
+
+#define GROUP_NODE_NO_DATA	0	/* no list ever (older firmware, or just started) */
+#define GROUP_NODE_STALE	1	/* the last list expired */
+#define GROUP_NODE_OK		2
+int group_clients_node_state(const struct group_cstate *st, const unsigned char mac[6], long now);
+/* the list of a node if it is still valid, else NULL; *age in seconds */
+const struct group_list *group_clients_list(const struct group_cstate *st, const unsigned char mac[6], long now,
+					     long *age);
+/* 1 if "not in any list" means "not connected to the group": the key is there, the exchange
+ * runs since GROUP_CL_START_S (up: seconds) and every node in macs (those announced in the
+ * last 4 * GROUP_CL_AGE_S seconds) has a valid list */
+int group_clients_complete(const struct group_cstate *st, const unsigned char (*macs)[6], int n, long now, long up,
+			   int have_key);
+long group_clients_since(long since, long now, int wifi_uplink, int connected);
+/* a list taken into the union, with the seconds since it was received (own list: 0) */
+struct group_src {
+	const struct group_list *list;
+	long age;
+};
+/* 1 if client i of src[s] is the entry to show for its MAC: over all the lists the latest
+ * association wins (connected + age), then the least idle, then the first one */
+int group_clients_wins(const struct group_src *src, int n, int s, int i);
+
+/* The nodes of the group and their clients at one moment, for the web server.
+ * node[0] is this node, the only one while the group is not active. A client appears once. */
+#define GROUP_NODE_MAX	(1 + GROUP_CL_PEERS)
+struct group_node {
+	char name[33];			/* not sanitized, like SSID and client names: escape them */
+	unsigned char mac[6];
+	unsigned char self;
+	unsigned char state;		/* GROUP_NODE_NO_DATA, STALE or OK */
+	long age;			/* seconds since its list, 0: this node, -1: no list ever */
+};
+struct group_view_client {
+	unsigned char node;		/* index in node[] */
+	unsigned char self;		/* 1: connected to this node */
+	unsigned char net;		/* Wi-Fi network 1..7 */
+	signed char rssi;		/* dBm, 0 if unknown */
+	unsigned char mac[6];
+	unsigned char ip[4];		/* network byte order, zero if unknown */
+	unsigned short idle;		/* seconds */
+	unsigned int connected;		/* seconds */
+	char ssid[33];
+	char name[33];
+};
+struct group_snapshot {
+	int active;			/* a role and a key: the lists are exchanged */
+	int complete;			/* a client that is in no list is not connected to the group (also: no role) */
+	int n_nodes;
+	struct group_node node[GROUP_NODE_MAX];
+	int n_clients;
+	struct group_view_client *client;	/* in the same block */
+};
+/* NULL if there is no memory (never partial data); release with group_snapshot_free */
+struct group_snapshot *group_snapshot_get(void);
+void group_snapshot_free(struct group_snapshot *s);
+
 /* state of a member as the controller sees it: "in sync", "in sync (partial)", "paused",
  * "changed here", "error" or "waiting" */
 const char *group_peer_state(const struct group_announce *p, const unsigned char ctl_hash[16], const struct group_set *ctl_set);

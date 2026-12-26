@@ -1528,6 +1528,7 @@ GRP_PANES.forEach(function (k) {
   });
 });
 function grpBanners() {
+  clGroupShow();
   var now = state.group_role === 'member' && state.group_managed || '';
   if (now !== grpOpenFor) { grpOpen = {}; grpOpenFor = now; }
   var member = state.group_role === 'member' && !!state.group_managed, g = grpParse(member ? state.group_managed : '');
@@ -1619,30 +1620,108 @@ function clFlush() { if (clLate && !clHover && !tableInUse($('cl-list'))) clShow
 $('cl-list').addEventListener('pointerenter', function (e) { clHover = e.pointerType !== 'touch'; });
 $('cl-list').addEventListener('pointerleave', function () { clHover = false; clFlush(); });
 $('cl-list').addEventListener('focusout', function () { setTimeout(clFlush, 0); });	/* after the focus has moved */
+/* "Whole group" (GET /group_clients.html): a choice of this browser only, off until it is made.
+ * clAsked: the view of the last load, null before the first one */
+var clGroupOn = false, clAsked = null;
+try { clGroupOn = localStorage.getItem('clGroup') === '1'; } catch (e) {}
+function clInGroup() { return state.group_role === 'controller' || state.group_role === 'member'; }
+function clWhole() { return clGroupOn && clInGroup(); }
+function clGroupShow() {
+  $('cl-group-row').hidden = !clInGroup();
+  $('cl-group').checked = clGroupOn;
+  if (!clWhole()) $('cl-group-note').hidden = true;
+  if (clAsked !== null && clAsked !== clWhole()) clLoad();
+}
+$('cl-group').addEventListener('change', function () {
+  clGroupOn = !!this.checked;
+  try { localStorage.setItem('clGroup', clGroupOn ? '1' : '0'); } catch (e) {}
+  clGroupShow();
+});
+/* The clients of the other devices. moved: those still in the local list (the driver keeps a
+ * client that left for some minutes) that the group gives to another device */
+function clRemote(g, list) {
+  var nodes = {}, here = {}, own = {}, seen = {}, out = {rows: [], moved: {}};
+  if (!g) return out;
+  g.nodes.forEach(function (n) { nodes[String(n.mac).toLowerCase()] = n; });
+  list.forEach(function (c) { here[c.mac.toLowerCase()] = true; });
+  g.clients.forEach(function (c) { if (c.self) own[c.mac.toLowerCase()] = true; });
+  g.clients.forEach(function (c) {
+    var mac = c.mac.toLowerCase(), node = nodes[String(c.node).toLowerCase()] || {};
+    if (c.self || own[mac] || seen[mac]) return;
+    if (here[mac]) {
+      if (node.state !== 'ok') return;
+      out.moved[mac] = true;
+    }
+    seen[mac] = true;
+    out.rows.push({c: c, on: node.name || c.node});
+  });
+  return out;
+}
+function clGroupWarn(g) {
+  var out = [];
+  if (!g) out.push('Could not read the client list of the group: only this device is shown.');
+  else {
+    g.nodes.forEach(function (n) {
+      if (!n.self && n.state !== 'ok') out.push((n.name || n.mac) + (n.state === 'stale' ? ': client list out of date.' : ': client list not available.'));
+    });
+    if (g.complete === false && !out.length) out.push('Some devices of the group may be missing.');
+  }
+  return out.join(' ');
+}
+var CL_WIFI_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9a14 14 0 0 1 19 0M6 12.5a9 9 0 0 1 12 0M9.5 16a4 4 0 0 1 5 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19" r="1.6" fill="currentColor"/></svg>';
+/* the first cells of a row, local or remote: network, device, signal */
+function clRowStart(tr, c, shown) {
+  /* Network: badge with the network name, like the OpenWrt station list */
+  var tdNet = clCell(tr, ''), badge = document.createElement('div'), nm = document.createElement('span'), nn = document.createElement('small');
+  tdNet.className = 'c-net'; tdNet.setAttribute('data-label', 'Network');
+  badge.className = 'netbadge';
+  badge.innerHTML = CL_WIFI_SVG;
+  nm.textContent = c.ssid || ('Network ' + c.network); nn.textContent = 'network ' + c.network;
+  badge.appendChild(nm); badge.appendChild(nn); tdNet.appendChild(badge);
+  /* Device: name, IP, MAC */
+  var tdDev = clCell(tr, shown || c.ip || 'Unknown device', (shown && c.ip ? c.ip + ' · ' : '') + c.mac);
+  tdDev.className = 'c-dev'; tdDev.setAttribute('data-label', 'Device');
+  /* Signal: box with bars, dBm and a word */
+  var tdSig = clCell(tr, ''), box = document.createElement('div');
+  clSignal(box, c.rssi); box.className = 'sigbox'; tdSig.appendChild(box);
+  tdSig.className = 'c-sig'; tdSig.setAttribute('data-label', 'Signal');
+  return tdDev;
+}
+function clWhere(td, text) {
+  var s = document.createElement('span'); s.className = 'sub where'; s.textContent = text; td.appendChild(s);
+}
+function clRemoteRow(r) {
+  var c = r.c, tr = document.createElement('tr');
+  tr.className = 'remote';
+  clWhere(clRowStart(tr, c, dvSaved(c.mac).name || c.name), 'on ' + r.on);
+  [['c-rate', 'Speed now', '–'], ['c-act', 'Traffic total', '–'], ['c-conn', 'Connected', clDuration(c.connected)], ['right c-btn', 'Actions', '–']].forEach(function (x) {
+    var td = clCell(tr, x[2]); td.className = x[0]; td.setAttribute('data-label', x[1]);
+  });
+  return tr;
+}
 function clLoad(periodic) {
   if (restarting) return Promise.resolve();
-  return fetch('/clients.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(4000)}).then(function (r) { return r.json(); }).then(function (d) {
+  var whole = clWhole();
+  clAsked = whole;
+  function get(url) {
+    return fetch(url + '?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(4000)}).then(function (r) { return r.json(); });
+  }
+  var local = get('/clients.html'), group = !whole ? null : get('/group_clients.html').then(function (g) {
+    return !g.error && g.nodes && g.clients ? g : null;
+  }).then(null, function () { return null; });
+  return Promise.all([local, group]).then(function (res) {
+    if (whole !== clWhole()) return;	/* the view changed meanwhile: another load is on its way */
+    var d = res[0], g = res[1];
     var t = Date.now(), list = d.clients || [], target = document.createElement('tbody');
-    if (!list.length) {
+    var remote = clRemote(g, list), mine = list.filter(function (c) { return !remote.moved[c.mac.toLowerCase()]; });
+    if (!mine.length && !remote.rows.length) {
       var tr0 = document.createElement('tr'); clCell(tr0, 'No Wi-Fi clients connected.').colSpan = 7; target.appendChild(tr0);
     }
-    list.forEach(function (c) {
+    mine.forEach(function (c) {
       var tr = document.createElement('tr'), old = clPrev && clPrev.c[c.mac], dt = clPrev ? (t - clPrev.t) / 1000 : 0;
-      /* Network: badge with the network name, like the OpenWrt station list */
-      var tdNet = clCell(tr, ''), badge = document.createElement('div'), nm = document.createElement('span'), nn = document.createElement('small');
-      tdNet.className = 'c-net'; tdNet.setAttribute('data-label', 'Network');
-      badge.className = 'netbadge';
-      badge.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 9a14 14 0 0 1 19 0M6 12.5a9 9 0 0 1 12 0M9.5 16a4 4 0 0 1 5 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19" r="1.6" fill="currentColor"/></svg>';
-      nm.textContent = c.ssid || ('Network ' + c.network); nn.textContent = 'network ' + c.network;
-      badge.appendChild(nm); badge.appendChild(nn); tdNet.appendChild(badge);
-      /* Device: name, IP, MAC */
       var saved = dvSaved(c.mac), shown = saved.name || c.name, here = saved.acc.charAt(c.network - 1);	/* the saved name first, the learned one as fallback */
-      var tdDev = clCell(tr, shown || c.ip || 'Unknown device', (shown && c.ip ? c.ip + ' · ' : '') + c.mac);
-      tdDev.className = 'c-dev'; tdDev.setAttribute('data-label', 'Device');
-      /* Signal: box with bars, dBm and a word */
-      var tdSig = clCell(tr, ''), box = document.createElement('div');
-      clSignal(box, c.rssi); box.className = 'sigbox'; tdSig.appendChild(box);
-      tdSig.className = 'c-sig'; tdSig.setAttribute('data-label', 'Signal');
+      var tdDev = clRowStart(tr, c, shown);
+      if (g) clWhere(tdDev, 'this device');
       /* Rates: towards the device (driver TX) and from it (last frame received) */
       var tdRate = clCell(tr, ''); tdRate.className = 'c-rate'; tdRate.setAttribute('data-label', 'Speed now');
       [['↓ ', c.rate, c.tx_phy], ['↑ ', c.rx_rate, c.rx_phy]].forEach(function (r) {
@@ -1678,12 +1757,15 @@ function clLoad(periodic) {
       });
       target.appendChild(tr);
     });
+    remote.rows.forEach(function (r) { target.appendChild(clRemoteRow(r)); });
     if (periodic && (clHover || tableInUse($('cl-list')))) clLate = target;	/* the sampling goes on */
     else clShow(target);
     thSampleCl(list, t);
     clPrev = {t: t, c: {}};
     list.forEach(function (c) { clPrev.c[c.mac] = c; });
-    $('h-clients').textContent = 'Wi-Fi clients (' + list.length + ')';
+    $('h-clients').textContent = 'Wi-Fi clients (' + (g ? mine.length + ' here, ' + (mine.length + remote.rows.length) + ' in the group' : list.length) + ')';
+    var warn = whole ? clGroupWarn(g) : '';
+    $('cl-group-note').textContent = warn; $('cl-group-note').hidden = !warn;
     if (clNote && Date.now() < clNote.until) msg($('cl-msg'), clNote.text, clNote.kind);
     else msg($('cl-msg'), 'Name and IP come from traffic seen by this device: DHCP (when a client joins or renews), ARP and, for devices with a fixed address, the name they announce (mDNS or NetBIOS). They may be missing for a while.');
   }).then(null, function () { msg($('cl-msg'), 'Could not read the client list.', 'bad'); });

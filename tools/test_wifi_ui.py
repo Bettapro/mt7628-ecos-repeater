@@ -13,6 +13,7 @@ from html.parser import HTMLParser
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -29,7 +30,7 @@ GROUPS = (
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
-    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'ap_forward', 'dhcpd_offer', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
+    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'ap_forward', 'dhcpd_offer', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close',
 )
@@ -1281,7 +1282,7 @@ hdrs = c_function(httpd_src, 'void add_headers( http_req *req, int s, char *titl
 assert 'wg_ecos_unix_time(0)' in hdrs and 'http_date_format(' in hdrs and not any(w in re.sub(r'/\*.*?\*/', '', httpd_src, flags=re.S) for w in ('ntp_time', 'gmtime', 'strftime')), 'Date from the real clock, no 32-bit signed gmtime (comments ignored)'
 assert hdrs.index('now != 0') < hdrs.index('"Date: %s'), 'no Date header while the time is unknown'
 assert 'mime_fix(fixed_type, sizeof(fixed_type), type, CHARSET, req->file);' in httpd_src, 'Content-Type without an empty charset'
-for json_page in ('device_state', 'wifi_state', 'group_state', 'clients', 'fw_rules', 'port_fwd', 'routes', 'wifi_scan', 'token_apply'):
+for json_page in ('device_state', 'wifi_state', 'group_state', 'clients', 'fw_rules', 'port_fwd', 'routes', 'wifi_scan', 'token_apply', 'group_clients'):
     assert '"' + json_page + '.html"' in c_function(source_of('httpd/include/http_mime.h'), 'static int is_json_page('), json_page + ' is JSON'
 assert 'application/json' in c_function(source_of('httpd/include/http_mime.h'), 'static void mime_fix( char *out,') and '"application/x-javascript"' not in source_of('httpd/include/http_mime.h')
 print('PASS: 3.6.15 HTTP Date from the real clock (none while unknown), JSON pages as application/json, no empty charset')
@@ -2560,6 +2561,74 @@ for page_file in sorted(web.glob('*.html')):
         real.add(page_file.name)
 assert real and listed == real, f'is_json_page and the JSON pages differ: only in the list {sorted(listed - real)}, only in websrc {sorted(real - listed)}'
 print('PASS: is_json_page matches the JSON pages in websrc')
+
+# GET /group_clients.html: the JSON of CGI_group_clients on made-up snapshots, read back by a parser
+assert (router / 'websrc/web/group_clients.html').read_text() == '<% CGI_GROUP_CLIENTS(); %>'
+assert re.search(r'if \(!strcmp\(req->file, "group_clients\.html"\)\)\s+strcpy\(extra, "Cache-Control: no-store"\);', source_of('httpd/src/httpd.c')), 'group_clients: no-store'
+assert 'off = !role[0] || !strcmp(role, "off");' in c_function(source_of('init/group.c'), 'struct group_snapshot *group_snapshot_get(void)')
+assert '/group_clients.html' in source_of('websrc/web/llms.txt') and '/token_apply.html' in source_of('websrc/web/llms.txt')
+cgi_src = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+gc_code = r"""#include <arpa/inet.h>
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <group.h>
+#define METHOD_GET 1
+#define METHOD_POST 2
+typedef struct { int method; } http_req;
+static void WEB_printf(http_req *req, const char *fmt, ...) { va_list ap; (void)req; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); }
+static struct group_snapshot *snap;
+static int freed;
+struct group_snapshot *group_snapshot_get(void) { return snap; }
+void group_snapshot_free(struct group_snapshot *s) { assert(s == snap); freed++; }
+""" + c_function(cgi_src, 'static void wifi_ui_json(http_req *req, const char *s)\n{') + c_function(cgi_src, 'void CGI_group_clients(http_req *req)') + r"""
+static void put(http_req *r) { CGI_group_clients(r); putchar('\n'); }
+int main(void)
+{
+	static struct group_view_client c[2] = {
+		{ 0, 1, 1, -40, { 2, 0x11, 0x22, 0x33, 0x44, 0xaa }, { 192, 168, 1, 20 }, 3, 620, "home", "a\"b\\c<d>&\n" },
+		{ 1, 0, 2, 0, { 2, 0x11, 0x22, 0x33, 0x44, 0xbb }, { 0, 0, 0, 0 }, 0, 5, "Gue\"st\\", "" } };
+	static struct group_snapshot s;
+	http_req get = { METHOD_GET }, post = { METHOD_POST };
+
+	strcpy(s.node[0].name, "repeater-a");
+	s.node[0].mac[0] = 2; s.node[0].mac[5] = 1; s.node[0].self = 1; s.node[0].state = GROUP_NODE_OK;
+	s.complete = 1; s.n_nodes = 1; s.n_clients = 1; s.client = c;
+	snap = &s;
+	put(&get);				/* group off */
+	s.active = 1; s.complete = 0; s.n_nodes = 4; s.n_clients = 2;
+	strcpy(s.node[1].name, "b\"<x>"); s.node[1].mac[0] = 2; s.node[1].mac[5] = 2; s.node[1].state = GROUP_NODE_OK; s.node[1].age = 4;
+	s.node[2].mac[0] = 2; s.node[2].mac[5] = 3; s.node[2].state = GROUP_NODE_NO_DATA; s.node[2].age = -1;
+	s.node[3].mac[0] = 2; s.node[3].mac[5] = 4; s.node[3].state = GROUP_NODE_STALE; s.node[3].age = 90;
+	put(&get);				/* active */
+	put(&post);
+	snap = NULL;
+	put(&get);				/* no memory */
+	assert(freed == 2);
+	return 0;
+}
+"""
+with tempfile.TemporaryDirectory(prefix='tomada-group-clients-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_bytes(gc_code.encode('latin1'))
+    run('group_clients', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/include', str(cfile), '-o', str(binary)], check=True)
+    result = run('group_clients', [str(binary)], check=True, capture_output=True, text=True)
+if result:
+    out = result.stdout
+    off, on, posted, nomem = (json.loads(line) for line in out.splitlines())
+    assert off == {'error': '', 'group': False, 'complete': True,
+                   'nodes': [{'name': 'repeater-a', 'mac': '02:00:00:00:00:01', 'self': True, 'state': 'ok', 'age': 0}],
+                   'clients': [{'mac': '02:11:22:33:44:aa', 'node': '02:00:00:00:00:01', 'self': True, 'network': 1, 'ssid': 'home',
+                                'ip': '192.168.1.20', 'name': 'a"b\\c<d>&\n', 'rssi': -40, 'connected': 620, 'idle': 3}]}
+    assert on['group'] is True and on['complete'] is False and [n['state'] for n in on['nodes']] == ['ok', 'ok', 'no_data', 'stale']
+    assert on['nodes'][1]['name'] == 'b"<x>' and on['nodes'][2]['age'] == -1 and len(on['clients']) == 2
+    assert on['clients'][1] == {'mac': '02:11:22:33:44:bb', 'node': '02:00:00:00:00:02', 'self': False, 'network': 2, 'ssid': 'Gue"st\\',
+                                'ip': '', 'name': '', 'rssi': 0, 'connected': 5, 'idle': 0}
+    assert posted == {'error': 'GET required'} and nomem == {'error': 'insufficient memory'}
+    print(out.splitlines()[1])
+    print('PASS: group_clients.html: group off and on, a node without data, escaping, GET only, no memory')
 
 
 # 3. one flash save per change: the controller's new generation goes into the save of the change

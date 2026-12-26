@@ -423,7 +423,7 @@ static void test_bearer(void)
 	wrong[31] = wrong[31] == '0' ? '1' : '0';
 
 	clear();
-	assert(GET(token) == 0);
+	assert(GET(token) == 0 && bearer(A, METHOD_GET, "group_clients.html", token) == 0);
 	assert(GET(wrong) == HTTP_UNAUTHORIZED);
 	assert(GET("abc") == HTTP_UNAUTHORIZED);
 	assert(bearer(A, METHOD_POST, "clients.html", token) == HTTP_FORBIDDEN);
@@ -481,6 +481,6 @@ int main(void)
 	test_token_apply();
 	test_bearer();
 	puts("PASS: HTTP login limiter (refusal and doubling, one check a second, full table)");
-	puts("PASS: read-only tokens (three with a name, create and revoke, one URL with GET, malformed value)");
+	puts("PASS: read-only tokens (three with a name, create and revoke, two URLs with GET, malformed value)");
 	return 0;
 }

@@ -1637,6 +1637,374 @@ static void test_restart_wait(void)
 	printf("restart wait ok\n");
 }
 
+/* ---- Wi-Fi client lists of the group ---- */
+static const unsigned char cl_key[32] = { 1, 2, 3 }, cl_gid[8] = { 9, 8, 7, 6, 5, 4, 3, 2 };
+static unsigned cl_nonce_count;
+
+struct cl_node {
+	struct group_cstate st;
+	struct group_chead head;
+	struct group_list list;
+	unsigned char mac[6];
+	unsigned char wire[2][GROUP_CL_LEN_MAX];
+	int len[2], parts;
+};
+
+static void cl_boot(struct cl_node *n, int dev, unsigned long boot, int clients)
+{
+	int i;
+
+	group_clients_clear(&n->st);
+	memset(n, 0, sizeof *n);
+	n->mac[0] = 2;
+	n->mac[5] = (unsigned char)dev;
+	memcpy(n->head.mac, n->mac, 6);
+	n->head.boot = boot;
+	n->list.n = clients;
+	strcpy(n->list.ssid[0], "home");
+	for (i = 0; i < clients; i++) {
+		struct group_client *c = &n->list.client[i];
+
+		c->mac[0] = 4;
+		c->mac[4] = (unsigned char)dev;
+		c->mac[5] = (unsigned char)i;
+		c->net = (unsigned char)(i % GROUP_NET_MAX + 1);
+		c->rssi = -50;
+		c->ip[0] = 192; c->ip[3] = (unsigned char)i;
+		c->connected = 1000 + i;
+		c->idle = 3;
+		sprintf(c->name, "client %d", i);
+	}
+}
+
+/* what the thread does at every send */
+static void cl_make(struct cl_node *n, long now)
+{
+	unsigned char chal[GROUP_CL_CHAL_LEN], nonce[12];
+	static unsigned count;
+	int k;
+
+	count++;
+	memset(chal, 0x5a, sizeof chal);
+	memcpy(chal, &count, sizeof count);
+	group_clients_challenge(&n->st, chal);
+	memcpy(n->head.challenge, chal, sizeof chal);
+	group_clients_echo(&n->st, now, &n->head);
+	n->head.seq++;
+	n->parts = group_clients_parts(n->list.n);
+	for (k = 0; k < n->parts; k++) {
+		memset(nonce, 0, sizeof nonce);
+		cl_nonce_count++;
+		memcpy(nonce, &cl_nonce_count, sizeof cl_nonce_count);
+		n->len[k] = group_clients_seal(cl_key, cl_gid, nonce, &n->head, &n->list, k, n->wire[k]);
+		assert(n->len[k] > 0 && n->len[k] <= GROUP_CL_LEN_MAX);
+	}
+}
+
+static int cl_take(struct cl_node *to, const unsigned char *wire, int len, long now)
+{
+	unsigned char buf[GROUP_CL_LEN_MAX];
+	static struct group_cmsg m;
+
+	memcpy(buf, wire, len);
+	if (group_clients_open(cl_key, cl_gid, buf, len, &m))
+		return -2;
+	return group_clients_rx(&to->st, &m, to->mac, now);
+}
+
+/* all the parts of the last send of from; the result of the last one */
+static int cl_deliver(struct cl_node *from, struct cl_node *to, long now)
+{
+	int k, r = -2;
+
+	for (k = 0; k < from->parts; k++)
+		r = cl_take(to, from->wire[k], from->len[k], now);
+	return r;
+}
+
+/* b hears a, answers, and a's next list is accepted by b */
+static void cl_meet(struct cl_node *a, struct cl_node *b, long now)
+{
+	cl_make(b, now);
+	assert(cl_deliver(b, a, now) >= 0);
+	cl_make(a, now);
+	assert(cl_deliver(a, b, now) == 1);
+}
+
+static int cl_shown(const struct group_src *src, int n)
+{
+	int s, i, shown = 0;
+
+	for (s = 0; s < n; s++)
+		for (i = 0; i < src[s].list->n; i++)
+			shown += group_clients_wins(src, n, s, i);
+	return shown;
+}
+
+static void test_client_format(void)
+{
+	static const int counts[] = { 0, 1, 16, 17, 32 };
+	static struct cl_node a, b;
+	static struct group_cmsg m;
+	static struct group_list bad;
+	unsigned char buf[GROUP_CL_LEN_MAX + 1], nonce[12] = { 0 }, key2[32] = { 1, 2, 4 }, gid2[8] = { 9 };
+	unsigned char salt[GROUP_SALT_LEN] = { 0 };
+	struct group_announce ann;
+	const struct group_list *got;
+	long age;
+	int c, i, k, n;
+
+	for (c = 0; c < (int)(sizeof counts / sizeof counts[0]); c++) {
+		cl_boot(&a, 1, 11, counts[c]);
+		cl_boot(&b, 2, 22, 0);
+		cl_meet(&a, &b, 100);
+		assert(a.parts == (counts[c] > 16 ? 2 : 1));
+		got = group_clients_list(&b.st, a.mac, 100, &age);
+		assert(got && age == 0 && got->n == counts[c] && !strcmp(got->ssid[0], "home"));
+		for (i = 0; i < counts[c]; i++) {
+			const struct group_client *x = &got->client[i], *y = &a.list.client[i];
+			assert(!memcmp(x->mac, y->mac, 6) && x->net == y->net && x->rssi == y->rssi && !memcmp(x->ip, y->ip, 4));
+			assert(x->connected == y->connected && x->idle == y->idle && !strcmp(x->name, y->name));
+		}
+	}
+
+	/* the largest datagram: 8 echoes and 16 records; full length names and SSIDs */
+	cl_boot(&a, 1, 11, 16);
+	a.head.n_echo = GROUP_CL_PEERS;
+	memset(a.list.ssid, 'S', sizeof a.list.ssid);
+	memset(a.list.client[15].name, 'N', sizeof a.list.client[15].name);
+	n = group_clients_seal(cl_key, cl_gid, nonce, &a.head, &a.list, 0, a.wire[0]);
+	assert(n == GROUP_CL_LEN_MAX && n == 1208);
+	memcpy(buf, a.wire[0], n);
+	assert(!group_clients_open(cl_key, cl_gid, buf, n, &m));
+	assert(strlen(m.ssid[6]) == 32 && strlen(m.client[15].name) == 32 && m.head.n_echo == 8 && m.n == 16);
+
+	/* every byte altered, every truncation, one byte more */
+	for (i = 0; i < n; i++) {
+		memcpy(buf, a.wire[0], n);
+		buf[i] ^= 1;
+		assert(group_clients_open(cl_key, cl_gid, buf, n, &m) == -1);
+	}
+	for (i = 0; i <= n + 1; i++) {
+		if (i == n)
+			continue;
+		memcpy(buf, a.wire[0], n);
+		buf[n] = 0;
+		assert(group_clients_open(cl_key, cl_gid, buf, i, &m) == -1);
+	}
+	memcpy(buf, a.wire[0], n);
+	assert(group_clients_open(key2, cl_gid, buf, n, &m) == -1);
+	memcpy(buf, a.wire[0], n);
+	assert(group_clients_open(cl_key, gid2, buf, n, &m) == -1);
+	/* never taken for an announcement or a transfer reply, nor the other way round */
+	assert(group_announce_head(a.wire[0], n, key2, salt) == -1 && !group_is_v2_announce(a.wire[0], n));
+	assert(group_reply_len(cl_gid, a.wire[0]) == -1);
+	memset(&ann, 0, sizeof ann);
+	group_announce_seal(cl_key, cl_gid, salt, nonce, &ann, buf);
+	assert(group_clients_open(cl_key, cl_gid, buf, GROUP_ANN_LEN, &m) == -1);
+
+	/* sealed with the right key but wrong inside: type, version, part, parts, counts, network */
+	{
+		static const struct { int off, val; } wrong[] = {
+			{ 0, 2 }, { 1, 2 }, { 2, 1 }, { 3, 2 }, { 3, 0 }, { 26, 9 }, { 26, 7 },
+			{ 27, 33 }, { 27, 17 }, { 27, 15 }, { 28, 17 }, { 28, 15 },
+			{ 32 + 8 * 14 + 224 + 6, 0 }, { 32 + 8 * 14 + 224 + 15 * 50 + 6, 8 },
+		};
+		int len = n - GROUP_CL_HDR - 16;
+
+		for (k = 0; k < (int)(sizeof wrong / sizeof wrong[0]); k++) {
+			memcpy(buf, a.wire[0], n);
+			assert(!aead_open(buf + GROUP_CL_HDR, cl_key, buf + 12, buf, GROUP_CL_HDR, buf + GROUP_CL_HDR, len + 16));
+			buf[GROUP_CL_HDR + wrong[k].off] = (unsigned char)wrong[k].val;
+			aead_seal(buf + GROUP_CL_HDR, cl_key, buf + 12, buf, GROUP_CL_HDR, buf + GROUP_CL_HDR, len);
+			assert(group_clients_open(cl_key, cl_gid, buf, n, &m) == -1);
+		}
+	}
+
+	/* bad input is not sealed */
+	bad = a.list;
+	bad.n = 33;
+	assert(group_clients_seal(cl_key, cl_gid, nonce, &a.head, &bad, 0, buf) == -1);
+	bad.n = 16;
+	assert(group_clients_seal(cl_key, cl_gid, nonce, &a.head, &bad, 1, buf) == -1);
+	bad.client[3].net = 8;
+	assert(group_clients_seal(cl_key, cl_gid, nonce, &a.head, &bad, 0, buf) == -1);
+	group_clients_clear(&a.st);
+	group_clients_clear(&b.st);
+	printf("client list format ok\n");
+}
+
+static void test_client_replay(void)
+{
+	static struct cl_node a, b;
+	static unsigned char old[2][GROUP_CL_LEN_MAX];
+	static struct group_cstate before;
+	const struct group_list *got;
+	int old_len[2];
+	long age;
+
+	cl_boot(&a, 1, 11, 2);
+	cl_boot(&b, 2, 22, 0);
+	/* a first message answers nothing: only its challenge is noted */
+	cl_make(&a, 100);
+	assert(cl_deliver(&a, &b, 100) == 0 && group_clients_node_state(&b.st, a.mac, 100) == GROUP_NODE_NO_DATA);
+	cl_meet(&a, &b, 100);
+	memcpy(old[0], a.wire[0], a.len[0]);
+	old_len[0] = a.len[0];
+	/* the same datagram again, and an older one */
+	assert(cl_take(&b, old[0], old_len[0], 101) == -1);
+	cl_make(&a, 110);
+	assert(cl_deliver(&a, &b, 110) == 1);
+	before = b.st;
+	assert(cl_take(&b, old[0], old_len[0], 111) == -1 && !memcmp(&before, &b.st, sizeof before));
+	/* the challenge it answered has expired: nothing of it is taken */
+	cl_make(&b, 120);
+	cl_make(&b, 130);
+	cl_make(&b, 140);
+	assert(cl_take(&b, old[0], old_len[0], 140) == 0);
+	assert(group_clients_node_state(&b.st, a.mac, 140) == GROUP_NODE_OK);	/* the list of 110 */
+	assert(!memcmp(&before.peer[0].challenge, &b.st.peer[0].challenge, GROUP_CL_CHAL_LEN));
+	/* own broadcast */
+	assert(cl_deliver(&a, &a, 140) == -1);
+
+	/* the receiver restarts: a recorded message is not a list any more */
+	cl_boot(&b, 2, 23, 0);
+	cl_make(&b, 5);
+	assert(cl_take(&b, old[0], old_len[0], 5) == 0);
+	assert(group_clients_node_state(&b.st, a.mac, 5) == GROUP_NODE_NO_DATA);
+	/* the true node is verified within one exchange, though the recording came first */
+	cl_meet(&a, &b, 10);
+
+	/* the sender restarts (new boot id, sequence from 1) long after or right away */
+	cl_boot(&a, 1, 12, 3);
+	cl_make(&a, 20);
+	assert(cl_deliver(&a, &b, 20) == 0);	/* b still waits for the old challenge */
+	cl_make(&b, 20);
+	assert(cl_deliver(&b, &a, 20) == 0);
+	cl_make(&a, 30);
+	assert(cl_deliver(&a, &b, 30) == 1);
+	got = group_clients_list(&b.st, a.mac, 30, &age);
+	assert(got && got->n == 3);
+
+	/* two parts: the old list stays until both arrived, in any order */
+	a.list.n = 20;
+	{
+		int i;
+		for (i = 3; i < 20; i++)
+			a.list.client[i] = a.list.client[0], a.list.client[i].mac[5] = (unsigned char)i;
+	}
+	cl_make(&b, 40);
+	assert(cl_deliver(&b, &a, 40) == 1);
+	cl_make(&a, 40);
+	memcpy(old[0], a.wire[0], a.len[0]);
+	memcpy(old[1], a.wire[1], a.len[1]);
+	old_len[0] = a.len[0];
+	old_len[1] = a.len[1];
+	assert(cl_take(&b, old[1], old_len[1], 40) == 0);
+	got = group_clients_list(&b.st, a.mac, 40, &age);
+	assert(got && got->n == 3 && age == 10);
+	assert(cl_take(&b, old[1], old_len[1], 40) == -1);
+	/* the other part of this send is lost: a part of the next one does not complete it */
+	cl_make(&a, 50);
+	assert(cl_take(&b, a.wire[0], a.len[0], 50) == 0);
+	assert(cl_take(&b, old[0], old_len[0], 50) == -1);
+	got = group_clients_list(&b.st, a.mac, 50, &age);
+	assert(got && got->n == 3);
+	assert(cl_take(&b, a.wire[1], a.len[1], 50) == 1);
+	got = group_clients_list(&b.st, a.mac, 50, &age);
+	assert(got && got->n == 20 && got->client[19].mac[5] == 19 && age == 0);
+	/* a third send reuses the buffers; parts missing until the list expires */
+	cl_make(&b, 60);
+	cl_make(&a, 60);
+	assert(cl_take(&b, a.wire[0], a.len[0], 60) == 0);
+	assert(group_clients_node_state(&b.st, a.mac, 85) == GROUP_NODE_OK);
+	assert(group_clients_node_state(&b.st, a.mac, 86) == GROUP_NODE_STALE);
+	assert(!group_clients_list(&b.st, a.mac, 86, &age));
+	group_clients_clear(&a.st);
+	group_clients_clear(&b.st);
+	printf("client list replay ok\n");
+}
+
+static void test_client_union(void)
+{
+	static struct cl_node a, b, c, x;
+	static struct group_cstate empty;
+	unsigned char macs[2][6];
+	struct group_src src[3];
+	long age;
+	int i;
+
+	cl_boot(&a, 1, 11, 2);
+	cl_boot(&b, 2, 22, 2);
+	cl_boot(&c, 3, 33, 0);
+	/* the phone moved from a to b: newer association there */
+	b.list.client[0] = a.list.client[0];
+	b.list.client[0].connected = 5;
+	cl_meet(&a, &c, 100);
+	cl_meet(&b, &c, 100);
+	src[0].list = group_clients_list(&c.st, a.mac, 100, &age);
+	src[0].age = age;
+	src[1].list = group_clients_list(&c.st, b.mac, 100, &age);
+	src[1].age = age;
+	assert(cl_shown(src, 2) == 3 && !group_clients_wins(src, 2, 0, 0) && group_clients_wins(src, 2, 1, 0));
+	/* the age of a list counts: the association seen 20 s ago with 5 s is now 25 s old */
+	a.list.client[0].connected = 15;
+	src[0].list = &a.list; src[0].age = 0;
+	src[1].list = &b.list; src[1].age = 20;
+	assert(group_clients_wins(src, 2, 0, 0) && !group_clients_wins(src, 2, 1, 0));
+	/* same time: the one with less idle, then the first */
+	src[1].age = 10;
+	b.list.client[0].idle = 1;
+	assert(!group_clients_wins(src, 2, 0, 0) && group_clients_wins(src, 2, 1, 0));
+	b.list.client[0].idle = a.list.client[0].idle;
+	assert(group_clients_wins(src, 2, 0, 0) && !group_clients_wins(src, 2, 1, 0));
+	/* a MAC twice in one list is shown once */
+	a.list.client[1] = a.list.client[0];
+	src[1].list = &a.list;
+	src[1].age = 0;
+	assert(cl_shown(src, 2) == 1);
+
+	/* node states and complete */
+	memcpy(macs[0], a.mac, 6);
+	memcpy(macs[1], b.mac, 6);
+	assert(group_clients_complete(&c.st, (const unsigned char (*)[6])macs, 2, 100, GROUP_CL_START_S, 1));
+	assert(!group_clients_complete(&c.st, (const unsigned char (*)[6])macs, 2, 100, GROUP_CL_START_S - 1, 1));
+	assert(!group_clients_complete(&c.st, (const unsigned char (*)[6])macs, 2, 100, 1000, 0));
+	assert(!group_clients_complete(&c.st, (const unsigned char (*)[6])macs, 2, 136, 1000, 1));
+	assert(group_clients_complete(&empty, (const unsigned char (*)[6])macs, 0, 100, 1000, 1));
+	assert(!group_clients_complete(&empty, (const unsigned char (*)[6])macs, 1, 100, 1000, 1));
+
+	/* a Wi-Fi uplink never up: nothing counts; up: the start period runs from then */
+	assert(group_clients_since(0, 100, 1, 0) == 0);
+	assert(group_clients_since(0, 140, 1, 1) == 140 && group_clients_since(140, 150, 1, 1) == 140);
+	/* dropped and back: the period starts again */
+	assert(group_clients_since(140, 200, 1, 0) == 0 && group_clients_since(0, 400, 1, 1) == 400);
+	/* no Wi-Fi uplink (cable): from the first exchange, whatever the radio says */
+	assert(group_clients_since(0, 100, 0, 0) == 100 && group_clients_since(100, 500, 0, 0) == 100);
+	assert(group_clients_since(0, 0, 0, 0) == 1);
+	assert(group_clients_node_state(&empty, a.mac, 100) == GROUP_NODE_NO_DATA);
+
+	/* a peer silent for too long is not echoed any more */
+	group_clients_echo(&c.st, 100, &c.head);
+	assert(c.head.n_echo == 2);
+	group_clients_echo(&c.st, 136, &c.head);
+	assert(c.head.n_echo == 0);
+
+	/* more nodes than entries: the one silent longest makes room */
+	for (i = 0; i < GROUP_CL_PEERS; i++) {
+		cl_boot(&x, 10 + i, 40 + i, 1);
+		cl_meet(&x, &c, 110 + i);
+		group_clients_clear(&x.st);
+	}
+	assert(group_clients_node_state(&c.st, a.mac, 117) == GROUP_NODE_NO_DATA);
+	assert(group_clients_node_state(&c.st, x.mac, 117) == GROUP_NODE_OK);
+
+	group_clients_clear(&a.st);
+	group_clients_clear(&b.st);
+	group_clients_clear(&c.st);
+	printf("client list union ok\n");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "seal"))
@@ -1671,6 +2039,9 @@ int main(int argc, char **argv)
 	test_peer_replay();
 	test_peer_saturated();
 	test_label_publish();
+	test_client_format();
+	test_client_replay();
+	test_client_union();
 	printf("PASS group\n");
 	return 0;
 }

@@ -132,6 +132,8 @@
 </details>
 
 <details class="pane" aria-labelledby="h-clients"><summary><h2 id="h-clients">Wi-Fi clients</h2></summary>
+<label class="check" id="cl-group-row" hidden><input type="checkbox" class="fwr-switch" id="cl-group"> Whole group</label>
+<p class="banner" id="cl-group-note" role="status" hidden></p>
 <div class="scroll">
 <table id="cl-table">
 <thead><tr><th>Network</th><th>Device</th><th>Signal</th><th>Speed now ↓ / ↑</th><th>Traffic total</th><th>Connected</th><th class="right">Actions</th></tr></thead>
@@ -566,6 +568,7 @@
 <small id="grp-forget-info" hidden>Not in a group, but a key made from the passphrase (with its salt) and the settings to share are still saved. Forget key removes both from this device; joining a group again needs the passphrase again.</small>
 </form>
 <p id="grp-msg" class="msg" role="status" aria-live="polite"></p>
+<small>Devices of a group share the list of their Wi-Fi clients (MAC, name, IP).</small>
 <small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. A role needs an admin password (System &gt; Access). Every device of a group needs firmware 3.6.15 or later (devices with older firmware are not heard; one on the LAN is reported in Sync state).</small>
 </details>
 
@@ -765,7 +768,7 @@
 </details>
 
 <details class="pane" aria-labelledby="h-token" id="token"><summary><h2 id="h-token">API access tokens</h2></summary>
-<p class="lead">A token lets another program (for example Home Assistant) read <code>/clients.html</code>, nothing else. It sends the header <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+<p class="lead">A token lets another program (for example Home Assistant) read <code>/clients.html</code> and <code>/group_clients.html</code>, nothing else. It sends the header <code>Authorization: Bearer &lt;token&gt;</code>.</p>
 <ul id="token-list"></ul>
 <div id="token-new" hidden>
 <p class="banner">Copy the token now: it will not be shown again.</p>
