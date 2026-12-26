@@ -74,7 +74,7 @@ static int is_json_page( const char *name )
 {
 	static const char *const json_pages[] = {
 		"device_state.html", "wifi_state.html", "group_state.html", "clients.html",
-		"fw_rules.html", "port_fwd.html", "routes.html", "wifi_scan.html",
+		"fw_rules.html", "port_fwd.html", "routes.html", "wifi_scan.html", "wifi_key.html",
 	};
 	unsigned i;
 

@@ -184,6 +184,14 @@ int main(void)
 	ask("POST /system_apply.html HTTP/1.1\r\nHost: a\r\nOrigin: http://b\r\nContent-Length: 0\r\n\r\n", NULL);
 	assert(!served && sent_error == 403);
 
+	/* the saved password of a network: another site is refused before the page runs */
+	ask("POST /wifi_key.html HTTP/1.1\r\nHost: a\r\nOrigin: http://b\r\nContent-Length: 0\r\n\r\n", NULL);
+	assert(!served && sent_error == 403);
+	ask("POST /wifi_key.html HTTP/1.1\r\nHost: a\r\nReferer: http://b/x\r\nContent-Length: 0\r\n\r\n", NULL);
+	assert(!served && sent_error == 403);
+	ask("POST /wifi_key.html HTTP/1.1\r\nHost: a\r\nOrigin: http://a\r\nContent-Length: 5\r\n\r\nNET=1", NULL);
+	assert(served == 1 && !sent_error);
+
 	puts("PASS: HTTP request over a filled stack (no X-Settings-Rev, closed and malformed requests, one after another)");
 	return 0;
 }

@@ -247,7 +247,22 @@ th,td{padding:4px 8px}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 /* printing: cards flat and open-looking, no tabs, buttons or forms chrome */
+.net-share{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px;margin-top:8px}.net-share small{margin:0}
+.pw-saved{overflow-wrap:anywhere;user-select:all}
+/* the eye button: the word stays for screen readers and where masks or forced colors do not allow the drawing */
+@supports ((-webkit-mask-image:none) or (mask-image:none)){
+.eye{font-size:0!important;min-width:46px}
+.eye::before{content:"";display:inline-block;width:20px;height:20px;vertical-align:middle;background:currentColor;-webkit-mask:var(--eye) center/contain no-repeat;mask:var(--eye) center/contain no-repeat;--eye:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E")}
+.eye.on::before{--eye:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M4 3l16 18'/%3E%3C/svg%3E")}
+}
+@media (forced-colors:active){.eye{font-size:inherit!important}.eye::before{display:none!important}}
+.qr-code svg{display:block;width:100%;max-width:300px;height:auto;margin:0 auto}
+#qr-dlg p{text-align:center;margin:8px 0}
+#qr-sheet{display:none}
 @media print{
+body.print-qr>*:not(#qr-sheet){display:none!important}
+body.print-qr #qr-sheet{display:block;text-align:center;overflow-wrap:anywhere}
+#qr-sheet .qr-code svg{max-width:100mm}
 body{background:#fff;color:#000}main{max-width:none;padding:0}
 nav.tabs,.refresh-bar,#session-banner,button:not(.net-head),.row.actions,.log-bar,.th-chips,.th-foot,.net-tog,.net-head::after{display:none!important}
 details.pane{box-shadow:none;border:1px solid #999;break-inside:avoid;margin:10px 0;padding:0 12px}

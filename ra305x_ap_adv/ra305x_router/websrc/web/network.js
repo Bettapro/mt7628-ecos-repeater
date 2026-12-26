@@ -54,6 +54,14 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     tog.setAttribute('aria-label', 'Network ' + n + ' switched on');
     hdr.appendChild(tog); whole.appendChild(hdr);
     body.id = 'net' + n + '-body'; body.className = 'net-body'; whole.appendChild(body);
+    /* outside every group lock: showing the code of a shared network changes nothing */
+    var share = document.createElement('div'), qb = document.createElement('button'), qm = document.createElement('small');
+    share.className = 'net-share';
+    qb.type = 'button'; qb.id = 'net' + n + '-qr'; qb.className = 'mini secondary'; qb.textContent = 'QR code';
+    qb.setAttribute('aria-label', 'QR code of network ' + n); qb.setAttribute('aria-haspopup', 'dialog');
+    qm.id = 'net' + n + '-qr-msg'; qm.className = 'warn-text'; qm.setAttribute('role', 'status');
+    (function (n) { qb.addEventListener('click', function () { return netQr(n); }); })(n);
+    share.appendChild(qb); share.appendChild(qm); body.appendChild(share);
     (function (n, tog) {
       hd.addEventListener('click', function () { netShow(n, $('net' + n + '-body').hidden); });
       tog.addEventListener('change', function () { return netSwitch(n, tog); });
@@ -131,9 +139,14 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     ph.id = 'net' + n + '-pw-hint'; ph.textContent = '8-63 characters'; ph0.appendChild(pl); ph0.appendChild(ph); add(ph0);
     pr.className = 'inline';
     var pi = document.createElement('input'); pi.id = 'net' + n + '-password'; pi.type = 'password'; pi.maxLength = 63; pi.autocomplete = 'new-password'; pi.spellcheck = false; pi.setAttribute('aria-describedby', ph.id); pi.placeholder = 'leave empty to keep the saved one';
-    pb.type = 'button'; pb.id = 'net' + n + '-pw-show'; pb.className = 'secondary'; pb.textContent = 'Show';
-    (function (n) { pb.addEventListener('click', function () { pwShow(n, $('net' + n + '-password').type === 'password'); }); })(n);
-    pr.appendChild(pi); pr.appendChild(pb); add(pr);
+    pb.type = 'button'; pb.id = 'net' + n + '-pw-show'; pb.className = 'secondary eye'; pb.textContent = 'Show'; pb.setAttribute('aria-label', 'Show password of network ' + n);
+    var sv = document.createElement('small'); sv.id = 'net' + n + '-pw-saved'; sv.className = 'pw-saved'; sv.setAttribute('role', 'status'); sv.hidden = true;
+    (function (n) {
+      pb.addEventListener('click', function () { return pwEye(n); });
+      /* what is typed replaces the saved one on screen */
+      pi.addEventListener('input', function () { pwHideSaved(n); });
+    })(n);
+    pr.appendChild(pi); pr.appendChild(pb); add(pr); add(sv);
     fs = g2b;
     typeButtons(n);
     fs = top;
@@ -195,6 +208,7 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
  * more active networks; a box made visible by "Active networks" opens; a box with a wrong
  * field opens on save (bad() in the setup form). */
 function netShow(n, open) {
+  if (!open) pwShow(n, false);
   $('net' + n + '-body').hidden = !open;
   $('net' + n + '-head').setAttribute('aria-expanded', open ? 'true' : 'false');
   $('net' + n + '-sum').hidden = open;
@@ -261,9 +275,118 @@ function netReach() {
 }
 function netDim(n, off) { $('net' + n + '-box').className = 'net-box' + (off ? ' net-off' : ''); }
 function pwShow(n, on) {
+  var b = $('net' + n + '-pw-show');
   $('net' + n + '-password').type = on ? 'text' : 'password';
-  $('net' + n + '-pw-show').textContent = on ? 'Hide' : 'Show';
+  b.textContent = on ? 'Hide' : 'Show';
+  b.className = on ? 'secondary eye on' : 'secondary eye';
+  b.setAttribute('aria-label', (on ? 'Hide' : 'Show') + ' password of network ' + n);
+  if (!on) pwHideSaved(n);
 }
+/* The saved passwords never come with the page: one is asked (POST /wifi_key.html) when its
+ * eye or QR button is pressed, shown outside the form, so it is neither a change nor sent
+ * back by a save, and dropped when hidden. pwAsked: an answer that arrives late is ignored */
+var pwAsked = {};
+function pwHideSaved(n) {
+  var el = $('net' + n + '-pw-saved');
+  pwAsked[n] = (pwAsked[n] || 0) + 1;
+  el.textContent = ''; el.hidden = true;
+}
+function netSaved(n) { return (state.networks || [])[n - 1] || {}; }
+function netKey(n) {
+  var body = new URLSearchParams();
+  body.set('NET', String(n));
+  return fetch('/wifi_key.html', {method: 'POST', body: body, cache: 'no-store', signal: AbortSignal.timeout(8000)}).then(function (r) { return r.text(); }).then(function (t) {
+    var d = null;
+    try { d = JSON.parse(t); } catch (e) {}
+    if (d && typeof d.password === 'string') return d;
+    var why = /^ERROR: (.*)/.exec(t.trim());
+    throw new Error(why ? why[1] : 'Could not read the saved password.');
+  }, function () { throw new Error('No answer from the device: try again.'); });
+}
+function pwEye(n) {
+  var input = $('net' + n + '-password'), on = input.type === 'password', el = $('net' + n + '-pw-saved'), ask;
+  pwShow(n, on);
+  /* a typed password is shown as it is; the saved one only for a network saved with one */
+  if (!on || input.value || netSaved(n).security !== 'wpa2' || $('net' + n + '-security').value === 'open') return;
+  pwHideSaved(n);
+  ask = pwAsked[n];
+  function show(text, bad) {
+    if (ask !== pwAsked[n]) return;
+    el.textContent = text; el.className = 'pw-saved ' + (bad ? 'warn-text' : 'mono'); el.hidden = false;
+  }
+  return netKey(n).then(function (d) { show('Saved password: ' + d.password); }, function (e) { show(e.message, true); });
+}
+/* The QR code generator (qr.js) is loaded at the first use */
+var qrScript = null;
+function qrLoad() {
+  if (glob.lvwrQr) return Promise.resolve(glob.lvwrQr);
+  if (!qrScript) qrScript = new Promise(function (done, fail) {
+    var s = document.createElement('script');
+    function failed() {
+      qrScript = null;
+      if (s.parentNode) s.parentNode.removeChild(s);
+      fail(new Error('Could not load the QR code generator: try again.'));
+    }
+    s.onload = function () { if (glob.lvwrQr) done(glob.lvwrQr); else failed(); };
+    s.onerror = failed;
+    s.src = '/qr.js';
+    document.body.appendChild(s);
+  });
+  return qrScript;
+}
+var qrSeq = 0, qrShown = null; /* qrShown: {name, pass (the line, '' for none), from} of the open dialog */
+/* the code is always made of the saved settings, never of what the form holds */
+function netQr(n) {
+  var x = netSaved(n), out = $('net' + n + '-qr-msg'), seq = ++qrSeq;
+  out.textContent = '';
+  if (!x.ssid) { out.textContent = 'This network is not saved yet: save it first.'; return; }
+  var secret = x.security === 'wpa2' ? netKey(n) : Promise.resolve({ssid: x.ssid, hidden: x.hidden, password: null});
+  return Promise.all([secret, qrLoad()]).then(function (r) {
+    if (seq !== qrSeq) return;
+    var d = r[0], notes = [];
+    if (x.off || x.enabled === 0) notes.push('This network is off: the code works once it is on.');
+    if ($('net' + n + '-ssid').value !== d.ssid || $('net' + n + '-security').value !== x.security ||
+        $('net' + n + '-hidden').checked !== !!d.hidden || $('net' + n + '-password').value)
+      notes.push('The form has changes that are not saved: the code is for the saved settings.');
+    qrOpen(r[1].svg(r[1].encode(r[1].wifiText(d.ssid, d.password, d.hidden))), d, notes.join(' '), $('net' + n + '-qr'));
+  }).then(null, function (e) { if (seq === qrSeq) out.textContent = e.message; });
+}
+function qrOpen(svg, d, note, from) {
+  var dlg = $('qr-dlg');
+  qrShown = {name: d.ssid, pass: d.password === null ? '' : 'Password: ' + d.password, from: from};
+  $('qr-note').textContent = note; $('qr-note').hidden = !note;
+  $('qr-code').innerHTML = svg; $('qr-sheet-code').innerHTML = svg;
+  $('qr-code').setAttribute('aria-label', 'QR code to join ' + d.ssid);
+  $('qr-name').textContent = 'Network: ' + d.ssid; $('qr-sheet-name').textContent = d.ssid;
+  $('qr-pw-box').hidden = !qrShown.pass;
+  $('qr-print-pw').checked = true;
+  qrPassword();
+  /* while the dialog is open a print is the sheet alone */
+  document.body.className = 'print-qr';
+  if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+}
+function qrPassword() {
+  if (!qrShown) return;
+  var text = !qrShown.pass ? 'Open network: no password.' : $('qr-print-pw').checked ? qrShown.pass : '';
+  $('qr-pass').textContent = text; $('qr-sheet-pass').textContent = text;
+}
+/* nothing of the password stays in the page */
+function qrClose() {
+  var dlg = $('qr-dlg'), from = qrShown && qrShown.from;
+  if (!qrShown) return;
+  qrShown = null;
+  if (dlg.close && dlg.open) dlg.close(); else dlg.removeAttribute('open');
+  ['qr-code', 'qr-sheet-code'].forEach(function (id) { $(id).innerHTML = ''; });
+  ['qr-name', 'qr-pass', 'qr-sheet-name', 'qr-sheet-pass', 'qr-note'].forEach(function (id) { $(id).textContent = ''; });
+  $('qr-code').removeAttribute('aria-label');
+  document.body.className = '';
+  if (from && from.focus) from.focus();
+}
+$('qr-close').addEventListener('click', qrClose);
+/* Esc; the event is queued: not the one of an earlier opening */
+$('qr-dlg').addEventListener('close', function () { if (!$('qr-dlg').open) qrClose(); });
+$('qr-print-pw').addEventListener('change', qrPassword);
+$('qr-print').addEventListener('click', function () { window.print(); });
 /* what the saved settings ask of the main LAN (router and gateway modes) and nothing does: the warning for it,
  * '' if there is none. An empty saved "May reach" is the default. */
 function net1Saved() {
@@ -435,6 +558,9 @@ function update() {
     $('net' + n + '-wg-warn').hidden = !(lanSaved || netNoTunnel(n, bridged));
     $('net' + n + '-password').disabled = $('net' + n + '-security').value === 'open';
     $('net' + n + '-pw-hint').hidden = $('net' + n + '-security').value === 'open';
+    /* an open network has no password to show */
+    $('net' + n + '-pw-show').hidden = $('net' + n + '-security').value === 'open';
+    if ($('net' + n + '-security').value === 'open') pwShow(n, false);
     if (n > 1) { $('net' + n + '-vlan-box').hidden = rep || nat; $('net' + n + '-vlan').disabled = rep || nat; }
   }
   netCount = count;

@@ -22,7 +22,7 @@ int main(void)
 {
 	static const char *const json[] = {
 		"device_state.html", "wifi_state.html", "group_state.html", "clients.html",
-		"fw_rules.html", "port_fwd.html", "routes.html", "wifi_scan.html",
+		"fw_rules.html", "port_fwd.html", "routes.html", "wifi_scan.html", "wifi_key.html",
 	};
 	char out[64], small[16], name[8];
 	unsigned i;

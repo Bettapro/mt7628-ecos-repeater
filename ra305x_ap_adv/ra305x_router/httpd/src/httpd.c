@@ -1679,6 +1679,10 @@ static void do_file(http_req *req)
 			 ((fileptr->flag & CACHE) && gz) ? "\r\n" : "",
 			 gz ? "Vary: Accept-Encoding" : "");
 
+		/* a saved Wi-Fi password in the answer: the browser must not store it */
+		if (!strcmp(req->file, "wifi_key.html"))
+			strcpy(extra, "Cache-Control: no-store");
+
 #if 1
 
 		/* CACHE (web.cfg): the browser keeps the page but asks every time

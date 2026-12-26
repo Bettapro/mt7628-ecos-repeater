@@ -208,7 +208,8 @@ unsigned long RTDebugLevel = 1;
 #define STATIC_RT_HOST_TEST
 #include "static_rt.c"
 static int routes_removed, routes_applied;
-static void diag_printf(const char *fmt, ...) { (void)fmt; }
+static int diag_calls;
+static void diag_printf(const char *fmt, ...) { (void)fmt; diag_calls++; }
 void rt_routes_remove(void) { routes_removed++; }
 void rt_routes_apply(void) { routes_applied++; }
 /* the stored routes, as init/static_rt.c reads them (the DNS check of a save, init/net_extra.c) */
@@ -977,6 +978,43 @@ int main(void) {
   memset(longname, 'a', 63); longname[63] = 0; assert(device_name_valid(longname));
   memset(longname, 'a', 64); longname[64] = 0; assert(!device_name_valid(longname));
   puts("PASS: device name validation");
+ }
+ /* the saved password of one network (eye and QR code): one network per request, nothing else */
+ {
+  char want[512], want_key[32];
+  int n, k;
+#define SECRETS() do { setup("repeater"); for(k=0;k<256;k++)sprintf(cfg[k],"other-secret-%d",k); \
+   strcpy(cfg[CFG_SYS_ADMPASS],"admin-secret"); strcpy(cfg[CFG_WLN_AuthMode],"WPA2PSK;WPA2PSK;OPEN;WPA2PSK;WPA2PSK;WPA2PSK;WPA2PSK"); \
+   strcpy(cfg[CFG_WLN_HideSSID],"0;1;0;0;0;0;0"); strcpy(cfg[CFG_WLN_BssidNum],"2"); \
+   for(k=0;k<7;k++){sprintf(cfg[slot(net_key_ids[k])],"net-key-%d",k+1);sprintf(cfg[slot(net_ssid_ids[k])],"ssid %d",k+1);} } while(0)
+  for (n = 1; n <= 7; n++) {
+   char num[4];
+   sprintf(num, "%d", n); SECRETS(); diag_calls = 0; query("NET", num); CGI_wifi_key(&post);
+   sprintf(want_key, "net-key-%d", n);
+   if (n == 3) { assert(!strcmp(output, "ERROR: this network is open: it has no password")); continue; }
+   sprintf(want, "{\"net\":%d,\"hidden\":%d,\"password\":\"%s\",\"ssid\":\"ssid %d\"}", n, n == 2, want_key, n);
+   assert(!strcmp(output, want));
+   assert(!strstr(output, "secret") && !sets && !saves && !diag_calls);
+  }
+  /* any other index, a key name instead of it, more parameters */
+  {
+   static const char *const bad[] = {"0", "8", "9", "10", "-1", "1a", "", " 1", "UPLINK", "WLN_ApCliWPAPSK", "SYS_ADMPASS", NULL};
+   for (n = 0; bad[n]; n++) { SECRETS(); query("NET", bad[n]); CGI_wifi_key(&post); assert(!strcmp(output, "ERROR: NET must be 1-7")); }
+   SECRETS(); query(NULL); CGI_wifi_key(&post); assert(!strcmp(output, "ERROR: NET must be 1-7"));
+   SECRETS(); query("KEY", "WLN_ApCliWPAPSK", "NAME", "SYS_WG_PSK", "UPLINK", "1"); CGI_wifi_key(&post); assert(!strcmp(output, "ERROR: NET must be 1-7"));
+   SECRETS(); query("NET", "1", "KEY", "WLN_ApCliWPAPSK", "UPLINK", "1"); CGI_wifi_key(&post); assert(strstr(output, "net-key-1") && !strstr(output, "secret"));
+  }
+  SECRETS(); query("NET", "1"); CGI_wifi_key(&get); assert(!strcmp(output, "ERROR: POST required"));
+  SECRETS(); cfg[CFG_SYS_ADMPASS][0] = 0; query("NET", "1"); CGI_wifi_key(&post); assert(!strcmp(output, "ERROR: Set an admin password first"));
+  SECRETS(); cfg[slot(net_key_ids[0])][0] = 0; query("NET", "1"); CGI_wifi_key(&post); assert(!strcmp(output, "ERROR: no password is saved for this network"));
+  /* escaped as JSON */
+  SECRETS(); strcpy(cfg[slot(net_key_ids[0])], "a\"b\\c<d \xc3\xa8"); strcpy(cfg[slot(net_ssid_ids[0])], "\"q\\ \xe2\x98\x95");
+  query("NET", "1"); CGI_wifi_key(&post);
+  assert(!strcmp(output, "{\"net\":1,\"hidden\":0,\"password\":\"a\\\"b\\\\c\\u003cd \xc3\xa8\",\"ssid\":\"\\\"q\\\\ \xe2\x98\x95\"}"));
+  /* and no other answer of the page holds a network key */
+  SECRETS(); CGI_wifi_state(&post); assert(!strstr(output, "net-key-"));
+  puts("PASS: password of one network (POST only, admin password required, index 1-7, no other secret, JSON escapes, no log)");
+#undef SECRETS
  }
  return 0;
 }

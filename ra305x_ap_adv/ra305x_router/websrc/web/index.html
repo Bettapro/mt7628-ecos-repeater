@@ -1031,6 +1031,21 @@
 <p id="ask-err" class="field-err" role="alert" hidden></p></div>
 <div class="row actions"><button type="button" id="ask-cancel" class="secondary">Cancel</button><button type="button" id="ask-ok"></button></div>
 </dialog>
+<dialog id="qr-dlg" aria-labelledby="qr-title">
+<h3 id="qr-title">Wi-Fi QR code</h3>
+<p id="qr-note" class="warn-text" role="status" hidden></p>
+<div id="qr-code" class="qr-code" role="img"></div>
+<p id="qr-name"></p>
+<p id="qr-pass" class="mono"></p>
+<label class="check" id="qr-pw-box"><input type="checkbox" id="qr-print-pw" checked> Print the password too</label>
+<div class="row actions"><button type="button" id="qr-close" class="secondary">Close</button><button type="button" id="qr-print">Print</button></div>
+</dialog>
+<div id="qr-sheet">
+<h1 id="qr-sheet-name"></h1>
+<div id="qr-sheet-code" class="qr-code"></div>
+<p id="qr-sheet-pass" class="mono"></p>
+<p>Scan the code with the phone camera to join this Wi-Fi network.</p>
+</div>
 <div role="status" aria-live="polite"><div id="undo-toast" class="toast" hidden><span id="undo-text"></span><button type="button" id="undo-btn" class="secondary">Undo</button></div></div>
 <script src="/index.js"></script>
 </body>

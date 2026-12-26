@@ -8278,6 +8278,35 @@ fail:
     WEB_printf(req,"ERROR: settings could not be applied");
 }
 
+/* POST /wifi_key.html, NET=1-7: what is needed to join one network of this device, with its
+ * saved password (the eye and QR code buttons of the page). The index is the only input: only
+ * the seven keys of net_key_ids can be answered, never the uplink, page, VPN or group secrets.
+ * Refused without an admin password, when anyone could ask. Nothing of it goes to the log */
+void CGI_wifi_key(http_req *req)
+{
+    char val[256], list[256], item[NET_ITEM_SZ], *v;
+    int n;
+    if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
+    val[0] = 0; CFG_get_str(CFG_SYS_ADMPASS, val);
+    if (!val[0]) { WEB_printf(req,"ERROR: Set an admin password first"); return; }
+    v = WEB_query(req, "NET");
+    if (!v || strlen(v) != 1 || *v < '1' || *v > '0' + NET_MAX) { WEB_printf(req,"ERROR: NET must be 1-7"); return; }
+    n = *v - '1';
+    list[0] = 0; CFG_get_str(CFG_WLN_AuthMode, list);
+    net_list_get(item, list, n);
+    if (strncmp(item, "WPA2PSK", 7)) { WEB_printf(req,"ERROR: this network is open: it has no password"); return; }
+    val[0] = 0; CFG_get_str(net_key_ids[n], val);
+    if (!val[0]) { WEB_printf(req,"ERROR: no password is saved for this network"); return; }
+    list[0] = 0; CFG_get_str(CFG_WLN_HideSSID, list);
+    net_list_get(item, list, n);
+    WEB_printf(req, "{\"net\":%d,\"hidden\":%d,\"password\":", n + 1, item[0] == '1');
+    wifi_ui_json(req, val);
+    val[0] = 0; CFG_get_str(net_ssid_ids[n], val);
+    WEB_printf(req, ",\"ssid\":");
+    wifi_ui_json(req, val);
+    WEB_printf(req, "}");
+}
+
 /* Site survey as JSON; the page parses the driver's fixed-width table. POST only: the scan
  * holds the only request thread for 3 s, and a GET could come from an <img> on any site
  * with the browser's cached credentials (a POST has the Origin/Referer check). */

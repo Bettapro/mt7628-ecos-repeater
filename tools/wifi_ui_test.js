@@ -9,6 +9,8 @@ const groupCode = fs.readFileSync(require('path').join(require('path').dirname(p
 /* the tab modules, loaded by index.js the first time their tab is shown (run in the page's context) */
 const modSrc = {};
 ['network', 'vpn', 'system', 'maint'].forEach(n => { modSrc['/' + n + '.js'] = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), n + '.js'), 'utf8'); });
+const qrCode = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'qr.js'), 'utf8');
+const qrRead = require('./qr_test.js').decode;
 /* text assertions and extractions by regex look in all the page's code: where a function lives is not what they test */
 const allCode = code + Object.values(modSrc).join('\n');
 const ids = [...page.matchAll(/id="([^"]+)"/g)].map(m => m[1]);
@@ -100,7 +102,7 @@ async function fixture(state, opts = {}) {
   /* scripts index.js appends to the body: group.js and the tab modules, run in the page's context.
    * opts.loadFail: {url: n}, the first n loads of url fail (onerror); opts.loadHold: [url], onload is
    * held until f.release(url); opts.modPatch: {url: fn}, rewrites the source of a module */
-  const scriptSrc = Object.assign({'/group.js': groupCode}, modSrc), stateAt = [], held = {}, failLeft = Object.assign({}, opts.loadFail);
+  const scriptSrc = Object.assign({'/group.js': groupCode, '/qr.js': qrCode}, modSrc), stateAt = [], held = {}, failLeft = Object.assign({}, opts.loadFail);
   let stateOk = 0;
   const docL = {}, timers = [];
   const navTabs = ['status', 'network', 'vpn', 'group', 'maintenance', 'system'].map(n => {
@@ -131,6 +133,10 @@ async function fixture(state, opts = {}) {
       const jsonPage = options.method !== 'POST' && Object.keys(opts.json || {}).find(k => url.startsWith(k));
       if (jsonPage) { const v = opts.json[jsonPage]; return {async json() { return typeof v === 'function' ? v(url) : v; }}; }
       if (options.method === 'POST') {
+        if (url === '/wifi_key.html') {
+          const n = options.body.get('NET'), t = opts.key ? await opts.key(+n) : JSON.stringify({net: +n, hidden: 0, password: 'saved-key-' + n, ssid: current.networks[n - 1].ssid});
+          return {ok: true, status: 200, async text() { return t; }};
+        }
         /* opts.postFail(url): the network error to throw instead of an answer; opts.status: HTTP status of the reply */
         const fail = opts.postFail && opts.postFail(url);
         if (fail) throw fail;
@@ -149,7 +155,7 @@ async function fixture(state, opts = {}) {
   await new Promise(r => setImmediate(r));
   const pane = h => els[h].closest('details.pane');
   const settle = () => new Promise(r => setImmediate(r));
-  const fx = {timers: opts.intervals, ctx: context, els, radios, calls, pane, loc, copied, scripts, stateAt, body, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST' && !c.url.startsWith('/wifi_scan.html')),
+  const fx = {timers: opts.intervals, ctx: context, els, radios, calls, pane, loc, copied, scripts, stateAt, body, doc: context.document, posts: () => calls.filter(c => c.options.method === 'POST' && !/^\/wifi_(scan|key)\.html/.test(c.url)),
     /* the user clicks the title of a pane: click (before), then the browser toggles it */
     toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); },
     fireDoc(type, target) { (docL[type] || []).forEach(fn => fn({type, target})); },
@@ -814,6 +820,99 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.els['net1-security'].value = 'wpa2'; f.els['net1-password'].value = '12345678'; f.els['net1-pw-show'].listeners.click(); f.els['net3-password'].value = 'iot-pass-1';
     await submit(f); assert.strictEqual(f.posts().length, 1);
     assert(f.els['net1-password'].type === 'password' && f.els['net1-password'].value === '' && f.els['net1-pw-show'].textContent === 'Show', 'after a save the password is hidden and empty');
+  }
+  /* The eye and QR code buttons of the networks: the saved password asked only then, outside the form */
+  {
+    const kn = fnets.map(x => Object.assign({}, x));
+    kn[0] = Object.assign({}, kn[0], {security: 'wpa2'});
+    kn[1] = {id: 2, enabled: 1, ssid: 'guest', security: 'wpa2', isolate: 1, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan'};
+    kn[2] = {id: 3, enabled: 1, ssid: 'CAFE', security: 'open', hidden: 1, isolate: 0, type: 'bridge', address: '', reach: '', internet: 1, via: 'wan'};
+    const kbase = Object.assign({}, fbase, {networks: kn, admin_password_set: 1});
+    const asked = f => f.calls.filter(c => c.url === '/wifi_key.html');
+    const tick = () => new Promise(r => setImmediate(r));
+    let f = await fixture(kbase);
+    const el = id => f.els[id], click = id => f.els[id].listeners.click();
+    assert.strictEqual(asked(f).length, 0, 'nothing asked with the page');
+    assert(!el('net2-pw-show').hidden && el('net3-pw-show').hidden, 'no eye on an open network');
+    assert.strictEqual(el('net2-pw-show').attrs['aria-label'], 'Show password of network 2');
+    assert.strictEqual(el('net2-qr').textContent, 'QR code');
+    await click('net2-pw-show'); await tick();
+    assert.strictEqual(asked(f).length, 1);
+    assert.strictEqual(asked(f)[0].options.method, 'POST'); assert.strictEqual(asked(f)[0].options.cache, 'no-store'); assert.strictEqual(String(asked(f)[0].options.body), 'NET=2');
+    assert(!el('net2-pw-saved').hidden && el('net2-pw-saved').textContent === 'Saved password: saved-key-2');
+    assert.strictEqual(el('net2-password').value, '', 'not a change of the form');
+    assert.strictEqual(el('net2-pw-show').attrs['aria-label'], 'Hide password of network 2');
+    await click('net2-pw-show');
+    assert(el('net2-pw-saved').hidden && el('net2-pw-saved').textContent === '' && el('net2-password').type === 'password', 'hidden again: gone');
+    /* shown, then saved: not sent back */
+    await click('net2-pw-show'); await tick();
+    await submit(f);
+    assert.strictEqual(f.posts().length, 1); assert.strictEqual(f.posts()[0].options.body.get('PASSWORD2'), '');
+    assert(!String(f.posts()[0].options.body).includes('saved-key'));
+    assert(el('net2-pw-saved').textContent === '' && el('net2-pw-saved').hidden, 'gone after the save');
+    f = await fixture(kbase);
+    /* a typed password: shown as it is, nothing asked; typing over the saved one removes it */
+    f.els['net2-password'].value = 'typed-key-1'; await f.els['net2-pw-show'].listeners.click();
+    assert(f.els['net2-password'].type === 'text' && asked(f).length === 0);
+    f.els['net1-pw-show'].listeners.click(); await tick();
+    f.els['net1-password'].listeners.input(); assert(f.els['net1-pw-saved'].hidden && f.els['net1-pw-saved'].textContent === '');
+    /* hidden before the answer arrives, or the box closed: it is not shown */
+    f = await fixture(kbase);
+    const late = f.els['net1-pw-show'].listeners.click(); f.els['net1-pw-show'].listeners.click(); await late; await tick();
+    assert(f.els['net1-pw-saved'].textContent === '' && f.els['net1-pw-saved'].hidden && asked(f).length === 1);
+    f.els['net1-pw-show'].listeners.click(); await tick(); assert(/saved-key-1/.test(f.els['net1-pw-saved'].textContent));
+    f.els['net1-head'].listeners.click(); f.els['net1-head'].listeners.click(); assert.strictEqual(f.els['net1-pw-saved'].textContent, '');
+    /* the device refuses: its reason */
+    f = await fixture(kbase, {key: () => 'ERROR: Set an admin password first'});
+    await f.els['net2-pw-show'].listeners.click(); await tick();
+    assert.strictEqual(f.els['net2-pw-saved'].textContent, 'Set an admin password first');
+    await f.els['net2-qr'].listeners.click(); await tick();
+    assert.strictEqual(f.els['net2-qr-msg'].textContent, 'Set an admin password first');
+    assert(!('open' in f.els['qr-dlg'].attrs) && !f.els['qr-code'].innerHTML);
+
+    /* QR code: of the saved settings, the generator loaded at the first one */
+    f = await fixture(kbase);
+    assert(!f.scripts.includes('/qr.js'));
+    let printed = 0; f.ctx.window.print = () => printed++;
+    const shown = () => qrRead(f.els['qr-code'].innerHTML).text;
+    await f.els['net2-qr'].listeners.click(); await tick();
+    assert.deepStrictEqual(f.scripts.filter(u => u === '/qr.js'), ['/qr.js']);
+    assert.strictEqual(asked(f).length, 1);
+    assert('open' in f.els['qr-dlg'].attrs);
+    assert.strictEqual(shown(), 'WIFI:T:WPA;S:guest;P:saved-key-2;;');
+    assert.strictEqual(f.els['qr-sheet-code'].innerHTML, f.els['qr-code'].innerHTML);
+    assert.strictEqual(f.els['qr-sheet-name'].textContent, 'guest');
+    assert.strictEqual(f.els['qr-pass'].textContent, 'Password: saved-key-2'); assert.strictEqual(f.els['qr-sheet-pass'].textContent, 'Password: saved-key-2');
+    assert(f.els['qr-print-pw'].checked && f.els['qr-note'].hidden);
+    assert.strictEqual(f.doc.body.className, 'print-qr');
+    f.els['qr-print-pw'].checked = false; f.els['qr-print-pw'].listeners.change();
+    assert(f.els['qr-pass'].textContent === '' && f.els['qr-sheet-pass'].textContent === '', 'sheet without the password');
+    f.els['qr-print'].listeners.click(); assert.strictEqual(printed, 1);
+    f.els['qr-close'].listeners.click();
+    for (const id of ['qr-code', 'qr-sheet-code']) assert.strictEqual(f.els[id].innerHTML, '');
+    for (const id of ['qr-name', 'qr-pass', 'qr-sheet-name', 'qr-sheet-pass']) assert.strictEqual(f.els[id].textContent, '');
+    assert(f.doc.body.className === '' && !('open' in f.els['qr-dlg'].attrs) && f.els['net2-qr'].focused);
+    assert.strictEqual(f.els['net2-password'].value, '');
+    /* open network: no request, no password */
+    await f.els['net3-qr'].listeners.click(); await tick();
+    assert.strictEqual(asked(f).length, 1);
+    assert.strictEqual(shown(), 'WIFI:T:nopass;S:"CAFE";H:true;;');
+    assert.strictEqual(f.els['qr-pass'].textContent, 'Open network: no password.'); assert(f.els['qr-pw-box'].hidden);
+    f.els['qr-close'].listeners.click();
+    /* changes not saved: the code is of the saved settings, and says so; so does a network that is off */
+    f.els['net2-ssid'].value = 'new name'; f.els['net2-password'].value = 'new-key-123';
+    await f.els['net2-qr'].listeners.click(); await tick();
+    assert.strictEqual(shown(), 'WIFI:T:WPA;S:guest;P:saved-key-2;;');
+    assert(!f.els['qr-note'].hidden && /not saved/.test(f.els['qr-note'].textContent) && !/off/.test(f.els['qr-note'].textContent));
+    f.els['qr-close'].listeners.click();
+    assert.deepStrictEqual(f.scripts.filter(u => u === '/qr.js'), ['/qr.js'], 'loaded once');
+    /* a network never saved */
+    f.els['net4-ssid'].value = 'later'; f.els['net4-qr'].listeners.click(); await tick();
+    assert(/not saved yet/.test(f.els['net4-qr-msg'].textContent) && !('open' in f.els['qr-dlg'].attrs) && asked(f).length === 2);
+    const off = kn.map(x => Object.assign({}, x)); off[1].off = 1;
+    f = await fixture(Object.assign({}, kbase, {networks: off}));
+    await f.els['net2-qr'].listeners.click(); await tick();
+    assert(/network is off/.test(f.els['qr-note'].textContent));
   }
   /* May reach: only the active networks, live SSID, plain words; a hidden network keeps its box but is not saved */
   {
@@ -2318,7 +2417,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   console.log('PASS: Devices list (render, edit, add, remove, validation, ACTION=devices body), who may connect, Status buttons');
 
   /* the page's JavaScript is ES5: no async/await, arrow functions, let/const or template literals (and each file under the page limit) */
-  for (const name of ['index.js', 'firewall.js', 'group.js', 'network.js', 'vpn.js', 'system.js', 'maint.js']) {
+  for (const name of ['index.js', 'firewall.js', 'group.js', 'network.js', 'vpn.js', 'system.js', 'maint.js', 'qr.js']) {
     const src = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), name), 'utf8');
     assert(!/\basync\b/.test(src) && !/\bawait\b/.test(src), name + ': no async/await');
     assert(!/=>/.test(src), name + ': no arrow functions');

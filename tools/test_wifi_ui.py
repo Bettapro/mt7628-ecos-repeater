@@ -198,13 +198,14 @@ with tempfile.TemporaryDirectory(prefix='tomada-wifi-tests-') as temp:
     run('wifi_ui', ['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', f'-I{repo}/ra305x_ap_adv/ra305x_router/init', f'-I{repo}/ra305x_ap_adv/ra305x_router/include', str(cfile), '-o', str(binary)], check=True)
     run('wifi_ui', [str(binary)], check=True)
 run('wifi_ui', ['node', str(repo / 'tools/wifi_ui_test.js'), str(web / 'index.html')], check=True)
+run('wifi_ui', ['node', str(repo / 'tools/qr_test.js'), str(web)], check=True)
 run('firewall_ui', ['node', str(repo / 'tools/firewall_ui_test.js'), str(web / 'index.html')], check=True)
 run('minify_web', [sys.executable, str(repo / 'tools/minify_web_test.py')], check=True)
 run('ui_layout', ['node', str(repo / 'tools/ui_layout_test.js'), str(web)], check=True)
 # a name left behind in the other file by the split of index.js is a ReferenceError only when the code runs: find them by parsing
 run('js_scope', ['node', '--expose-internals', str(repo / 'tools/js_scope_check.js'), '--self-test'], check=True)
 run('js_scope', ['node', '--expose-internals', str(repo / 'tools/js_scope_check.js'), '--core', str(web / 'index.js')]
-               + [str(web / n) for n in ('index.js', 'firewall.js', 'group.js') + modules], check=True)
+               + [str(web / n) for n in ('index.js', 'firewall.js', 'group.js', 'qr.js') + modules], check=True)
 
 class FormParser(HTMLParser):
     def __init__(self):
@@ -298,6 +299,16 @@ web_cfg = (repo / 'ra305x_ap_adv/ra305x_router/websrc/scripts/web.cfg').read_tex
 cache = re.search(r'^CACHE=(.*)$', web_cfg, re.M).group(1).split()
 no_auth = re.search(r'^NO_AUTH=(.*)$', web_cfg, re.M).group(1).split()
 assert '*.js' in no_auth and '*.css' in no_auth, 'the page code and style load without a password (no settings in them)'
+# the saved password of one network (eye and QR code buttons): behind the password, never stored, never logged,
+# and only the seven network keys
+key_src = (repo / 'ra305x_ap_adv/ra305x_router/websrc/cgi/cgi_v2/cgi_api.c').read_bytes().decode('latin1')
+key_cgi = key_src[key_src.index('void CGI_wifi_key(http_req *req)'):]
+key_cgi = key_cgi[:key_cgi.index('\n}\n')]
+assert 'diag_printf' not in key_cgi and 'SysLog' not in key_cgi and re.findall(r'CFG_get_strn?\((\w+)', key_cgi) == ['CFG_SYS_ADMPASS', 'CFG_WLN_AuthMode', 'net_key_ids', 'CFG_WLN_HideSSID', 'net_ssid_ids'], 'wifi_key: what it reads and no log'
+assert (web / 'wifi_key.html').read_text() == '<% CGI_WIFI_KEY(); %>' and not any(__import__('fnmatch').fnmatch('wifi_key.html', p) for p in no_auth)
+assert re.search(r'if \(!strcmp\(req->file, "wifi_key\.html"\)\)\s+strcpy\(extra, "Cache-Control: no-store"\);', (repo / 'ra305x_ap_adv/ra305x_router/httpd/src/httpd.c').read_bytes().decode('latin1')), 'wifi_key: no-store'
+assert 'qr.js' in cache and 'qr.js' in re.search(r'^GZIP=(.*)$', web_cfg, re.M).group(1).split()
+assert not re.search(r'https?://(?!www\.w3\.org/2000/svg)|fetch\(|XMLHttpRequest', (web / 'qr.js').read_text()), 'the QR generator asks nobody'
 for name, text in parts.items():
     assert '<%' not in text, f'{name} is static (cached, revalidated): the state comes from /wifi_state.html'
     assert name in cache, f'{name} in the CACHE list'
