@@ -87,6 +87,7 @@ Publishing a version adds `_misc/notes/<version>.md` and one row here.
 | [3.6.26](3.6.26.md) | 24/12/2026 | 3.6.26 (24/12/2026): NAT, bridge and Wi-Fi driver fixes, port forwarding from WireGuard and other NAT networks, forms on demand |
 | [3.6.27](3.6.27.md) | 25/12/2026 | 3.6.27 (25/12/2026): security fix, repeater entry recovery, WireGuard networks, DNS per NAT network |
 | [3.6.29](3.6.29.md) | 26/12/2026 | 3.6.29: saved Wi-Fi password and QR code of the networks, dates in the events, rx dropped counter, backlog closed |
+| [3.6.30](3.6.30.md) | 26/12/2026 | 3.6.30: Wi-Fi clients of the whole group, read-only API tokens, QR code button in the header |
 
 ## Sections not tied to a version
 
