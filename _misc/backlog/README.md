@@ -1,6 +1,6 @@
 # Open items (backlog)
 
-Updated 25/12/2026: backlog cleaned after 3.6.27; checks that share a test occasion are one item. 13 open items: 10 to test, 2 to observe, 1 to do (a page label).
+Updated 26/12/2026: backlog cleaned after 3.6.27; checks that share a test occasion are one item. 12 open items: 10 to test, 2 to observe, none to do.
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
@@ -24,4 +24,3 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 | [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing | Wi-Fi behaviour | P1 | observe |
 | [BW144](BW144.md) | Repeater entry of the unit got no answer from the main router (trigger unknown) | Wi-Fi behaviour | P2 | observe |
 | [EW081](EW081.md) | Uplink drops: AP clients disassociated, group key removal | Wi-Fi behaviour | P2 | to test |
-| [EU145](EU145.md) | "Stack headroom" box shows the stack used | Page (UI) | P4 | to do |

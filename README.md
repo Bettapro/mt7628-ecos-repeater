@@ -101,7 +101,7 @@ repository); `SYS_INTERNEL_VER_STR` in `include/version.h`.
   phone layout.
 - Status: connection to the main router (signal quality and one-hour signal
   history kept on the device), overview of the active options, device (CPU,
-  memory, network buffers, connections, stack headroom, firmware space,
+  memory, network buffers, connections, stack use, firmware space,
   interface traffic), Wi-Fi clients (name and IP from DHCP, ARP, mDNS and
   NetBIOS; rates and PHY both ways), recent events.
 - **Traffic history** (last hour) for interfaces and for clients, recorded by

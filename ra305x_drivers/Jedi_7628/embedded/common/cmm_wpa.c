@@ -742,11 +742,11 @@ BOOLEAN PeerWpaMessageSanity(
 					wf_accepted = wpa_fail_report(pEntry->Addr, pEntry->func_tb_idx);
 				}
 				if (wf_accepted)
-					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("MIC Different in pairwise msg %d of 4-way handshake!\n", MsgType));
+					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("MIC Different in pairwise msg %d of 4-way handshake! (client %02x:%02x:%02x:%02x:%02x:%02x)\n", MsgType, PRINT_MAC(pEntry->Addr)));
 			}
 			else
 			{
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("MIC Different in group msg %d of 2-way handshake!\n", (MsgType - EAPOL_PAIR_MSG_4)));
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("MIC Different in group msg %d of 2-way handshake! (client %02x:%02x:%02x:%02x:%02x:%02x)\n", (MsgType - EAPOL_PAIR_MSG_4), PRINT_MAC(pEntry->Addr)));
 			}
 
 			if (wf_accepted)

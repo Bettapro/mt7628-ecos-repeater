@@ -9019,7 +9019,7 @@ void CGI_device_state(http_req *req)
             lan_rescue_active() ? "rescue" : primary_lan_ip_set.mode == DHCPMODE ? "dhcp" : "static", rescue);
     }
     {
-        /* link to the main router, stack headroom,
+        /* link to the main router, stack use,
          * MACs and DNS */
         extern int netif_mac(const char *name, unsigned char *mac);
         static const char *mac_ifs[] = { "eth0", "ra0", "apcli0" };

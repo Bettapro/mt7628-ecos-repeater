@@ -244,15 +244,8 @@ int main(void)
 	// start the CLI
     {
         char build[80] ;
-#ifndef	CONFIG_CUST_VER_STR
-        char ver[16] ;
-        CFG_get_str(CFG_STS_FMW_VER, ver);
-        CFG_get_str(CFG_STS_FMW_INFO, build);
-        SysLog(LOG_USER|SYS_LOG_INFO|LOGM_SYSTEM,STR_Ver " %s %s",  ver, build);
-#else
-        CFG_get_str(CFG_STS_FMW_INFO, build);
-        SysLog(LOG_USER|SYS_LOG_INFO|LOGM_SYSTEM,STR_Ver " %s %s",  sys_cust_ver, build);
-#endif
+        CFG_get_str(CFG_STS_FMW_INFO, build);	/* build time, with a leading space */
+        SysLog(LOG_USER|SYS_LOG_INFO|LOGM_SYSTEM, "Firmware " SYS_INTERNEL_VER_STR ", built%s", build);
     }
 
 	CLI_start(1);

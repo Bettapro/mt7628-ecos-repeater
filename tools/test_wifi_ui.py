@@ -3405,3 +3405,20 @@ nat_sz = int(re.search(r'^# define\tNAT_TABLE_SZ\t(\d+)$', nat_h, re.M)[1])
 assert nat_sz == 1021 and all(nat_sz % d for d in range(2, int(nat_sz ** .5) + 1)), 'NAT bucket count: a prime near 1021'
 assert re.search(r'^#undef\tLARGE_NAT', nat_h, re.M) and 'u_int\tipf_nattable_sz = NAT_TABLE_SZ;' in source_of('ipfilter/ip_nat.c')
 print('PASS NAT hash size')
+
+# Console log: the firmware version at boot, the client in MIC errors; "Stack use" tile
+boot_line = 'SysLog(LOG_USER|SYS_LOG_INFO|LOGM_SYSTEM, "Firmware " SYS_INTERNEL_VER_STR ", built%s", build);'
+main_src = source_of('init/main.c')
+assert main_src.count(boot_line) == 1 and 'STR_Ver' not in main_src, 'one boot line with the firmware version and build time'
+assert main_src.index('logbuf_capture();') < main_src.index('InitEvent();') < main_src.index(boot_line), 'printed after the console capture and the event log are up'
+noise = re.search(r'^var logNoise = /(.*)/;$', (web / 'maint.js').read_text(encoding='utf-8'), re.M)[1]
+assert not re.search(noise, '[00000216][SYS] Firmware 3.0.0, built Fri Dec 25 07:30:33 2026'), 'the version line is not hidden as noise'
+print('PASS: boot log line with the firmware version')
+wpa_src = (repo / 'ra305x_drivers/Jedi_7628/embedded/common/cmm_wpa.c').read_text(encoding='latin1')
+mac_fmt = r' (client %02x:%02x:%02x:%02x:%02x:%02x)\n", '
+assert 'MIC Different in pairwise msg %d of 4-way handshake!' + mac_fmt + 'MsgType, PRINT_MAC(pEntry->Addr)));' in wpa_src, 'pairwise MIC error names the client'
+assert 'MIC Different in group msg %d of 2-way handshake!' + mac_fmt + '(MsgType - EAPOL_PAIR_MSG_4), PRINT_MAC(pEntry->Addr)));' in wpa_src, 'group MIC error names the client'
+print('PASS: MIC error lines name the client')
+page_src = (web / 'index.html').read_text(encoding='utf-8')
+assert re.search(r'<span class="t-label">Stack use</span><span class="t-value" id="dev-stk-v">', page_src) and 'Stack headroom' not in page_src, 'the tile shows the stack used'
+print('PASS: "Stack use" tile')

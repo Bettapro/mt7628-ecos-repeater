@@ -141,7 +141,7 @@ enum timer_clock_freq {
 static cyg_handle_t watchdog_thread_h;
 static cyg_thread watchdog_thread;
 /* 4 KB: without a dedicated interrupt stack, driver DSRs run on the stack of the
- * interrupted thread; 1 KB had 696 bytes used (status page "Stack headroom") */
+ * interrupted thread; 1 KB had 696 bytes used (status page "Stack use") */
 static char watchdog_stack[4096];
 static int WdgLoadValue;
 static volatile cyg_tick_count_t network_test_until;

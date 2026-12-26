@@ -623,7 +623,7 @@ static void health_resources(void)
 		}
 	}
 
-	/* stack: one warning per thread when it exceeds 85% (as the "Stack headroom" tile).
+	/* stack: one warning per thread when it exceeds 85% (as the "Stack use" tile).
 	 * Measuring scans every thread's stack: every 5 minutes (10 rounds), the first
 	 * time at the first round */
 	if (stack_round++ % 10)
