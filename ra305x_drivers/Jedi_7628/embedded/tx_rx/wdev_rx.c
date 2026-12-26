@@ -523,6 +523,11 @@ PNDIS_PACKET RTMPDeFragmentDataFrame(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 			*/
 			//pAd->FragFrame.RxSize = DataSize + HeaderRoom;
 			//NdisMoveMemory(pFragBuffer, pHeader, pAd->FragFrame.RxSize);
+			if (DataSize + HeaderRoom + RXWISize > RX_BUFFER_NORMSIZE)
+			{
+				RESET_FRAGFRAME(pAd->FragFrame);
+				goto done;
+			}
 			pAd->FragFrame.RxSize = DataSize + HeaderRoom + RXWISize;
 			NdisMoveMemory(pFragBuffer, pRxWI, RXWISize);
 			NdisMoveMemory(pFragBuffer + RXWISize, pHeader, pAd->FragFrame.RxSize - RXWISize);
@@ -534,8 +539,15 @@ PNDIS_PACKET RTMPDeFragmentDataFrame(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 	}
 	else
 	{	/*Middle & End of fragment*/
+		/* header of the first fragment, kept in the re-assembly buffer while RxSize is not 0 */
+		HEADER_802_11 *pFirst = (HEADER_802_11 *)((UCHAR *)GET_OS_PKT_DATAPTR(pAd->FragFrame.pFragPacket) + RXWISize);
+
 		if ((pHeader->Sequence != pAd->FragFrame.Sequence) ||
-			(pHeader->Frag != (pAd->FragFrame.LastFrag + 1)))
+			(pHeader->Frag != (pAd->FragFrame.LastFrag + 1)) ||
+			(pAd->FragFrame.RxSize == 0) ||
+			!MAC_ADDR_EQUAL(pHeader->Addr1, pFirst->Addr1) ||
+			!MAC_ADDR_EQUAL(pHeader->Addr2, pFirst->Addr2) ||
+			(pHeader->FC.Wep != pFirst->FC.Wep))
 		{
 			/* Fragment is not the same sequence or out of fragment number order*/
 			/* Reset Fragment control blk*/
@@ -572,7 +584,13 @@ PNDIS_PACKET RTMPDeFragmentDataFrame(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 
 		/* Last fragment*/
 		if (pHeader->FC.MoreFrag == FALSE)
-			bReassDone = TRUE;
+		{
+			/* the room of this header is taken off the total below */
+			if (pAd->FragFrame.RxSize >= HeaderRoom + RXWISize)
+				bReassDone = TRUE;
+			else
+				RESET_FRAGFRAME(pAd->FragFrame);
+		}
 	}
 
 done:
@@ -602,6 +620,8 @@ done:
 			pRxBlk->pData = (UCHAR *)pRxBlk->pHeader + HeaderRoom;
 			pRxBlk->DataSize = pAd->FragFrame.RxSize - HeaderRoom - RXWISize;
 			pRxBlk->pRxPacket = pRetPacket;
+			/* the new buffer is empty; LastFrag stays, it recognises a repeated last fragment */
+			pAd->FragFrame.RxSize = 0;
 		}
 		else
 		{
@@ -730,7 +750,8 @@ VOID rx_eapol_frm_handle(
 			// TODO: shiang-usw, why we check this here??
 			if ((wdev->wdev_type == WDEV_TYPE_AP) &&
 				(NdisEqualMemory(pRxBlk->pHeader->Addr3, pAd->ApCfg.MBSSID[wdev->func_idx].wdev.bssid, MAC_ADDR_LEN) == FALSE))
-				to_daemon = TRUE;
+				/* before the handshake nothing of this client reaches the LAN */
+				to_daemon = (pEntry->PrivacyFilter != Ndis802_11PrivFilter8021xWEP);
 			else
 				to_mlme = TRUE;
 		}
@@ -1584,6 +1605,16 @@ VOID rx_data_frm_announce(
 	}
 	else
 	{
+#ifdef CONFIG_AP_SUPPORT
+		/* an A-MSDU is split after this check: before the handshake its other subframes would reach the LAN */
+		if (IS_ENTRY_CLIENT(pEntry) && (pEntry->PrivacyFilter == Ndis802_11PrivFilter8021xWEP) &&
+			RX_BLK_TEST_FLAG(pRxBlk, fRX_AMSDU))
+		{
+			RELEASE_NDIS_PACKET(pAd, pRxBlk->pRxPacket, NDIS_STATUS_FAILURE);
+			return;
+		}
+#endif /* CONFIG_AP_SUPPORT */
+
 		RX_BLK_SET_FLAG(pRxBlk, fRX_EAP);
 
 #ifdef CONFIG_AP_SUPPORT
@@ -1927,6 +1958,9 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 		pData += 2;
 	}
 
+	/* a frame shorter than its headers: DataSize has wrapped around */
+	if (pData - (UCHAR *)pHeader > pRxBlk->MPDUtotalByteCnt)
+		goto drop;
 
 	pRxBlk->pData = pData;
 
@@ -2057,6 +2091,12 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 		*/
 		if (bFragment && (pFmeCtrl->Wep) && (pEntry->WepStatus == Ndis802_11TKIPEnable))
 		{
+			/* shorter than the MIC it must end with */
+			if (pRxBlk->DataSize < 8)
+			{
+				RELEASE_NDIS_PACKET(pAd, pRxPacket, NDIS_STATUS_FAILURE);
+				return;
+			}
 			pRxBlk->DataSize -= 8;
 			if (rtmp_chk_tkip_mic(pAd, pEntry, pRxBlk) == FALSE)
 				return;

@@ -789,6 +789,34 @@ void health_radio_json(char *out, int len)
 		health_radio_format(&r, out, len);
 }
 
+/* the beacons are still blocked after RADIO_STALL_RESETS radio resets: one restart from software,
+ * which is known to cure it. After 10 minutes and not one hour as the other restarts: the stall
+ * is there from the start and the unit is of little use meanwhile. If the restart does
+ * not cure it another one would not either: after a start caused by the radio, or once it was
+ * asked, no other one until the beacons went out for RADIO_STALL_OK_S in a row */
+#define RADIO_STALL_RESETS	2
+#define RADIO_STALL_MIN_UP	600
+#define RADIO_STALL_OK_S	86400
+struct radio_stall { int init, held; unsigned long bad; };
+
+static int health_radio_stall(struct radio_stall *s, int stalled, unsigned int resets, unsigned long up, int last_reason)
+{
+	if (!s->init) {
+		s->init = 1;
+		s->held = last_reason == RR_RADIO;
+	}
+	if (!stalled) {
+		if (up - s->bad >= RADIO_STALL_OK_S)
+			s->held = 0;
+		return 0;
+	}
+	s->bad = up;
+	if (s->held || resets < RADIO_STALL_RESETS || up < RADIO_STALL_MIN_UP)
+		return 0;
+	s->held = 1;
+	return 1;
+}
+
 /* one event when the driver has reset the radio; the driver itself only counts, since its
  * recovery can run at interrupt time */
 /* the driver could not bring a stuck radio back in this many checks in a row (30 s each) */
@@ -799,6 +827,7 @@ static void health_radio(unsigned long up)
 	static struct grow resets, flushes;
 	static unsigned long fails_seen;
 	static int failing;
+	static struct radio_stall stall;
 	unsigned long fails;
 	struct wifi_ui_radio r;
 	void *dev = ra0_dev();
@@ -832,6 +861,12 @@ static void health_radio(unsigned long up)
 		health_event("Restarting: the Wi-Fi radio reset keeps failing (PSE %u, DMA %u failed)",
 			r.pse_fails, r.dma_fails);
 		restart_reason_set(RR_RADIO, (int)fails);
+		mon_snd_cmd(MON_CMD_REBOOT);
+		return;
+	}
+	if (health_radio_stall(&stall, r.bcn_stall, r.stall_resets, up, restart_reason_last(0))) {
+		health_event("Restarting: Wi-Fi beacons still blocked after %u radio resets", r.stall_resets);
+		restart_reason_set(RR_RADIO, (int)r.pse_resets);
 		mon_snd_cmd(MON_CMD_REBOOT);
 		return;
 	}

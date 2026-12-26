@@ -66,6 +66,8 @@ INT32 BcnTxSHandler(RTMP_ADAPTER *pAd, CHAR *Data)
 		pMbss = &pAd->ApCfg.MBSSID[bss_idx];
 		pMbss->bcn_buf.bcn_state = BCN_TX_IDLE;
 		pMbss->bcn_not_idle_time = 0;
+		if (bss_idx == MAIN_MBSSID)
+			APBcnQHealthy();
 		DBGPRINT(RT_DEBUG_INFO, ("%s():idx: %x, change state as idle\n", __FUNCTION__, bss_idx));
 
 #ifdef DBG

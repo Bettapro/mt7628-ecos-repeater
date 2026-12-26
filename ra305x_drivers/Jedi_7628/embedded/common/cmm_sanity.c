@@ -1275,7 +1275,9 @@ BOOLEAN PeerBeaconAndProbeRspSanity(
 		Sanity |= 0x4;
 	}
 
-	if (pPeerWscIe && (PeerWscIeLen > 0) && (PeerWscIeLen <= 512) && ( bWscCheck == TRUE))
+	/* the length byte also counts the 4 bytes of the OUI; an element that does not fit is left out, the frame stays valid */
+	if (pPeerWscIe && (PeerWscIeLen > 0) && (PeerWscIeLen <= 255 - 4) &&
+		(*LengthVIE + 6 + PeerWscIeLen <= MAX_VIE_LEN) && ( bWscCheck == TRUE))
 	{
 		UCHAR WscIe[] = {0xdd, 0x00, 0x00, 0x50, 0xF2, 0x04};
 		Ptr = (PUCHAR) pVIE;

@@ -76,6 +76,8 @@ struct wifi_ui_radio {
 	unsigned int pse_fails;
 	unsigned int dma_resets;	/* resets asked by the DMA watchdog */
 	unsigned int dma_fails;
+	int bcn_stall;			/* 1 while the beacons are blocked (flushes above the rate) */
+	unsigned int stall_resets;	/* resets of this stall that did not end it */
 };
 
 /* Reordering of the received frames (802.11n aggregation) */

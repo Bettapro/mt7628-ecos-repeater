@@ -877,7 +877,7 @@ BOOLEAN PeerAssocReqCmmSanity(
 #endif          
                 }
                 
-                if (/*(eid_ptr->Len <= MAX_LEN_OF_RSNIE) &&*/ (eid_ptr->Len >= MIN_LEN_OF_RSNIE))
+                if ((eid_ptr->Len + 2 <= MAX_LEN_OF_RSNIE) && (eid_ptr->Len >= MIN_LEN_OF_RSNIE))
                 {
 					hex_dump("Received RSNIE in Assoc-Req", (UCHAR *)eid_ptr, eid_ptr->Len + 2);
                     

@@ -30,9 +30,9 @@ GROUPS = (
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
-    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'ap_forward', 'dhcpd_offer', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
+    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
-    'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close',
+    'bcn_stall', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -344,6 +344,11 @@ with tempfile.TemporaryDirectory(prefix='tomada-blank-tests-') as temp:
     cfile.write_text((repo / 'tools/ramboot_blank_test.c').read_text().replace('/* IMPLEMENTATION */', policy + '\nstatic volatile int rb_fw_incomplete;\n' + fragment))
     run('ramboot_blank', ['gcc', '-std=gnu99', '-w', str(cfile), '-o', str(binary)], check=True)
     run('ramboot_blank', [str(binary)], check=True)
+
+# the feed used by the install is the one of the watchdog thread
+hw_wd = (repo / 'ra305x_ap_adv/ra305x_router/watchdog/watchdog_main.c').read_bytes().decode('latin1')
+assert re.search(r'void wd_hw_feed\(void\)\n\{\n#ifdef CONFIG_MT7628_ASIC\n[^#]*HAL_REG32\(TMRSTAT\) = 1U << 9;', hw_wd), 'hardware watchdog strobe'
+assert 'wd_hw_feed();' in hw_wd[hw_wd.index('void Watchdog_proc()'):], 'the watchdog thread feeds the hardware'
 
 busy_start = flash_source.index('/* Takes the loader for one request')
 with tempfile.TemporaryDirectory(prefix='tomada-busy-tests-') as temp:
@@ -2474,6 +2479,50 @@ with tempfile.TemporaryDirectory(prefix='tomada-ap-forward-') as temp:
         c_function((repo / (mat_dir + 'ap/ap_data.c')).read_bytes().decode('latin1'), 'INT ap_rx_foward_handle(')), encoding='latin1')
     run('ap_forward', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
     run('ap_forward', [str(binary)], check=True)
+# lengths and counts received over the air (tools/wifi_bounds_test.c)
+def driver_text(rel):
+    return (repo / (mat_dir + rel)).read_bytes().decode('latin1').replace('\r\n', '\n')
+
+wb_wpa, wb_ap, wb_apcli, wb_rx = [driver_text(rel) for rel in ('common/cmm_wpa.c', 'ap/ap_wpa.c', 'ap/ap_apcli.c', 'tx_rx/wdev_rx.c')]
+wb_base, wb_oid = driver_text('include/dot11_base.h'), driver_text('include/oid.h')
+wb_headers = '\n'.join([
+    *(re.search(rf'^typedef enum _{name} \{{.*?^\}}[^\n]*\n', wb_oid, re.S | re.M).group(0)
+      for name in ('NDIS_802_11_AUTHENTICATION_MODE', 'NDIS_802_11_PRIVACY_FILTER', 'NDIS_802_11_WEP_STATUS')),
+    cut_between(wb_base, '/* 2-byte Frame control field */', 'typedef struct GNU_PACKED _HEADER_PS_POLL', '802.11 header'),
+    *(re.sub(r'^#include[^\n]*\n', '', driver_text(rel), flags=re.M) for rel in ('include/dot11i_wpa.h', 'include/wpa_cmm.h')),
+    cut_between(driver_text('include/wpa.h'), '#define\tSET_UINT16_TO_ARRARY(', '#define\tADD_ONE_To_64BIT_VAR(', 'EAPOL lengths'),
+    *re.findall(r'^#define MIX_CIPHER_WPA[^\n]*\n', driver_text('include/wpa.h'), re.M)])
+wb_parts = [c_function(driver_text('common/crypt_aes.c'), 'INT AES_Key_Unwrap ('),
+            c_function(wb_wpa, 'BOOLEAN RTMPParseEapolKeyData('), c_function(wb_wpa, 'BOOLEAN PeerWpaMessageSanity('),
+            c_function(wb_wpa, '\nVOID WpaEAPOLKeyAction('), c_function(wb_wpa, 'BOOLEAN WpaSuiteCountsValid('),
+            *(c_function(wb_ap, name) for name in ('BOOLEAN RTMPCheckMcast(', 'BOOLEAN RTMPCheckUcast(', 'BOOLEAN RTMPCheckAKM(',
+                                                   'BOOLEAN RTMPCheckAUTH(', 'UINT\tAPValidateRSNIE(')),
+            c_function(wb_apcli, '\nBOOLEAN ApCliValidateRSNIE('),
+            cut_between(wb_rx, '#define RESET_FRAGFRAME(', 'PNDIS_PACKET RTMPDeFragmentDataFrame(', 'fragment reset'),
+            c_function(wb_rx, 'PNDIS_PACKET RTMPDeFragmentDataFrame('), c_function(wb_rx, 'VOID rx_eapol_frm_handle('),
+            '#define DOT11_N_SUPPORT\n' + c_function(wb_rx, 'VOID rx_data_frm_announce(') + '#undef DOT11_N_SUPPORT\n',
+            c_function(driver_text('common/mlme.c'), 'VOID BssCipherParse(')]
+wb_data = c_function(wb_rx, 'VOID dev_rx_data_frm(')
+wb_skip = cut_between(wb_data, '\t/* 1. skip 802.11 HEADER */', '#if defined(SOFT_ENCRYPT)', 'header skip')
+wb_mic = cut_between(wb_data, '\t\tif (bFragment && (pFmeCtrl->Wep)', '#ifdef CONFIG_AP_SUPPORT', 'TKIP MIC length')
+wb_wps = cut_between(c_function(driver_text('common/cmm_sanity.c'), 'BOOLEAN PeerBeaconAndProbeRspSanity(\n'),
+                     '\tif (pPeerWscIe && (PeerWscIeLen > 0)', 'SanityCheck:', 'WPS element')
+wb_assoc = re.search(r'\n( +if \([^\n]*eid_ptr->Len >= MIN_LEN_OF_RSNIE\)\)\n.*?\n +break;)', driver_text('ap/ap_assoc.c'), re.S).group(1)
+wb_linkup = cut_to_block_end(c_function(wb_apcli, 'BOOLEAN ApCliLinkUp('), '\t\t\t\tPUCHAR pVIE;\n', 'uplink RSN element')
+with tempfile.TemporaryDirectory(prefix='tomada-wifi-bounds-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    source = (repo / 'tools/wifi_bounds_test.c').read_text()
+    for mark, part in (('HEADERS', wb_headers), ('IMPLEMENTATION', '\n'.join(wb_parts)), ('WPS_APPEND', wb_wps),
+                       ('ASSOC_RSN', wb_assoc), ('LINKUP_RSN', wb_linkup),
+                       ('HEADER_SKIP', wb_skip), ('TKIP_MIC', wb_mic)):
+        assert source.count(f'/* {mark} */') == 1
+        source = source.replace(f'/* {mark} */', part)
+    cfile.write_bytes(source.encode('latin1'))
+    # no -Wall: the driver's own style
+    run('wifi_bounds', ['gcc', '-std=gnu99', '-g', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
+                        '-fno-sanitize=alignment', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('wifi_bounds', [str(binary)], check=True)
 rx_handle = c_function(mat_c, 'PUCHAR MATEngineRxHandle(')
 assert rx_handle.index('NdisAcquireSpinLock') < rx_handle.index('pHandle->rx(') < rx_handle.index('NdisMoveMemory(pPktHdr') < rx_handle.index('NdisReleaseSpinLock'), 'MAT address copied under the lock'
 assert 'pAd->MatCfg.nodeCount = 0;' in c_function(mat_c, 'NDIS_STATUS MATEngineExit('), 'MAT node count after the tables are freed'
@@ -2857,7 +2906,8 @@ assert stuck.count('token_enq_all_fail = TRUE;') == 2
 assert ps_mt_c.count('tr_entry->ps_stuck_since = 0;') == 2 and 'tr_entry->ps_stuck_since = 0;' in drv_src('ap/ap_assoc.c')
 # the recovery of the DMA reset is not started by failed RX allocations
 rx_src = drv_src('common/cmm_data_pci.c')
-assert 'lvwr_ps_rx_reset_drop(pAd->RxReset, &pAd->RxResetDropCount)' in rx_src and 'RxResetDropCount++' not in rx_src
+assert 'lvwr_ps_rx_reset_drop(lvwr_ps_rx_in_reset(pAd->RxReset, RxRingNo), &pAd->RxResetDropCount)' in rx_src and 'RxResetDropCount++' not in rx_src
+assert 'if (pNewPacket && !lvwr_ps_rx_in_reset(pAd->RxReset, RxRingNo))' in rx_src, 'ring 1 (transmit status, radio processor) is not dropped after a reset'
 assert rx_src.count('MtPsRecovery(pAd);') == 1
 # DMA areas leave the cache before they are used through the uncached address
 dma_src = drv_src('os/ecos/rt_rbus_pci_util.c')
@@ -3043,11 +3093,45 @@ getter = c_function((drv / 'os/ecos/ap_ioctl.c').read_text(encoding='latin1'), '
 assert 'printf' not in getter and 'bcn_recovery_num' in getter
 print('PASS: socket and radio diagnostics hooked (health round, status JSON, PSE reset counter, accept failure delay)')
 
-dma_reset = c_function(pse, 'VOID PDMAResetAndRecovery(')
+dma_reset = c_function(pse, 'static VOID RadioResetAndRecovery(RTMP_ADAPTER *pAd, BOOLEAN PseReset)\n{')
 bcn_loop = dma_reset[dma_reset.index('for (apidx = 0; apidx < pAd->ApCfg.BssidNum && apidx < HW_BEACON_MAX_NUM; apidx++)'):dma_reset.index('RTMP_IRQ_UNLOCK(&pAd->BcnRingLock')]
 assert dma_reset.index('RTMP_IRQ_LOCK(&pAd->BcnRingLock') < dma_reset.index('for (apidx') < dma_reset.index('RTMPRingCleanUp(pAd, QID_BCN)')
 assert re.findall(r'bcn_state == (\w+)', bcn_loop) == ['BCN_TX_WRITE_TO_DMA', 'BCN_TX_DMA_DONE'], 'stopped and unused BSS stay as they are'
 assert 'apidx == MAIN_MBSSID ||' in bcn_loop and 'bcn_state = BCN_TX_IDLE;' in bcn_loop and 'bcn_not_idle_time = 0;' in bcn_loop
+
+# blocked beacons (BW095): arbiter, rate of the flushes, order of the reset, log line
+with tempfile.TemporaryDirectory(prefix='tomada-bcn-stall-') as temp:
+    binary = Path(temp) / 'test'
+    run('bcn_stall', ['gcc', '-std=gnu99', '-Wall', '-Wextra', f'-I{drv}/include/os', '-o', str(binary), str(repo / 'tools/bcn_stall_test.c')], check=True)
+    run('bcn_stall', [str(binary)], check=True)
+bs_hw = drv.parent / 'hw_ctrl'
+bs_sync = c_function((bs_hw / 'cmm_asic_mt.c').read_text(encoding='latin1'), 'VOID MtAsicEnableBssSync(')
+assert re.search(r'if\(BssSync\.BssOpMode==MT_BSS_MODE_AP\)\s*\{\s*Value &= \(~\(BIT30\)\);[^\n]*\n\s*Value \|= BIT31;', bs_sync), 'beacons contend with the other queues'
+assert 'BssOpMode==BCNQ_OP_MODE_AP' not in bs_sync, 'BssOpMode is a MT_BSS_MODE_*'
+bs_chip = (bs_hw / 'cmm_chip_mt.c').read_text(encoding='latin1')
+bs_handler = c_function(bs_chip, 'VOID APCheckBcnQHandler(')
+assert 'PSEResetAndRecovery' not in bs_handler and bs_handler.count('APBcnQAskReset(pAd);') == 2 and 'static int' not in bs_handler, 'the beacon handler only asks'
+bs_healthy = c_function(bs_chip, 'VOID APBcnQHealthy(VOID)')
+assert all(f'{name} = 0;' in bs_healthy for name in ('check_point_num', 'bcn0_dma_stuck', 'bcn0_txs_stuck'))
+assert re.search(r'if \(bss_idx == MAIN_MBSSID\)\s+APBcnQHealthy\(\);', c_function((drv / 'tx_rx/txs.c').read_text(encoding='latin1'), 'INT32 BcnTxSHandler(')), 'counters of network 1 cleared when a beacon went out'
+bs_monitor = c_function(bs_chip, 'static BOOLEAN MonitorBcnStall(')
+assert 'return lvwr_bcn_stall_blocked(&bcn_stall, (UINT32)cyg_current_time());' in c_function(bs_chip, 'INT lvwr_bcn_stall_state('), 'a stall nobody measures any more is not reported'
+assert 'apidx < pAd->ApCfg.BssidNum' in bs_monitor and 'lvwr_bcn_stall_tick(&bcn_stall, Flushes, Asked,' in bs_monitor
+assert all(name in bs_monitor for name in ('SCH_DBG_1', 'ARB_SCR', 'TxErrTimes', 'TxRxErrTimes', 'TxRxErrButNotRecTimes'))
+assert 'MonitorBcnStall(pAd)' in c_function(bs_chip, 'VOID PSEWatchDog(')
+bs_steps = ('NdisAcquireSpinLock(&pAd->IndirectUpdateLock)', 'RTMP_ASIC_INTERRUPT_DISABLE(pAd)', 'AsicDisableSync(pAd)', 'AsicSetMacTxRx(pAd, ASIC_MAC_TXRX, FALSE)',
+         'RT28XXDMADisable(pAd)', 'AsicWaitPDMAIdle(pAd, 10, 1000)', '~(TX_R_E_1 | TX_R_E_2 | TX_R_E_1_S | TX_R_E_2_S)', 'Value |= TX_R_E_1;',
+         'Value |= SW_RST;', 'RTMPRingCleanUp(pAd, QID_RX)', 'Value | SCH_REG4_RESET', 'Value & ~SCH_REG4_RESET', 'PSECoreReset(pAd)', 'AsicSetMacTxRx(pAd, ASIC_MAC_TXRX, TRUE)',
+         'AsicEnableBssSync(pAd', 'mbss_cr_restore(pAd)', 'RT28XXDMAEnable(pAd)', 'RTMP_ASIC_INTERRUPT_ENABLE(pAd)', 'NdisReleaseSpinLock(&pAd->IndirectUpdateLock)')
+bs_at = [dma_reset.index(step) for step in bs_steps]
+assert bs_at == sorted(bs_at) and 'return' not in dma_reset, 'order of the radio reset, always up to the restart'
+bs_core = c_function(pse, 'static VOID PSECoreReset(RTMP_ADAPTER *pAd)\n{')
+assert bs_core.index('Value &= ~(1 << 1);') < bs_core.index('Value |= (1 << 0);') < bs_core.index('PSEResetFailCount++;') < bs_core.index('Value &= ~(1 << 0);'), 'stale done bit cleared, failed request withdrawn'
+bs_mbss = (drv / 'ap/ap_mbss.c').read_text(encoding='latin1')
+assert 'bBcnSntReq == TRUE' in c_function(bs_mbss, 'VOID mbss_cr_restore(') and bs_mbss.count('mbss_cr_write(pAd, BssId);') == 2
+assert 'r->bcn_stall = lvwr_bcn_stall_state(&r->stall_resets);' in getter
+assert not re.search(noise, 'beacon stall: 31 flushes, PSE pages used 202, ARB_SCR b0000001, TxErr 1, TxRxErr 2, NotRec 3, resets 1 (0 without effect)'), 'hidden by logNoise'
+print('PASS: blocked beacons (arbiter, every network watched, order of the radio reset, log line)')
 print('PASS: a DMA reset frees the beacon of every BSS')
 
 # the device smoke script (_misc/tools/smoke.py) against a fake device

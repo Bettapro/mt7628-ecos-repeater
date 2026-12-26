@@ -287,7 +287,10 @@ VOID WpaEAPOLKeyAction(
 
 		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Receive EAPoL-Key frame from STA %02X-%02X-%02X-%02X-%02X-%02X\n", PRINT_MAC(pEntry->Addr)));
 
-		if (eapol_len > Elem->MsgLen - LENGTH_802_11 - LENGTH_802_1_H)
+		/* the MIC covers Body_Len bytes: the Key Data must lie within them */
+		if ((LENGTH_802_11 + LENGTH_802_1_H + eapol_len > Elem->MsgLen) ||
+			(eapol_len < LENGTH_EAPOL_H + MIN_LEN_OF_EAPOL_KEY_MSG) ||
+			(CONV_ARRARY_TO_UINT16(pEapol_packet->KeyDesc.KeyDataLen) > eapol_len - LENGTH_EAPOL_H - MIN_LEN_OF_EAPOL_KEY_MSG))
 		{
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("The length of EAPoL packet is invalid \n"));
 			break;
@@ -326,6 +329,11 @@ VOID WpaEAPOLKeyAction(
 				pEntry->Sst, pEntry->WpaState, grp_cli));
 		else if (grp_diag && !((peerKeyInfo.Secure == 1) && (peerKeyInfo.KeyMic == 1) && (peerKeyInfo.Request == 0) && (peerKeyInfo.Error == 0)))
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 dropped: unexpected key info bits (client %d)\n", grp_cli));
+
+		/* Rekey requests and MIC failure reports are not served: their MIC and replay counter are
+		 * not verified below, a forged one would cut every client or the uplink */
+		if (peerKeyInfo.Request == 1)
+			break;
 
 		/* Check if this STA is in class 3 state and the WPA state is started 						*/
 		if ((pEntry->Sst == SST_ASSOC) && (pEntry->WpaState >= AS_INITPSK))
@@ -765,12 +773,18 @@ BOOLEAN PeerWpaMessageSanity(
 	/* The field in group_msg_1_WPA1(WPA2) & pairwise_msg_3_WPA2 is encrypted.*/
 	if (CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyDataLen) > 0)
 	{
+		UINT key_data_len = CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyDataLen);
+
 		/* Decrypt this field		*/
 		if ((MsgType == EAPOL_PAIR_MSG_3 && bWPA2) || (MsgType == EAPOL_GROUP_MSG_1))
 		{
 			if((EapolKeyInfo.KeyDescVer == KEY_DESC_EXT) || (EapolKeyInfo.KeyDescVer == KEY_DESC_AES))
 			{
 				UINT aes_unwrap_len = 0;
+
+				/* the unwrap removes 8 bytes and needs at least one block of 8 */
+				if ((key_data_len < 16) || (key_data_len - 8 > MAX_LEN_OF_RSNIE))
+					goto LabelErr;
 
 				/* AES */
 				AES_Key_Unwrap(pMsg->KeyDesc.KeyData,
@@ -781,6 +795,9 @@ BOOLEAN PeerWpaMessageSanity(
 			}
 			else
 			{
+				if (key_data_len > MAX_LEN_OF_RSNIE)
+					goto LabelErr;
+
 				TKIP_GTK_KEY_UNWRAP(&pEntry->PTK[LEN_PTK_KCK],
 									pMsg->KeyDesc.KeyIv,
 									pMsg->KeyDesc.KeyData,
@@ -794,7 +811,10 @@ BOOLEAN PeerWpaMessageSanity(
 		}
 		else if ((MsgType == EAPOL_PAIR_MSG_2) || (MsgType == EAPOL_PAIR_MSG_3 && !bWPA2))
 		{
-			NdisMoveMemory(KEYDATA, pMsg->KeyDesc.KeyData, CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyDataLen));
+			if (key_data_len > MAX_LEN_OF_RSNIE)
+				goto LabelErr;
+
+			NdisMoveMemory(KEYDATA, pMsg->KeyDesc.KeyData, key_data_len);
 		}
 		else
 		{
@@ -3660,7 +3680,7 @@ BOOLEAN RTMPParseEapolKeyData(
 
 		pEid = (PEID_STRUCT) pMyKeyData;
 		skip_offset = 0;
-		while ((skip_offset + 2 + pEid->Len) <= KeyDataLength)
+		while (((skip_offset + 2) <= KeyDataLength) && ((skip_offset + 2 + pEid->Len) <= KeyDataLength))
 		{
 			switch(pEid->Eid)
 			{
@@ -3669,22 +3689,22 @@ BOOLEAN RTMPParseEapolKeyData(
 						PKDE_HDR	pKDE;
 
 						pKDE = (PKDE_HDR)pEid;
-						if (NdisEqualMemory(pKDE->OUI, OUI_WPA2, 3))
+						if ((pKDE->Len >= 4) && NdisEqualMemory(pKDE->OUI, OUI_WPA2, 3))
     					{
 							if (pKDE->DataType == KDE_GTK)
 							{
 								PGTK_KDE pKdeGtk;
 
 								pKdeGtk = (PGTK_KDE) &pKDE->octet[0];
-								DefaultIdx = pKdeGtk->Kid;
 
 								/* Get GTK length - refer to IEEE 802.11i-2004 p.82 */
 								GTKLEN = pKDE->Len -6;
-								if (GTKLEN < LEN_WEP64)
+								if ((pKDE->Len < 6 + LEN_WEP64) || (GTKLEN > MAX_LEN_GTK))
 								{
-									MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("ERROR: GTK Key length is too short (%d) \n", GTKLEN));
+									MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("ERROR: GTK Key length is invalid (KDE length %d) \n", pKDE->Len));
         							return FALSE;
 								}
+								DefaultIdx = pKdeGtk->Kid;
 								NdisMoveMemory(GTK, pKdeGtk->GTK, GTKLEN);
 								MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("GTK in KDE format ,DefaultKeyID=%d, KeyLen=%d \n", DefaultIdx, GTKLEN));
     						}
@@ -3702,6 +3722,11 @@ BOOLEAN RTMPParseEapolKeyData(
 	}
 	else if (!bWPA2 && MsgType == EAPOL_GROUP_MSG_1)
 	{
+		if (KeyDataLength > MAX_LEN_GTK)
+		{
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("ERROR: GTK Key length is invalid (%d) \n", KeyDataLength));
+			return FALSE;
+		}
 		DefaultIdx = GroupKeyIndex;
 		GTKLEN = KeyDataLength;
 		NdisMoveMemory(GTK, pMyKeyData, KeyDataLength);
@@ -4389,6 +4414,24 @@ CIPHER_KEY *RTMPSwCipherKeySelection(
 
 	return pKey;
 
+}
+
+/* TRUE when the pairwise and AKM lists of a WPA or RSN element lie within its length:
+ * the parsers walk them trusting the counts received */
+BOOLEAN WpaSuiteCountsValid(
+	IN PEID_STRUCT pEid)
+{
+	/* version and group cipher, after the OUI in the WPA element */
+	UINT pos = (pEid->Eid == IE_RSN) ? 6 : 10;
+	INT list;
+
+	for (list = 0; list < 2; list++)
+	{
+		if (pos + 2 > pEid->Len)
+			return FALSE;
+		pos += 2 + LEN_OUI_SUITE * (pEid->Octet[pos] + (pEid->Octet[pos + 1] << 8));
+	}
+	return (pos <= pEid->Len);
 }
 
 /*

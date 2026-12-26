@@ -84,4 +84,5 @@ INT32 RT28xx_MBSS_IdxGet(
 #ifdef MT_MAC
 INT mbss_cr_enable(PNET_DEV pDev);
 INT mbss_cr_disable(PNET_DEV pDev);
+VOID mbss_cr_restore(PRTMP_ADAPTER pAd);
 #endif

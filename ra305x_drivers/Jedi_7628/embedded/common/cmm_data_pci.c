@@ -2186,7 +2186,7 @@ PNDIS_PACKET GetPacketFromRxRing(
 	pNewPacket = RTMP_AllocateRxPacketBuffer(pAd, ((POS_COOKIE)(pAd->OS_Cookie))->pci_dev, pRxCell->DmaBuf.AllocSize, FALSE, &AllocVa, &AllocPa);
 #endif /* WLAN_SKB_RECYCLE */
 
-	if (pNewPacket && !pAd->RxReset)
+	if (pNewPacket && !lvwr_ps_rx_in_reset(pAd->RxReset, RxRingNo))
 	{
 		/* unmap the rx buffer*/
 		PCI_UNMAP_SINGLE(pAd, pRxCell->DmaBuf.AllocPa,
@@ -2243,7 +2243,7 @@ PNDIS_PACKET GetPacketFromRxRing(
 			RELEASE_NDIS_PACKET(pAd, pNewPacket, NDIS_STATUS_SUCCESS);
 		}
 
-		if (lvwr_ps_rx_reset_drop(pAd->RxReset, &pAd->RxResetDropCount))
+		if (lvwr_ps_rx_reset_drop(lvwr_ps_rx_in_reset(pAd->RxReset, RxRingNo), &pAd->RxResetDropCount))
 		{
 			pAd->RxReset = 0;
 #ifdef MT_PS

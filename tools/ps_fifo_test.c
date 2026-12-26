@@ -545,6 +545,8 @@ static void test_rx_reset_drop(void)
 	for (i = 0; i < 10; i++)
 		CHECK(lvwr_ps_rx_reset_drop(1, &n) == 0, "after a reset: first 10 frames");
 	CHECK(lvwr_ps_rx_reset_drop(1, &n) == 1 && n == 0, "11th frame: recovery, count cleared");
+	CHECK(lvwr_ps_rx_in_reset(1, 0) && !lvwr_ps_rx_in_reset(1, 1), "after a reset only ring 0 is dropped");
+	CHECK(!lvwr_ps_rx_in_reset(0, 0) && !lvwr_ps_rx_in_reset(0, 1), "no reset: nothing dropped");
 }
 
 int main(void)

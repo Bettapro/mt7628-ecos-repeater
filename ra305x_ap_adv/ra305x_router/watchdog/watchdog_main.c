@@ -272,6 +272,19 @@ int Watchdog_init()
 	return 0;
 }
 
+/* Restarts the count of the hardware watchdog. Also called by the firmware install (cli/ramboot.c):
+ * a block erase keeps the interrupts off and counts as one tick, so the delay of the thread
+ * below can last longer than the timeout. */
+void wd_hw_feed(void)
+{
+#ifdef CONFIG_MT7628_ASIC
+	/* Only write the restart strobe; status bits are W1C. */
+	HAL_REG32(TMRSTAT) = 1U << 9;
+#else
+	HAL_REG32(TMR1LOAD) = WdgLoadValue;
+#endif
+}
+
 void Watchdog_proc()
 {
 	unsigned int value=0;
@@ -287,12 +300,7 @@ void Watchdog_proc()
             cyg_thread_delay(100);
             continue;
         }
-#ifdef CONFIG_MT7628_ASIC
-        /* Only write the restart strobe; status bits are W1C. */
-        HAL_REG32(TMRSTAT) = 1U << 9;
-#else
-		HAL_REG32(TMR1LOAD) = WdgLoadValue;
-#endif
+        wd_hw_feed();
 
 		cyg_thread_delay((WATCHDOG_TIMEOUT/4)*100); //unit: ticks
 	}

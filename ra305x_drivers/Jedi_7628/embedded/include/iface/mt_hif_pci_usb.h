@@ -38,6 +38,7 @@
 #define SCH_REG4_FORCE_QID_MASK (0x0f)
 #define SCH_REG4_FORCE_QID(p) (((p) & 0x0f))
 #define SCH_REG4_BYPASS_MODE_MASK (0x1 << 5)
+#define SCH_REG4_RESET (0x1 << 8)
 #define SCH_REG4_BYPASS_MODE(p) (((p) & 0x1) << 5)
 
 /* UDMA register */

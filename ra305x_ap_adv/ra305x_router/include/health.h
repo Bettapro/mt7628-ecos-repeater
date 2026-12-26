@@ -8,6 +8,7 @@
 enum { WD_HTTPD, WD_MON, WD_SCHED, WD_NETALARM, WD_NUM };
 #define WD_LIMIT_S	300
 void wd_alive(int id);
+void wd_hw_feed(void);
 
 /* size of the text of a recent event (init/health.c), also used by the CGI that sends them */
 #define HEALTH_EVENT_TEXT_MAX	96

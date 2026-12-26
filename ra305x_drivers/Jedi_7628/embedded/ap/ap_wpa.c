@@ -491,6 +491,11 @@ UINT	APValidateRSNIE(
 		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("[ERROR]APValidateRSNIE : invalid group cipher !!!\n"));	    
 	    StatusCode = MLME_INVALID_GROUP_CIPHER;
 	}  
+	else if (!WpaSuiteCountsValid(eid_ptr))
+	{
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("[ERROR]APValidateRSNIE : invalid suite count !!!\n"));
+	    StatusCode = MLME_UNSPECIFY_FAIL;
+	}
 	/* Check pairwise cipher */
 	else if (!RTMPCheckUcast(pAd, eid_ptr, pEntry))
 	{

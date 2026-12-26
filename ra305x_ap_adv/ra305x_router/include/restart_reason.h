@@ -23,7 +23,7 @@
 #define RR_SOCKETS	9	/* no free socket for too long (init/health.c) */
 #define RR_WG		10	/* WireGuard watchdog: no session for too long (SYS_WG_WATCHDOG); detail = minutes */
 #define RR_RAM_TRIAL	11	/* RAM trial without main router: back to the flash (init/health.c) */
-#define RR_RADIO	12	/* the Wi-Fi radio reset keeps failing (init/health.c); detail = failures */
+#define RR_RADIO	12	/* the Wi-Fi radio reset keeps failing, or does not cure blocked beacons (init/health.c); detail = failures or resets */
 #define RR_LAST_SET	12
 /* reasons derived at start-up (never stored) */
 #define RR_UNANNOUNCED	13	/* record still "running": crash, hardware watchdog or reset */

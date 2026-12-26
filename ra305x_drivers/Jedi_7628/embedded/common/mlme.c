@@ -2988,6 +2988,9 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 					/* if unsupported vendor specific IE*/
 					break;
 				}				
+				/* the suite lists below are walked trusting their counts */
+				if (!WpaSuiteCountsValid(pEid))
+					break;
 				/*
 					Skip OUI, version, and multicast suite
 					This part should be improved in the future when AP supported multiple cipher suite.
@@ -3124,6 +3127,8 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 				/* 1. Check group cipher*/
 				pCipher = (PCIPHER_SUITE_STRUCT) pTmp;
 				if (!RTMPEqualMemory(pTmp, RSN_OUI, 3))
+					break;
+				if (!WpaSuiteCountsValid(pEid))
 					break;
 
 				/* Parse group cipher*/

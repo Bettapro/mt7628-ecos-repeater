@@ -1050,7 +1050,7 @@ VOID MtAsicEnableBssSync(RTMP_ADAPTER *pAd, MT_BSS_SYNC_CTRL_T BssSync)
 		/* Configure Beacon Queue Operation mode */
 		MAC_IO_READ32(pAd, ARB_SCR, &Value);
 
-		if(BssSync.BssOpMode==BCNQ_OP_MODE_AP)
+		if(BssSync.BssOpMode==MT_BSS_MODE_AP)
 		{
 			Value &= (~(BIT30)); //make BCN need to content with other ACs
 			Value |= BIT31;

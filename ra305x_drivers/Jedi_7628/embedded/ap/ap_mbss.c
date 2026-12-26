@@ -243,23 +243,12 @@ INT32 RT28xx_MBSS_IdxGet(RTMP_ADAPTER *pAd, PNET_DEV pDev)
 }
 
 #ifdef MT_MAC
-INT32 mbss_cr_enable(PNET_DEV pDev)
+/* beacon timing and beacon queue of network BssId (0: nothing, see AsicEnableBssSync) */
+static VOID mbss_cr_write(PRTMP_ADAPTER pAd, INT BssId)
 {
-	PRTMP_ADAPTER pAd;
-	INT BssId;
 	UINT32 Value = 0;
 	//register for sub Bssid start from 0x603000a0
 	UINT32 bssid_reg_base = LPON_SBTOR1;
-
-
-	pAd = RTMP_OS_NETDEV_GET_PRIV(pDev);
-	BssId = RT28xx_MBSS_IdxGet(pAd, pDev);
-    printk("##### %s, BssId = %d\n", __func__, BssId);
-	if (BssId < 0)
-		return -1;
-
-    if (pAd->chipCap.hif_type != HIF_MT)
-        return 0;
 
     if (BssId >= 1) {
         //if there is any sub bssid is enable. this bit in LPON_SBTOR1 shall be 1 always.
@@ -284,6 +273,38 @@ INT32 mbss_cr_enable(PNET_DEV pDev)
         Value |= (0x1 << (BssId+15));
         RTMP_IO_WRITE32(pAd, ARB_BCNQCR0, Value);
     }
+}
+
+
+/* after a radio reset: the networks that send beacons, with the values they already had */
+VOID mbss_cr_restore(PRTMP_ADAPTER pAd)
+{
+	INT BssId;
+
+	for (BssId = FIRST_MBSSID; BssId < pAd->ApCfg.BssidNum; BssId++)
+	{
+		if (pAd->ApCfg.MBSSID[BssId].bcn_buf.bBcnSntReq == TRUE)
+			mbss_cr_write(pAd, BssId);
+	}
+}
+
+
+INT32 mbss_cr_enable(PNET_DEV pDev)
+{
+	PRTMP_ADAPTER pAd;
+	INT BssId;
+
+
+	pAd = RTMP_OS_NETDEV_GET_PRIV(pDev);
+	BssId = RT28xx_MBSS_IdxGet(pAd, pDev);
+    printk("##### %s, BssId = %d\n", __func__, BssId);
+	if (BssId < 0)
+		return -1;
+
+    if (pAd->chipCap.hif_type != HIF_MT)
+        return 0;
+
+	mbss_cr_write(pAd, BssId);
 
 	return 0;
 }

@@ -116,6 +116,14 @@ static inline int lvwr_ps_stuck_action(int kind, unsigned char state, unsigned c
 	return kind;
 }
 
+/* After a DMA reset the first frames of the data ring are discarded. Not those of ring 1, which
+ * carries the transmit status and the answers of the radio processor: its descriptors are emptied
+ * with the DMA stopped, and parse_rx_packet_type checks the length of each buffer. */
+static inline int lvwr_ps_rx_in_reset(int rx_reset, int ring)
+{
+	return rx_reset && ring == 0;
+}
+
 /* A frame of the RX ring is dropped. in_reset: after a DMA reset the first frames are discarded,
  * returns 1 once enough of them went by to start the recovery. Drops for lack of buffers are
  * not counted: the DMA was not reset and no client has to be recovered. */

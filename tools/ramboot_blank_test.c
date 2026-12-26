@@ -15,6 +15,7 @@ static const char *rb_error="none",*rb_state="idle";
 #define RB_MAX_PAYLOAD (1024U*1024U)
 static int diag_printf(const char *format,...) { return 0; }
 static void watchdog_tmr_func(void) {}
+static void wd_hw_feed(void) {}
 static int cyg_flash_get_info(int index,cyg_flash_info_t *info) { *info=geometry; if(bad_geometry)info->end++;return 0; }
 static int cyg_flash_erase(unsigned int addr,unsigned int len,cyg_flashaddr_t *error) { assert(addr>=0x50000 && len && addr+len<=0x200000);erases++;memset(flashmem+addr,255,len);return 0; }
 static int cyg_flash_program(unsigned int addr,const void *source,unsigned int len,cyg_flashaddr_t *error) {

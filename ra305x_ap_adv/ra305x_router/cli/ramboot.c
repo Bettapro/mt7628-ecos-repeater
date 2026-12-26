@@ -251,6 +251,7 @@ static int rb_launch(unsigned char *image, unsigned int size)
 /* Explicit network installation; called only after rb_fetch validates uImage. */
 #include <cyg/io/flash.h>
 #include <flash_policy.h>
+#include <health.h>
 extern void watchdog_tmr_func(void);
 
 /* 1 when every byte of [addr,addr+len) reads 0xFF; 0 when not, or when the read fails (then the erase counts as a change) */
@@ -291,10 +292,12 @@ static int rb_flash_geometry(unsigned int size, int erase)
                 covered = 1; last = pos+n;
                 if (erase) {
                     watchdog_tmr_func();
+                    wd_hw_feed();
                     /* a block that is already blank loses nothing: the flag is raised only when the erase changes something */
                     if (!rb_block_blank(pos,n)) rb_fw_incomplete = 1;
                     if (cyg_flash_erase(pos,n,&err)) { rb_error="flash erase failed";return -1; }
                     watchdog_tmr_func();
+                    wd_hw_feed();
                 }
             }
             pos += n;
@@ -330,6 +333,7 @@ static int rb_flash_install(const unsigned char *image, unsigned int size)
     for (off=64; off<size;) {
         unsigned int n = size-off > 4096 ? 4096 : size-off;
         watchdog_tmr_func();
+        wd_hw_feed();
         if (cyg_flash_program(TF_FW_FIRST+off,image+off,n,&err)) {
             rb_error="flash payload programming failed";return -1;
         }
@@ -340,6 +344,7 @@ static int rb_flash_install(const unsigned char *image, unsigned int size)
         rb_error="flash payload readback mismatch";return -1;
     }
     watchdog_tmr_func();
+    wd_hw_feed();
     if (cyg_flash_program(TF_FW_FIRST,image,64,&err) || rb_flash_verify(TF_FW_FIRST,image,size)) {
         rb_error="flash header/final readback failed";return -1;
     }

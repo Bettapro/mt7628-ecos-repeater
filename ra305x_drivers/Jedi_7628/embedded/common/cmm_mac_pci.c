@@ -2219,7 +2219,14 @@ VOID RTMPRingCleanUp(RTMP_ADAPTER *pAd, UCHAR RingType)
 }
 
 
-VOID PDMAResetAndRecovery(RTMP_ADAPTER *pAd)
+static VOID PSECoreReset(RTMP_ADAPTER *pAd);
+
+/* LV-WR01M: reset of the DMA rings, and of the packet memory (PSE) when PseReset. The PSE is reset
+ * with the MAC and the DMA stopped and the rings already empty: doing it while they run leaves
+ * frames of before in the chip. Every wait has a limit and whatever fails the radio is started
+ * again. The scheduler stays locked: another thread (beacon handler, console) must not turn the
+ * DMA or the interrupts on half way. */
+static VOID RadioResetAndRecovery(RTMP_ADAPTER *pAd, BOOLEAN PseReset)
 {
 	UINT32 RemapBase, RemapOffset;
 	UINT32 Value;
@@ -2227,15 +2234,30 @@ VOID PDMAResetAndRecovery(RTMP_ADAPTER *pAd)
 	UINT32 Loop = 0;
 	ULONG IrqFlags = 0;
 
+#ifdef RTMP_PCI_SUPPORT
+	NdisAcquireSpinLock(&pAd->IndirectUpdateLock);
+#endif
+
 	/* Stop SW Dequeue */
 	RTMP_SET_FLAG(pAd, fRTMP_ADAPTER_DISABLE_DEQUEUEPACKET);
 
 	RTMP_ASIC_INTERRUPT_DISABLE(pAd);
+
+	if (PseReset)
+	{
+		/* no new beacon time, then no frame on air and none received */
+		AsicDisableSync(pAd);
+		AsicSetMacTxRx(pAd, ASIC_MAC_TXRX, FALSE);
+	}
 	
 	/* Disable PDMA */
 	RT28XXDMADisable(pAd);
 
 	RtmpOsMsDelay(1);
+
+	/* at most 10 ms: a DMA blocked by a full PSE never becomes idle, the abort below frees it */
+	if (PseReset)
+		AsicWaitPDMAIdle(pAd, 10, 1000);
 
 	pAd->RxReset = 1;
 
@@ -2249,6 +2271,11 @@ VOID PDMAResetAndRecovery(RTMP_ADAPTER *pAd)
 	RemapBase = GET_REMAP_2_BASE(RST) << 19;
 	RemapOffset = GET_REMAP_2_OFFSET(RST);
 	RTMP_IO_WRITE32(pAd, MCU_PCIE_REMAP_2, RemapBase);
+
+	/* the status bits of the previous reset would end the waits below at once */
+	RTMP_IO_READ32(pAd, 0x80000 + RemapOffset, &Value);
+	Value &= ~(TX_R_E_1 | TX_R_E_2 | TX_R_E_1_S | TX_R_E_2_S);
+	RTMP_IO_WRITE32(pAd, 0x80000 + RemapOffset, Value);
 	
 	RTMP_IO_READ32(pAd, 0x80000 + RemapOffset, &Value);
 	Value |= TX_R_E_1;
@@ -2344,7 +2371,25 @@ VOID PDMAResetAndRecovery(RTMP_ADAPTER *pAd)
 	RTMPRingCleanUp(pAd, QID_BMC);
 	RTMPRingCleanUp(pAd, QID_RX);
 
+	if (PseReset)
+	{
+		/* DMA scheduler: forget the pages of the frames dropped above */
+		RTMP_IO_READ32(pAd, SCH_REG4, &Value);
+		RTMP_IO_WRITE32(pAd, SCH_REG4, Value | SCH_REG4_RESET);
+		RTMP_IO_READ32(pAd, SCH_REG4, &Value);
+		RTMP_IO_WRITE32(pAd, SCH_REG4, Value & ~SCH_REG4_RESET);
+
+		PSECoreReset(pAd);
+
+		AsicSetMacTxRx(pAd, ASIC_MAC_TXRX, TRUE);
+	}
+
 	AsicEnableBssSync(pAd, pAd->CommonCfg.BeaconPeriod);
+#if defined(CONFIG_AP_SUPPORT) && defined(MBSS_SUPPORT) && defined(MT_MAC)
+	/* the call above is for network 1 only */
+	if (PseReset)
+		mbss_cr_restore(pAd);
+#endif
 
 	/* Enable PDMA */
 	RT28XXDMAEnable(pAd);
@@ -2353,6 +2398,16 @@ VOID PDMAResetAndRecovery(RTMP_ADAPTER *pAd)
 	
 	/* Enable SW Dequeue */	
 	RTMP_CLEAR_FLAG(pAd, fRTMP_ADAPTER_DISABLE_DEQUEUEPACKET);
+
+#ifdef RTMP_PCI_SUPPORT
+	NdisReleaseSpinLock(&pAd->IndirectUpdateLock);
+#endif
+}
+
+
+VOID PDMAResetAndRecovery(RTMP_ADAPTER *pAd)
+{
+	RadioResetAndRecovery(pAd, FALSE);
 }
 
 
@@ -2474,17 +2529,16 @@ VOID DumpPseInfo(RTMP_ADAPTER *pAd)
 }
 
 
-VOID PSEResetAndRecovery(RTMP_ADAPTER *pAd)
+/* only from RadioResetAndRecovery, with the MAC and the DMA stopped */
+static VOID PSECoreReset(RTMP_ADAPTER *pAd)
 {
 	UINT32 Loop = 0;
 	UINT32 Value;
 
-	pAd->PSEResetRunCount++;	/* counter only: the callers may run at interrupt time */
-
-
-#ifdef RTMP_PCI_SUPPORT
-	NdisAcquireSpinLock(&pAd->IndirectUpdateLock);
-#endif
+	/* done bit of a reset that ended after its wait: it would be taken for the end of this one */
+	RTMP_IO_READ32(pAd, 0x816c, &Value);
+	Value &= ~(1 << 1);
+	RTMP_IO_WRITE32(pAd, 0x816c, Value);
 
 	RTMP_IO_READ32(pAd, 0x816c, &Value);
 	Value |= (1 << 0);
@@ -2610,6 +2664,11 @@ VOID PSEResetAndRecovery(RTMP_ADAPTER *pAd)
 #endif /* DMA_RESET_SUPPORT */
 
 		pAd->PSEResetFailCount++;
+
+		/* withdraw the request: done later, it would hit a running radio */
+		RTMP_IO_READ32(pAd, 0x816c, &Value);
+		Value &= ~(1 << 0);
+		RTMP_IO_WRITE32(pAd, 0x816c, Value);
 	}
 #ifdef DMA_RESET_SUPPORT	
 	else //Reset Success
@@ -2623,13 +2682,14 @@ VOID PSEResetAndRecovery(RTMP_ADAPTER *pAd)
 		pAd->PSEResetFailRetryQuota = 0;
 	}
 #endif /* DMA_RESET_SUPPORT */
+}
 
 
-#ifdef RTMP_PCI_SUPPORT
-	NdisReleaseSpinLock(&pAd->IndirectUpdateLock);
-#endif
+VOID PSEResetAndRecovery(RTMP_ADAPTER *pAd)
+{
+	pAd->PSEResetRunCount++;	/* counter only: the callers may run at interrupt time */
 
-	PDMAResetAndRecovery(pAd);
+	RadioResetAndRecovery(pAd, TRUE);
 }
 
 

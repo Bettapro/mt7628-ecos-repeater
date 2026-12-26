@@ -494,5 +494,6 @@ int wifi_ui_get_radio(void *dev, struct wifi_ui_radio *r)
 	r->dma_resets = pAd->TxDMAResetCount + pAd->RxDMAResetCount;
 	r->dma_fails = pAd->PDMAResetFailCount;
 #endif
+	r->bcn_stall = lvwr_bcn_stall_state(&r->stall_resets);
 	return 1;
 }

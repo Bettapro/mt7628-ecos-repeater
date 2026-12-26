@@ -541,17 +541,19 @@ BOOLEAN ApCliLinkUp(RTMP_ADAPTER *pAd, UCHAR ifIndex)
 			if ((pMacEntry->AuthMode >= Ndis802_11AuthModeWPA) && (pApCliEntry->MlmeAux.VarIELen != 0))
 			{
 				PUCHAR pVIE;
-				UCHAR len;
+				USHORT len;
 				PEID_STRUCT pEid;
 
 				pVIE = pApCliEntry->MlmeAux.VarIEs;
 				len	 = pApCliEntry->MlmeAux.VarIELen;
 
-				while (len > 0)
+				while (len >= 2)
 				{
 					pEid = (PEID_STRUCT) pVIE;
-					/* For WPA/WPAPSK */
-					if ((pEid->Eid == IE_WPA) && (NdisEqualMemory(pEid->Octet, WPA_OUI, 4))
+					if (pEid->Len + 2 > len)
+						break;
+					/* For WPA/WPAPSK; RSN_IE holds MAX_LEN_OF_RSNIE bytes, header included */
+					if ((pEid->Eid == IE_WPA) && (pEid->Len + 2 <= MAX_LEN_OF_RSNIE) && (NdisEqualMemory(pEid->Octet, WPA_OUI, 4))
 						&& (pMacEntry->AuthMode == Ndis802_11AuthModeWPA || pMacEntry->AuthMode == Ndis802_11AuthModeWPAPSK))
 					{
 						NdisMoveMemory(pMacEntry->RSN_IE, pVIE, (pEid->Len + 2));
@@ -559,7 +561,7 @@ BOOLEAN ApCliLinkUp(RTMP_ADAPTER *pAd, UCHAR ifIndex)
 						MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("ApCliLinkUp: Store RSN_IE for WPA SM negotiation \n"));
 					}
 					/* For WPA2/WPA2PSK */
-					else if ((pEid->Eid == IE_RSN) && (NdisEqualMemory(pEid->Octet + 2, RSN_OUI, 3))
+					else if ((pEid->Eid == IE_RSN) && (pEid->Len + 2 <= MAX_LEN_OF_RSNIE) && (NdisEqualMemory(pEid->Octet + 2, RSN_OUI, 3))
 						&& (pMacEntry->AuthMode == Ndis802_11AuthModeWPA2 || pMacEntry->AuthMode == Ndis802_11AuthModeWPA2PSK))
 					{
 						NdisMoveMemory(pMacEntry->RSN_IE, pVIE, (pEid->Len + 2));
@@ -1829,7 +1831,7 @@ BOOLEAN ApCliValidateRSNIE(
 	IN USHORT idx)
 {
 	PUCHAR pVIE, pTmp;
-	UCHAR len;
+	USHORT len;
 	PEID_STRUCT         pEid;
 	CIPHER_SUITE		WPA;			/* AP announced WPA cipher suite */
 	CIPHER_SUITE		WPA2;			/* AP announced WPA2 cipher suite */
@@ -1872,10 +1874,12 @@ BOOLEAN ApCliValidateRSNIE(
 	Sanity = 0;
 
 	/* 1. Parse Cipher this received RSNIE */
-	while (len > 0)
+	while (len >= 2)
 	{
 		pTmp = pVIE;
 		pEid = (PEID_STRUCT) pTmp;
+		if (pEid->Len + 2 > len)
+			break;
 
 		switch(pEid->Eid)
 		{
@@ -1883,6 +1887,12 @@ BOOLEAN ApCliValidateRSNIE(
 				if (NdisEqualMemory(pEid->Octet, WPA_OUI, 4) != 1)
 				{
 					/* if unsupported vendor specific IE */
+					break;
+				}
+				if (!WpaSuiteCountsValid(pEid))
+				{
+					/* a protected network without a cipher to use: refused below */
+					Sanity |= 0x1;
 					break;
 				}
 				/* Skip OUI ,version and multicast suite OUI */
@@ -2030,6 +2040,13 @@ BOOLEAN ApCliValidateRSNIE(
 				if (!RTMPEqualMemory(pTmp, RSN_OUI, 3))
 				{
 					/* if unsupported vendor specific IE */
+					break;
+				}
+
+				if (!WpaSuiteCountsValid(pEid))
+				{
+					/* a protected network without a cipher to use: refused below */
+					Sanity |= 0x2;
 					break;
 				}
 

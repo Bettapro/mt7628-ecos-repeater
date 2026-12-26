@@ -28,10 +28,32 @@
 
 
 #include "rt_config.h"
+#include "os/lvwr_bcn_stall.h"
 
+static struct lvwr_bcn_stall bcn_stall;
 
 #ifdef CONFIG_AP_SUPPORT
 static UCHAR check_point_num = 0;
+/* network 1: rounds with the beacon not taken by the DMA / with no transmit status */
+static UINT32 bcn0_dma_stuck, bcn0_txs_stuck;
+
+/* The transmit status of a beacon of network 1 came (BcnTxSHandler): what was counted before is
+ * not part of the next problem */
+VOID APBcnQHealthy(VOID)
+{
+	check_point_num = 0;
+	bcn0_dma_stuck = 0;
+	bcn0_txs_stuck = 0;
+}
+
+/* The beacon handler never resets the radio by itself: PSEWatchDog (MLME periodic task) does */
+static VOID APBcnQAskReset(RTMP_ADAPTER *pAd)
+{
+#ifdef DMA_RESET_SUPPORT
+	pAd->pse_reset_flag = TRUE;
+#endif /* DMA_RESET_SUPPORT */
+}
+
 static VOID DumpBcnQMessage(RTMP_ADAPTER *pAd, INT apidx)
 {
 	int j = 0;
@@ -135,15 +157,12 @@ VOID APCheckBcnQHandler(RTMP_ADAPTER *pAd, INT apidx, BOOLEAN *is_pretbtt_int)
 #endif /* DMA_RESET_SUPPORT */
 				
 			if (check_point_num > 10) {
-				static int sht_i=0;
-				sht_i++;
-				if(sht_i > APCheckBcnQ)
+				bcn0_dma_stuck++;
+				if(bcn0_dma_stuck > APCheckBcnQ)
 				{
 					DumpBcnQMessage(pAd, apidx);
-					pAd->pse_reset_exclude_flag = TRUE;	
-					PSEResetAndRecovery(pAd);
-					pAd->pse_reset_exclude_flag = FALSE;
-					sht_i=0;
+					APBcnQAskReset(pAd);
+					bcn0_dma_stuck=0;
 				}
 #ifdef DMA_RESET_SUPPORT
 			if (pAd->bcn_reset_en)
@@ -244,16 +263,13 @@ VOID APCheckBcnQHandler(RTMP_ADAPTER *pAd, INT apidx, BOOLEAN *is_pretbtt_int)
 
 		if (apidx == 0)
 		{
-			static int sht_j=0;
-			sht_j++;
-			if(sht_j > APCheckBcnQ)
+			bcn0_txs_stuck++;
+			if(bcn0_txs_stuck > APCheckBcnQ)
 			{
 				DumpBcnQMessage(pAd, apidx);
 				dma_sch_reset(pAd, NULL);
-				pAd->pse_reset_exclude_flag = TRUE;	
-				PSEResetAndRecovery(pAd);
-				pAd->pse_reset_exclude_flag = FALSE;
-				sht_j=0;
+				APBcnQAskReset(pAd);
+				bcn0_txs_stuck=0;
 			}
 			diag_printf("BcnPkt not idle apidx == 0 > 10\n");
 		}
@@ -1039,21 +1055,66 @@ BOOLEAN MonitorTxBcnRxPse(RTMP_ADAPTER *pAd)
 #endif /* MT7603 || MT7628 */
 
 
+/* For the supervision (init/health.c): 1 while the beacons are blocked; *failed = radio resets of
+ * this stall that did not end it */
+INT lvwr_bcn_stall_state(UINT32 *failed)
+{
+	*failed = bcn_stall.failed;
+	return lvwr_bcn_stall_blocked(&bcn_stall, (UINT32)cyg_current_time());
+}
+
+#if defined(CONFIG_AP_SUPPORT) && defined(DMA_RESET_SUPPORT)
+/* Beacons of any network blocked: TRUE when a reset is due (lvwr_bcn_stall.h) */
+static BOOLEAN MonitorBcnStall(RTMP_ADAPTER *pAd)
+{
+	UINT32 Flushes = 0, Pages, Scr;
+	BOOLEAN Asked = pAd->pse_reset_flag;
+	INT apidx, Act;
+
+	/* taken here, also when it is too early for a reset: the handler asks again */
+	pAd->pse_reset_flag = FALSE;
+	if (!pAd->bcn_reset_en)
+	{
+		bcn_stall.on = 0;
+		return FALSE;
+	}
+
+	for (apidx = 0; apidx < pAd->ApCfg.BssidNum; apidx++)
+		Flushes += pAd->ApCfg.MBSSID[apidx].bcn_recovery_num;
+
+	Act = lvwr_bcn_stall_tick(&bcn_stall, Flushes, Asked, (UINT32)cyg_current_time());
+	if (Act & LVWR_STALL_DO_LOG)
+	{
+		HIF_IO_READ32(pAd, SCH_DBG_1, &Pages);
+		MAC_IO_READ32(pAd, ARB_SCR, &Scr);
+		diag_printf("beacon stall: %u flushes, PSE pages used %u, ARB_SCR %08x, TxErr %lu, TxRxErr %lu, NotRec %lu, resets %u (%u without effect)\n",
+			Flushes, GET_FFA_PAGE_CNT(Pages), Scr, pAd->TxErrTimes, pAd->TxRxErrTimes, pAd->TxRxErrButNotRecTimes,
+			bcn_stall.resets, bcn_stall.failed);
+	}
+	return (Act & LVWR_STALL_DO_RESET) ? TRUE : FALSE;
+}
+#endif /* CONFIG_AP_SUPPORT && DMA_RESET_SUPPORT */
+
+
 VOID PSEWatchDog(RTMP_ADAPTER *pAd)
 {
 	BOOLEAN NoDataIn = FALSE;
+#if defined(CONFIG_AP_SUPPORT) && defined(DMA_RESET_SUPPORT)
+	BOOLEAN BcnStall = MonitorBcnStall(pAd);
+#else
+	BOOLEAN BcnStall = FALSE;
+#endif /* CONFIG_AP_SUPPORT && DMA_RESET_SUPPORT */
 
 	NoDataIn = MonitorRxPse(pAd);
 
-	if (((NoDataIn)
+	if (((NoDataIn) || (BcnStall)
 #ifdef DMA_RESET_SUPPORT		
-		|| ((pAd->bcn_reset_en) && (pAd->pse_reset_flag))
 		|| ((pAd->PSEResetFailRecover) && (pAd->PSEResetFailRetryQuota))
 #endif		
 		)
 		&& (pAd->pse_reset_exclude_flag == FALSE))
 	{
-		DBGPRINT(RT_DEBUG_OFF, ("PSE Reset:MonitorRxPse\n"));
+		DBGPRINT(RT_DEBUG_OFF, ("PSE Reset:%s\n", BcnStall ? "beacon stall" : "MonitorRxPse"));
 		pAd->PSEResetCount++;
 		goto reset;
 	}

@@ -247,6 +247,9 @@ int RtmpPasswordHash(
 	OUT PUINT8 output,
 	IN USHORT len);
 
+BOOLEAN WpaSuiteCountsValid(
+	IN PEID_STRUCT pEid);
+
 PUINT8 WPA_ExtractSuiteFromRSNIE(
 	IN PUINT8 rsnie,
 	IN UINT rsnie_len,
