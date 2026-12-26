@@ -178,7 +178,7 @@ The backlog was closed on 26/12/2026 by the owner's decision. What follows was *
 
 ### Group, API tokens, QR button (3.6.30)
 
-**Not tried on a unit:** the API tokens (creation, revocation, the limit of 3, access with `Bearer`); **Home Assistant** with the example of `llms.txt`; a client roaming between the repeaters; a phone on the guest network, also in standby and out of range; the group view from `10.147.254.252`; the page on a real phone; a group member with an older firmware; `complete` after a restart or a drop of the uplink; more than 16 clients on a device; load and memory after hours. Only the "Whole group" view on `10.147.254.251` was checked. Details in [its notes](_misc/notes/3.6.30.md).
+**Not tried:** **Home Assistant** (only the logic of the `llms.txt` example, by a script); a real client roaming between the repeaters; a phone on the guest network, also in standby and out of range; the group view from `10.147.254.252`; the page on a real phone; a group member with an older firmware; `complete` after a drop of the uplink; load and memory after hours (about 25 minutes at most). The API tokens and more than 16 clients (with a simulated node) were tried in RAM on the test unit with 3.6.31, which is not installed in flash. Details in the notes of [3.6.30](_misc/notes/3.6.30.md) and [3.6.31](_misc/notes/3.6.31.md).
 
 ### Test sessions never run
 
@@ -207,7 +207,7 @@ The backlog was closed on 26/12/2026 by the owner's decision. What follows was *
 
 ## Open items (backlog)
 
-Two open on 26/12/2026: BG146 (group clients on the wrong node in a chain with MAT) and BU147 (interfaces table on a phone); see "Not verified" above. New items go in [`_misc/backlog/`](_misc/backlog/README.md): one file per item (`<ID>.md`), index in `README.md`.
+One open on 26/12/2026: BG146 (group clients on the wrong node in a chain with MAT); see "Not verified" above. New items go in [`_misc/backlog/`](_misc/backlog/README.md): one file per item (`<ID>.md`), index in `README.md`.
 
 ## Folder structure
 
