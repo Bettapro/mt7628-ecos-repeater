@@ -138,6 +138,18 @@ Short summary of the causes that cost the most time; the full account is in the 
 - **Cause of the "memory corruption" (3.3.5).** Not a memory corruption: `rt_convert_sglist_to_mbuf()` (`os/ecos/rbus_main_end.c`) copied the Ethernet/IP/TCP headers in front of the data inside a cluster that TCP shares with the socket send buffer, so the data of a retransmission or a later send was damaged. It affected only what the device sends over TCP on Wi-Fi (pages, downloaded log and settings, telnet). The shortcut is now used only when the cluster is not shared.
 - **Flash safety (3.6.10).** The bootloader (0x00000) and the Wi-Fi calibration (0x40000) must never be touched. The console commands `os spi wr` and `os spi er`, which wrote any address, are refused; firmware goes through `ramboot install` and settings through the configuration. A restart waits for a firmware install in progress and for the pending configuration save. New or doubtful firmware is tried first with "Test in RAM" (or `tools/ramtest2.py` via U-Boot): a restart returns to the firmware in flash.
 
+## Accepted limits
+
+Known and accepted, no work planned (others are in the version notes).
+
+- **Power save (BW032):** no global reserve of network clusters for the other traffic, no ring slots reserved for management and token frames, no flush of the power-save queues when the pool stays above 90%; the `ps_rl` log counters are shared (harmless). The retrieve is a state machine shared with the closed radio firmware: try a change only on the test unit. Open observation: about 7000-10000 `bar[0]` per hour (`SendRefreshBAR` at the end of every retrieve), not tied to one client.
+- **Telnet and log:** a send can sleep while the network buffers are exhausted (`M_WAIT` in `uipc_socket.c`; bounded wait); a log line of another thread does not reach Telnet while the console is sending or its send buffer is full (it stays on serial and in the log); a message over 128 bytes is sent in pieces; commands that read a key on purpose (`show` for WEP, PMK and WPS values, and with `Debug=3` some WPS and association dumps) still return it, so do not share a log collected after them; `nc` and scripts receive 6 bytes of negotiation before the first prompt; arrow keys leave `[A` on the line until the history redraws it.
+- **HTTP and TCP:** the time limits cover every TCP socket closed by the application; a client away for more than about 30 s while a connection closes can be reset, and a reader with a closed window for more than 60 s is cut off; a client that acknowledges one byte every 60 s keeps its socket, and incomplete requests delay the others by a few seconds; the limit is per response, so several slow clients in a row each hold the worker for about 30 s; the settings backup has no `Content-Length` (the `#END` line shows a cut file).
+- **Saved DHCP leases (router mode):** before the clock is set, new leases are the first left out; after a restart, a client whose lease was not saved can get another address.
+- **Speed limit on NAT networks:** DOWN also counts the device's own traffic to the client; UP counts IP only; traffic between NAT networks is counted twice; above 64 active clients an entry is evicted and its limit is lost.
+- **Devices list in a group:** a member with an older firmware silently drops the new entries: update all members together.
+- **DNS per NAT network:** decided not to add lease time, on/off switch for networks 2-7, domain name, NTP option, more than 64 leases per network.
+
 ## Open items (backlog)
 
 Moved to [`_misc/backlog/`](_misc/backlog/README.md): one file per item (`<ID>.md`), index in `README.md`.
