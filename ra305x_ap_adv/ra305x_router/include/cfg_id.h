@@ -450,6 +450,8 @@
 #define CFG_SYS_NET5_DNS	CFG_SYS_(246,CFG_TYPE_STR)
 #define CFG_SYS_NET6_DNS	CFG_SYS_(247,CFG_TYPE_STR)
 #define CFG_SYS_NET7_DNS	CFG_SYS_(248,CFG_TYPE_STR)
+/* read-only HTTP tokens, "name:hash;..." (websrc/auth/auth_v2/auth_check.c) */
+#define CFG_SYS_API_TOKEN	CFG_SYS_(249,CFG_TYPE_STR)
 /* Static routes of the page: the SDK's RT_ENTRY1..16 (init/static_rt.c, include/static_rt.h) */
 /* WireGuard client (wg/wg_ecos.c) */
 #define CFG_SYS_WG_EN	CFG_SYS_(50,CFG_TYPE_STR)

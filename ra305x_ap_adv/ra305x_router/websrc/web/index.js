@@ -251,6 +251,7 @@ function showTab(name) {
       else if (b.offsetLeft + b.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = b.offsetLeft + b.offsetWidth - nav.clientWidth + 8;
     }
   });
+  uiEmit('tab', name);
   fwOpen();
   grpTab();
   modOpen();
@@ -574,6 +575,7 @@ function savesSettings(url, body) {
   function has(k) { return body && typeof body.get === 'function' ? body.get(k) : null; }
   if (!/^\/[a-z_]+_apply\.html$/.test(url)) return false;
   if (url === '/group_apply.html') return !has('SYNC') && !has('CMD');
+  if (url === '/token_apply.html') return has('ACTION') !== 'status';
   if (url !== '/system_apply.html') return true;
   return !/^(reboot|factory|diag|trace|counters)$/.test(has('ACTION')) && has('OP') !== 'disconnect';
 }
@@ -585,7 +587,7 @@ function staleBanner() {
 }
 function revAfter(text) {
   if (/^ERROR: the settings changed since/.test(text)) return staleBanner();
-  if (!/^(OK|ERROR)/.test(text) || /^ERROR: HTTP /.test(text)) return;
+  if (!/^(OK|ERROR|\{"ok":true)/.test(text) || /^ERROR: HTTP /.test(text)) return;	/* JSON: token_apply */
   return readRev().then(function (rev) {
     if (rev) settingsRev = rev; else revDoubt = true;
     if (doubtShown && !signedOut) { $('session-banner').hidden = true; doubtShown = false; }

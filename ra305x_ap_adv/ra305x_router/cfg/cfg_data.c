@@ -328,6 +328,7 @@ struct cfgid_str_t cfgid_str_table[]=
     CFG_STR_ENTRY_( SYS_NET6_POOL ),
     CFG_STR_ENTRY_( SYS_NET7_POOL ),
     CFG_STR_ENTRY_( SYS_GROUP_RESTART ),
+    CFG_STR_ENTRY_( SYS_API_TOKEN ),
     CFG_STR_ENTRY_( SYS_WG_EN ),
     CFG_STR_ENTRY_( SYS_WG_KEY ),
     CFG_STR_ENTRY_( SYS_WG_ADDR ),

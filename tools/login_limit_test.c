@@ -1,5 +1,7 @@
-/* Host test of the HTTP login limiter: auth_check and auth_failed (websrc/auth/auth_v2/auth_check.c),
- * cut from the source by tools/test_wifi_ui.py and pasted at IMPLEMENTATION. */
+/* Host test of the HTTP login limiter and of the read-only tokens: auth_check and auth_failed
+ * (websrc/auth/auth_v2/auth_check.c), cut from the source by tools/test_wifi_ui.py and pasted at
+ * IMPLEMENTATION; TOKEN_API is the declarations of include/cgi_api.h, TOKEN_CGI is
+ * CGI_token_apply (websrc/cgi/cgi_v2/cgi_api.c). */
 #include <arpa/inet.h>
 #include <assert.h>
 #include <ctype.h>
@@ -9,10 +11,17 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include "sha2.h"
 
 #define HTTP_UNAUTHORIZED	401
 #define HTTP_FORBIDDEN		403
 #define CFG_SYS_IDLET		1
+#define CFG_SYS_API_TOKEN	2
+#define CFG_SYS_ADMPASS		3
+#define CFG_STR_MAX_SZ		256
+#define METHOD_GET		1
+#define METHOD_POST		3
+/* TOKEN_API */
 #define LOG_AUTH		0
 #define LOG_USER		0
 #define SYS_LOG_NOTICE		0
@@ -26,7 +35,8 @@
 typedef struct {
 	unsigned int ip;
 	char *host, *authorization, *auth_username;
-	int listenif;
+	int listenif, method;
+	char *file;
 } http_req;
 
 #define http_user_num_max	1
@@ -46,6 +56,18 @@ static char logged[200];
 static void cyg_thread_delay(int ticks) { delayed += ticks; }
 static int CFG_get(int id, void *val) { (void)id; *(int *)val = 0; return 0; }
 static void logout(struct userinfo_t *user) { user->admin_addr = 0; }
+
+/* used by crypto/sha2.c, defined in crypto/util.c */
+void wipe(void *p, size_t n) { memset(p, 0, n); }
+
+/* the stored value of the token key */
+static char stored[CFG_STR_MAX_SZ];
+
+static int CFG_get_strn(int id, char *val, int sz)
+{
+	snprintf(val, sz, "%s", id == CFG_SYS_API_TOKEN ? stored : userinfo[0].passwd);
+	return 0;
+}
 
 static void diag_printf(const char *fmt, ...)
 {
@@ -79,6 +101,53 @@ static int test_base64_decode(char *in, char *out, size_t size)
 #define base64_decode	test_base64_decode
 /* IMPLEMENTATION */
 
+struct cfg_undo { char old[CFG_STR_MAX_SZ]; };
+static int save_fails, random_fails;
+static unsigned char random_next;
+static const char *q_action, *q_name;
+static char answer[512];
+
+static int cfg_undo_set(struct cfg_undo **undo, int id, const char *val)
+{
+	assert(id == CFG_SYS_API_TOKEN && strlen(val) <= 255);
+	*undo = malloc(sizeof(**undo));
+	strcpy((*undo)->old, stored);
+	strcpy(stored, val);
+	return 0;
+}
+static void cfg_undo_free(struct cfg_undo **undo) { free(*undo); *undo = NULL; }
+static void cfg_undo_run(struct cfg_undo **undo) { strcpy(stored, (*undo)->old); cfg_undo_free(undo); }
+static int cfg_commit_save(void) { return save_fails; }
+static int cfg_page_stale(http_req *req) { (void)req; return 0; }
+
+long x_getrandom(void *b, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		((unsigned char *)b)[i] = random_next++;
+	return random_fails ? -1 : (long)n;
+}
+
+static char *WEB_query(http_req *req, const char *name)
+{
+	(void)req;
+	return (char *)(strcmp(name, "ACTION") ? q_name : q_action);
+}
+
+static void WEB_printf(http_req *req, const char *fmt, ...)
+{
+	size_t n = strlen(answer);
+	va_list ap;
+
+	(void)req;
+	va_start(ap, fmt);
+	vsnprintf(answer + n, sizeof answer - n, fmt, ap);
+	va_end(ap);
+}
+
+/* TOKEN_CGI */
+
 static int ask(unsigned int ip, const char *credentials)
 {
 	static char header[80];
@@ -87,6 +156,8 @@ static int ask(unsigned int ip, const char *credentials)
 	memset(&req, 0, sizeof req);
 	req.ip = ip;
 	req.host = "192.168.1.250";
+	req.method = METHOD_GET;
+	req.file = "index.html";
 	if (credentials) {
 		snprintf(header, sizeof header, "Basic %s", credentials);
 		req.authorization = header;
@@ -222,12 +293,194 @@ static void test_bad_header(void)
 	real_base64 = 0;
 }
 
+static int bearer(unsigned int ip, int method, const char *file, const char *token)
+{
+	static char header[80], path[80];
+	http_req req;
+	int rc;
+
+	memset(&req, 0, sizeof req);
+	req.ip = ip;
+	req.host = "192.168.1.250";
+	req.method = method;
+	snprintf(path, sizeof path, "%s", file);
+	req.file = path;
+	snprintf(header, sizeof header, "Bearer %s", token);
+	req.authorization = header;
+	rc = auth_check(&req);
+	assert(!req.auth_username);
+	return rc;
+}
+
+#define GET(token)	bearer(A, METHOD_GET, "clients.html", token)
+
+static const char *apply(const char *action, const char *name)
+{
+	http_req req;
+
+	memset(&req, 0, sizeof req);
+	req.method = METHOD_POST;
+	q_action = action;
+	q_name = name;
+	answer[0] = 0;
+	CGI_token_apply(&req);
+	return answer;
+}
+
+/* the token of the answer that created it */
+static void create(const char *name, char out[33])
+{
+	const char *a = apply("generate", name);
+
+	assert(!strncmp(a, "{\"ok\":true,\"token\":\"", 20) && strlen(a) == 20 + 32 + 2);
+	memcpy(out, a + 20, 32);
+	out[32] = 0;
+	assert(strspn(out, "0123456789abcdef") == 32 && !strstr(stored, out));
+}
+
+static void test_token_apply(void)
+{
+	static const char *const bad_names[] = { "", " a", "a ", "a:b", "a;b", "a\"b", "a\\b", "a<b", "abcdefghij12345678901", "\xc3\xa8" };
+	char t1[33], t2[33], t3[33], t4[33], before[CFG_STR_MAX_SZ];
+	struct api_token t[API_TOKEN_MAX];
+	unsigned int i;
+	http_req req;
+
+	clear();
+	stored[0] = 0;
+	strcpy(userinfo[0].passwd, "secret");
+	assert(!strcmp(apply("status", NULL), "{\"max\":3,\"tokens\":[]}"));
+	for (i = 0; i < sizeof bad_names / sizeof *bad_names; i++)
+		assert(strstr(apply("generate", bad_names[i]), "the name must be 1-20"));
+	assert(strstr(apply("generate", NULL), "the name must be"));
+	assert(strstr(apply("delete", "a"), "ACTION must be"));
+	assert(strstr(apply(NULL, "a"), "ACTION must be"));
+	assert(!stored[0]);
+
+	create("Home Assistant", t1);
+	assert(strstr(apply("generate", "home assistant"), "already exists"));
+	create("abcdefghij1234567890", t2);
+	create("x-_.9", t3);
+	assert(strcmp(t1, t2) && strcmp(t2, t3) && strlen(stored) <= 255);
+	strcpy(before, stored);
+	assert(strstr(apply("generate", "fourth"), "already 3 tokens") && !strcmp(before, stored));
+	assert(!strcmp(apply("status", NULL), "{\"max\":3,\"tokens\":[\"Home Assistant\",\"abcdefghij1234567890\",\"x-_.9\"]}"));
+	assert(GET(t1) == 0 && GET(t2) == 0 && GET(t3) == 0);
+
+	/* one revoked, the others still valid */
+	assert(!strcmp(apply("revoke", "ABCDEFGHIJ1234567890"), "{\"ok\":true}"));
+	assert(GET(t2) == HTTP_UNAUTHORIZED && GET(t1) == 0 && GET(t3) == 0);
+	assert(strstr(apply("revoke", "abcdefghij1234567890"), "no token with this name"));
+	assert(strstr(apply("revoke", NULL), "no token with this name"));
+
+	/* a failed save keeps the stored value; no random numbers, no token */
+	strcpy(before, stored);
+	save_fails = 1;
+	assert(strstr(apply("generate", "new"), "saving to flash failed") && !strcmp(before, stored));
+	assert(strstr(apply("revoke", "x-_.9"), "saving to flash failed") && !strcmp(before, stored));
+	save_fails = 0;
+	random_fails = 1;
+	assert(strstr(apply("generate", "new"), "not ready") && !strcmp(before, stored));
+	random_fails = 0;
+
+	userinfo[0].passwd[0] = 0;
+	assert(strstr(apply("generate", "new"), "set an admin password") && !strcmp(before, stored));
+	strcpy(userinfo[0].passwd, "secret");
+	create("new", t4);
+	assert(GET(t4) == 0 && api_token_parse(stored, t) == 3);
+
+	memset(&req, 0, sizeof req);
+	req.method = METHOD_GET;
+	q_action = "status";
+	answer[0] = 0;
+	CGI_token_apply(&req);
+	assert(!strcmp(answer, "{\"error\":\"POST required\"}"));
+}
+
+static void test_bearer(void)
+{
+	static const char *const paths[] = { "index.html", "group_state.html", "token_apply.html", "config_backup.html", "",
+		"clients.html?x=1", "clients.html/", "Clients.html", "./clients.html", "clients.htm", "clients.html ", "xclients.html" };
+	static const char *const broken[] = { "%s;", ";%s", "%s;bad", "%s;a:123", "%s;t:00000000000000000000000000000000",
+		"%s;a:00000000000000000000000000000000;b:00000000000000000000000000000000;c:00000000000000000000000000000000" };
+	struct api_token t[API_TOKEN_MAX];
+	char token[33], wrong[33], good[CFG_STR_MAX_SZ], hash[33];
+	unsigned int i;
+	int s;
+
+	clear();
+	stored[0] = 0;
+	strcpy(userinfo[0].passwd, "secret");
+	/* SHA-256("abc"), first 128 bits */
+	api_token_hash("abc", hash);
+	assert(!strcmp(hash, "ba7816bf8f01cfea414140de5dae2223"));
+	/* no token stored */
+	assert(GET("00000000000000000000000000000000") == HTTP_UNAUTHORIZED);
+	assert(GET("") == HTTP_UNAUTHORIZED);
+	create("t", token);
+	strcpy(good, stored);
+	strcpy(wrong, token);
+	wrong[31] = wrong[31] == '0' ? '1' : '0';
+
+	clear();
+	assert(GET(token) == 0);
+	assert(GET(wrong) == HTTP_UNAUTHORIZED);
+	assert(GET("abc") == HTTP_UNAUTHORIZED);
+	assert(bearer(A, METHOD_POST, "clients.html", token) == HTTP_FORBIDDEN);
+	for (i = 0; i < sizeof paths / sizeof *paths; i++)
+		assert(bearer(A, METHOD_GET, paths[i], token) == HTTP_FORBIDDEN);
+	s = auth_fail_slot(A, 0);
+	assert(s >= 0 && auth_fail[s].fails == 2);	/* only the wrong ones count */
+
+	/* the right token does not reset the count nor log the admin out or in */
+	userinfo[0].admin_addr = A;
+	userinfo[0].logout_time = 0;
+	assert(GET(token) == 0 && GET(wrong) == HTTP_UNAUTHORIZED);
+	assert(auth_fail[s].fails == 3 && userinfo[0].admin_addr == A && !userinfo[0].logout_time);
+	userinfo[0].admin_addr = 0;
+	assert(GET(wrong) == HTTP_UNAUTHORIZED && GET(wrong) == HTTP_UNAUTHORIZED && auth_fail[s].fails == 5);
+	/* refused: the right token too, and nothing extends or resets the refusal */
+	assert(GET(token) == HTTP_FORBIDDEN && GET(wrong) == HTTP_FORBIDDEN);
+	assert(auth_fail[s].fails == 5 && auth_fail[s].until == clock_s + 30);
+	assert(ask(A, RIGHT) == 0);
+	assert(GET(token) == 0);
+
+	/* a malformed value is no token at all */
+	for (i = 0; i < sizeof broken / sizeof *broken; i++) {
+		clear();
+		snprintf(stored, sizeof stored, broken[i], good);
+		assert(api_token_parse(stored, t) == -1);
+		assert(GET(token) == HTTP_UNAUTHORIZED);
+		assert(GET("00000000000000000000000000000000") == HTTP_UNAUTHORIZED);
+	}
+	assert(!strcmp(apply("status", NULL), "{\"max\":3,\"tokens\":[]}"));
+	strcpy(stored, good);
+
+	/* full table: a wrong token is slowed down */
+	clear();
+	for (i = 1; i <= AUTH_FAIL_SLOTS; i++)
+		for (s = 0; s < 5; s++)
+			ask(i, WRONG);
+	delayed = 0;
+	assert(GET(wrong) == HTTP_FORBIDDEN && delayed == 200);
+	assert(GET(token) == 0 && delayed == 200);
+
+	/* no admin password: as without a token */
+	clear();
+	userinfo[0].passwd[0] = 0;
+	assert(GET(wrong) == 0 && bearer(A, METHOD_POST, "index.html", wrong) == 0);
+	strcpy(userinfo[0].passwd, "secret");
+}
+
 int main(void)
 {
 	test_refusal();
 	test_table_full();
 	test_no_password();
 	test_bad_header();
+	test_token_apply();
+	test_bearer();
 	puts("PASS: HTTP login limiter (refusal and doubling, one check a second, full table)");
+	puts("PASS: read-only tokens (three with a name, create and revoke, one URL with GET, malformed value)");
 	return 0;
 }

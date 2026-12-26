@@ -255,7 +255,7 @@ assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', '
 assert page.count('<details class="pane"') == page.count('<summary><h2 id="h-')
 assert '<section' not in page and re.findall(r'<details class="pane" open aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink'], 'Overview and connection: panes open in the markup, first in Status'
 tab_system = page[page.index('id="tab-system"'):]
-assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']
+assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-token', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']
 tab_group = page[page.index('id="tab-group"'):page.index('id="tab-maint"')]
 assert re.findall(r'<h2 id="([^"]+)"', tab_group) == ['h-group', 'h-grp-share', 'h-grp-state', 'h-grp-peers'], 'Group tab: role, shared settings, state, devices'
 form = page[page.index('<form id="setup-form"'):]
@@ -815,6 +815,15 @@ def cut_to_block_end(text, begin, what):
 def source_of(rel):
     return (router / rel).read_bytes().decode('latin1').replace('\r\n', '\n')
 
+# Read-only tokens: the page, its headers, the key in its three places
+assert (router / 'websrc/web/token_apply.html').read_text() == '<% CGI_TOKEN_APPLY(); %>'
+assert re.search(r'if \(!strcmp\(req->file, "token_apply\.html"\)\)\s+strcpy\(extra, "Cache-Control: no-store"\);', source_of('httpd/src/httpd.c')), 'token_apply: no-store'
+assert re.search(r'CFG_SYS_API_TOKEN\s+CFG_SYS_\(249,CFG_TYPE_STR\)', source_of('include/cfg_id.h'))
+assert 'CFG_STR_ENTRY_( SYS_API_TOKEN ),' in source_of('cfg/cfg_data.c') and '\nSYS_API_TOKEN=\n' in source_of('config/ap_router/outline/profile.txt')
+token_cgi_src = c_function(source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'void CGI_token_apply(http_req *req)')
+assert 'diag_printf("token: %s\\n", generate ? "created" : "revoked");' in token_cgi_src and token_cgi_src.count('diag_printf') == 1, 'a token is never logged'
+print('PASS: read-only tokens: page, no-store, configuration key')
+
 # Recent events: the day is shown for the events of other days
 assert 'sched_stamp(ewhen, unow, tz, t, sizeof(t));' in source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'event time with its date'
 assert re.search(r'\.events time\{[^}]*white-space:nowrap', source_of('websrc/web/index.css')), 'event date and time on one line'
@@ -1272,7 +1281,7 @@ hdrs = c_function(httpd_src, 'void add_headers( http_req *req, int s, char *titl
 assert 'wg_ecos_unix_time(0)' in hdrs and 'http_date_format(' in hdrs and not any(w in re.sub(r'/\*.*?\*/', '', httpd_src, flags=re.S) for w in ('ntp_time', 'gmtime', 'strftime')), 'Date from the real clock, no 32-bit signed gmtime (comments ignored)'
 assert hdrs.index('now != 0') < hdrs.index('"Date: %s'), 'no Date header while the time is unknown'
 assert 'mime_fix(fixed_type, sizeof(fixed_type), type, CHARSET, req->file);' in httpd_src, 'Content-Type without an empty charset'
-for json_page in ('device_state', 'wifi_state', 'group_state', 'clients', 'fw_rules', 'port_fwd', 'routes', 'wifi_scan'):
+for json_page in ('device_state', 'wifi_state', 'group_state', 'clients', 'fw_rules', 'port_fwd', 'routes', 'wifi_scan', 'token_apply'):
     assert '"' + json_page + '.html"' in c_function(source_of('httpd/include/http_mime.h'), 'static int is_json_page('), json_page + ' is JSON'
 assert 'application/json' in c_function(source_of('httpd/include/http_mime.h'), 'static void mime_fix( char *out,') and '"application/x-javascript"' not in source_of('httpd/include/http_mime.h')
 print('PASS: 3.6.15 HTTP Date from the real clock (none while unknown), JSON pages as application/json, no empty charset')
@@ -1326,11 +1335,16 @@ with tempfile.TemporaryDirectory(prefix='tomada-login-limit-') as temp:
     b64_at = b64.index('base64_decode (char *src, char *target, size_t targsize)')
     b64_code = (b64[b64.index('static const char Base64[]'):b64.index("Pad64 = '=';") + len("Pad64 = '=';")] + '\nstatic int\n'
                 + b64[b64_at:b64.index('\n}\n', b64_at) + 3])
-    cfile.write_bytes((repo / 'tools/login_limit_test.c').read_text().replace('/* BASE64 */', b64_code).replace('/* IMPLEMENTATION */', code).encode('latin1'))
-    run('login_limit', ['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    api_h = source_of('include/cgi_api.h')
+    token_api = api_h[api_h.index('#define API_TOKEN_MAX'):api_h.index('extern void api_token_hash(')]
+    token_cgi = c_function(source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'void CGI_token_apply(http_req *req)')
+    cfile.write_bytes((repo / 'tools/login_limit_test.c').read_text().replace('/* BASE64 */', b64_code).replace('/* IMPLEMENTATION */', code)
+                      .replace('/* TOKEN_API */', token_api).replace('/* TOKEN_CGI */', token_cgi).encode('latin1'))
+    sha_args = [f'-I{router}/crypto', str(router / 'crypto/sha2.c')]
+    run('login_limit', ['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), *sha_args, '-o', str(binary)], check=True)
     run('login_limit', [str(binary)], check=True)
     # again as plain code: the sanitizers lay the stack out differently, and test_bad_header reads what a login left on it
-    run('login_limit', ['gcc', '-std=gnu99', '-w', '-O0', str(cfile), '-o', str(binary)], check=True)
+    run('login_limit', ['gcc', '-std=gnu99', '-w', '-O0', str(cfile), *sha_args, '-o', str(binary)], check=True)
     run('login_limit', [str(binary)], check=True, stdout=subprocess.DEVNULL)
 
 # The life of a group command, the two ends possibly on different firmware

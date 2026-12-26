@@ -9890,3 +9890,66 @@ fail:
     CFG_commit(CFG_NO_EVENT);
     WEB_printf(req,"ERROR: settings could not be applied");
 }
+
+/* POST /token_apply.html ACTION=status|generate|revoke, NAME=<token name> (generate, revoke):
+ * the read-only tokens of auth_check. A token is shown only by the answer that creates it. */
+void CGI_token_apply(http_req *req)
+{
+    extern long x_getrandom(void *b, size_t n);
+    static const char hex[] = "0123456789abcdef";
+    struct api_token tok[API_TOKEN_MAX];
+    struct cfg_undo *undo = NULL;
+    char value[CFG_STR_MAX_SZ + 1], token[API_TOKEN_LEN + 1], pass[8];
+    unsigned char rnd[API_TOKEN_LEN / 2];
+    char *action = WEB_query(req,"ACTION"), *name = WEB_query(req,"NAME");
+    int n, i, found, len = 0, generate;
+
+    if (req->method != METHOD_POST) { WEB_printf(req,"{\"error\":\"POST required\"}"); return; }
+    if (cfg_page_stale(req)) return;
+    value[0] = '\0';
+    CFG_get_strn(CFG_SYS_API_TOKEN, value, sizeof value);
+    n = api_token_parse(value, tok);
+    if (n < 0) n = 0;
+    if (action && !strcmp(action, "status")) {
+        WEB_printf(req,"{\"max\":%d,\"tokens\":[", API_TOKEN_MAX);
+        for (i = 0; i < n; i++) WEB_printf(req,"%s\"%s\"", i ? "," : "", tok[i].name);
+        WEB_printf(req,"]}");
+        return;
+    }
+    generate = action && !strcmp(action, "generate");
+    if (!generate && (!action || strcmp(action, "revoke"))) { WEB_printf(req,"{\"error\":\"ACTION must be status, generate or revoke\"}"); return; }
+    for (found = 0; found < n && !(name && !strcasecmp(tok[found].name, name)); found++)
+        ;
+    if (generate) {
+        pass[0] = '\0'; CFG_get_strn(CFG_SYS_ADMPASS, pass, sizeof pass);
+        if (!pass[0]) { WEB_printf(req,"{\"error\":\"set an admin password before creating a token\"}"); return; }
+        if (!name || !api_token_name_ok(name)) { WEB_printf(req,"{\"error\":\"the name must be 1-20 letters, digits, spaces, '-', '_' or '.', without spaces at the ends\"}"); return; }
+        if (found < n) { WEB_printf(req,"{\"error\":\"a token with this name already exists\"}"); return; }
+        if (n == API_TOKEN_MAX) { WEB_printf(req,"{\"error\":\"there are already 3 tokens: revoke one first\"}"); return; }
+        if (x_getrandom(rnd, sizeof rnd) < 0) { WEB_printf(req,"{\"error\":\"random numbers not ready yet, try again\"}"); return; }
+        for (i = 0; i < (int)sizeof rnd; i++) {
+            token[2 * i] = hex[rnd[i] >> 4];
+            token[2 * i + 1] = hex[rnd[i] & 15];
+        }
+        token[API_TOKEN_LEN] = '\0';
+        strcpy(tok[n].name, name);
+        api_token_hash(token, tok[n].hash);
+        n++;
+    } else {
+        if (found == n) { WEB_printf(req,"{\"error\":\"no token with this name\"}"); return; }
+        n--;
+        for (i = found; i < n; i++) tok[i] = tok[i + 1];
+    }
+    value[0] = '\0';
+    for (i = 0; i < n; i++)
+        len += sprintf(value + len, "%s%s:%s", i ? ";" : "", tok[i].name, tok[i].hash);
+    if (cfg_undo_set(&undo, CFG_SYS_API_TOKEN, value) < 0 || cfg_commit_save()) {
+        cfg_undo_run(&undo);
+        WEB_printf(req,"{\"error\":\"saving to flash failed\"}");
+        return;
+    }
+    cfg_undo_free(&undo);
+    diag_printf("token: %s\n", generate ? "created" : "revoked");
+    if (generate) WEB_printf(req,"{\"ok\":true,\"token\":\"%s\"}", token);
+    else WEB_printf(req,"{\"ok\":true}");
+}

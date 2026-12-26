@@ -31,6 +31,86 @@ function adminSave(body, pw, out) {
   }).then(null, function (err) { msg(out, err.message || 'Could not save the credentials.', 'bad'); });
 }
 
+/* API tokens (POST /token_apply.html). The value of a new token is only in the page, until Done,
+ * the pane is closed or the token revoked. tokens: the names, unset until they are read */
+var tokens, tokenMax = 3, tokenShown = '', tokenBusy = false;
+function tokenCall(action, name) {
+  var body = new URLSearchParams();
+  body.set('ACTION', action);
+  if (name !== undefined) body.set('NAME', name);
+  return P.post('/token_apply.html', body).then(function (text) {
+    var d;
+    try { d = JSON.parse(text); } catch (e) { d = {error: text.replace(/^ERROR:\s*/, '')}; }
+    if (d.error) throw new Error(d.error);
+    return d;
+  });
+}
+function tokenFailed(what, err) { msg($('token-msg'), what + ': ' + err.message, 'bad'); }
+function tokenRender() {
+  var list = $('token-list'), full = !!tokens && tokens.length >= tokenMax;
+  list.textContent = '';
+  if (tokens && !tokens.length) {
+    var none = document.createElement('li'); none.textContent = 'No tokens.'; list.appendChild(none);
+  }
+  (tokens || []).forEach(function (name) {
+    var li = document.createElement('li'), label = document.createElement('span'), b = document.createElement('button');
+    label.textContent = name;
+    b.type = 'button'; b.className = 'mini danger'; b.textContent = 'Revoke'; b.setAttribute('aria-label', 'Revoke ' + name);
+    b.addEventListener('click', function () {
+      ask({risk: true, title: 'Revoke the token “' + name + '”?', text: 'Programs that use it lose access at once. The other tokens keep working.',
+        action: 'Revoke', from: b}, function () { return tokenRevoke(name); });
+    });
+    li.appendChild(label); li.appendChild(b); list.appendChild(li);
+  });
+  $('token-nopass').hidden = !!state.admin_password_set;
+  $('token-form').hidden = !state.admin_password_set;
+  $('token-create').disabled = full || tokenBusy;
+  $('token-hint').textContent = full ? 'There are already ' + tokenMax + ' tokens: revoke one to create another.' :
+    '1–20 letters, digits, spaces, “-”, “_” or “.”. Up to ' + tokenMax + ' tokens.';
+}
+function tokenLoad() {
+  return tokenCall('status').then(function (d) {
+    tokens = d.tokens || []; tokenMax = d.max || 3; tokenRender();
+  }).then(null, function (err) { tokenFailed('Could not read the tokens', err); });
+}
+function tokenForget() { tokenShown = ''; $('token-value').textContent = ''; $('token-new').hidden = true; }
+function tokenRevoke(name) {
+  return tokenCall('revoke', name).then(function () {
+    if (tokenShown === name) tokenForget();
+    msg($('token-msg'), 'Token “' + name + '” revoked.', 'good');
+  }).then(null, function (err) { tokenFailed('Could not revoke the token', err); }).then(tokenLoad).then(function () { $('token-name').focus(); });
+}
+$('token-form').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var out = $('token-msg'), name = $('token-name').value.trim();
+  unbad(out);
+  if (tokenBusy || (tokens && tokens.length >= tokenMax)) return;
+  if (!/^[A-Za-z0-9 _.-]{1,20}$/.test(name)) return badField(out, $('token-name'), 'Name: 1–20 letters, digits, spaces, “-”, “_” or “.”.');
+  tokenBusy = true; $('token-create').disabled = true;
+  tokenForget();
+  return tokenCall('generate', name).then(function (d) {
+    $('token-name').value = '';
+    tokenShown = name; $('token-value').textContent = d.token; $('token-new').hidden = false;
+    msg(out, 'Token “' + name + '” created.', 'good');
+    $('token-copy').focus();
+  }).then(null, function (err) { tokenFailed('Could not create the token', err); }).then(function () {
+    tokenBusy = false;
+    return tokenLoad();	/* also after an error: a lost answer may have created it */
+  });
+});
+$('token-copy').addEventListener('click', function () {
+  /* copyText, not the Clipboard API: the page is on plain HTTP */
+  var ok = P.copyText($('token-value').textContent);
+  msg($('token-msg'), ok ? 'Token copied.' : 'Could not copy: select the token and copy it by hand.', ok ? 'good' : 'bad');
+  $('token-copy').focus();
+});
+$('token-done').addEventListener('click', function () { tokenForget(); $('token-name').focus(); });
+var tokenPane = P.pane('h-token');
+function tokenShow() { if (tokenPane.open) return tokenLoad(); }
+tokenPane.addEventListener('toggle', function () { if (tokenPane.open) tokenLoad(); else tokenForget(); });
+/* a value left on screen must not be there again when the user comes back */
+P.on('tab', function (name) { if (name !== 'system') tokenForget(); });
+
 var BOOT_LINES = 16;
 function fillStartup() {
   var lines = (state.startup || []).map(function (l) { return l.command || ''; });
@@ -295,7 +375,8 @@ function fillSystem() {
   if (['IT','DE','FR','ES','GB','BR','CN','US','CA','JP'].indexOf(state.country_code) >= 0) $('region').value = state.country_code;
   $('tz-hint').textContent = 'Used by network schedules.' + (state.time ? ' Device time now: ' + state.time + '.' : ' The device does not know the time yet (needs Internet).');
   fillStartup();
+  tokenRender();
 }
-return {fill: fillSystem, show: null};
+return {fill: fillSystem, show: tokenShow};
 }};
 }(typeof globalThis !== 'undefined' ? globalThis : window));

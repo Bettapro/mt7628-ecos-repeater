@@ -1682,6 +1682,9 @@ static void do_file(http_req *req)
 		/* a saved Wi-Fi password in the answer: the browser must not store it */
 		if (!strcmp(req->file, "wifi_key.html"))
 			strcpy(extra, "Cache-Control: no-store");
+		/* the same for a new token */
+		if (!strcmp(req->file, "token_apply.html"))
+			strcpy(extra, "Cache-Control: no-store");
 
 #if 1
 

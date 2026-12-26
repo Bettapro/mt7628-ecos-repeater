@@ -13,6 +13,8 @@
 #include <auth_check.h>
 #include <cfg_def.h>
 #include <eventlog.h>
+#include <cgi_api.h>
+#include "sha2.h"
 
 void HTTP_logout(http_req *req);
 
@@ -136,6 +138,91 @@ static void auth_failed(unsigned int ip)
 		inet_ntoa(*(struct in_addr *)&ip), wait);
 }
 
+int api_token_name_ok(const char *name)
+{
+	size_t n = strlen(name), i;
+
+	if (n < 1 || n > API_TOKEN_NAME_LEN || name[0] == ' ' || name[n - 1] == ' ')
+		return 0;
+	for (i = 0; i < n; i++)
+		if (!(name[i] >= 'a' && name[i] <= 'z') && !(name[i] >= 'A' && name[i] <= 'Z') &&
+			!(name[i] >= '0' && name[i] <= '9') && !strchr(" -_.", name[i]))
+			return 0;
+	return 1;
+}
+
+/* "name:hash;name:hash": the number of entries, -1 if anything is wrong (then no token is valid) */
+int api_token_parse(const char *s, struct api_token t[API_TOKEN_MAX])
+{
+	const char *c;
+	size_t len;
+	int n = 0, i;
+
+	memset(t, 0, API_TOKEN_MAX * sizeof(*t));
+	while (*s) {
+		c = strchr(s, ':');
+		if (n == API_TOKEN_MAX || !c || c - s > API_TOKEN_NAME_LEN)
+			return -1;
+		len = c - s;
+		memcpy(t[n].name, s, len);
+		if (!api_token_name_ok(t[n].name))
+			return -1;
+		for (i = 0; i < n; i++)
+			if (!strcasecmp(t[i].name, t[n].name))
+				return -1;
+		s = c + 1;
+		if (strspn(s, "0123456789abcdef") != API_TOKEN_LEN)
+			return -1;
+		memcpy(t[n].hash, s, API_TOKEN_LEN);
+		s += API_TOKEN_LEN;
+		n++;
+		if (*s && (*s++ != ';' || !*s))
+			return -1;
+	}
+	return n;
+}
+
+/* what is stored for a token: the first 128 bits of its SHA-256, in hex (three full
+ * ones and their names do not fit in one configuration value) */
+void api_token_hash(const char *token, char out[API_TOKEN_LEN + 1])
+{
+	static const char hex[] = "0123456789abcdef";
+	sha256_ctx ctx;
+	unsigned char d[32];
+	int i;
+
+	sha256_init(&ctx);
+	sha256_update(&ctx, token, strlen(token));
+	sha256_final(&ctx, d);
+	for (i = 0; i < API_TOKEN_LEN / 2; i++) {
+		out[2 * i] = hex[d[i] >> 4];
+		out[2 * i + 1] = hex[d[i] & 15];
+	}
+	out[API_TOKEN_LEN] = '\0';
+}
+
+/* every slot is compared in full, so the time does not tell how close a guess was */
+static int api_token_valid(const char *token)
+{
+	struct api_token t[API_TOKEN_MAX];
+	char value[256], hash[API_TOKEN_LEN + 1];
+	int n, i, k, found = 0;
+
+	if (strlen(token) != API_TOKEN_LEN)
+		return 0;
+	value[0] = '\0';
+	CFG_get_strn(CFG_SYS_API_TOKEN, value, sizeof value);
+	n = api_token_parse(value, t);
+	api_token_hash(token, hash);
+	for (i = 0; i < API_TOKEN_MAX; i++) {
+		unsigned char diff = 0;
+		for (k = 0; k < API_TOKEN_LEN; k++)
+			diff |= hash[k] ^ t[i].hash[k];
+		found |= (i < n) & (diff == 0);
+	}
+	return found;
+}
+
 int auth_check( http_req *req)
 {
     char authinfo[100];
@@ -184,6 +271,24 @@ int auth_check( http_req *req)
 	}
 	
 	
+	/* A token reads the client lists and nothing else. It is not an admin login: the
+	 * count of wrong passwords and the admin session stay as they are. */
+	if (req->authorization && strncmp(req->authorization, "Bearer ", 7) == 0) {
+		if (!api_token_valid(req->authorization + 7)) {
+			SysLog(LOG_AUTH|SYS_LOG_NOTICE|LOGM_HTTPD, STR_authentication_failed " (%s)", NSTR(addr));
+			auth_failed(req->ip);
+			if (auth_table_full) {
+				cyg_thread_delay(200);
+				return HTTP_FORBIDDEN;
+			}
+			return HTTP_UNAUTHORIZED;
+		}
+		if (req->method != METHOD_GET ||
+			strcmp(req->file, "clients.html"))
+			return HTTP_FORBIDDEN;
+		return 0;
+	}
+
     /* Does this request contain authorization info? */
     if ( (req->authorization == (char*) 0) || 
     	( strncmp( req->authorization, "Basic ", 6 ) != 0 ) ) 

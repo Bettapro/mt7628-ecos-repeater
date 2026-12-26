@@ -140,7 +140,7 @@ async function fixture(state, opts = {}) {
         /* opts.postFail(url): the network error to throw instead of an answer; opts.status: HTTP status of the reply */
         const fail = opts.postFail && opts.postFail(url);
         if (fail) throw fail;
-        return {ok: !opts.status || opts.status < 400, status: opts.status || 200, async text() { return opts.reply || 'OK\n'; }};
+        return {ok: !opts.status || opts.status < 400, status: opts.status || 200, async text() { return (typeof opts.reply === 'function' ? opts.reply(url, options) : opts.reply) || 'OK\n'; }};
       }
       if (url.startsWith('/wifi_state.html')) {
         if (opts.stateHang) return new Promise(() => {});
@@ -436,7 +436,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(order, [
       ['tab-status', 'h-status', 'h-uplink', 'h-device', 'h-clients', 'h-events'],
       ['tab-network', 'h-internet', 'h-networks', 'h-radio', 'h-address', 'h-devices', 'h-fwr-rules', 'h-pfwd', 'h-routes'],
-      ['tab-vpn', 'h-wg'], ['tab-group', 'h-group', 'h-grp-share', 'h-grp-state', 'h-grp-peers'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
+      ['tab-vpn', 'h-wg'], ['tab-group', 'h-group', 'h-grp-share', 'h-grp-state', 'h-grp-peers'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-token', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
     /* every card is a pane whose summary holds its h2; only Overview and the connection to the
      * main router start open, and they close like the others */
     assert(!page.includes('<section'), 'no plain cards');
@@ -3450,4 +3450,60 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   console.log('PASS: channel occupancy, port forwarding, static routes and LED cards (night setting, LED functions)');
   console.log('PASS: Group tab (group.js loaded with the tab, banners and save confirmation on a member, role, passphrase shown, generated, copied and checked, what the controller shares and a member accepts, state, devices heard with their data and commands)');
   console.log('PASS: status rendering, mode, scan parsing and selection, tabs and collapsible panes (defaults, remembered state, links, attention, validation), client limits, Internet (cable/Wi-Fi) and networks (NAT/bridge) setup, admin, WireGuard and startup script validation, POST fields, system actions');
+  /* API tokens in System */
+  {
+    const tick = () => new Promise(r => setImmediate(r)), flush = async () => { for (let i = 0; i < 6; i++) await tick(); };
+    let names = ['nas'], rev = 1, fail = '';
+    const confirms = [];
+    const o = {confirms, json: {'/device_state.html': () => ({settings_rev: 'rev' + rev})}, reply: (url, opt) => {
+      if (url !== '/token_apply.html') return 'OK';
+      const a = opt.body.get('ACTION'), n = opt.body.get('NAME');
+      if (a === 'status') return JSON.stringify({max: 3, tokens: names});
+      if (fail) return JSON.stringify({error: fail});
+      rev++;
+      if (a === 'revoke') { names = names.filter(x => x !== n); return '{"ok":true}'; }
+      names = names.concat(n); return '{"ok":true,"token":"0123456789abcdef0123456789abcdef"}';
+    }};
+    const f = await fixture(Object.assign({}, base, {admin_password_set: 1, settings_rev: 'rev1'}), o);
+    const sent = () => f.posts().filter(c => c.url === '/token_apply.html');
+    const listed = () => f.els['token-list'].children.map(li => li.children.length ? li.children[0].textContent : li.textContent);
+    const create = async name => { f.els['token-name'].value = name; f.els['token-form'].listeners.submit({preventDefault() {}}); await flush(); };
+    assert.strictEqual(sent().length, 0, 'nothing asked while the card is closed');
+    f.toggle('h-token'); await flush();
+    assert.deepStrictEqual(listed(), ['nas']); assert(!f.els['token-form'].hidden && f.els['token-nopass'].hidden);
+    assert.strictEqual(sent()[0].options.headers['X-Settings-Rev'], undefined, 'status is not a save');
+    await create('bad;name'); assert.strictEqual(sent().length, 1); assert(/^Name:/.test(f.els['token-msg'].textContent));
+    await create('  Home Assistant ');
+    assert.strictEqual(sent()[1].options.body.get('NAME'), 'Home Assistant');
+    assert.strictEqual(sent()[1].options.headers['X-Settings-Rev'], 'rev1');
+    assert(!f.els['token-new'].hidden); assert.strictEqual(f.els['token-value'].textContent, '0123456789abcdef0123456789abcdef');
+    f.els['token-copy'].listeners.click(); assert.deepStrictEqual(f.copied, ['copy']); assert.strictEqual(f.els['token-msg'].textContent, 'Token copied.');
+    f.els['token-done'].listeners.click(); assert(f.els['token-new'].hidden && !f.els['token-value'].textContent);
+    await create('third');
+    assert.strictEqual(sent().filter(c => c.options.body.get('ACTION') === 'generate')[1].options.headers['X-Settings-Rev'], 'rev2', 'revision read again after generate');
+    assert.deepStrictEqual(listed(), ['nas', 'Home Assistant', 'third']);
+    assert(f.els['token-create'].disabled && /revoke one/.test(f.els['token-hint'].textContent));
+    const before = sent().length; await create('fourth'); assert.strictEqual(sent().length, before, 'no fourth');
+    const revoke = async i => { f.els['token-list'].children[i].children[1].listeners.click(); await flush(); };
+    o.confirm = false; await revoke(0); assert.strictEqual(sent().length, before, 'not confirmed');
+    o.confirm = true; await revoke(2);
+    assert(/third/.test(confirms[confirms.length - 1]));
+    assert(f.els['token-new'].hidden && !f.els['token-value'].textContent, 'the value of a revoked token goes');
+    assert.deepStrictEqual(listed(), ['nas', 'Home Assistant']); assert(!f.els['token-create'].disabled);
+    fail = 'a token with this name already exists'; await create('nas');
+    assert.strictEqual(f.els['token-msg'].textContent, 'Could not create the token: a token with this name already exists');
+    assert.strictEqual(sent().filter(c => c.options.body.get('ACTION') === 'generate').pop().options.headers['X-Settings-Rev'], 'rev4', 'revision read again after revoke');
+    /* leaving the System tab drops a value that was not dismissed with Done */
+    fail = ''; names = []; await f.tab('system'); f.toggle('h-token'); f.toggle('h-token'); await flush();
+    await create('left'); assert(!f.els['token-new'].hidden && f.els['token-value'].textContent);
+    await f.tab('status'); await f.tab('system');
+    assert(f.els['token-new'].hidden && !f.els['token-value'].textContent, 'the value does not come back with the tab');
+    f.toggle('h-token'); assert(f.els['token-new'].hidden);
+
+    const open = await fixture(base, {reply: () => '{"max":3,"tokens":[]}'});
+    open.toggle('h-token'); await flush();
+    assert(open.els['token-form'].hidden && !open.els['token-nopass'].hidden, 'no admin password: an explanation instead of the form');
+    assert.strictEqual(open.els['token-list'].children[0].textContent, 'No tokens.');
+  }
+  console.log('PASS: API tokens (list, creation, copy, limit of 3, revoke, device errors, settings revision, no admin password)');
 })().catch(e => { console.error(e); process.exitCode = 1; });

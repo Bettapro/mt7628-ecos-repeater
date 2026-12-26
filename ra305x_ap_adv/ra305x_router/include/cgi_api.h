@@ -660,6 +660,7 @@ extern void CGI_routes_apply(http_req *req);
 extern void CGI_group_state(http_req *req);
 extern void CGI_wifi_key(http_req *req);
 extern void CGI_group_apply(http_req *req);
+extern void CGI_token_apply(http_req *req);
 #define CGI_WIFI_STATE() CGI_wifi_state(req)
 #define CGI_WIFI_APPLY() CGI_wifi_apply(req)
 #define CGI_ADMIN_APPLY() CGI_admin_apply(req)
@@ -684,6 +685,16 @@ extern void CGI_group_apply(http_req *req);
 #define CGI_GROUP_STATE() CGI_group_state(req)
 #define CGI_WIFI_KEY() CGI_wifi_key(req)
 #define CGI_GROUP_APPLY() CGI_group_apply(req)
+#define CGI_TOKEN_APPLY() CGI_token_apply(req)
+
+/* Read-only HTTP tokens (CFG_SYS_API_TOKEN, websrc/auth/auth_v2/auth_check.c) */
+#define API_TOKEN_MAX		3
+#define API_TOKEN_NAME_LEN	20
+#define API_TOKEN_LEN		32	/* hex digits of a token and of its stored hash */
+struct api_token { char name[API_TOKEN_NAME_LEN + 1]; char hash[API_TOKEN_LEN + 1]; };
+extern int api_token_name_ok(const char *name);
+extern int api_token_parse(const char *s, struct api_token t[API_TOKEN_MAX]);
+extern void api_token_hash(const char *token, char out[API_TOKEN_LEN + 1]);
 
 extern void CGI_get_cfg(http_req *req, int tag);
 extern void CGI_get_wan_state(http_req *req, int term);

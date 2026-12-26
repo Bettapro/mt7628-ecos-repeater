@@ -3,6 +3,8 @@
 #
 
 ALL_OBJS =  auth_check.o
+# sha2.h (read-only tokens), as init/group.o
+CFLAGS_auth_check.o = -I$(TOPDIR)/crypto -I$(TOPDIR)/crypto/compat
 
 MODULE = $(shell pwd | sed "s/.*\///" ).o
 

@@ -764,6 +764,26 @@
 </fieldset>
 </details>
 
+<details class="pane" aria-labelledby="h-token" id="token"><summary><h2 id="h-token">API access tokens</h2></summary>
+<p class="lead">A token lets another program (for example Home Assistant) read <code>/clients.html</code>, nothing else. It sends the header <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+<ul id="token-list"></ul>
+<div id="token-new" hidden>
+<p class="banner">Copy the token now: it will not be shown again.</p>
+<p class="key" id="token-value"></p>
+<div class="row"><button type="button" id="token-copy">Copy</button><button type="button" id="token-done" class="secondary">Done</button></div>
+</div>
+<p class="banner" id="token-nopass" hidden>Set an admin password (Access, above) before creating a token.</p>
+<form id="token-form" novalidate>
+<label for="token-name">Token name</label>
+<div class="inline">
+<input id="token-name" aria-describedby="token-hint" maxlength="20" autocomplete="off" spellcheck="false">
+<button type="submit" id="token-create">Create</button>
+</div>
+<small id="token-hint"></small>
+</form>
+<p id="token-msg" class="msg" role="status" aria-live="polite"></p>
+</details>
+
 <details class="pane" aria-labelledby="h-telnet" id="telnet"><summary><h2 id="h-telnet">Telnet</h2></summary>
 <p class="banner" id="grp-m-telnet" hidden></p>
 <button type="button" class="mini secondary grp-edit" id="grp-e-telnet" aria-describedby="grp-m-telnet" hidden>Edit anyway</button>
