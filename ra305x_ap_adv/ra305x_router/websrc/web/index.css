@@ -163,6 +163,11 @@ legend{font-weight:600;padding:0 4px}
 .net-head:hover::after{border-color:var(--accent)}
 .net-name{font-weight:700}.net-sum{font-weight:400;color:var(--muted);font-size:.9rem;min-width:0;overflow-wrap:anywhere}
 .net-hd input.net-tog{position:absolute;right:46px;top:50%;margin:-11px 0 0}
+/* QR code button after the name, in the room the name leaves free; its ::after makes the touch area 40px high */
+.net-head .net-name{display:inline-block;min-width:5.6rem;margin-right:calc(4.75rem + 8px)}.net-head{row-gap:9px}
+.net-hd button.net-qr{position:absolute;left:calc(22px + 5.6rem);top:9px;width:4.75rem;height:28px;margin:0;padding:0;white-space:nowrap}
+.net-qr::after{content:"";position:absolute;left:0;right:0;top:-7px;bottom:-7px}
+.net-qr-msg{display:block;padding:0 14px 8px;background:var(--bg)}.net-qr-msg:empty{padding:0}
 .net-body{margin:0;min-width:0;border:0;border-radius:0;border-top:1px solid var(--line);padding:4px 14px 12px}
 .net-grid>div{min-width:0}@media (min-width:900px){.net-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}}
 .net-switch{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:8px 0 6px}.net-switch small{margin:0}.net-switch>:last-child{margin:0 0 0 auto}.net-switch button{margin:0}
@@ -247,7 +252,6 @@ th,td{padding:4px 8px}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 /* printing: cards flat and open-looking, no tabs, buttons or forms chrome */
-.net-share{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px;margin-top:8px}.net-share small{margin:0}
 .pw-saved{overflow-wrap:anywhere;user-select:all}
 /* the eye button: the word stays for screen readers and where masks or forced colors do not allow the drawing */
 @supports ((-webkit-mask-image:none) or (mask-image:none)){

@@ -782,10 +782,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     gnets[2] = {id: 3, enabled: 1, ssid: 'open-one', security: 'open', isolate: 0, type: 'bridge', address: '', reach: '', internet: 1, via: 'wan', off: 1};
     const openB = (f, n) => !f.els['net' + n + '-body'].hidden, sumT = (f, n) => f.els['net' + n + '-sum'].textContent;
     f = await fixture(Object.assign({}, fbase, {networks: gnets}));
-    /* structure: box > [header row > [head button > name, summary; switch], body]; collapsed = only the header row */
+    /* structure: box > [header row > [head button > name, summary; QR button; switch], QR message, body]; collapsed = only the header row */
     const bx = f.els['net2-box'];
-    assert.strictEqual(bx.children.length, 2); assert.strictEqual(bx.children[1], f.els['net2-body']);
-    assert.strictEqual(bx.children[0].children[0], f.els['net2-head']); assert.strictEqual(bx.children[0].children[1], f.els['net2-on']);
+    assert.strictEqual(bx.children.length, 3); assert.strictEqual(bx.children[1], f.els['net2-qr-msg']); assert.strictEqual(bx.children[2], f.els['net2-body']);
+    assert.strictEqual(bx.children[0].children[0], f.els['net2-head']); assert.strictEqual(bx.children[0].children[1], f.els['net2-qr']); assert.strictEqual(bx.children[0].children[2], f.els['net2-on']);
+    assert(f.els['net2-qr'].type === 'button' && !f.els['net2-head'].children.includes(f.els['net2-qr']), 'the QR button is in the header, outside the head button');
     assert.deepStrictEqual(f.els['net2-head'].children.map(c => c.textContent), ['Network 2', sumT(f, 2)]);
     assert(f.els['net2-head'].children[0].className === 'net-name' && !f.els['net2-head'].children.includes(f.els['net2-on']), 'the switch is outside the button');
     assert(f.els['net2-body'].hidden && f.els['net2-head'].attrs['aria-expanded'] === 'false' && f.els['net2-head'].attrs['aria-controls'] === 'net2-body' && f.els['net2-head'].type === 'button');
@@ -913,6 +914,12 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f = await fixture(Object.assign({}, kbase, {networks: off}));
     await f.els['net2-qr'].listeners.click(); await tick();
     assert(/network is off/.test(f.els['qr-note'].textContent));
+    f.els['qr-close'].listeners.click();
+    /* from the header of a closed box: the box and the switch stay as they are */
+    const box = () => [el('net2-body').hidden, el('net2-head').attrs['aria-expanded'], el('net2-on').checked, f.posts().length];
+    const before = box(); assert(before[0] && before[1] === 'false');
+    await f.els['net2-qr'].listeners.click(); await tick();
+    assert('open' in f.els['qr-dlg'].attrs); assert.deepStrictEqual(box(), before);
   }
   /* May reach: only the active networks, live SSID, plain words; a hidden network keeps its box but is not saved */
   {
@@ -2006,6 +2013,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     /* CSS: the header switch rule wins over input.fwr-switch; the print rules keep the network headers */
     const css = fs.readFileSync(require('path').join(require('path').dirname(process.argv[2]), 'index.css'), 'utf8');
     assert(css.includes('.net-hd input.net-tog{position:absolute;right:46px;'), 'switch selector as specific as input.fwr-switch');
+    assert(css.includes('.net-hd button.net-qr{position:absolute;') && css.includes('.net-qr::after{') && !css.includes('.net-share'), 'QR button placed in the header, larger touch area');
     assert(/\ninput,select,textarea\{[^}]*scroll-margin-top:\d+px/.test(css), 'a focused field keeps its label in view');
     /* the buttons that open a panel: all with aria-expanded and aria-controls in the page, lit by one rule that
      * changes no size; the network headers keep their arrow */

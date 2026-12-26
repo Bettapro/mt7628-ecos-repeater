@@ -50,18 +50,18 @@ var REACH = [['device', 'This device (settings page)']].concat([1, 2, 3, 4, 5, 6
     hd.setAttribute('aria-expanded', 'true'); hd.setAttribute('aria-controls', 'net' + n + '-body');
     hn.textContent = 'Network ' + n; hn.className = 'net-name'; hs.id = 'net' + n + '-sum'; hs.className = 'net-sum'; hs.hidden = true;
     hd.appendChild(hn); hd.appendChild(hs); hdr.appendChild(hd);
+    /* beside the head button, not inside it: usable with the box closed, and outside every group lock because
+     * showing the code of a shared network changes nothing; its message stays outside the body too */
+    var qb = document.createElement('button'), qm = document.createElement('small');
+    qb.type = 'button'; qb.id = 'net' + n + '-qr'; qb.className = 'mini secondary net-qr'; qb.textContent = 'QR code';
+    qb.setAttribute('aria-label', 'QR code of network ' + n); qb.setAttribute('aria-haspopup', 'dialog');
+    qm.id = 'net' + n + '-qr-msg'; qm.className = 'warn-text net-qr-msg'; qm.setAttribute('role', 'status');
+    (function (n) { qb.addEventListener('click', function () { return netQr(n); }); })(n);
+    hdr.appendChild(qb);
     tog.type = 'checkbox'; tog.id = 'net' + n + '-on'; tog.className = 'fwr-switch net-tog'; tog.checked = true;
     tog.setAttribute('aria-label', 'Network ' + n + ' switched on');
-    hdr.appendChild(tog); whole.appendChild(hdr);
+    hdr.appendChild(tog); whole.appendChild(hdr); whole.appendChild(qm);
     body.id = 'net' + n + '-body'; body.className = 'net-body'; whole.appendChild(body);
-    /* outside every group lock: showing the code of a shared network changes nothing */
-    var share = document.createElement('div'), qb = document.createElement('button'), qm = document.createElement('small');
-    share.className = 'net-share';
-    qb.type = 'button'; qb.id = 'net' + n + '-qr'; qb.className = 'mini secondary'; qb.textContent = 'QR code';
-    qb.setAttribute('aria-label', 'QR code of network ' + n); qb.setAttribute('aria-haspopup', 'dialog');
-    qm.id = 'net' + n + '-qr-msg'; qm.className = 'warn-text'; qm.setAttribute('role', 'status');
-    (function (n) { qb.addEventListener('click', function () { return netQr(n); }); })(n);
-    share.appendChild(qb); share.appendChild(qm); body.appendChild(share);
     (function (n, tog) {
       hd.addEventListener('click', function () { netShow(n, $('net' + n + '-body').hidden); });
       tog.addEventListener('change', function () { return netSwitch(n, tog); });
