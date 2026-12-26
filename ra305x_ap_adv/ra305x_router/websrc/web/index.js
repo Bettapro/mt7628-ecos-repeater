@@ -1799,7 +1799,24 @@ $('refresh-every').addEventListener('change', function () {
   try { localStorage.setItem('refreshEvery', this.value); } catch (e) {}
   refreshStart(); devLoad();
 });
-$('refresh-now').addEventListener('click', function () { devLoad(); setTimeout(clLoad, 700); setTimeout(refresh, 1400); });
+/* auto: not asked by the user, so the later requests stop if the page is no longer in view and
+ * the client table is not rebuilt while in use */
+function refreshNow(auto) {
+  function off() { return auto && (document.hidden || currentTab !== 'status'); }
+  devLoad();
+  setTimeout(function () { if (!off()) clLoad(auto); }, 700);
+  setTimeout(function () { if (!off()) refresh(); }, 1400);
+}
+$('refresh-now').addEventListener('click', function () { refreshNow(false); });
+/* back on the page: the timers skip hidden pages, so do not wait for their next turn. Only after
+ * half an interval away, so that switching to and fro asks for nothing */
+var hiddenAt = document.hidden ? Date.now() : 0;
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) { hiddenAt = hiddenAt || Date.now(); return; }
+  var away = hiddenAt ? Date.now() - hiddenAt : 0, ms = +refreshEvery() * 1000;
+  hiddenAt = 0;
+  if (ms && away >= ms / 2 && currentTab === 'status') refreshNow(true);
+});
 /* signal history: loaded and drawn only with the box open */
 $('up-hist-box').addEventListener('toggle', function () { if (this.open) devLoad(); });
 /* traffic history: collected at every refresh, drawn only with the box open */

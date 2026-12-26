@@ -3471,6 +3471,34 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const text = e => e.textContent + (e.children || []).map(text).join('|');
     const asked = f => f.calls.filter(c => c.url.startsWith('/group_clients.html')).length;
 
+    /* back on the browser tab: the sequence of "Refresh now", once, after half an interval away */
+    {
+      let clock = 1000000;
+      const timed = async (every, more) => {
+        const f = await fixture(member, Object.assign({storage: mem({clGroup: '1', refreshEvery: every}), manualTimers: true}, o, more));
+        f.ctx.Date = class extends Date { static now() { return clock; } };
+        f.fire(); await flush();
+        return f;
+      };
+      const pages = f => ['/device_state', '/clients', '/group_clients', '/wifi_state'].map(p => f.calls.filter(c => c.url.startsWith(p + '.html')).length);
+      const gained = (f, from) => pages(f).map((n, i) => n - from[i]);
+      const see = (f, hidden) => { f.doc.hidden = hidden; f.fireDoc('visibilitychange'); };
+      const back = async (f, away) => { const from = pages(f); see(f, true); clock += away; assert.deepStrictEqual(gained(f, from), [0, 0, 0, 0], 'nothing while hidden'); see(f, false); f.fire(); await flush(); return gained(f, from); };
+      let f = await timed('30');
+      assert.deepStrictEqual(await back(f, 600000), [1, 1, 1, 1], 'after a long absence: one round, the whole group too');
+      assert.deepStrictEqual(await back(f, 14999), [0, 0, 0, 0], 'a short absence');
+      assert.deepStrictEqual(await back(f, 15000), [1, 1, 1, 1], 'half the interval is enough');
+      assert.deepStrictEqual(await back(f, 1000), [0, 0, 0, 0], 'a second return just after');
+      let from = pages(f); see(f, false); f.fire(); await flush();
+      assert.deepStrictEqual(gained(f, from), [0, 0, 0, 0], 'visible without having been hidden');
+      see(f, true); clock += 60000; see(f, false); from = pages(f); see(f, true); f.fire(); await flush();
+      assert.deepStrictEqual(gained(f, from), [0, 0, 0, 0], 'hidden again at once: the later requests are dropped');
+      await f.tab('system'); f.fire(); await flush();
+      assert.deepStrictEqual(await back(f, 600000), [0, 0, 0, 0], 'another view open');
+      f = await timed('0');
+      assert.deepStrictEqual(await back(f, 600000), [0, 0, 0, 0], 'auto-refresh off');
+    }
+
     let f = await fixture(Object.assign({}, base, {group_role: 'off'}), Object.assign({storage: mem({clGroup: '1'})}, o));
     await load(f);
     assert(f.els['cl-group-row'].hidden && f.els['cl-group-note'].hidden, 'no switch outside a group');
