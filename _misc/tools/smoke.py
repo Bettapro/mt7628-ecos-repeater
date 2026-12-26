@@ -21,7 +21,7 @@ from pathlib import Path
 
 WEB = Path(__file__).resolve().parents[2] / "ra305x_ap_adv/ra305x_router/websrc/web"
 # pages that answer only a POST (*_apply.html too)
-POST_ONLY = ("config_restore.html", "wifi_scan.html")
+POST_ONLY = ("config_restore.html", "wifi_scan.html", "wifi_key.html")
 # the settings backup holds the passwords: never downloaded
 SECRET = ("config_backup.html",)
 

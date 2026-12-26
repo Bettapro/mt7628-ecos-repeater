@@ -33,6 +33,19 @@
 #       passphrase, to stand in for its controller), else a new random one is made and printed
 #       (a new group: devices entering the same passphrase find the salt by listening).
 #       --ip sends the announcements to that device only, instead of broadcasting them
+#   python group_peer.py clients (--pass <passphrase> | --pass-file FILE) [--salt HEX] [--count N]
+#                                [--mac-prefix 02:..] [--roam MAC] [--seconds S] [--name NAME]
+#                                [--bind A.B.C.D] [--ip A.B.C.D]
+#       stand in for a second node in the exchange of the Wi-Fi client lists (LVGC, firmware
+#       3.6.31): announce as a member every 10 s, print the lists received and send every 10 s a
+#       list of N fake clients (0-32, default 3; MACs --mac-prefix + index, networks 1 and 2).
+#       --roam also lists that MAC, associated 5 s ago, so it wins over the same client of
+#       another node; --seconds ends the run; --bind is this PC's address on the repeaters' LAN
+#       (needed when the PC has more network adapters). Negative tests, the other node must
+#       drop or age what it gets: --no-echo (no challenge answered), --replay (the previous
+#       round's datagrams are sent again, also when silent), --corrupt (one byte altered),
+#       --silent-after S (no more lists after S seconds, announcements go on).
+#       --pass-file (any mode) reads the passphrase from the first line of a file.
 #
 # --ip is for a PC that does not get the broadcasts (another subnet, a VPN). The firmware
 # still answers only addresses inside the LAN of its network 1: from another subnet the
@@ -52,6 +65,18 @@ import time
 PORT = 4388
 MAGIC = b"LVG3"
 MAGIC_V2 = b"LVG2"
+CL_MAGIC = b"LVGC"
+CL_MAX = 32          # clients of one node
+CL_PART = 16         # client records in one datagram
+CL_PEERS = 8
+CL_CHALS = 3         # own challenges still accepted in an echo
+CL_CHAL_LEN = 8
+CL_AGE_S = 35
+CL_HDR = 24
+CL_FIX = 32          # sealed header
+CL_NETS = 7
+CL_REC = 50
+CL_LEN_MAX = 1208
 ANN_PLAIN = 94
 SALT_LEN = 16
 KDF_ITER = 40000
@@ -308,11 +333,201 @@ CLOSED = ("%s closed the transfer: not the controller of this group, another pas
           "firmware older than 3.6.15, or this PC is not in the LAN of its network 1")
 
 
-def udp_socket():
+# ---- Wi-Fi client lists (LVGC, format in include/group.h and init/group.c) ----
+def mac_text(mac):
+    return ":".join("%02x" % b for b in mac)
+
+
+def clients_parts(n):
+    return 2 if n > CL_PART else 1
+
+
+def _part_count(total, part):
+    return total - CL_PART if part else min(total, CL_PART)
+
+
+def clients_seal(key, gid, nonce, head, ssids, clients, part):
+    # head: mac, boot, seq, challenge, echo [(mac, challenge)]; the datagram of one part
+    parts = clients_parts(len(clients))
+    echo = head["echo"]
+    assert len(clients) <= CL_MAX and 0 <= part < parts and len(echo) <= CL_PEERS
+    recs = clients[part * CL_PART:(part + 1) * CL_PART]
+    pl = bytes([1, 1, part, parts]) + head["mac"] + struct.pack(">II", head["boot"], head["seq"]) + head["challenge"]
+    pl += bytes([len(echo), len(clients), len(recs)])
+    pl = pl.ljust(CL_FIX, b"\0") + b"".join(m + c for m, c in echo)
+    pl += b"".join(x.encode()[:32].ljust(32, b"\0") for x in (list(ssids) + [""] * CL_NETS)[:CL_NETS])
+    for c in recs:
+        assert 1 <= c["net"] <= CL_NETS
+        pl += c["mac"] + struct.pack(">Bb4sIH", c["net"], c["rssi"], c["ip"], c["connected"], c["idle"])
+        pl += c["name"].encode()[:32].ljust(32, b"\0")
+    ad = CL_MAGIC + gid + nonce
+    return ad + seal(key, nonce, ad, pl)
+
+
+def clients_open(key, gid, pkt):
+    # the opened datagram (a dict), or None; the same checks as group_clients_open
+    echo_len, ssid_len = 6 + CL_CHAL_LEN, CL_NETS * 32
+    n = len(pkt) - CL_HDR - 16
+    if n < CL_FIX + ssid_len or len(pkt) > CL_LEN_MAX or pkt[:4] != CL_MAGIC or pkt[4:12] != gid:
+        return None
+    pl = open_(key, pkt[12:24], pkt[:CL_HDR], pkt[CL_HDR:])
+    if pl is None:
+        return None
+    part, parts, n_echo, total, count = pl[2], pl[3], pl[26], pl[27], pl[28]
+    if (pl[0] != 1 or pl[1] != 1 or n_echo > CL_PEERS or total > CL_MAX or parts != clients_parts(total) or part >= parts
+            or count != _part_count(total, part) or n != CL_FIX + n_echo * echo_len + ssid_len + count * CL_REC):
+        return None
+    text = lambda b: b.split(b"\0")[0].decode(errors="replace")
+    p = CL_FIX
+    echo = [(pl[p + i * echo_len:p + i * echo_len + 6], pl[p + i * echo_len + 6:p + (i + 1) * echo_len]) for i in range(n_echo)]
+    p += n_echo * echo_len
+    ssids = [text(pl[p + i * 32:p + i * 32 + 32]) for i in range(CL_NETS)]
+    p += ssid_len
+    clients = []
+    for i in range(count):
+        r = pl[p + i * CL_REC:p + (i + 1) * CL_REC]
+        net, rssi, ip, connected, idle = struct.unpack(">Bb4sIH", r[6:18])
+        if not 1 <= net <= CL_NETS:
+            return None
+        clients.append({"mac": r[:6], "net": net, "rssi": rssi, "ip": ip, "connected": connected, "idle": idle,
+                        "name": text(r[18:])})
+    return {"mac": pl[4:10], "boot": struct.unpack(">I", pl[10:14])[0], "seq": struct.unpack(">I", pl[14:18])[0],
+            "challenge": pl[18:26], "echo": echo, "part": part, "parts": parts, "total": total, "ssid": ssids,
+            "clients": clients}
+
+
+class ListNode:
+    """This PC's side of the list exchange: challenges, echoes and sequence, as group.c."""
+
+    def __init__(self, key, gid, mac, no_echo=False):
+        self.key, self.gid, self.mac, self.no_echo = key, gid, mac, no_echo
+        self.boot = struct.unpack(">I", os.urandom(4))[0]
+        self.seq = 0
+        self.own = []      # recent own challenges
+        self.peers = {}    # mac -> challenge, heard, verified, boot, seq
+
+    def send(self, ssids, clients, now):
+        challenge = os.urandom(CL_CHAL_LEN)
+        self.own = (self.own + [challenge])[-CL_CHALS:]
+        echo = [] if self.no_echo else [(m, p["challenge"]) for m, p in self.peers.items() if now - p["heard"] <= CL_AGE_S]
+        head = {"mac": self.mac, "boot": self.boot, "seq": self.seq, "challenge": challenge, "echo": echo[:CL_PEERS]}
+        self.seq += 1
+        return [clients_seal(self.key, self.gid, os.urandom(12), head, ssids, clients, part)
+                for part in range(clients_parts(len(clients)))]
+
+    def receive(self, pkt, now):
+        # (message, state) of a list of another node, else None; state: "ok", "unanswered"
+        # (it has not yet echoed a challenge of ours) or "old" (sequence already passed)
+        m = clients_open(self.key, self.gid, pkt)
+        if not m or m["mac"] == self.mac:
+            return None
+        p = self.peers.get(m["mac"])
+        if p is None:
+            if len(self.peers) >= CL_PEERS:
+                del self.peers[min(self.peers, key=lambda k: self.peers[k]["heard"])]
+            p = self.peers[m["mac"]] = {"challenge": m["challenge"], "heard": now, "verified": None, "boot": 0, "seq": 0}
+        verified = p["verified"] is not None
+        if not any(mac == self.mac and c in self.own for mac, c in m["echo"]):
+            if not verified or now - p["verified"] > CL_AGE_S:
+                p["challenge"], p["heard"] = m["challenge"], now
+            return m, "unanswered"
+        if verified and m["boot"] == p["boot"] and m["seq"] < p["seq"]:
+            return m, "old"
+        p.update(challenge=m["challenge"], heard=now, verified=now, boot=m["boot"], seq=m["seq"])
+        return m, "ok"
+
+
+SIM_SSIDS = ["SimNet1", "SimNet2"]
+
+
+def parse_mac(text, lengths=(6,)):
+    try:
+        mac = bytes(int(x, 16) for x in text.strip().split(":"))
+    except ValueError:
+        mac = b""
+    if len(mac) not in lengths:
+        sys.exit("%s: not a MAC address%s" % (text, " prefix" if len(lengths) > 1 else ""))
+    return mac
+
+
+def fake_clients(count, prefix, roam, elapsed):
+    out = []
+    for i in range(count):
+        out.append({"mac": prefix + bytes(5 - len(prefix)) + bytes([i + 1]), "net": i % 2 + 1, "rssi": -40 - i,
+                    "ip": bytes([192, 0, 2, i + 1]), "connected": 100 + 10 * i + elapsed, "idle": i % 5,
+                    "name": "sim-client-%02d" % (i + 1)})
+    if roam:
+        out.insert(0, {"mac": roam, "net": 1, "rssi": -50, "ip": bytes([192, 0, 2, 200]), "connected": 5, "idle": 0,
+                       "name": "sim-roam"})
+    return out
+
+
+def cmd_clients(a, finder):
+    prefix = parse_mac(a.mac_prefix, range(1, 6))
+    if not prefix[0] & 2 or prefix[0] & 1:
+        sys.exit("--mac-prefix must be a locally administered unicast prefix (02:...)")
+    roam = parse_mac(a.roam) if a.roam else None
+    if not 0 <= a.count <= CL_MAX - bool(roam):
+        sys.exit("--count is 0 to %d%s" % (CL_MAX - bool(roam), " with --roam" if roam else ""))
+    mac = b"\x02" + hashlib.blake2s(a.name.encode()).digest()[:5]   # same node at every run
+    dest = (a.ip or "255.255.255.255", PORT)
+    s = udp_socket(a.bind or "")
+    s.settimeout(0.5)
+    print("node %s %s, %d clients%s, to %s from %s" % (a.name, mac_text(mac), a.count + bool(roam),
+          "" if finder.group else " (waiting for an announcement of the group)", dest[0], a.bind or "any address"), flush=True)
+    node, names, sent, previous, due, silent = None, {}, set(), [], 0, False
+    start = time.monotonic()
+    while not a.seconds or time.monotonic() - start < a.seconds:
+        now = time.monotonic()
+        if finder.group and now >= due:
+            salt, key, gid = finder.group
+            if node is None:
+                node = ListNode(key, gid, mac, a.no_echo)
+            due = now + 10
+            s.sendto(announce(key, gid, salt, 2, 0, b"\0" * 16, mac, a.name, clients=a.count + bool(roam)), dest)
+            out = []
+            if a.silent_after is None or now - start < a.silent_after:
+                out = node.send(SIM_SSIDS, fake_clients(a.count, prefix, roam, int(now - start)), now)
+                if a.corrupt:
+                    out = [d[:-20] + bytes([d[-20] ^ 1]) + d[-19:] for d in out]
+            elif not silent:
+                silent = True
+                print("%s no more lists, announcements go on" % time.strftime("%H:%M:%S"), flush=True)
+            again = previous if a.replay else []
+            for d in out + again:
+                sent.add(d)
+                s.sendto(d, dest)
+            print("%s sent %s%s" % (time.strftime("%H:%M:%S"), "+".join(str(len(d)) for d in out) + " bytes" if out else "no list",
+                  ", replayed " + "+".join(str(len(d)) for d in again) + " bytes" if again else ""), flush=True)
+            previous = out or previous
+        try:
+            pkt, src = s.recvfrom(2048)
+        except (socket.timeout, ConnectionResetError):   # Windows: ICMP port unreachable of an earlier send
+            continue
+        if pkt[:4] != CL_MAGIC:
+            d = finder.feed(pkt)
+            if d:
+                names[d["mac"]] = d["name"]
+            continue
+        got = node.receive(pkt, time.monotonic()) if node and pkt not in sent else None
+        if not got:
+            continue
+        m, state = got
+        who = mac_text(m["mac"])
+        print("%s list from %s %s %s: %d clients, part %d/%d (%d records), %d bytes%s" % (
+              time.strftime("%H:%M:%S"), src[0], who, names.get(who) or "-", m["total"], m["part"] + 1, m["parts"],
+              len(m["clients"]), len(pkt),
+              {"ok": "", "unanswered": ", our challenge not echoed yet", "old": ", old sequence"}[state]), flush=True)
+        for c in m["clients"]:
+            if c["mac"] == roam:
+                print("  it lists the --roam client, connected %d s" % c["connected"], flush=True)
+
+
+def udp_socket(address=""):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    s.bind(("", PORT))
+    s.bind((address, PORT))
     s.settimeout(1)
     return s
 
@@ -322,7 +537,7 @@ def cmd_listen(a, finder):
     print("listening on UDP %d%s" % (PORT, " (group %s)" % finder.group[2].hex() if finder.group else " (looking for the group of this passphrase)"), flush=True)
     while True:
         try:
-            pkt, src = s.recvfrom(512)
+            pkt, src = s.recvfrom(2048)
         except socket.timeout:
             continue
         d = finder.feed(pkt)
@@ -368,7 +583,7 @@ def cmd_member(a, finder):
             s.sendto(announce(key, gid, salt, 2, 0, b"\0" * 16, mac, a.name), ("255.255.255.255", PORT))
             last = time.monotonic()
         try:
-            pkt, src = s.recvfrom(512)
+            pkt, src = s.recvfrom(2048)
         except socket.timeout:
             continue
         d = finder.feed(pkt)
@@ -397,7 +612,7 @@ def controller_salt(a, finder):
         end = time.monotonic() + 60
         while time.monotonic() < end and not finder.group:
             try:
-                pkt, src = s.recvfrom(512)
+                pkt, src = s.recvfrom(2048)
             except socket.timeout:
                 continue
             finder.feed(pkt)
@@ -437,7 +652,7 @@ def cmd_controller(a, finder):
             s.sendto(announce(key, gid, salt, 1, gen, pkg_hash(blob), mac, a.name), (a.ip or "255.255.255.255", PORT))
             last = time.monotonic()
         try:
-            pkt, src = s.recvfrom(512)
+            pkt, src = s.recvfrom(2048)
             d = finder.feed(pkt)
             if d and d["mac"] != ":".join("%02x" % b for b in mac):
                 print("%s %s %s gen %d %s%s" % (d["role"], src[0], d["name"] or d["mac"], d["gen"],
@@ -559,7 +774,49 @@ def cmd_selftest():
     ann.close()
     us.close()
     srv.close()
+    selftest_clients()
     print("selftest ok")
+
+
+# SHA-256 of the datagrams group_clients_seal (init/group.c) makes from the values of
+# selftest_clients, by number of clients
+CL_VECTORS = {0: "aed0c2070fce92e6b06a6ab86a1ceabacef78bd6593500be13bf76055b1b6382",
+              16: "e2cadb136aecd883094f054f8c3c18da74c9a7dbe56bebed32eaa5616f6a040e",
+              17: "8ccf83b219432263fc0b8cf43824af2a8f0ed2dfc9465bbbd2e75414eae70ba6",
+              32: "68cc803012f3da66b5078a945a51979e4836977753a7034212ad577f4f30de80"}
+
+
+def selftest_clients():
+    key, gid = bytes.fromhex(V3_KEY), bytes.fromhex(V3_GID)
+    head = {"mac": b"\x02\0\0\0\0\x01", "boot": 0x01020304, "seq": 5, "challenge": bytes(range(8)),
+            "echo": [(b"\x02\0\0\0\0\x02", bytes(range(8, 16)))]}
+    for total in (0, 16, 17, 32):
+        clients = fake_clients(total, b"\x02", None, 7)
+        pkts = [clients_seal(key, gid, bytes([part]) * 12, head, SIM_SSIDS, clients, part)
+                for part in range(clients_parts(total))]
+        assert hashlib.sha256(b"".join(pkts)).hexdigest() == CL_VECTORS[total], total
+        msgs = [clients_open(key, gid, p) for p in pkts]
+        assert [c for m in msgs for c in m["clients"]] == clients
+        for i, m in enumerate(msgs):
+            assert m["total"] == total and m["part"] == i and m["parts"] == len(pkts) and m["echo"] == head["echo"]
+            assert m["mac"] == head["mac"] and (m["boot"], m["seq"]) == (0x01020304, 5) and m["ssid"][:3] == SIM_SSIDS + [""]
+    pkt = pkts[0]
+    assert len(pkt) == 24 + 32 + 14 + 224 + 16 * 50 + 16
+    for at in (0, 4, 12, 24, len(pkt) - 1):
+        assert clients_open(key, gid, pkt[:at] + bytes([pkt[at] ^ 1]) + pkt[at + 1:]) is None, at
+    assert clients_open(key, gid, pkt[:-1]) is None and clients_open(bytes(32), gid, pkt) is None
+    # two nodes: a list counts once the sender has echoed a challenge of the receiver
+    one, two = ListNode(key, gid, b"\x02" * 6), ListNode(key, gid, b"\x04" * 6)
+    mute = ListNode(key, gid, b"\x06" * 6, no_echo=True)
+    first = one.send(SIM_SSIDS, [], 1)[0]
+    assert one.receive(first, 1) is None and two.receive(first, 1)[1] == "unanswered"
+    assert mute.receive(first, 1)[1] == "unanswered"
+    assert one.receive(two.send(SIM_SSIDS, [], 2)[0], 2)[1] == "ok"
+    old = one.send(SIM_SSIDS, [], 3)[0]
+    assert two.receive(old, 3)[1] == "ok"
+    assert two.receive(one.send(SIM_SSIDS, [], 4)[0], 4)[1] == "ok"
+    assert two.receive(old, 5)[1] == "old"
+    assert one.receive(mute.send(SIM_SSIDS, [], 5)[0], 5)[1] == "unanswered"
 
 
 def parse_salt(text):
@@ -574,8 +831,18 @@ def parse_salt(text):
 
 def main():
     ap = argparse.ArgumentParser(description="Group of devices (UDP/TCP 4388, protocol LVG3) from a PC")
-    ap.add_argument("mode", choices=["selftest", "listen", "member", "controller"])
+    ap.add_argument("mode", choices=["selftest", "listen", "member", "controller", "clients"])
     ap.add_argument("--pass", dest="passphrase")
+    ap.add_argument("--pass-file", help="file whose first line is the passphrase")
+    ap.add_argument("--count", type=int, default=3, help="clients: fake clients to list (0-32)")
+    ap.add_argument("--mac-prefix", default="02:00:00:00:00", help="clients: first bytes of the fake MACs")
+    ap.add_argument("--roam", help="clients: also list this MAC, just associated")
+    ap.add_argument("--seconds", type=float, default=0, help="clients: stop after this long")
+    ap.add_argument("--bind", help="clients: this PC's address on the LAN")
+    ap.add_argument("--no-echo", action="store_true", help="clients: answer no challenge")
+    ap.add_argument("--replay", action="store_true", help="clients: send the previous datagrams again")
+    ap.add_argument("--corrupt", action="store_true", help="clients: alter one byte of every list")
+    ap.add_argument("--silent-after", type=float, help="clients: no more lists after this long")
     ap.add_argument("--salt", help="the group's salt, 32 hex digits (listen and member learn it from the announcements without it)")
     ap.add_argument("--salt-file", help="controller: file holding the salt (made if missing)")
     ap.add_argument("--discover", action="store_true", help="controller: learn the salt of an existing group of this passphrase")
@@ -588,8 +855,13 @@ def main():
     a = ap.parse_args()
     if a.mode == "selftest":
         return cmd_selftest()
+    if a.pass_file:
+        if a.passphrase:
+            ap.error("--pass and --pass-file are alternatives")
+        with open(a.pass_file, encoding="utf-8-sig") as f:
+            a.passphrase = f.readline().rstrip("\r\n")
     if not a.passphrase:
-        ap.error("--pass is required")
+        ap.error("--pass or --pass-file is required")
     if a.mode != "controller" and (a.salt_file or a.discover):
         ap.error("--salt-file and --discover are for controller")
     finder = Finder(a.passphrase, parse_salt(a.salt) if a.salt and a.mode != "controller" else None)
@@ -597,6 +869,11 @@ def main():
         return cmd_listen(a, finder)
     if a.mode == "member":
         return cmd_member(a, finder)
+    if a.mode == "clients":
+        try:
+            return cmd_clients(a, finder)
+        except KeyboardInterrupt:
+            return 0
     if not a.file:
         ap.error("controller needs --file")
     if (a.salt and (a.salt_file or a.discover)) or (a.salt_file and a.discover):

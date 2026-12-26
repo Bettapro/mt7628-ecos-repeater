@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-smoke-') as temp:
     posts = [(path, body) for method, path, body in Fake.seen if method == 'POST']
     web = repo / 'ra305x_ap_adv/ra305x_router/websrc/web'
     expected = {'/' + p.name for p in web.iterdir() if p.is_file()
-                and not p.name.endswith('_apply.html') and p.name not in ('config_restore.html', 'wifi_scan.html', 'config_backup.html')}
+                and not p.name.endswith('_apply.html') and p.name not in ('config_restore.html', 'wifi_scan.html', 'wifi_key.html', 'config_backup.html')}
     assert sorted(gets) == sorted(expected), gets
     assert len(out.splitlines()) == len(expected) + 2, out  # one line per check: the version and the image too
     assert len(posts) == 1 and posts[0][0] == '/firmware_apply.html?ACTION=check'

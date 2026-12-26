@@ -66,7 +66,10 @@ class Device(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    seen = {}
+
     def do_GET(self):
+        type(self).seen = {k: self.headers.get(k) for k in ('Origin', 'Referer')}
         self.send_response(200)
         self.end_headers()
         self.wfile.write(('page %s %s' % (self.path, self.headers.get('Authorization'))).encode())
@@ -146,6 +149,14 @@ assert 'output' in out and len(settled()) == 2 and telnet.sessions[1] == ['admin
 # a browser GET needs nothing new
 status, out = call('GET', '/index.html', {'Origin': 'http://' + LOCAL})
 assert status == 200 and out == 'page /index.html Basic x', (status, out)
+# a page opened through the proxy is the device's own page; another site stays another site
+for sent, want in (('http://' + LOCAL, 'http://' + devproxy.HOST),
+                   ('http://localhost:%d' % port, 'http://' + devproxy.HOST),
+                   ('http://' + LOCAL + '0', 'http://' + LOCAL + '0'),
+                   ('http://' + LOCAL + '.evil.example', 'http://' + LOCAL + '.evil.example'),
+                   ('http://evil.example', 'http://evil.example'), ('null', 'null')):
+    call('GET', '/index.html', {'Origin': sent, 'Referer': sent + '/index.html'})
+    assert Device.seen == {'Origin': want, 'Referer': want + '/index.html'}, (sent, Device.seen)
 assert call('GET', '/__ping', {}) == (200, 'ok')
 assert call('GET', '/__ping', {'Host': 'localhost:%d' % port}) == (200, 'ok')
 

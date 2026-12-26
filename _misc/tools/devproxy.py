@@ -155,6 +155,15 @@ class Handler(BaseHTTPRequestHandler):
         return (self.headers.get("X-Devproxy") == "1"
                 and (origin is None or origin.lower() in ["http://" + h for h in self._hosts()]))
 
+    def _origin(self, value):
+        """The device refuses a POST from another site: a page opened through this proxy counts
+        as its own. Any other origin is passed unchanged, so the device still refuses it."""
+        for h in self._hosts():
+            own = "http://" + h
+            if value.lower() == own or value.lower().startswith(own + "/"):
+                return "http://" + HOST + value[len(own):]
+        return value
+
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else None
@@ -182,6 +191,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, out.encode("utf-8"))
         hdrs = {k: v for k, v in self.headers.items()
                 if k.lower() not in HOP_BY_HOP + ("host", "authorization", "accept-encoding")}
+        for k in hdrs:
+            if k.lower() in ("origin", "referer"):
+                hdrs[k] = self._origin(hdrs[k])
         hdrs["Authorization"] = AUTH
         try:
             c = http.client.HTTPConnection(HOST, HTTP_PORT, timeout=60)
