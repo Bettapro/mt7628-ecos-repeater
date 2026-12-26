@@ -150,9 +150,60 @@ Known and accepted, no work planned (others are in the version notes).
 - **Devices list in a group:** a member with an older firmware silently drops the new entries: update all members together.
 - **DNS per NAT network:** decided not to add lease time, on/off switch for networks 2-7, domain name, NTP option, more than 64 leases per network.
 
+## Not verified
+
+The backlog was closed on 26/12/2026 by the owner's decision. What follows was **never verified**: it did not pass, it was not tried. The changes are in the firmware unless said otherwise. The item IDs are kept; the full text of the items is in the git history (last present in commit `55b4854`, `_misc/backlog/`). Parts left to the test in RAM of 3.6.29 are in [its notes](_misc/notes/3.6.29.md).
+
+### Wi-Fi: open causes
+
+**BW095, Wi-Fi TX engine wedged at cold boot, sensitive to init timing. Cause unknown; to observe.** Two symptoms, maybe different defects:
+
+- Wedge (18/12/2026, test unit, flash, build `5edaf2f` = 3.6.23 + an earlier health start, one shared MAC, bridge + NAT guest network): 3 cold boots of 3 failed, hundreds of `BcnPkt not idle(3) - 8` (mostly BSS1), `MgmtRingFull`, uplink up after minutes, no HTTP; recovery by itself after 5-20 minutes. Clean: same image with Test in RAM (warm), 3.6.23 from flash, the build without that change (reverted). No cause found by reading the code. Logs `extender-log (16..22).txt` (local archive); image and map `eCos_root_5edaf2f.img`, `xrouter_5edaf2f.elf` in `_misc/build/`.
+- Stall at a cold start (25/12/2026, 3.6.26 from flash, test unit): two power-ons stopped at `AndesSendCmdMsg: Could not send in band command` (`3.6.26.md`).
+- Seen since: beacon queue flushes, mostly network 2, in the first minute with 4 networks, and once 7 on a unit with 3.6.24. On a production unit with 3.6.27 (25/12/2026 22:50), about 14 h after boot, 13 flushes in 5 minutes (net1 5, net2 8), no radio reset. No effect noticed; not known to be a mild form of the same block.
+- Code (`ra305x_drivers/Jedi_7628/`): `APCheckBcnQHandler` (`hw_ctrl/cmm_chip_mt.c:81`) reaches `PSEResetAndRecovery` only from BSS0, so a wedged BSS1 causes no PSE reset; `PSEWatchDog` does not watch the management and beacon rings. After a reset, BSS1 silence is not proof of recovery. "Wi-Fi radio recoveries" (Status > Device) does not see a network stuck in `BCN_TX_WRITE_TO_DMA`.
+- Look at: "Wi-Fi radio recoveries", the event "Wi-Fi radio reset", the lines `BcnPkt not idle`, `MgmtRingFull`.
+- Never done: 6 cold starts of the installed image with the serial port recorded (one after hours without power); 20 starts with one network and 20 with two, comparing flush counts.
+- To reproduce: after a power cycle stop at U-Boot and load with `_misc/tools/ramtest2.py`, networks on, `eCos_root_5edaf2f.img` then the new build, 3 rounds each (not confirmed that the chip is then cold); else only an authorized flash on the test unit, serial connected, 3-5 cold boots. Only after a reproduction: a 4 ms delay at the same point of `main()`, `iwpriv ra0 set bcn_dbg=1`, count the recovery cycles of every BSS.
+
+**BW144, repeater entry of the unit got no answer from the main router. Trigger unknown; to observe.** Seen once (25/12/2026, test unit, 3.6.27-rc4 from flash, "one MAC per client"): no IP connectivity of the unit until a restart. 3.6.27 makes new attempts (`ap_repeater.c` `RTMPRepeaterRetryCheck`), **not tried on a unit**. Why six authentication requests got no answer is unknown (guesses: the main router ignored the address; radio address filter written wrong; noise, less likely).
+
+- Log line: `repeater: own address <mac> did not connect to the main router, trying again`. Save the log; `repeater: ... connected to the main router (new attempts: N)` gives the attempts (each one writes the radio filter again, so success does not tell which was at fault).
+- While not connected, on serial: `iwpriv ra0 show reptinfo`, `iwpriv ra0 show stainfo=all`.
+- Radio filter: `iwpriv ra0 set Debug=3` (a minute at most, then `Debug=1`), then let a new cable device send its first packet. At its link up the driver prints `hwdump (...): muar 0:XXXXXXXX/YYYYYYYY`, the entry of the unit: first word = first 4 bytes of the entry address, last byte first; low 16 bits of the second = last 2 bytes, reversed. The entry address is the LAN MAC with the first 3 bytes of the apcli0 MAC (`MACRepeaterOuiMode` other than 2).
+- On the main router: is the unit's LAN MAC associated, and what does its log say?
+- Never done: block the unit's LAN MAC on the main router and restart (one "did not connect" line; block removed, the page is back within about 32 s; a router that refuses with a de-authentication gives instead `uplink: de-authenticated` lines, the entry remade after 2, 5, 10, then 30 s); 20 normal restarts with no `repeater:` line.
+
+**EW081, uplink drops: AP clients disassociated, group key removal.** 3.6.24 probes the main router after 2 s of silence, drops the uplink after 8 s and restarts the local AP only if channel or 40 MHz offset changes (`ap/ap_apcli.c`, `ap/apcli_sync.c`). That this restart caused the disassociations is a hypothesis; earlier drops had more than one cause (cell edge, main router silent; logs `extender-log (4).txt`, `(5).txt`, local archive). Not verified: short silences give no drop; main router off gives a drop after about 8 s with the new line; reconnection on the same channel keeps the clients associated; after a channel change the clients come back; a probe response received while connected refreshes the last-beacon time (depends on Addr1 differing from `CurrentAddress`, not traced). Reason 16 (group key handshake timeout) in "one MAC per client": compare the same hours in "one shared MAC" and read the group key lines before the drop. If drops come back, compare with the main router's log.
+
+### Test sessions never run
+
+**BW032, power save, refusals, wrong password, devices list** (test unit, phones). The queue limits of 3.6.23/3.6.24 are not proven on a device: 128 frames per client, 48 from 60% of the clusters in use, 8 from 80% (`lvwr_ps_diag.h`, `ap/ap_data.c`). By arithmetic, about 7 sleeping clients at 48 frames can still fill the pool.
+
+- Load: `os` > `mbuf` at rest, then 1 and 3+ phones on the NAT network, screen off, plugged in, large downloads for hours. Collect `health: net buffers`, `mbuf` ("Failed to get"), `cpuload`, `iwpriv ra0 show stainfo=all` (PSM, PsQ, PsDrop, PsRtFail, PsTo; PsQ omits the U-APSD queues, PsDrop omits expiries and U-APSD drops), lines `CmdPsRetrieveStartRspFromCR`, `DataRing`, `lvwr: ps retrieve timeout`. Pass: "times full" 0 and peak under 85%.
+- Never seen: the 8-frame level on a device; U-APSD with phones; PsDrop lower than 3.6.23 for a bursty sleeping client (PsQ may exceed 48, never 128); numbered UDP over the limit delivering the last numbers after wake-up; frequency of `lvwr: ps retrieve failed` at log level Warnings and clients reaching the 10 s timeout (`PsTo`); one hour of power save with no new timeout lines.
+- Buffers over 2 hours of load: hourly lines in sequence, peak agreeing with `mbuf` (upload through the repeater once fell with uptime: buffers 59%, peak 97%, `ra0` drops over 2500). Exhaustion seen before the fix: log and photo of 11/12/2026 (test unit, 3.6.17) in the local archive, do not delete.
+- Access: wrong password gives "Wi-Fi handshake failed" within about 40 s, right password none; the driver raises the key-done event 0x020E (deduced from the source only); same on a second client (`CW_SETTLE_S`, 5 s); "Client refused" for a blocked MAC; a phone allowed on one network and blocked on another, and the reverse.
+
+**BN113, router and gateway modes** (tested on the PC only; NAT networks with a client never tried in them). Ports 80 and 23 of the WAN address closed with remote management off, also after a WAN address change; over 64 DHCP leases, the save succeeds and keeps 64; settings near the limit with over about 25 leases, the log says how many were left out; a drop rule stops an open connection; ping from a NAT network follows the rules; a NAT network with its own DNS server; a save to router mode with a LAN overlapping a NAT network is refused.
+
+**EU067, group** (never with two real devices). Named member: "name (MAC) joined", name in the status line, Identify; the member gets a new generation only after the save (also failed save or `SAVE=0`); managed cards locked on a member, "Edit anyway", reload, keyboard focus, controller unlocked; restart "by hand" ("restart pending", old name on air, "Restart now") and "at once"; members receive the DNS servers of NAT networks 2-7; Generate, Copy, Forget key. `_misc/tools/group_peer.py controller` can act as controller.
+
+**BN108, WireGuard** (needs a DNS server under test control, not on the test PC). WSS with watchdog, DNS failing after boot: restart with reason "wireguard" (about 60 minutes of uptime); UDP peer name changing address: tunnel back within about 2 minutes without restart; a NAT network through WireGuard resolving with a DNS server inside the tunnel.
+
+**BS017, Telnet and console** (PuTTY active and passive, Windows `telnet`). Password with `;` and backspace: no double echo, shown as `*`; a client that stops reading (also during `arp show`) closed after about 3 s, serial alive; no log line before the password on reconnection; `exit` and Ctrl+C; with `Debug=3`, keys only as `hidden` and lengths after Wi-Fi save and reassociation; no driver output of another thread on Telnet during a live Wi-Fi save.
+
+**BU127, page.** Another uplink SSID clears the pinned BSSID; a save whose answer is lost says it is not confirmed and asks before the next one; several saves in one tab, or after a long time, not refused; Devices card: "Save access", Enter in the speed limit fields saves the limit only, keyboard, print preview; on a phone Add/Edit look pressed and a second tap closes the form.
+
+**BU030, NAT network** (test unit, a client on it). "Network N" counter grows with a 100 MB download; speed limit measured with iperf both ways and `cpuload`; bridge limit unchanged for a client of network 1; Wi-Fi uplink, network without Internet, "May reach: LAN", own DNS in the main router's network: given to the client after a cold start and following an upstream change.
+
+**BS102, HTTP slow clients.** A page that fits the send buffer and is never read is reset after about 60 s; `index.js` and the backup read slowly and over weak Wi-Fi arrive complete; cable or Wi-Fi cut during a download frees the socket within about 60 s; the group works unchanged.
+
+**BS140, cable and boot.** (b) rescue wait 30 s, no DHCP server: the rescue address not shown before its time, guest isolation unchanged; (f) cable unplugged, speed changed, start without cable: links up, no `MDIO timeout`; (VS047) cable as uplink: serial shows `boot: Wi-Fi interfaces ready after N ticks`.
+
 ## Open items (backlog)
 
-Moved to [`_misc/backlog/`](_misc/backlog/README.md): one file per item (`<ID>.md`), index in `README.md`.
+None open on 26/12/2026 (see "Not verified" above). New items go in [`_misc/backlog/`](_misc/backlog/README.md): one file per item (`<ID>.md`), index in `README.md`.
 
 ## Folder structure
 
