@@ -176,6 +176,10 @@ The backlog was closed on 26/12/2026 by the owner's decision. What follows was *
 
 **EW081, uplink drops: AP clients disassociated, group key removal.** 3.6.24 probes the main router after 2 s of silence, drops the uplink after 8 s and restarts the local AP only if channel or 40 MHz offset changes (`ap/ap_apcli.c`, `ap/apcli_sync.c`). That this restart caused the disassociations is a hypothesis; earlier drops had more than one cause (cell edge, main router silent; logs `extender-log (4).txt`, `(5).txt`, local archive). Not verified: short silences give no drop; main router off gives a drop after about 8 s with the new line; reconnection on the same channel keeps the clients associated; after a channel change the clients come back; a probe response received while connected refreshes the last-beacon time (depends on Addr1 differing from `CurrentAddress`, not traced). Reason 16 (group key handshake timeout) in "one MAC per client": compare the same hours in "one shared MAC" and read the group key lines before the drop. If drops come back, compare with the main router's log.
 
+### Group, API tokens, QR button (3.6.30)
+
+**Not tried on a unit:** the API tokens (creation, revocation, the limit of 3, access with `Bearer`); **Home Assistant** with the example of `llms.txt`; a client roaming between the repeaters; a phone on the guest network, also in standby and out of range; the group view from `10.147.254.252`; the page on a real phone; a group member with an older firmware; `complete` after a restart or a drop of the uplink; more than 16 clients on a device; load and memory after hours. Only the "Whole group" view on `10.147.254.251` was checked. Details in [its notes](_misc/notes/3.6.30.md).
+
 ### Test sessions never run
 
 **BW032, power save, refusals, wrong password, devices list** (test unit, phones). The queue limits of 3.6.23/3.6.24 are not proven on a device: 128 frames per client, 48 from 60% of the clusters in use, 8 from 80% (`lvwr_ps_diag.h`, `ap/ap_data.c`). By arithmetic, about 7 sleeping clients at 48 frames can still fill the pool.
@@ -203,7 +207,7 @@ The backlog was closed on 26/12/2026 by the owner's decision. What follows was *
 
 ## Open items (backlog)
 
-None open on 26/12/2026 (see "Not verified" above). New items go in [`_misc/backlog/`](_misc/backlog/README.md): one file per item (`<ID>.md`), index in `README.md`.
+Two open on 26/12/2026: BG146 (group clients on the wrong node in a chain with MAT) and BU147 (interfaces table on a phone); see "Not verified" above. New items go in [`_misc/backlog/`](_misc/backlog/README.md): one file per item (`<ID>.md`), index in `README.md`.
 
 ## Folder structure
 

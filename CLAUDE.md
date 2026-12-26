@@ -23,7 +23,7 @@ They take precedence over the general AZ guidelines.
 - **Log messages:** if you change a `diag_printf` string, also update the page filters that recognise it (for example `logNoise` in `maint.js`).
 - **Web pages:** every file in `websrc/web/` must stay under `LVWR_ZWEB_PAGE_MAX` (192 KB). Above it the server answers 500 and `_misc/tools/build.sh` stops the build.
 - **Configuration key indexes:** fixed, never reused. A new key must be added in three places:
-  - `include/cfg_id.h`, next free `CFG_SYS_` index (currently used up to 248; only 249-255 are left, the index is an 8-bit field);
+  - `include/cfg_id.h`, next free `CFG_SYS_` index (currently used up to 249; only 250-255 are left, the index is an 8-bit field);
   - `cfg/cfg_data.c`;
   - `config/ap_router/outline/profile.txt`, with an empty default if possible.
 - **Backward compatibility:** not needed with old keys or old hashes, unless told otherwise.
@@ -33,7 +33,7 @@ There is only one device, and a flash error can make it unusable.
 - **Never write the flash** (`ramboot install`, direct writes) without explicit authorization from the owner.
 - **Wi-Fi calibration (0x40000) and bootloader (0x00000):** must never be touched.
 - **New firmware of doubtful reliability:** first "Test in RAM" (from the page) or `_misc/tools/ramtest2.py` via U-Boot.
-- **Devices:** production repeater `10.147.254.252`; test unit `10.147.254.100` (also `192.168.11.1`, where Telnet is disabled; serial on COM5), both in repeater mode (the test unit with MAT "one MAC per client"). Tests are done on the test unit.
+- **Devices:** production repeaters `10.147.254.252` and `10.147.254.251`; test unit `10.147.254.100` (also `192.168.11.1`, where Telnet is disabled; serial on COM5), all in repeater mode (the test unit with MAT "one MAC per client"). Tests are done on the test unit.
 - **Test in RAM via HTTP:**
   - `POST /firmware_apply.html?ACTION=check` validates the image, `ACTION=test` runs it in RAM; the file goes in the multipart field `firmware`.
   - `ACTION=install` writes the flash: never without authorization.
