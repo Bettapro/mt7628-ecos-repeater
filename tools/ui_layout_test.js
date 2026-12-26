@@ -41,4 +41,10 @@ assert(/\.side #subtitle\{order:9;margin:auto 0 0;/.test(m[1]), 'firmware detail
 assert(/\.side header h1\{[^}]*overflow-wrap:anywhere/.test(m[1]), 'a long device name wraps, the sidebar does not widen');
 /* phone: the client cards fit the screen, without the minimum width of the scrolling tables */
 assert(/@media \(max-width:760px\)\{[^@]*#cl-table\{min-width:0\}/.test(css), 'client cards no wider than a phone');
+/* phone: the interfaces table stacks each row, with a label on every value */
+assert(/@media \(max-width:760px\)\{\n#dev-table thead\{display:none\}[^@]*#dev-table\{min-width:0\}/.test(css), 'interfaces table no wider than a phone');
+['Receiving', 'Sending', 'Received', 'Sent'].forEach((l, i) => {
+  assert(css.includes('#dev-ifs td:nth-child(' + (i + 2) + ")::before{content:'" + l + "'}"), 'phone label ' + l);
+  assert(html.includes('<th>' + l + '</th>'), 'same text as the column header ' + l);
+});
 console.log('ui_layout_test: PASS');
