@@ -658,6 +658,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     assert 'if (telnet_echo_on(&telnet_iac))' in cp and 'telnet_echo_bytes(' in cp and 'isEACOMode' not in cp, 'echo only when the client accepted it'
     drv = (repo / 'ra305x_drivers/Jedi_7628/embedded/os/ecos/ap_ioctl.c').read_bytes().decode('latin1')
     assert 'r->rx_drops = pAd->ApCfg.MBSSID[0].RxDropCount;' in drv and 'r->entries = pAd->MacTab.Size;' in drv, 'ra0 drops and radio entries for the hourly line'
+    assert 'r->rx_fifo_full = pAd->Counters8023.RxNoBuffer;' in drv, 'radio rx fifo full count for the hourly line'
     print('PASS: source assertions, telnet closes after 3 wrong passwords')
 
 # Routed networks and isolation rules (init/net_extra.c)
@@ -802,6 +803,10 @@ def cut_to_block_end(text, begin, what):
 
 def source_of(rel):
     return (router / rel).read_bytes().decode('latin1').replace('\r\n', '\n')
+
+# Recent events: the day is shown for the events of other days
+assert 'sched_stamp(ewhen, unow, tz, t, sizeof(t));' in source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'event time with its date'
+assert re.search(r'\.events time\{[^}]*white-space:nowrap', source_of('websrc/web/index.css')), 'event date and time on one line'
 
 # ES063: the settings save against a flash that fails or loses power at every erase and program
 def cfg_cut(text, begin, end):

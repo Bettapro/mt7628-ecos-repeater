@@ -92,6 +92,34 @@ int main(void)
 	assert(!sched_reboot_uptime_ok(0) && !sched_reboot_uptime_ok(360000));
 	assert(!sched_reboot_uptime_ok((3600 + 90) * 100ULL) && !sched_reboot_uptime_ok(65 * 60 * 100));
 	assert(sched_reboot_uptime_ok(65 * 60 * 100 + 1) && sched_reboot_uptime_ok(0x100000000ULL));
+	{
+		char s[16];
+		/* 26/12/2026 15:35 UTC */
+		unsigned long now = 1798299300UL;
+		sched_stamp(now, now, 0, s, sizeof(s));
+		assert(!strcmp(s, "15:35"));
+		/* yesterday */
+		sched_stamp(now - 86400 + 54 * 60, now, 0, s, sizeof(s));
+		assert(!strcmp(s, "25/12 16:29"));
+		/* the day changes at local midnight, not after 24 hours: 26/12 23:30 UTC is 27/12 at +60 */
+		sched_stamp(1798327800UL, now, 60, s, sizeof(s));
+		assert(!strcmp(s, "27/12 00:30"));
+		sched_stamp(1798327800UL, 1798329600UL, 60, s, sizeof(s));
+		assert(!strcmp(s, "00:30"));
+		/* new year: 31/12/2026 23:59 seen on 1/1/2027 00:01 */
+		sched_stamp(1798761540UL, 1798761660UL, 0, s, sizeof(s));
+		assert(!strcmp(s, "31/12 23:59"));
+		/* leap day 2028, and March after February in a common year */
+		sched_stamp(1835438400UL, now, 0, s, sizeof(s));
+		assert(!strcmp(s, "29/02 12:00"));
+		sched_stamp(1804507200UL, now, 0, s, sizeof(s));
+		assert(!strcmp(s, "08/03 12:00"));
+		/* clock not synchronized: no time and no invented date */
+		strcpy(s, "x");
+		sched_stamp(0, 0, 60, s, sizeof(s));
+		assert(!s[0]);
+	}
+	puts("PASS: event time (today, another day, new year, unknown clock)");
 	puts("PASS: network schedule (format, windows across midnight, local time), LED setting and restart minute");
 	return 0;
 }

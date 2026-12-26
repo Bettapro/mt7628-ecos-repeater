@@ -6,6 +6,7 @@ int sched_parse(const char *s, int *from, int *to);
 int sched_on(int now, int from, int to);
 int sched_minute(unsigned long unix_time, int tz_minutes);
 int sched_eu_dst(unsigned long unix_time);
+void sched_stamp(unsigned long when, unsigned long now, int tz_minutes, char *out, int len);
 int sched_hhmm(const char *s);
 int sched_due(int last, int now, int at);
 int sched_reboot_due(int last, int now, int at);

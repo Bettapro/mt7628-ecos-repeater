@@ -9100,20 +9100,18 @@ void CGI_device_state(http_req *req)
     {
         /* recent events and uplink history (init/health.c) */
         extern int health_event_get(int i, unsigned long *up, unsigned long *when, char *text, int len);
-        extern int sched_minute(unsigned long unix_time, int tz_minutes);
+        extern void sched_stamp(unsigned long when, unsigned long now, int tz_minutes, char *out, int len);
+        extern unsigned long wg_ecos_unix_time(int sync);
         extern int health_uplink_hist(int i, int *rssi, int *rate);
         extern int sched_tz(void);
-        unsigned long now = (unsigned long)(cyg_current_time() / 100), eup, ewhen;
+        unsigned long now = (unsigned long)(cyg_current_time() / 100), eup, ewhen, unow = wg_ecos_unix_time(0);
         char etext[HEALTH_EVENT_TEXT_MAX];
         int k, rssi, rate, tz = sched_tz();
 
         WEB_printf(req, ",\"events\":[");
         for (k = 0; health_event_get(k, &eup, &ewhen, etext, sizeof(etext)) == 0; k++) {
-            char t[8] = "";
-            if (ewhen) {
-                int m = sched_minute(ewhen, tz);
-                snprintf(t, sizeof(t), "%02d:%02d", m / 60, m % 60);
-            }
+            char t[16];
+            sched_stamp(ewhen, unow, tz, t, sizeof(t));
             WEB_printf(req, "%s{\"time\":\"%s\",\"ago\":%lu,\"text\":", k ? "," : "", t, now - eup);
             wifi_ui_json(req, etext);
             WEB_printf(req, "}");

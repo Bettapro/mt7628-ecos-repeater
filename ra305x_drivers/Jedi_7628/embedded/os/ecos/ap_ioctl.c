@@ -455,6 +455,7 @@ int wifi_ui_get_reorder(void *dev, struct wifi_ui_reorder *r)
 	r->timeout = BaReorderTimeoutFrames();
 	/* aligned counters, read without lock */
 	r->rx_drops = pAd->ApCfg.MBSSID[0].RxDropCount;
+	r->rx_fifo_full = pAd->Counters8023.RxNoBuffer;
 	r->entries = pAd->MacTab.Size;
 	r->uplink_ba = -1;
 #ifdef APCLI_SUPPORT

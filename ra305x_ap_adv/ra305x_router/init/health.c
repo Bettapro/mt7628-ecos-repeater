@@ -403,7 +403,8 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
 /* one log line every BUF_LOG_ROUNDS rounds (1 hour) with the cluster memory in use, its peak
  * (bytes in, KB out) and the failed allocations since start, then the Wi-Fi frames waiting in
  * the reordering lists, the blocks left, the frames released by the timeout and whether the
- * uplink aggregates ("-": no uplink), the received frames discarded on ra0 since start and the
+ * uplink aggregates ("-": no uplink), the received frames discarded on ra0 since start, the times
+ * the receive FIFO of the radio was full and the
  * stations in the radio table, to follow them over time in a downloaded log; no event */
 #define BUF_LOG_ROUNDS	120
 
@@ -415,10 +416,10 @@ static void health_buf_log(unsigned int used, unsigned int total, unsigned int p
 	if (++round < BUF_LOG_ROUNDS)
 		return;
 	round = 0;
-	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full; reorder %u held, %u free, %u timed out, uplink BA %s; ra0 rx dropped %lu, %u stations\n",
+	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full; reorder %u held, %u free, %u timed out, uplink BA %s; ra0 rx dropped %lu, radio rx fifo full %lu, %u stations\n",
 		used / 1024, total / 1024, peak / 1024, drops, r->held, r->free, r->timeout,
 		r->uplink_ba < 0 ? "-" : r->uplink_ba ? "yes" : "no",
-		r->rx_drops, r->entries);
+		r->rx_drops, r->rx_fifo_full, r->entries);
 }
 
 /* Failed handshake events are rate-limited per device: one device retrying with a wrong

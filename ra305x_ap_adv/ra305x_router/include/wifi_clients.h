@@ -86,6 +86,7 @@ struct wifi_ui_reorder {
 	int uplink_ba;				/* normal traffic to the main router aggregated: 1 yes, 0 no, -1 no link */
 	unsigned long rx_drops;		/* received frames of network 1 discarded by the driver, since start */
 	unsigned int entries;		/* stations in the radio table now (clients, uplink, repeater entries) */
+	unsigned long rx_fifo_full;	/* times the receive FIFO of the radio (all interfaces) was full, since start */
 };
 
 /* Driver: 1 and data in *r, 0 if not available. */

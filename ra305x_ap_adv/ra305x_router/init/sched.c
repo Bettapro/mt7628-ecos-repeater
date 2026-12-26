@@ -45,6 +45,36 @@ int sched_minute(unsigned long unix_time, int tz_minutes)
 	return (int)(m < 0 ? m + 1440 : m);
 }
 
+/* local time of an event as the status page shows it: "HH:MM" on the local day of now,
+ * "DD/MM HH:MM" on another day; empty while the time of the event is unknown (when == 0) */
+void sched_stamp(unsigned long when, unsigned long now, int tz_minutes, char *out, int len)
+{
+	long day, today, z, doe, yoe, doy, mp;
+	int m;
+
+	if (!when) {
+		if (len > 0)
+			out[0] = 0;
+		return;
+	}
+	m = sched_minute(when, tz_minutes);
+	/* local days since 1/1/1970 */
+	day = ((long)(when / 60) + tz_minutes) / 1440;
+	today = ((long)(now / 60) + tz_minutes) / 1440;
+	if (day == today) {
+		snprintf(out, len, "%02d:%02d", m / 60, m % 60);
+		return;
+	}
+	/* day and month of the Gregorian calendar, years counted from 1 March */
+	z = day + 719468;
+	doe = z % 146097;
+	yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	mp = (5 * doy + 2) / 153;
+	snprintf(out, len, "%02ld/%02ld %02d:%02d", doy - (153 * mp + 2) / 5 + 1,
+		mp < 10 ? mp + 3 : mp - 9, m / 60, m % 60);
+}
+
 /* "HH:MM" in minutes since midnight, -1 if invalid */
 int sched_hhmm(const char *s)
 {
