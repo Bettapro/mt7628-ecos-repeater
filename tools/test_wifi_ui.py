@@ -382,6 +382,10 @@ ioctl_src = (driver / 'os/ecos/ap_ioctl.c').read_bytes().decode('latin1')
 assert 'wifi_ui_bytes_hi(c->tx_bytes, pEntry->TxBytesHi, pEntry->TxBytesSeen)' in ioctl_src
 assert 'wifi_ui_bytes_hi(c->rx_bytes, pEntry->RxBytesHi, pEntry->RxBytesSeen)' in ioctl_src
 assert 'wifi_ui_client_totals(req, &c[i]);' in cgi_totals
+# "ra0 rx dropped": frames without data (Null/QoS-Null of clients in power save) are not counted
+wdev_rx = (driver / 'tx_rx/wdev_rx.c').read_bytes().decode('latin1')
+assert re.findall(r'drop_err = FALSE;', wdev_rx) == ['drop_err = FALSE;'] and re.search(r'if \(pFmeCtrl->SubType & 0x04\)[^}]*drop_err = FALSE;\s*goto drop;', wdev_rx), 'only frames without data clear drop_err'
+assert re.search(r'if \(drop_err == TRUE\)\s*\{[^{}]*RxDropCount \+\+;[^{}]*RxErrorCount \+\+;[^{}]*\}', wdev_rx[wdev_rx.index('\ndrop:\n'):]), 'RxDropCount must not count frames without data'
 
 with tempfile.TemporaryDirectory(prefix='tomada-wg-tests-') as temp:
     binary = Path(temp) / 'wg_host_test'

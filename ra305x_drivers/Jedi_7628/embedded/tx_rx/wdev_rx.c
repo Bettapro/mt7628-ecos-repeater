@@ -2099,9 +2099,12 @@ drop:
 		pRxInfo->U2M &&
 		pRxBlk->bss_idx < pAd->ApCfg.BssidNum)
 	{
-		pAd->ApCfg.MBSSID[pRxBlk->bss_idx].RxDropCount ++;
+		/* Null/QoS-Null frames (drop_err FALSE) carry no data: power save, not a loss */
 		if (drop_err == TRUE)
+		{
+			pAd->ApCfg.MBSSID[pRxBlk->bss_idx].RxDropCount ++;
 			pAd->ApCfg.MBSSID[pRxBlk->bss_idx].RxErrorCount ++;
+		}
 	}
 #endif /* CONFIG_AP_SUPPORT */
 	//MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s():release packet!\n", __FUNCTION__));
