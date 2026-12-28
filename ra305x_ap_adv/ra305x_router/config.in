@@ -213,8 +213,6 @@ if [ "$CONFIG_SYSLOG" = "y" ]; then
 	#bool '  SysLog single Pool '	CONFIG_LOG_SINGLE_POOL
 	int '  SysLog Pool Size '	CONFIG_LOG_BUF_LEN 16384
 	int '  SysLog Maximum Count' CONFIG_LOG_MAX_COUNT 65535
-	int '  SysLog Send Mail Threshold ' CONFIG_LOG_MAIL_THRESH 400
-	int '  SysLog Num of Mail Address to Send' CONFIG_LOG_MAIL_ADDR_NUM 1
 fi
 
 comment	'NAT'

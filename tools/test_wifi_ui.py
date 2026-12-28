@@ -3669,3 +3669,12 @@ print('PASS: MIC error lines name the client')
 page_src = (web / 'index.html').read_text(encoding='utf-8')
 assert re.search(r'<span class="t-label">Stack use</span><span class="t-value" id="dev-stk-v">', page_src) and 'Stack headroom' not in page_src, 'the tile shows the stack used'
 print('PASS: "Stack use" tile')
+
+# The SDK mail sender (SMTP) is gone: not compiled, nothing calls it, its setting indexes stay unused
+assert 'smtp' not in source_of('eventlog/Makefile') and not (router / 'eventlog/src/smtp.c').exists(), 'the SMTP client is not compiled'
+for rel in ('eventlog/src/eventlog.c', 'include/eventlog.h', 'cli/cmd_os.c', 'cfg/cfg_eventlog.c', 'websrc/cgi/cgi_v2/cgi_api.c', 'init/config_options.c'):
+    assert not re.search(r'EventSendMail|event_send_mail|smtp|mail_|_mail|MAIL', source_of(rel)), f'mail code left in {rel}'
+for i in (2, 4, 5):
+    assert f'CFG_LOG_({i},' not in source_of('include/cfg_id.h'), f'log setting index {i} is reserved'
+assert not re.search(r'LOG_(RM_TYPE|MAIL_IP|E_MAIL)', source_of('cfg/cfg_data.c') + source_of('config/ap_router/outline/profile.txt'))
+print('PASS: no mail sending code')

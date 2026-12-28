@@ -602,10 +602,6 @@ static void os_show_log(int argc, char* argv[])
 		
 		diag_printf("Generate %d logs\n", count);
 	}
-	else if ( strcmp(argv[0], "mail") == 0)
-	{
-		event_send_mail();
-	}
 	else
 	{
 	    goto help;
@@ -617,7 +613,6 @@ help:
     diag_printf("Use following for more info.\n");
     diag_printf("  event print <start-index> <count>\n");
     diag_printf("  event gen <count>\n");
-    diag_printf("  event mail\n");
     diag_printf("  event reset\n");	
     return;
 }

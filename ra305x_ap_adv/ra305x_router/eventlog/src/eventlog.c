@@ -7,7 +7,6 @@
 #include <arpa/inet.h>
 #include <config.h>
 #include <eventlog.h>
-#include <smtp.h>
 #include <cfg_def.h>
 #include <time.h>
 
@@ -30,8 +29,6 @@ extern char log_buf_area[];
 extern int log_buf_len;
 extern int log_pool_num;
 extern int log_count_max;
-extern int log_mail_thresh;
-extern int log_mail_addr_num;
 
 struct log_cb
 {
@@ -40,9 +37,6 @@ struct log_cb
 	char *end;
 	char *bottom;
 	int num;
-	
-	char *mail_start;
-	int num_to_mail;
 };
 
 struct log_cb event_cb[NUM_LOG_TYPE];
@@ -157,24 +151,9 @@ static void ResetEvent(int type)
 	lc->bottom = lc->buf + log_buf_len;
 	lc->num = 0;
 	
-	lc->mail_start = lc->buf;
-	lc->num_to_mail = 0;
-	
 	// Initialize log buffer
 	memset(lc->buf, 0xff, log_buf_len);
 	return;
-}
-
-void ResetMailEvent(int type)
-{
-	struct log_cb *lc;
-	
-	if (type >= log_pool_num)
-		return;
-	
-	lc = &event_cb[type];
-	lc->mail_start = lc->end;
-	lc->num_to_mail = 0;
 }
 
 int LogEventNow (UINT16 class, UINT16 level, char *fmtStr, ...)
@@ -365,16 +344,6 @@ static struct log_cb *GetEventCB(int type)
 	return &event_cb[type];
 }
 
-char *FindMailEvent(int type)
-{
-	struct log_cb *lc = GetEventCB(type);
-	
-	if (lc == 0 || lc->num_to_mail == 0)
-		return 0;
-	
-	return lc->mail_start;
-}
-
 char *FindEvent(int type)
 {    
 	struct log_cb *lc = GetEventCB(type);
@@ -513,28 +482,6 @@ static void syslogd_fn(cyg_addrword_t data)
 					lc->start = lc->buf;
 				}
 				
-				// Do email log pointer
-				if (lc->end <= lc->mail_start && lc->num_to_mail != 0)
-				{
-					if (evcfg->doRemoteMail)
-					{
-						SysLog(LOG_USER|SYS_LOG_INFO|LOGM_LOGD, "Log Buffer Full, send mail.");
-						
-						EventSendMail(type);
-						ResetMailEvent(type);
-					}
-					else
-					{
-						while (lc->mail_start < lc->bottom)
-						{
-							lc->mail_start += ((EventLogEntry *)lc->mail_start)->len;
-							lc->num_to_mail--;
-						}
-						
-						lc->mail_start = lc->buf;
-					}
-				}
-				
 				// Move log_end to being
 				lc->bottom = lc->end;
 				lc->end = lc->buf;
@@ -559,34 +506,6 @@ static void syslogd_fn(cyg_addrword_t data)
 				}
 			}
 			
-			// Send log if exceeded
-			if (lc->end <= lc->mail_start && 
-				(lc->end + len) > lc->mail_start && 
-				lc->num_to_mail != 0)
-			{
-				if (evcfg->doRemoteMail)
-				{
-					SysLog(LOG_USER|SYS_LOG_INFO|LOGM_LOGD, "Log Buffer Full, send mail.");
-					
-					EventSendMail(type);
-					ResetMailEvent(type);
-				}
-				else
-				{
-					while ((lc->end + len) > lc->mail_start)
-					{
-						lc->mail_start += ((EventLogEntry *)lc->mail_start)->len;
-						lc->num_to_mail--;
-						
-						if (lc->mail_start == lc->bottom)
-						{
-							lc->mail_start = lc->buf;
-							break;
-						}
-					}
-				}
-			}
-			
 			// Fill the new entry
 			ev = (EventLogEntry *)lc->end;
 			ev->len = len;
@@ -603,7 +522,6 @@ static void syslogd_fn(cyg_addrword_t data)
 				lc->bottom = lc->end;
 			
 			lc->num++;
-			lc->num_to_mail++;
 			
 			// Check if log max reached
 			if (lc->num > log_count_max)
@@ -641,24 +559,6 @@ static void syslogd_fn(cyg_addrword_t data)
 					}
 				}
 			}
-			
-			//
-			// Do mail log
-			//
-			if (evcfg->doRemoteMail) //send by mail
-			{
-				if (lc->num_to_mail >= log_mail_thresh)
-				{
-					SysLog(LOG_USER|SYS_LOG_INFO|LOGM_LOGD, "Log mail threshold reached, send mail.");
-					
-					EventSendMail(type);
-					ResetMailEvent(type);
-				}
-			}
-			break;
-			
-		case 1:
-			EventSendMail(-1);
 			break;
 			
 		case 2:
@@ -683,7 +583,7 @@ static void syslogd_fn(cyg_addrword_t data)
 }
 
 
-#define	CYGNUM_SYSLOGD_STACK_SIZE	6144	/* EventSendMail needs about 4.4 KB */
+#define	CYGNUM_SYSLOGD_STACK_SIZE	6144	/* the remote log builds its packet on the stack */
 static char syslogd_stack[CYGNUM_SYSLOGD_STACK_SIZE];
 static cyg_thread syslogd_thread_data;
 static cyg_handle_t syslogd_handle;
@@ -786,7 +686,7 @@ int InitEvent (void)
 {
     int i;
 	
-	evcfg_len = sizeof(*evcfg) + sizeof(evcfg->MailTo[0])*log_mail_addr_num;
+	evcfg_len = sizeof(*evcfg);
 	
 	evcfg = (struct eventlog_cfg *)malloc(evcfg_len);
 	if (evcfg == NULL)
@@ -837,11 +737,6 @@ void eventlog_cmd(int cmd)
 	return;
 }
 
-void event_send_mail(void)
-{
-	SysLog(LOG_USER|SYS_LOG_INFO|LOGM_LOGD," Send one mail.");
-	eventlog_cmd(1);
-}
 void eventlog_update(void)
 {
 	eventlog_cmd(2);

@@ -55,8 +55,6 @@
 
 void EventLog_CfgRead(struct eventlog_cfg *cfg)
 {
-	int i;
-	extern int log_mail_addr_num;
 	unsigned char mac[6];
 	
 	CFG_get_str(CFG_SYS_NAME, cfg->sysName) ; 
@@ -70,16 +68,7 @@ void EventLog_CfgRead(struct eventlog_cfg *cfg)
 	
 	CFG_get(CFG_LOG_MODE, &cfg->logmode);
 	CFG_get(CFG_LOG_RM_EN, &cfg->doRemoteLog);
-	CFG_get(CFG_LOG_RM_TYPE, &cfg->doRemoteMail);
 	CFG_get_str( CFG_LOG_SYS_IP, cfg->remote_ip);
-	
-	CFG_get_str(CFG_LOG_MAIL_IP, cfg->Local_Server_IP);
-	
-	// Read email address to send
-	CFG_get_str(CFG_LOG_E_MAIL, cfg->MailTo[0]);
-	
-	for (i=1; i<log_mail_addr_num; i++)
-		CFG_get_str(CFG_LOG_E_MAIL+i, cfg->MailTo[i]);
 	
 	return;
 }

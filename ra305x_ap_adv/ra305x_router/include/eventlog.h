@@ -125,7 +125,6 @@ char *FindEvent (int type);					/* find the latest event so far   */
 char *EndEvent (int type);
 char *NextEvent (char *currEvent, int type); /* get next event to be displayed */
 char *PrevEvent (char *currEvent, int type);
-char *FindMailEvent (int type);					/* find the latest event so far   */
 
 #define LOG_CLASS_MASK ((UINT16)(0x07<<3))
 #define LOG_MODULE_MASK (~0x03f)
@@ -144,7 +143,6 @@ char *FindMailEvent (int type);					/* find the latest event so far   */
 
 #define SysLog(a,c...) LogEventNow((((UINT16)a)&(~LOG_LEVEL_MASK)),(((UINT16)a)&((UINT16)0x07)), ##c)
 
-void event_send_mail(void);
 void eventlog_update(void);
 void clear_system_log(void);
 void clear_seurity_log(void);
@@ -156,10 +154,7 @@ struct eventlog_cfg
 	char sysID[16];
 	int logmode;
 	int doRemoteLog;
-	int doRemoteMail;
 	char remote_ip[256];
-	char Local_Server_IP[256];
-	char MailTo[0][256];
 };
 
 #endif /* __EVENTLOG_H__ */

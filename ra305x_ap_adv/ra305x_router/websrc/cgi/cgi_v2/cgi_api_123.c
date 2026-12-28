@@ -158,7 +158,6 @@ int CGI_do_secure_log(http_req *req);
 int CGI_do_sys_chk_pass(http_req *req);
 int CGI_do_lan_dhcp_clients(http_req *req);
 int CGI_set_ap_only(http_req *req);
-int CGI_do_sys_log_mail(http_req *req);
 int CGI_do_ntp_config(http_req *req);
 int CGI_upgrade(http_req *req);
 int CGI_upgrade_upload(http_req *req);
@@ -194,7 +193,6 @@ cgi_cmd ps_cgi_cmds[]=
 cgi_cmd as_cgi_cmds[]=
 {
 #if		MODULE_SYSLOG
-	{ "SYS_LOG_MAIL", &CGI_do_sys_log_mail },
 #endif
 #ifdef CONFIG_NTP
 	{ "NTP", &CGI_do_ntp_config },
@@ -908,11 +906,6 @@ int CGI_do_secure_log(http_req *req)
 {
 	clear_seurity_log();
 	return 0;
-}
-int CGI_do_sys_log_mail(http_req *req)
-{
-	event_send_mail();
-	return CGI_RC_SNDMAIL;
 }
 #endif
 // 17

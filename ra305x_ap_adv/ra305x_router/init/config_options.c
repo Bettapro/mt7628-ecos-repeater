@@ -338,12 +338,6 @@ int get_non_ntp_flag()	{return 1;}
 
 int	log_buf_len = CONFIG_LOG_BUF_LEN;
 
-#if defined(CONFIG_LOG_MAIL_THRESH)
-int log_mail_thresh = CONFIG_LOG_MAIL_THRESH;
-#else
-int log_mail_thresh = 400;
-#endif
-
 int log_pool_num = 1;
 
 /*
@@ -359,11 +353,6 @@ int log_count_max = CONFIG_LOG_MAX_COUNT;
 int log_count_max = 100;
 #endif
 
-#if	defined(CONFIG_LOG_MAIL_ADDR_NUM)
-int log_mail_addr_num = CONFIG_LOG_MAIL_ADDR_NUM;
-#else
-int	log_mail_addr_num = 1;
-#endif
 
 #else
 
