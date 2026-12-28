@@ -94,6 +94,7 @@ Not a version: [changes-from-sdk.md](changes-from-sdk.md), low-level changes not
 | [3.6.32](3.6.32.md) | 26/12/2026 | blocked Wi-Fi transmission, checks on received frames, watchdog during an install |
 | [3.6.33](3.6.33.md) | 28/12/2026 | group page, Wi-Fi stall data and recovery, a single log, mail removed |
 | [3.6.34](3.6.34.md) | 28/12/2026 | group cards with the same height |
+| [3.6.35](3.6.35.md) | 28/12/2026 | data not decrypted by the Wi-Fi hardware is dropped |
 
 ## Sections not tied to a version
 
