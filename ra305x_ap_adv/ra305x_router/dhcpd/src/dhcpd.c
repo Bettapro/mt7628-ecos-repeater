@@ -1069,6 +1069,13 @@ void DHCPD_daemon(void)
 void DHCPD_init(void)
 {
     int val;
+    int opmode = 0;
+
+    /* repeater/AP: the LAN is bridged to the main router, which serves DHCP
+     * there. A leftover LAN_DHCPD_EN=1 must not start a second server. */
+    CFG_get(CFG_SYS_OPMODE, &opmode);
+    if (opmode == 3)
+        return;
 
     if((CFG_get( CFG_LAN_DHCPD_EN, &val) == -1) || (val != 1))
         return;

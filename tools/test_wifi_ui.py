@@ -30,7 +30,7 @@ GROUPS = (
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
-    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
+    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip',
 )
@@ -2620,6 +2620,14 @@ with tempfile.TemporaryDirectory(prefix='tomada-dhcpd-offer-') as temp:
     run('dhcpd_offer', ['gcc', '-std=gnu99', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
                         '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('dhcpd_offer', [str(binary)], check=True)
+
+# LAN DHCP server start per operating mode (tools/dhcpd_init_test.c)
+with tempfile.TemporaryDirectory(prefix='tomada-dhcpd-init-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/dhcpd_init_test.c').read_text().replace('/* IMPLEMENTATION */', c_function(dhcpd_c, 'void DHCPD_init(void)\n{')))
+    run('dhcpd_init', ['gcc', '-std=gnu99', '-Wall', '-Werror=implicit-function-declaration', str(cfile), '-o', str(binary)], check=True)
+    run('dhcpd_init', [str(binary)], check=True)
 
 # DHCPDECLINE quarantine (tools/dhcps_decline_test.c), WireGuard rx thread (tools/wg_loop_test.c)
 wg_loop_src = source_of('wg/wg_ecos.c')
