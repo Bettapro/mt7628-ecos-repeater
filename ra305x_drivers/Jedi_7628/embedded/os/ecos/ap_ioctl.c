@@ -184,6 +184,17 @@ INT rt28xx_ap_ioctl(
 		
 		case RTPRIV_IOCTL_SET:
 			{	
+#ifdef LVWR_BCN_SIM
+				/* test builds only: blocked transmitter simulator (cmm_chip_mt.c) */
+				char *arg = (char *)wrq->u.data.pointer;
+
+				if (arg && wrq->u.data.length > 8 && !strncmp(arg, "bcn_sim=", 8)) {
+					extern VOID lvwr_bcn_sim_set(RTMP_ADAPTER *pAd, UINT32 Mode);
+
+					lvwr_bcn_sim_set(pAd, (UINT32)(arg[8] - '0'));
+					break;
+				}
+#endif /* LVWR_BCN_SIM */
 				retVal = RTMPAPPrivIoctlSet(pAd, wrq);
 			}
 			break;

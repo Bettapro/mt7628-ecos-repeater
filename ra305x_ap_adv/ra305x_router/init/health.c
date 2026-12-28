@@ -790,30 +790,34 @@ void health_radio_json(char *out, int len)
 }
 
 /* the beacons are still blocked after RADIO_STALL_RESETS radio resets: one restart from software,
- * which is known to cure it. After 10 minutes and not one hour as the other restarts: the stall
- * is there from the start and the unit is of little use meanwhile. If the restart does
- * not cure it another one would not either: after a start caused by the radio, or once it was
- * asked, no other one until the beacons went out for RADIO_STALL_OK_S in a row */
+ * which is known to cure it. Soon after a start (the stall is there from the start and the unit is
+ * of little use meanwhile), but at most one every RADIO_RESTART_GAP: in the same run by the time of
+ * the last request (refused restarts too), across restarts by the reason of the last one. Only the
+ * reason survives a restart, so after any restart nobody asked for (this one included, or a crash
+ * or a watchdog that came in between) the whole gap has to pass in the new run: no loop */
 #define RADIO_STALL_RESETS	2
-#define RADIO_STALL_MIN_UP	600
-#define RADIO_STALL_OK_S	86400
-struct radio_stall { int init, held; unsigned long bad; };
+#define RADIO_STALL_MIN_UP	240
+#define RADIO_RESTART_GAP	7200
+struct radio_stall { int asked; unsigned long at; };
+
+/* 1 when the last start was a power on, somebody's doing or the planned daily restart */
+static int health_by_hand(int reason)
+{
+	return reason == RR_POWER_ON || reason == RR_REQUESTED || reason == RR_BUTTON ||
+		reason == RR_INSTALL || reason == RR_GROUP || reason == RR_RAM_TEST ||
+		reason == RR_SCHEDULED;
+}
 
 static int health_radio_stall(struct radio_stall *s, int stalled, unsigned int resets, unsigned long up, int last_reason)
 {
-	if (!s->init) {
-		s->init = 1;
-		s->held = last_reason == RR_RADIO;
-	}
-	if (!stalled) {
-		if (up - s->bad >= RADIO_STALL_OK_S)
-			s->held = 0;
+	if (!stalled || resets < RADIO_STALL_RESETS)
 		return 0;
-	}
-	s->bad = up;
-	if (s->held || resets < RADIO_STALL_RESETS || up < RADIO_STALL_MIN_UP)
+	if (up < (health_by_hand(last_reason) ? RADIO_STALL_MIN_UP : RADIO_RESTART_GAP))
 		return 0;
-	s->held = 1;
+	if (s->asked && up - s->at < RADIO_RESTART_GAP)
+		return 0;
+	s->asked = 1;
+	s->at = up;
 	return 1;
 }
 
@@ -852,11 +856,12 @@ static void health_radio(unsigned long up)
 				n += snprintf(nets + n, sizeof(nets) - n, "net%d %u, ", i + 1, r.bcn_recovery[i]);
 		diag_printf("health: beacon flushes +%lu (%stotal %lu)\n", more, nets, bcn);
 	}
-	/* only a restart is left; at most one an hour, as never in the first hour after one */
+	/* only a restart is left; never in the first hour, the first two after a restart nobody asked */
 	fails = (unsigned long)r.pse_fails + r.dma_fails;
 	failing = fails > fails_seen ? failing + 1 : 0;
 	fails_seen = fails;
-	if (failing >= RADIO_FAIL_ROUNDS && up >= 3600) {
+	if (failing >= RADIO_FAIL_ROUNDS &&
+		up >= (health_by_hand(restart_reason_last(0)) ? 3600 : RADIO_RESTART_GAP)) {
 		failing = 0;
 		health_event("Restarting: the Wi-Fi radio reset keeps failing (PSE %u, DMA %u failed)",
 			r.pse_fails, r.dma_fails);

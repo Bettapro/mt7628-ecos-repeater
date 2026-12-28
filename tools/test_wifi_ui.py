@@ -401,7 +401,7 @@ assert 'wifi_ui_bytes_hi(c->rx_bytes, pEntry->RxBytesHi, pEntry->RxBytesSeen)' i
 assert 'wifi_ui_client_totals(req, &c[i]);' in cgi_totals
 # "ra0 rx dropped": frames without data (Null/QoS-Null of clients in power save) are not counted
 wdev_rx = (driver / 'tx_rx/wdev_rx.c').read_bytes().decode('latin1')
-assert re.findall(r'drop_err = FALSE;', wdev_rx) == ['drop_err = FALSE;'] and re.search(r'if \(pFmeCtrl->SubType & 0x04\)[^}]*drop_err = FALSE;\s*goto drop;', wdev_rx), 'only frames without data clear drop_err'
+assert wdev_rx.count('drop_err = FALSE;') == 2 == len(re.findall(r'if \(pFmeCtrl->SubType & 0x04\)[^{};]*(?:\{[^{}]*?)?drop_err = FALSE;', wdev_rx)), 'only frames without data clear drop_err'
 assert re.search(r'if \(drop_err == TRUE\)\s*\{[^{}]*RxDropCount \+\+;[^{}]*RxErrorCount \+\+;[^{}]*\}', wdev_rx[wdev_rx.index('\ndrop:\n'):]), 'RxDropCount must not count frames without data'
 
 with tempfile.TemporaryDirectory(prefix='tomada-wg-tests-') as temp:
@@ -2509,13 +2509,18 @@ wb_wps = cut_between(c_function(driver_text('common/cmm_sanity.c'), 'BOOLEAN Pee
                      '\tif (pPeerWscIe && (PeerWscIeLen > 0)', 'SanityCheck:', 'WPS element')
 wb_assoc = re.search(r'\n( +if \([^\n]*eid_ptr->Len >= MIN_LEN_OF_RSNIE\)\)\n.*?\n +break;)', driver_text('ap/ap_assoc.c'), re.S).group(1)
 wb_linkup = cut_to_block_end(c_function(wb_apcli, 'BOOLEAN ApCliLinkUp('), '\t\t\t\tPUCHAR pVIE;\n', 'uplink RSN element')
+wb_allow = cut_between(wb_data, '\tif (pEntry && pEntry->wdev && pEntry->wdev->rx_pkt_allowed)', '\twdev = pEntry->wdev;', 'rx_pkt_allowed')
+wb_drop = wb_data[wb_data.index('\ndrop:\n'):]
+wb_cm_counter = '\n'.join(re.findall(r'^unsigned int lvwr_rx_cm_passed;', wb_rx, re.M))
+wb_cm = cut_between(c_function(wb_rx, 'static INT rtmp_chk_rx_err('), '\t\tif (rxd_base->rxd_2.icv_err) {', '\t\tif (rxd_base->rxd_2.tkip_mic_err)', 'CM bit')
 with tempfile.TemporaryDirectory(prefix='tomada-wifi-bounds-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     source = (repo / 'tools/wifi_bounds_test.c').read_text()
     for mark, part in (('HEADERS', wb_headers), ('IMPLEMENTATION', '\n'.join(wb_parts)), ('WPS_APPEND', wb_wps),
                        ('ASSOC_RSN', wb_assoc), ('LINKUP_RSN', wb_linkup),
-                       ('HEADER_SKIP', wb_skip), ('TKIP_MIC', wb_mic)):
+                       ('HEADER_SKIP', wb_skip), ('TKIP_MIC', wb_mic), ('RX_ALLOW', wb_allow), ('RX_DROP', wb_drop),
+                       ('RX_CM_COUNTER', wb_cm_counter), ('RX_CM', wb_cm)):
         assert source.count(f'/* {mark} */') == 1
         source = source.replace(f'/* {mark} */', part)
     cfile.write_bytes(source.encode('latin1'))
@@ -3131,7 +3136,31 @@ bs_mbss = (drv / 'ap/ap_mbss.c').read_text(encoding='latin1')
 assert 'bBcnSntReq == TRUE' in c_function(bs_mbss, 'VOID mbss_cr_restore(') and bs_mbss.count('mbss_cr_write(pAd, BssId);') == 2
 assert 'r->bcn_stall = lvwr_bcn_stall_state(&r->stall_resets);' in getter
 assert not re.search(noise, 'beacon stall: 31 flushes, PSE pages used 202, ARB_SCR b0000001, TxErr 1, TxRxErr 2, NotRec 3, resets 1 (0 without effect)'), 'hidden by logNoise'
-print('PASS: blocked beacons (arbiter, every network watched, order of the radio reset, log line)')
+# second log line: read only, and the clear-on-read beacon counter has one reader
+bs_data = c_function(bs_chip, 'static VOID DumpBcnStallData(')
+assert 'IO_WRITE32' not in bs_data and 'DumpBcnStallData(pAd, Sent - mark.old_tx, Now - mark.old_at, Nets);' in bs_monitor
+assert all(name in bs_data for name in ('bcn_recovery_num', 'ed_stat[Last]', 'ed_silent_cnt', 'ed_trigger_cnt', '0x0618', '0x0634', 'MtAsicGetThemalSensor(pAd, 0)', 'TMAC_DBGR0', 'ARB_BCNQCR0', 'MT_WPDMA_GLO_CFG', 'FC_FFC'))
+assert not re.search(noise, 'beacon stall data: flushes 36/900, beacons 600 of 1172 in 60 s, ed_chk 1 time 1 rssi -60 silent 3 trigger 0, 10618 d7c87d0f, 10634 00000001, temp 55, TMAC 00020000, BCNQ 00000003, DMA 000052f5, FFC 00ca01be'), 'hidden by logNoise'
+drv_root = drv.parent
+msdr0 = [str(f.relative_to(drv_root)) for f in drv_root.rglob('*.c') if 'Copy of' not in f.name and re.search(r'IO_READ32\(pAd, MIB_MSDR0\b', f.read_text(encoding='latin1'))]
+assert [Path(f).name for f in msdr0] == ['cmm_chip_mt.c'], msdr0
+assert 'mac_val = lvwr_bcn_tx_count(pAd);' in (drv / 'common/cmm_info.c').read_text(encoding='latin1')
+assert all(flag in bs_monitor for flag in ('bBcnSntReq', 'fRTMP_ADAPTER_BSS_SCAN_IN_PROGRESS', 'lvwr_bcn_stall_pause(&bcn_stall, Flushes, Now);'))
+assert bs_monitor.index('Scan = lvwr_bcn_stall_scan(&bcn_stall,') < bs_monitor.index('if (!pAd->bcn_reset_en || !Nets || Scan)'), 'every round sees the scan flag'
+assert 'lvwr_bcn_mark_reset(&mark, Sent, Now);' in bs_monitor and 'lvwr_bcn_mark_round(&mark, Sent, Now);' in bs_monitor
+# the simulator is compiled only on request: nothing of it is left in the normal build
+def without_sim(text):
+    return re.sub(r'^#ifdef LVWR_BCN_SIM\n.*?^#endif /\* LVWR_BCN_SIM \*/\n', '', text, flags=re.M | re.S)
+for bs_src in (bs_chip, (drv / 'os/ecos/ap_ioctl.c').read_text(encoding='latin1')):
+    assert 'bcn_sim' in bs_src and 'bcn_sim' not in without_sim(bs_src) and 'BcnSim' not in without_sim(bs_src)
+bs_make = (drv / 'os/ecos/Makefile').read_text(encoding='latin1')
+assert re.findall(r'^.*-DLVWR_BCN_SIM.*$', bs_make, re.M) == ['EXTRA_CFLAGS += -DLVWR_BCN_SIM'] and 'ifeq ($(LVWR_BCN_SIM),1)\nEXTRA_CFLAGS += -DLVWR_BCN_SIM\nendif' in bs_make
+for f in [*drv_root.rglob('*.h'), *drv_root.rglob('*.mk'), *drv_root.rglob('Makefile*'), *router.rglob('*.h'), *router.rglob('Makefile*'), *router.rglob('.config'), repo / '_misc/tools/build.sh']:
+    if f.is_file():
+        bs_text = f.read_text(encoding='latin1')
+        assert not re.search(r'#\s*define\s+LVWR_BCN_SIM\b|^\s*(export\s+)?LVWR_BCN_SIM\s*[:?+]?=', bs_text, re.M), f'simulator switched on in {f}'
+        assert f.parent == drv / 'os/ecos' or 'LVWR_BCN_SIM' not in bs_text, f
+print('PASS: blocked beacons (arbiter, every network watched, order of the radio reset, log lines, one reader of the beacon counter, simulator off)')
 print('PASS: a DMA reset frees the beacon of every BSS')
 
 # the device smoke script (_misc/tools/smoke.py) against a fake device

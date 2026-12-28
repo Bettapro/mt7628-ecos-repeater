@@ -2,9 +2,10 @@
  * beacon (common/cmm_sanity.c), EAPOL-Key frames (common/cmm_wpa.c), WPA and RSN elements
  * (ap/ap_wpa.c, ap/ap_assoc.c, ap/ap_apcli.c), EAPOL before the handshake and fragments
  * (tx_rx/wdev_rx.c), suite lists of a beacon (common/mlme.c), frames shorter than their headers
- * or than the TKIP MIC (tx_rx/wdev_rx.c). The code under test is cut from the driver and built with the address
+ * or than the TKIP MIC, frames refused by rx_pkt_allowed, count of the frames passed on the CM bit (tx_rx/wdev_rx.c). The code under test is cut from the driver and built with the address
  * sanitizer; every limit is tried at the limit, one above it and with a normal frame. */
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,7 @@ typedef void VOID, *PVOID, *PNDIS_PACKET;
 #define MTWF_LOG(a, b, c, d)
 #define DBGPRINT_RAW(a, b, c)
 #define hex_dump(a, b, c)
+#define dump_rxblk(a, b)
 #define printk(...)
 #define cpu2le16(x) (x)
 #define le2cpu16(x) (x)
@@ -71,7 +73,7 @@ typedef void VOID, *PVOID, *PNDIS_PACKET;
 #define PAIRWISEKEYTABLE 0
 #define IE_WPA2 48
 enum { HIF_RTMP, HIF_RLT, HIF_MT };
-enum { SST_ASSOC = 1, NDIS_STATUS_FAILURE = 1, GROUP_MSG1_RETRY_TIMER_CTR = 1, PEER_MSG1_RETRY_TIMER_CTR = 1, WPA_802_1X_PORT_NOT_SECURED = 2 };
+enum { NDIS_STATUS_SUCCESS = 0, SST_ASSOC = 1, NDIS_STATUS_FAILURE = 1, GROUP_MSG1_RETRY_TIMER_CTR = 1, PEER_MSG1_RETRY_TIMER_CTR = 1, WPA_802_1X_PORT_NOT_SECURED = 2 };
 enum { MLME_SUCCESS, MLME_UNSPECIFY_FAIL, MLME_INVALID_GROUP_CIPHER = 41, MLME_INVALID_PAIRWISE_CIPHER, MLME_INVALID_AKMP };
 enum { CIPHER_NONE, CIPHER_WEP64, CIPHER_TKIP, CIPHER_AES };
 enum { WDEV_TYPE_AP = 1 };
@@ -84,8 +86,8 @@ static UCHAR SNAP_802_1H[] = { 0xaa, 0xaa, 0x03, 0, 0, 0 }, EAPOL[] = { 0x88, 0x
 
 typedef struct GNU_PACKED { UCHAR Eid, Len, Octet[1]; } EID_STRUCT, *PEID_STRUCT;
 typedef struct { int PairCipher, PairCipherAux, GroupCipher; USHORT RsnCapability; BOOLEAN bMixMode; } CIPHER_SUITE;
-struct wifi_dev { int wdev_type, func_idx, wdev_idx, AuthMode, WepStatus, GroupKeyWepStatus, WpaMixPairCipher; UCHAR DefaultKeyId, bssid[6]; };
-typedef struct { struct wifi_dev wdev; UCHAR GMK[32], GNonce[32], GTK[32], RSN_IE[2][255]; } BSS_STRUCT;
+struct wifi_dev { int wdev_type, func_idx, wdev_idx, AuthMode, WepStatus, GroupKeyWepStatus, WpaMixPairCipher; UCHAR DefaultKeyId, bssid[6]; int (*rx_pkt_allowed)(); };
+typedef struct { struct wifi_dev wdev; UCHAR GMK[32], GNonce[32], GTK[32], RSN_IE[2][255]; ULONG RxDropCount, RxErrorCount; } BSS_STRUCT;
 typedef struct {
 	struct wifi_dev wdev;
 	int PairCipher, GroupCipher;
@@ -112,7 +114,8 @@ typedef struct {
 } RTMP_ADAPTER, *PRTMP_ADAPTER;
 typedef struct { ULONG MsgLen; USHORT Priv; UCHAR Msg[1700]; } MLME_QUEUE_ELEM;
 typedef struct { int x; } RXWI_STRUC;
-typedef struct { int BA, L2PAD; } RXINFO_STRUC;
+typedef struct { struct { int icv_err, cm, null_frm, ndata, clm, tkip_mic_err; } rxd_2; } RXD_BASE_STRUCT;
+typedef struct { int BA, L2PAD, U2M; } RXINFO_STRUC;
 typedef struct { struct { ULONG LowPart; } u; } COUNTER;
 typedef struct { COUNTER RxAMSDUCount, MPDUInReceivedAMPDUCount; } COUNTER_RALINK;
 typedef struct {
@@ -132,6 +135,8 @@ typedef struct {
 	UCHAR *pData;
 	USHORT DataSize, MPDUtotalByteCnt;
 	RXINFO_STRUC *pRxInfo;
+	UCHAR bss_idx;
+	UCHAR *rmac_info;
 	int Flags, TID, UserPriority;
 	PNDIS_PACKET pRxPacket;
 	int wcid, OpMode;
@@ -605,6 +610,152 @@ static void test_beacon(void)
 	}
 }
 
+/* the elements in a block of their exact size: the sanitizer stops any read past them */
+static void parse_elements(const UCHAR *ies, int len)
+{
+	memset(&bss, 0, sizeof(bss));
+	bss.Privacy = 1;
+	bss.BssType = 1;
+	bss.VarIELen = len;
+	bss.VarIEs = malloc(len);
+	memcpy(bss.VarIEs, ies, len);
+	BssCipherParse(&bss);
+	free(bss.VarIEs);
+	bss.VarIEs = NULL;
+}
+
+static void test_beacon_truncated(void)
+{
+	for (int wpa1 = 0; wpa1 < 2; wpa1++) {
+		int eid = wpa1 ? IE_WPA : IE_RSN;
+		UCHAR ie[600], two[1200];
+		int len = suite_ie(ie, eid, 1, 1, 1, 1, 2) + 2;
+		BSS_ENTRY empty, valid;
+
+		parse_elements(ie, 0);
+		empty = bss;
+		parse_elements(ie, len);
+		valid = bss;
+
+		/* cut short, with the length byte still claiming the whole element */
+		for (int k = 1; k < len; k++) {
+			parse_elements(ie, k);
+			assert(!memcmp(&bss, &empty, offsetof(BSS_ENTRY, VarIELen)));
+			assert(bss.AuthMode == Ndis802_11AuthModeOpen);
+		}
+		/* a whole element that ends early, at every length */
+		for (int n = 0; n <= len - 2; n++) {
+			memcpy(two, ie, len);
+			two[1] = n;
+			parse_elements(two, n + 2);
+		}
+		/* a valid element followed by a truncated one, of either kind */
+		for (int other = 0; other < 2; other++) {
+			UCHAR bad[600];
+			int blen = suite_ie(bad, other ? IE_WPA : IE_RSN, 1, 1, 1, 1, 2) + 2;
+
+			for (int k = 1; k < blen; k++) {
+				memcpy(two, ie, len);
+				memcpy(two + len, bad, k);
+				parse_elements(two, len + k);
+				assert(bss.AuthMode == valid.AuthMode && bss.WepStatus == valid.WepStatus);
+				assert(!memcmp(&bss.WPA, &valid.WPA, sizeof(valid.WPA)) && !memcmp(&bss.WPA2, &valid.WPA2, sizeof(valid.WPA2)));
+			}
+		}
+		/* no AKM suite at the very end of the element */
+		len = suite_ie(ie, eid, 1, 1, 0, 0, 0) + 2;
+		parse_elements(ie, len);
+		assert(bss.AuthMode == Ndis802_11AuthModeOpen && (wpa1 ? bss.WPA : bss.WPA2).PairCipher == Ndis802_11AESEnable);
+		/* no RSN capability field */
+		len = suite_ie(ie, eid, 1, 1, 1, 1, 0) + 2;
+		parse_elements(ie, len);
+		assert(bss.AuthMode == valid.AuthMode && (wpa1 ? bss.WPA : bss.WPA2).RsnCapability == 0);
+	}
+}
+
+/* ---- frames refused by rx_pkt_allowed ---- */
+static BOOLEAN APChkCls2Cls3Err(RTMP_ADAPTER *a, int wcid, HEADER_802_11 *h) { return FALSE; }
+static int allow_len, passed_n;
+
+static int allow_stub()
+{
+	return allow_len;
+}
+
+static void dispatch(int hdr_len, int subtype, int to_ap)
+{
+	UCHAR *pRxPacket = calloc(1, 64);
+	HEADER_802_11 header = { 0 }, *pHeader = &header;
+	FRAME_CONTROL *pFmeCtrl = &pHeader->FC;
+	RXINFO_STRUC info = { 0, 0, 1 }, *pRxInfo = &info;
+	RX_BLK b = { .pHeader = pHeader, .pRxPacket = pRxPacket, .pRxInfo = pRxInfo, .wcid = 1 }, *pRxBlk = &b;
+	RTMP_ADAPTER *pAd = &ad;
+	MAC_TABLE_ENTRY *pEntry = sta;
+	BOOLEAN drop_err = TRUE;
+
+	pFmeCtrl->SubType = subtype;
+	pFmeCtrl->ToDs = to_ap;
+	pFmeCtrl->FrDs = !to_ap;
+	allow_len = hdr_len;
+	hdr_len = LENGTH_802_11;
+	/* RX_ALLOW */
+	assert(hdr_len == allow_len && hdr_len != 0);
+	passed_n++;
+	free(pRxPacket);
+	return;
+
+/* RX_DROP */
+
+static void test_refused(void)
+{
+	BSS_STRUCT *mbss = &ad.ApCfg.MBSSID[0];
+
+	station(Ndis802_11AuthModeWPA2PSK, 1);
+	sta->wdev = &mbss->wdev;
+	sta->wdev->rx_pkt_allowed = allow_stub;
+	ad.ApCfg.BssidNum = 1;
+	mbss->RxDropCount = mbss->RxErrorCount = 0;
+
+	/* accepted: goes on, not released by the dispatch, nothing counted */
+	passed_n = 0;
+	dispatch(24, 0, 1);
+	dispatch(30, 8, 1);
+	assert(passed_n == 2 && mbss->RxDropCount == 0);
+	/* refused: released once (twice or never is caught by the sanitizer) */
+	passed_n = 0;
+	dispatch(0, 0, 1);
+	dispatch(0, 8, 1);
+	assert(passed_n == 0 && mbss->RxDropCount == 2 && mbss->RxErrorCount == 2);
+	/* refused frames without data, or from the uplink, are not a loss of the BSS */
+	dispatch(0, 4, 1);
+	dispatch(0, 12, 1);
+	dispatch(0, 0, 0);
+	assert(passed_n == 0 && mbss->RxDropCount == 2);
+}
+
+/* ---- frames let through on the CM bit ---- */
+/* RX_CM_COUNTER */
+static int check_cm(int icv, int cm, int null_frm, int ndata, int clm)
+{
+	RXD_BASE_STRUCT rxd = { .rxd_2 = { icv, cm, null_frm, ndata, clm, 0 } }, *rxd_base = &rxd;
+
+	/* RX_CM */
+	return -1;	/* goes on with the other checks */
+}
+
+static void test_cm_counter(void)
+{
+	lvwr_rx_cm_passed = 0;
+	assert(check_cm(0, 0, 0, 0, 0) == -1 && lvwr_rx_cm_passed == 0);
+	assert(check_cm(0, 1, 0, 0, 0) == NDIS_STATUS_SUCCESS && lvwr_rx_cm_passed == 1);
+	assert(check_cm(0, 1, 0, 0, 1) == NDIS_STATUS_SUCCESS && lvwr_rx_cm_passed == 2);
+	assert(check_cm(1, 1, 0, 0, 0) == NDIS_STATUS_FAILURE);
+	assert(check_cm(0, 1, 1, 0, 0) == -1);
+	assert(check_cm(0, 1, 0, 1, 0) == -1);
+	assert(check_cm(0, 0, 0, 0, 1) == NDIS_STATUS_FAILURE);
+	assert(lvwr_rx_cm_passed == 2);
+}
+
 /* ---- EAPOL before the handshake ---- */
 static void eapol(int filter, int to_ap)
 {
@@ -852,6 +1003,9 @@ int main(void)
 	test_fragments();
 	puts("PASS: fragments of one frame only from the same sender, with the same protection");
 	test_beacon();
+	test_beacon_truncated();
+	test_refused();
+	test_cm_counter();
 	puts("PASS: suite lists of a beacon within their element");
 	test_short_frames();
 	test_tkip_mic();

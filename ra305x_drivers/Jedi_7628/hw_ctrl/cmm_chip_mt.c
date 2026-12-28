@@ -32,6 +32,18 @@
 
 static struct lvwr_bcn_stall bcn_stall;
 
+/* Beacons sent (BeaconTxCnt). The register clears when read: it is read here only, and added up */
+static UINT32 bcn_tx_total;
+
+UINT32 lvwr_bcn_tx_count(RTMP_ADAPTER *pAd)
+{
+	UINT32 Value = 0;
+
+	RTMP_IO_READ32(pAd, MIB_MSDR0, &Value);
+	bcn_tx_total += Value;
+	return bcn_tx_total;
+}
+
 #ifdef CONFIG_AP_SUPPORT
 static UCHAR check_point_num = 0;
 /* network 1: rounds with the beacon not taken by the DMA / with no transmit status */
@@ -1064,25 +1076,62 @@ INT lvwr_bcn_stall_state(UINT32 *failed)
 }
 
 #if defined(CONFIG_AP_SUPPORT) && defined(DMA_RESET_SUPPORT)
+/* What tells why the beacons are blocked (BW095): read only */
+static VOID DumpBcnStallData(RTMP_ADAPTER *pAd, UINT32 Beacons, UINT32 Ticks, INT Nets)
+{
+	UINT32 EdTh = 0, EdCtl = 0, Dbg = 0, BcnQ = 0, Dma = 0, Ffc = 0;
+	UINT32 Expected = 0, Period = pAd->CommonCfg.BeaconPeriod * 1024;	/* us */
+	INT apidx, Len = 0, Last = (pAd->ed_stat_lidx + ED_STAT_CNT - 1) % ED_STAT_CNT;
+	char Flushes[100];
+
+	Flushes[0] = 0;
+	for (apidx = 0; apidx < pAd->ApCfg.BssidNum && apidx < 8; apidx++)
+		Len += sprintf(Flushes + Len, "%s%u", apidx ? "/" : "", pAd->ApCfg.MBSSID[apidx].bcn_recovery_num);
+	if (Period)
+		Expected = Ticks * 10000 / Period * Nets;
+
+	RTMP_IO_READ32(pAd, WF_PHY_BASE + 0x0618, &EdTh);
+	RTMP_IO_READ32(pAd, WF_PHY_BASE + 0x0634, &EdCtl);
+	MAC_IO_READ32(pAd, TMAC_DBGR0, &Dbg);
+	MAC_IO_READ32(pAd, ARB_BCNQCR0, &BcnQ);
+	RTMP_IO_READ32(pAd, MT_WPDMA_GLO_CFG, &Dma);
+	HW_IO_READ32(pAd, FC_FFC, &Ffc);
+
+	diag_printf("beacon stall data: flushes %s, beacons %u of %u in %u s, ed_chk %d time %u rssi %d silent %u trigger %u, 10618 %08x, 10634 %08x, temp %d, TMAC %08x, BCNQ %08x, DMA %08x, FFC %08x\n",
+		Flushes, Beacons, Expected, Ticks / 100, pAd->ed_chk, pAd->ed_stat[Last], pAd->rssi_stat[Last],
+		pAd->ed_silent_cnt, pAd->ed_trigger_cnt, EdTh, EdCtl, MtAsicGetThemalSensor(pAd, 0), Dbg, BcnQ, Dma, Ffc);
+}
+
 /* Beacons of any network blocked: TRUE when a reset is due (lvwr_bcn_stall.h) */
 static BOOLEAN MonitorBcnStall(RTMP_ADAPTER *pAd)
 {
-	UINT32 Flushes = 0, Pages, Scr;
+	static struct lvwr_bcn_mark mark;	/* beacons sent, for the log */
+	UINT32 Flushes = 0, Pages, Scr, Sent, Now = (UINT32)cyg_current_time();
 	BOOLEAN Asked = pAd->pse_reset_flag;
-	INT apidx, Act;
+	INT apidx, Act, Scan, Nets = 0;
 
 	/* taken here, also when it is too early for a reset: the handler asks again */
 	pAd->pse_reset_flag = FALSE;
-	if (!pAd->bcn_reset_en)
-	{
-		bcn_stall.on = 0;
-		return FALSE;
-	}
+	Sent = lvwr_bcn_tx_count(pAd);
 
 	for (apidx = 0; apidx < pAd->ApCfg.BssidNum; apidx++)
+	{
 		Flushes += pAd->ApCfg.MBSSID[apidx].bcn_recovery_num;
+		if (pAd->ApCfg.MBSSID[apidx].bcn_buf.bBcnSntReq)
+			Nets++;
+	}
 
-	Act = lvwr_bcn_stall_tick(&bcn_stall, Flushes, Asked, (UINT32)cyg_current_time());
+	/* no network sends beacons, a scan is off the channel or has just ended, or the detection is off */
+	Scan = lvwr_bcn_stall_scan(&bcn_stall, RTMP_TEST_FLAG(pAd, fRTMP_ADAPTER_BSS_SCAN_IN_PROGRESS) != 0, Now);
+	if (!pAd->bcn_reset_en || !Nets || Scan)
+	{
+		lvwr_bcn_stall_pause(&bcn_stall, Flushes, Now);
+		lvwr_bcn_mark_reset(&mark, Sent, Now);
+		return FALSE;
+	}
+	lvwr_bcn_mark_round(&mark, Sent, Now);
+
+	Act = lvwr_bcn_stall_tick(&bcn_stall, Flushes, Asked, Now);
 	if (Act & LVWR_STALL_DO_LOG)
 	{
 		HIF_IO_READ32(pAd, SCH_DBG_1, &Pages);
@@ -1090,10 +1139,45 @@ static BOOLEAN MonitorBcnStall(RTMP_ADAPTER *pAd)
 		diag_printf("beacon stall: %u flushes, PSE pages used %u, ARB_SCR %08x, TxErr %lu, TxRxErr %lu, NotRec %lu, resets %u (%u without effect)\n",
 			Flushes, GET_FFA_PAGE_CNT(Pages), Scr, pAd->TxErrTimes, pAd->TxRxErrTimes, pAd->TxRxErrButNotRecTimes,
 			bcn_stall.resets, bcn_stall.failed);
+		DumpBcnStallData(pAd, Sent - mark.old_tx, Now - mark.old_at, Nets);
 	}
 	return (Act & LVWR_STALL_DO_RESET) ? TRUE : FALSE;
 }
 #endif /* CONFIG_AP_SUPPORT && DMA_RESET_SUPPORT */
+
+
+#ifdef LVWR_BCN_SIM
+/* Simulated blocked transmitter, for test builds run from RAM only (BW095): iwpriv ra0 set bcn_sim=N
+ * 1: ends at the first radio reset; 2: survives the resets; 3: 4 s blocked, 11 s free; 0: off */
+static UINT32 bcn_sim, bcn_sim_start;
+
+static VOID BcnSimTxDisable(RTMP_ADAPTER *pAd, BOOLEAN Disable)
+{
+	UINT32 Value;
+
+	MAC_IO_READ32(pAd, ARB_SCR, &Value);
+	Value = Disable ? Value | MT_ARB_SCR_TXDIS : Value & ~MT_ARB_SCR_TXDIS;
+	MAC_IO_WRITE32(pAd, ARB_SCR, Value);
+}
+
+VOID lvwr_bcn_sim_set(RTMP_ADAPTER *pAd, UINT32 Mode)
+{
+	bcn_sim = Mode <= 3 ? Mode : 0;
+	bcn_sim_start = (UINT32)cyg_current_time();
+	if (!bcn_sim)
+		BcnSimTxDisable(pAd, FALSE);
+	diag_printf("beacon stall simulator: mode %u\n", bcn_sim);
+}
+
+/* every round: the beacon handler clears the bit by itself */
+static VOID BcnSimRound(RTMP_ADAPTER *pAd)
+{
+	if (bcn_sim == 3)
+		BcnSimTxDisable(pAd, ((UINT32)cyg_current_time() - bcn_sim_start) % 1500 < 400);
+	else if (bcn_sim)
+		BcnSimTxDisable(pAd, TRUE);
+}
+#endif /* LVWR_BCN_SIM */
 
 
 VOID PSEWatchDog(RTMP_ADAPTER *pAd)
@@ -1104,6 +1188,10 @@ VOID PSEWatchDog(RTMP_ADAPTER *pAd)
 #else
 	BOOLEAN BcnStall = FALSE;
 #endif /* CONFIG_AP_SUPPORT && DMA_RESET_SUPPORT */
+
+#ifdef LVWR_BCN_SIM
+	BcnSimRound(pAd);
+#endif /* LVWR_BCN_SIM */
 
 	NoDataIn = MonitorRxPse(pAd);
 
@@ -1142,6 +1230,10 @@ reset:
 #endif
 	pAd->pse_reset_exclude_flag = TRUE;	
 	PSEResetAndRecovery(pAd);
+#ifdef LVWR_BCN_SIM
+	if (bcn_sim == 1)
+		lvwr_bcn_sim_set(pAd, 0);
+#endif /* LVWR_BCN_SIM */
 	pAd->pse_reset_exclude_flag = FALSE;
 #ifdef DMA_RESET_SUPPORT	
 	pAd->pse_reset_flag=FALSE;

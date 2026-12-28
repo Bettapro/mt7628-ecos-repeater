@@ -129,6 +129,7 @@ INT MtAsicGetTsfTime(struct _RTMP_ADAPTER *pAd, UINT32 *high_part, UINT32 *low_p
 VOID APCheckBcnQHandler(struct _RTMP_ADAPTER *pAd, INT apidx, BOOLEAN *is_pretbtt_int);
 VOID APBcnQHealthy(VOID);
 INT lvwr_bcn_stall_state(UINT32 *failed);
+UINT32 lvwr_bcn_tx_count(struct _RTMP_ADAPTER *pAd);
 #endif /* CONFIG_AP_SUPPORT */
 
 VOID MtAsicDisableSync(struct _RTMP_ADAPTER *pAd);

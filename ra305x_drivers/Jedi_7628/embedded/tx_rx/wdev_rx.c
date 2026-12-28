@@ -1154,6 +1154,9 @@ VOID dev_rx_ctrl_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 }
 
 
+/* frames let through on the CM (cipher mismatch) bit, shown by "iwpriv ra0 show stat" */
+unsigned int lvwr_rx_cm_passed;
+
 /*
 	========================================================================
 	Routine Description:
@@ -1180,6 +1183,7 @@ static INT rtmp_chk_rx_err(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk, HEADER_802_11 *pHd
 		}
 		if (rxd_base->rxd_2.cm && !rxd_base->rxd_2.null_frm && !rxd_base->rxd_2.ndata) {
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_INFO, ("CM\n"));
+			lvwr_rx_cm_passed++;
 			//dump_rxblk(pAd, pRxBlk);
 			//hex_dump("CMPkt",  (UCHAR *)rxd_base, rxd_base->rxd_0.rx_byte_cnt);
 			return NDIS_STATUS_SUCCESS;
@@ -1838,6 +1842,13 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 #endif /* CONFIG_AP_SUPPORT */
 		}
 
+		goto drop;
+	}
+
+	/* refused by rx_pkt_allowed: nothing below may see the frame */
+	if (hdr_len == 0) {
+		if (pFmeCtrl->SubType & 0x04) /* no data: not a loss */
+			drop_err = FALSE;
 		goto drop;
 	}
 

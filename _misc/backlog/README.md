@@ -1,6 +1,6 @@
 # Open items (backlog)
 
-Updated 26/12/2026: **4 open items** (BG146 to observe, BW095 to test, IW148 and BW149 to do). The backlog was closed with 3.6.29 by the owner's decision, and BW095 was reopened on 26/12/2026; what was never verified is in [`NOTE.md`](../../NOTE.md), section "Not verified".
+Updated 28/12/2026: **4 open items** (BG146 and BW095 to test, IW148 and BW149 partly done). The backlog was closed with 3.6.29 by the owner's decision, and BW095 was reopened on 26/12/2026; what was never verified is in [`NOTE.md`](../../NOTE.md), section "Not verified".
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
@@ -12,7 +12,7 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 
 | ID | Title | Group | Priority | Status |
 |---|---|---|---|---|
-| [BG146](BG146.md) | Client of a downstream repeater shown on the upstream node (group clients, MAT) | Group | P2 | observe |
+| [BG146](BG146.md) | Extra rows with translated MACs on the upstream node (group clients, repeaters in a chain) | Group | P2 | to test |
 | [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing (production unit, 3.6.31) | Wi-Fi | P1 | to test |
-| [IW148](IW148.md) | Driver flag that lets a received frame pass the cipher check | Wi-Fi | P1 | to do |
-| [BW149](BW149.md) | Remaining checks on received frames (refused frames, aggregated frames, short reads) | Wi-Fi | P2 | to do |
+| [IW148](IW148.md) | Driver flag that lets a received frame pass the cipher check | Wi-Fi | P1 | partly done |
+| [BW149](BW149.md) | Remaining checks on received frames (refused frames, aggregated frames, short reads) | Wi-Fi | P2 | partly done |

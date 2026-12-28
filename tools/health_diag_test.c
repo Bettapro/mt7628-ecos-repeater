@@ -183,28 +183,40 @@ int main(void)
 		health_sockets(7200);
 		assert(reboots == 1 && !strcmp(calls, "RM") && !strcmp(last_event, "Restarting: no free socket for 5 min"));
 	}
-	/* beacons still blocked after the radio resets: one restart, never a loop */
+	/* beacons still blocked after the radio resets: a restart, at most one every 2 hours */
 	{
+		static const int hand[] = { RR_POWER_ON, RR_REQUESTED, RR_BUTTON, RR_INSTALL, RR_GROUP, RR_RAM_TEST,
+			RR_SCHEDULED };
+		static const int alone[] = { RR_RADIO, RR_UNANNOUNCED, RR_WATCHDOG, RR_UPLINK,
+			RR_SOCKETS, RR_WG, RR_RAM_TRIAL };
 		struct radio_stall s;
-		unsigned long up;
+		unsigned long up, first;
+		unsigned int i, n;
 
 		memset(&s, 0, sizeof(s));
 		assert(!health_radio_stall(&s, 1, RADIO_STALL_RESETS - 1, 7200, RR_POWER_ON));
 		assert(!health_radio_stall(&s, 0, RADIO_STALL_RESETS, 7200, RR_POWER_ON));	/* over by itself */
-		assert(!health_radio_stall(&s, 1, RADIO_STALL_RESETS, RADIO_STALL_MIN_UP - 1, RR_POWER_ON));
-		assert(health_radio_stall(&s, 1, RADIO_STALL_RESETS, RADIO_STALL_MIN_UP, RR_POWER_ON));
-		for (up = RADIO_STALL_MIN_UP; up < 3 * RADIO_STALL_OK_S; up += 30)		/* refused: not asked again */
-			assert(!health_radio_stall(&s, 1, 9, up, RR_POWER_ON));
-
-		memset(&s, 0, sizeof(s));	/* the start was already caused by the radio */
-		for (up = 0; up < 3 * RADIO_STALL_OK_S; up += 30)
-			assert(!health_radio_stall(&s, 1, 9, up, RR_RADIO));
-		up -= 30;			/* last blocked round */
-		assert(!health_radio_stall(&s, 0, 0, up + RADIO_STALL_OK_S - 1, RR_RADIO));
-		assert(!health_radio_stall(&s, 1, 9, up + RADIO_STALL_OK_S - 1, RR_RADIO));	/* not healthy long enough */
-		up += RADIO_STALL_OK_S - 1;
-		assert(!health_radio_stall(&s, 0, 0, up + RADIO_STALL_OK_S, RR_RADIO));
-		assert(health_radio_stall(&s, 1, 2, up + RADIO_STALL_OK_S + 30, RR_RADIO));
+		for (i = 0; i < sizeof(hand) / sizeof(hand[0]); i++) {
+			memset(&s, 0, sizeof(s));
+			assert(!health_radio_stall(&s, 1, RADIO_STALL_RESETS, RADIO_STALL_MIN_UP - 1, hand[i]));
+			assert(health_radio_stall(&s, 1, RADIO_STALL_RESETS, RADIO_STALL_MIN_UP, hand[i]));
+		}
+		/* after a restart nobody asked for, this one above all: the whole gap first */
+		for (i = 0; i < sizeof(alone) / sizeof(alone[0]); i++) {
+			memset(&s, 0, sizeof(s));
+			assert(!health_radio_stall(&s, 1, 9, RADIO_STALL_MIN_UP, alone[i]));
+			assert(!health_radio_stall(&s, 1, 9, RADIO_RESTART_GAP - 1, alone[i]));
+			assert(health_radio_stall(&s, 1, 9, RADIO_RESTART_GAP, alone[i]));
+		}
+		/* blocked for good, the restart refused: asked again only after the gap */
+		memset(&s, 0, sizeof(s));
+		for (n = 0, first = 0, up = 0; up < 36000; up += 30)
+			if (health_radio_stall(&s, 1, 9, up, RR_POWER_ON)) {
+				assert(!n || up - first >= RADIO_RESTART_GAP);
+				first = up;
+				n++;
+			}
+		assert(n == 5);
 	}
 	/* radio: JSON member only when something happened, event only on a reset */
 	{
@@ -285,6 +297,15 @@ int main(void)
 		health_radio(7200);
 		assert(reboots == 1 && !strcmp(calls, "RM"));
 		assert(!strncmp(last_event, "Restarting: the Wi-Fi radio reset keeps failing", 47));
+		/* after a restart for the radio: not before 2 hours */
+		last_reason = RR_RADIO;
+		for (i = 0; i < 2 * RADIO_FAIL_ROUNDS; i++) {
+			radio.pse_fails++;
+			health_radio(RADIO_RESTART_GAP - 1);
+		}
+		assert(reboots == 1);
+		last_reason = RR_POWER_ON;
+		health_radio(7200);
 		radio.bcn_stall = 1;
 		radio.stall_resets = 2;
 		radio.pse_resets = 5;

@@ -6327,6 +6327,8 @@ done:
 #endif /* RTMP_MAC_PCI */
 
 
+extern unsigned int lvwr_rx_cm_passed;	/* tx_rx/wdev_rx.c */
+
 INT Show_Sat_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 {
 	/* Sanity check for calculation of sucessful count */
@@ -6351,6 +6353,7 @@ INT Show_Sat_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 #endif
 	printk("TransmittedFrameCount = %d\n", pAd->WlanCounters.TransmittedFragmentCount.u.LowPart);
 	printk("WEPUndecryptableCount = %d\n", pAd->WlanCounters.WEPUndecryptableCount.u.LowPart);
+	printk("RxCipherMismatchPassed = %u\n", lvwr_rx_cm_passed);
 
 #ifdef DOT11_N_SUPPORT
 	printk("\n===Some 11n statistics variables: \n");

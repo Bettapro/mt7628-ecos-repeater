@@ -2975,15 +2975,18 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 		/* Parse cipher suite base on WPA1 & WPA2, they should be parsed differently*/
 		pTmp = ((PUCHAR) pBss->VarIEs) + pBss->VarIELen - Length;
 		pEid = (PEID_STRUCT) pTmp;
+		/* a truncated element ends the list */
+		if (Length < 2 || pEid->Len + 2 > Length)
+			break;
 		switch (pEid->Eid)
 		{
 			case IE_WPA:
-				if (NdisEqualMemory(pEid->Octet, SES_OUI, 3) && (pEid->Len == 7))
+				if ((pEid->Len == 7) && NdisEqualMemory(pEid->Octet, SES_OUI, 3))
 				{
 					pBss->bSES = TRUE;
 					break;
 				}				
-				else if (NdisEqualMemory(pEid->Octet, WPA_OUI, 4) != 1)
+				else if ((pEid->Len < 4) || (NdisEqualMemory(pEid->Octet, WPA_OUI, 4) != 1))
 				{
 					/* if unsupported vendor specific IE*/
 					break;
@@ -3076,7 +3079,7 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 				pTmp   += sizeof(USHORT);
 				pTmp   += 3;
 				
-				switch (*pTmp)
+				switch ((Count > 0) ? *pTmp : 0)
 				{
 					case 1:
 						/* Set AP support WPA-enterprise mode*/
@@ -3119,6 +3122,10 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 			case IE_RSN:
 				pRsnHeader = (PRSN_IE_HEADER_STRUCT) pTmp;
 				
+				/* version and group cipher OUI */
+				if (pEid->Len < 5)
+					break;
+
 				/* 0. Version must be 1*/
 				if (le2cpu16(pRsnHeader->Version) != 1)
 					break;
@@ -3255,7 +3262,9 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 				
 				/* 6. Get RSN capability*/
 				/*pBss->WPA2.RsnCapability = *(PUSHORT) pTmp;*/
-				pBss->WPA2.RsnCapability = (pTmp[1]<<8) + pTmp[0];
+				/* optional: the element may end with the AKM list */
+				if (pTmp + sizeof(USHORT) <= pEid->Octet + pEid->Len)
+					pBss->WPA2.RsnCapability = (pTmp[1]<<8) + pTmp[0];
 				pTmp += sizeof(USHORT);
 				
 				/* Check the Pair & Group, if different, turn on mixed mode flag*/

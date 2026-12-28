@@ -1183,6 +1183,11 @@ ALL_OBJS = $($(MOD_NAME)-objs)
 
 EXTRA_CFLAGS = -I../../../include -I../../include -D_KERNEL $(WFLAGS)
 
+# blocked transmitter simulator (BW095): test builds run from RAM only, never published
+ifeq ($(LVWR_BCN_SIM),1)
+EXTRA_CFLAGS += -DLVWR_BCN_SIM
+endif
+
 all: $(MODULE)
 
 $(MODULE): $(ALL_OBJS:.o=.d)
