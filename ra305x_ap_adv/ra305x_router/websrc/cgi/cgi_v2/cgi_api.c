@@ -188,6 +188,7 @@ struct cfgobj_list_t;
 /* Open file descriptors (sockets included) out of CYGNUM_FILEIO_NFD; shown
  * in the state to catch descriptor leaks ("Too many open files"). */
 #include <cyg/fileio/fileio.h>
+#include <board_profile.h>
 int wifi_ui_open_fds(void)
 {
     int fd, n = 0;
@@ -604,7 +605,8 @@ void CGI_wifi_state(http_req *req)
     val[0] = '\0'; CFG_get_str(CFG_WLN_CountryRegion, val);
     WEB_printf(req, ",\"country_region\":%d,\"country_code\":", atoi(val));
     val[0] = '\0'; CFG_get_str(CFG_WLN_CountryCode, val); wifi_ui_json(req, val);
-    WEB_printf(req, ",\"chip\":\"MT7628KN\",\"version\":"); wifi_ui_json(req,sys_cust_ver);
+    WEB_printf(req, ",\"chip\":\"MT7628KN\",\"board\":\"" BOARD_NAME "\",\"version\":"); wifi_ui_json(req,sys_cust_ver);
+    { extern int health_ram_trial(void); WEB_printf(req, ",\"ram_run\":%d", health_ram_trial()); }
     WEB_printf(req, ",\"build\":%u,\"uptime\":%u,\"last_restart\":\"%s\"", sys_build_time, (unsigned int)(cyg_current_time()/100),
         restart_reason_text(restart_reason_last(0)));
     { extern unsigned int CFG_revision(void); WEB_printf(req, ",\"settings_rev\":\"%08x\"", CFG_revision()); }

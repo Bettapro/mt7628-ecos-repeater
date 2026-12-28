@@ -17,6 +17,8 @@ var $ = function (id) { return document.getElementById(id); };
  * reloading shows a single login prompt. */
 var glob = typeof globalThis !== 'undefined' ? globalThis : window, nativeFetch = glob.fetch, signedOut = false;
 glob.fetch = function (url, opt) {
+  /* another site (maint.js, new versions): not this session, and the header would be refused there */
+  if (/^https:/.test(url)) return nativeFetch.call(glob, url, opt);
   if (signedOut) return Promise.reject(new Error('Signed out: use “Sign in again” at the top of the page.'));
   opt = Object.assign({}, opt || {});
   opt.headers = Object.assign({}, opt.headers || {}, {'X-Requested-With': 'XMLHttpRequest'});

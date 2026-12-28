@@ -232,7 +232,7 @@ void health_group_inputs(int *rssi, int *rate, int *clients, int *channel)
  * taken for a trial would otherwise restart again and again */
 #define RAM_TRIAL_S		600
 #define RAM_TRIAL_BUILD_S	600	/* longest time from build_time.h to the uImage header */
-static int health_ram_trial(void)
+int health_ram_trial(void)	/* also "ram_run" of /wifi_state.html */
 {
 	unsigned char h[12];
 	cyg_flashaddr_t err;

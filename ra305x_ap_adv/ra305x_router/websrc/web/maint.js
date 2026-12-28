@@ -9,11 +9,75 @@ var saveRestart = P.saveRestart, ask = P.ask;
 var badField = P.badField, unbad = P.unbad, replyField = P.replyField;
 var state = {};
 P.watchState(function (s) { state = s; });
+/* New versions: the browser reads them from the "firmware" branch of the repository, filled by
+ * .github/workflows/publish-update.yml (the files of a GitHub release cannot be read by a page of
+ * another site). latest.json: {"version": "3.6.36", "images": {"<board>": <bytes>}}. The downloaded
+ * image takes the place of a chosen file: Check, Test in RAM and Install work on it as usual. */
+var GH_RAW = 'https://raw.githubusercontent.com/Bettapro/mt7628-ecos-repeater/firmware/';
+var GH_TAG = 'https://github.com/Bettapro/mt7628-ecos-repeater/releases/tag/v';
+var found = null, got = null;	/* version offered {name, size, version}; image downloaded {name, size, blob} */
+function newer(a, b) {	/* > 0: version a is newer than b */
+  var x = a.split('.'), y = String(b).split('.'), i, d;
+  for (i = 0; i < 3; i++) { d = (+x[i] || 0) - (+y[i] || 0); if (d) return d; }
+  return 0;
+}
+function ghGet(name, ms) {
+  return fetch(GH_RAW + name, {cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(ms)}).then(function (r) {
+    if (!r.ok) throw new Error(r.status === 404 ? 'not published' : 'HTTP ' + r.status);
+    return r;
+  });
+}
+function ghFail(what) {
+  return function (err) {
+    msg($('gh-msg'), what + (netError(err) ? ': GitHub did not answer. This browser needs Internet access.' : ': ' + err.message + '.'), 'bad');
+  };
+}
+function ghOffer(o) {
+  found = o;
+  $('gh-get').hidden = $('gh-notes').hidden = !o;
+  if (!o) return;
+  $('gh-get').textContent = 'Download ' + o.version;
+  $('gh-link').href = GH_TAG + o.version;
+}
+function ghCheck() {
+  var out = $('gh-msg'), btn = $('gh-check');
+  btn.disabled = true; ghOffer(null);
+  msg(out, 'Asking GitHub…');
+  return fin(ghGet('latest.json', 15000).then(function (r) { return r.json(); }).then(function (l) {
+    var v = l && l.version, size = l && l.images && l.images[state.board], ram = +state.ram_run === 1, d;
+    if (!/^\d+\.\d+\.\d+$/.test(v)) throw new Error('unexpected answer');
+    d = newer(v, state.version);
+    /* a version running in RAM is not installed yet: offered again */
+    if (d < 0 || (!d && !ram)) return msg(out, 'No new version: this device runs ' + state.version + ', the latest published is ' + v + '.', 'good');
+    if (!(size >= 192 && size <= 1048640)) throw new Error('version ' + v + ' has no image for this device');
+    ghOffer({name: 'eCos_' + state.board + '_' + v + '.img', size: size, version: v});
+    msg(out, d ? 'Version ' + v + ' is available. This device runs ' + state.version + '.' : 'Version ' + v + ' is running in RAM and is not installed.', 'warn');
+  }).then(null, ghFail('Not checked')), function () { btn.disabled = false; });
+}
+function ghDownload() {
+  var out = $('gh-msg'), o = found, btns = ['gh-check', 'gh-get'];
+  function lock(on) { btns.forEach(function (id) { $(id).disabled = on; }); }
+  if (!o) return;
+  lock(true); got = null;
+  msg(out, 'Downloading ' + o.name + '…');
+  return fin(ghGet(o.name, 180000).then(function (r) { return r.blob(); }).then(function (b) {
+    if (b.size !== o.size) throw new Error('the file is not complete');
+    got = {name: o.name, size: b.size, blob: b};
+    $('fw-file').value = '';
+    msg(out, o.name + ' is ready. Use Test in RAM first, then Install: nothing was sent to the device yet.', 'good');
+  }).then(null, ghFail('Not downloaded')), function () { lock(false); });
+}
+$('gh-check').addEventListener('click', ghCheck);
+$('gh-get').addEventListener('click', ghDownload);
+$('fw-file').addEventListener('change', function () {
+  if (!got || !($('fw-file').files && $('fw-file').files[0])) return;
+  got = null; msg($('gh-msg'), '');	/* the chosen file is used */
+});
 function firmware(action) {
-  var out = $('fw-msg'), f = $('fw-file').files && $('fw-file').files[0];
+  var out = $('fw-msg'), f = ($('fw-file').files && $('fw-file').files[0]) || got;
   unbad(out);
   if (!state.admin_password_set) return msg(out, 'Set an admin password first (System → Access).', 'bad');
-  if (!f) return badField(out, $('fw-file'), 'Choose a firmware image (.img).');
+  if (!f) return badField(out, $('fw-file'), 'Choose a firmware image (.img) or download the new version.');
   if (f.size < 192 || f.size > 1048640) return badField(out, $('fw-file'), 'This file is not a firmware image for this device.');
   if (action === 'install') return ask({risk: true, title: 'Install ' + f.name + ' to flash and restart?', text: 'Do not unplug the device during installation.',
     action: 'Install', from: $('fw-install')}, function () { return upload(action, f, out); });
@@ -23,7 +87,7 @@ function firmware(action) {
 }
 function upload(action, f, out) {
   var body = new FormData(), sent = false, base, btns = ['fw-check', 'fw-test', 'fw-install'];
-  body.append('firmware', f, f.name);
+  body.append('firmware', f.blob || f, f.name);
   function lock(on) { btns.forEach(function (id) { $(id).disabled = on; }); }
   lock(true);
   msg(out, 'Uploading ' + f.name + '…');

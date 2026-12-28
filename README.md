@@ -96,6 +96,7 @@ If you tried a board, please open an issue with: board marking, SoC, flash chip,
 ## Building
 
 Releases and pushes are built by GitHub Actions for both boards (see [`.github/workflows/`](.github/workflows)).
+When a release is published, `publish-update.yml` copies its images to the branch `firmware`, where the **Look for a new version** button of the web page finds them.
 For a local Docker build, see [NOTE.md](NOTE.md#build-_misctoolsbuildsh).
 
 ## Documentation

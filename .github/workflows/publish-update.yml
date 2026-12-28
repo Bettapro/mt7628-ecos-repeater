@@ -1,0 +1,75 @@
+name: publish-update
+
+# The web page of the device looks for a new version in the branch "firmware" (websrc/web/maint.js):
+# a page cannot read the files of a GitHub release, but it can read raw.githubusercontent.com.
+# When a release is published by hand, its images are copied there with latest.json. The branch holds
+# one commit with the latest version only. Drafts and pre-releases are never offered.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Published release to offer (for example v3.6.36)'
+        required: true
+
+concurrency: publish-update
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Images of the release, checked
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not a version tag"; exit 1; }
+          [ "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false ] || { echo "::error::$TAG is a draft or a pre-release"; exit 1; }
+          mkdir out
+          gh release download "$TAG" -D out -p 'eCos_*.img' -p SHA256SUMS.txt
+          cd out
+          sha256sum -c --ignore-missing SHA256SUMS.txt
+          # every image is named and listed: --ignore-missing says nothing of a file without a sum
+          for f in eCos_*.img; do
+            [[ "$f" == eCos_*_"${TAG#v}".img ]] || { echo "::error::$f does not carry the version ${TAG#v}"; exit 1; }
+            grep -qF " $f" SHA256SUMS.txt || grep -qF "*$f" SHA256SUMS.txt || { echo "::error::$f is not in SHA256SUMS.txt"; exit 1; }
+          done
+
+      - name: latest.json
+        shell: bash
+        working-directory: out
+        run: |
+          python3 - <<'EOF'
+          import glob, json, os
+          ver = os.environ['TAG'][1:]
+          end = '_%s.img' % ver
+          images = {f[len('eCos_'):-len(end)]: os.path.getsize(f) for f in sorted(glob.glob('eCos_*.img'))}
+          json.dump({'version': ver, 'images': images}, open('latest.json', 'w'), indent=1)
+          EOF
+          cat latest.json
+
+      - name: Branch firmware (one commit, never an older version)
+        shell: bash
+        working-directory: out
+        run: |
+          set -euo pipefail
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+          git init -q -b firmware
+          if git fetch -q --depth 1 "$URL" refs/heads/firmware 2>/dev/null; then
+            OLD=$(git show FETCH_HEAD:latest.json | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+            if [ "$(printf '%s\n' "$OLD" "${TAG#v}" | sort -V | tail -1)" != "${TAG#v}" ]; then
+              echo "::notice::the branch already offers $OLD, newer than ${TAG#v}: nothing to do"
+              exit 0
+            fi
+          fi
+          git add latest.json SHA256SUMS.txt eCos_*.img
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -q -m "Firmware ${TAG#v}"
+          git push -q --force "$URL" firmware

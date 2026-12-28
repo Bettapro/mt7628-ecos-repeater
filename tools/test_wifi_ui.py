@@ -254,6 +254,11 @@ assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of th
 # Access first in System; Internet and Wi-Fi networks one form with a single submit
 assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', 'group', 'maintenance', 'system']
 assert page.count('<details class="pane"') == page.count('<summary><h2 id="h-')
+# the page reads new versions where the workflow publishes them, and names the images as the release does
+publish_yml = (repo / '.github/workflows/publish-update.yml').read_text(encoding='utf-8')
+assert "/firmware/';" in parts['maint.js'] and '--force "$URL" firmware' in publish_yml, 'branch of the published images'
+assert "'eCos_' + state.board + '_' + v + '.img'" in parts['maint.js'] and 'mv eCos_root.img "eCos_${{ matrix.board }}_${VER}.img"' in (repo / '.github/workflows/release.yml').read_text(encoding='utf-8'), 'image name'
+assert set(re.findall(r'- board: (\S+)', (repo / '.github/workflows/release.yml').read_text(encoding='utf-8'))) == set(re.findall(r'#define BOARD_NAME\s+"([^"]+)"', (repo / 'ra305x_ap_adv/ra305x_router/include/board_profile.h').read_text())), 'boards of the release = boards of the firmware'
 assert '<section' not in page and re.findall(r'<details class="pane" open aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink', 'h-grp-peers'], 'Overview, connection and group devices: panes open in the markup'
 tab_system = page[page.index('id="tab-system"'):]
 assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-token', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']

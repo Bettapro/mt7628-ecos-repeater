@@ -144,6 +144,9 @@ int net_extra_routed(int n, unsigned long *ip, unsigned long *mask)
 }
 #define LAN() do{strcpy(cfg[CFG_LAN_IP],"192.168.1.1");strcpy(cfg[CFG_LAN_MSK],"255.255.255.0");}while(0)
 #include "wifi_acl.c"
+#include <board_profile.h>
+static int ram_run;
+int health_ram_trial(void) { return ram_run; }
 #undef diag_printf
 static unsigned test_sched_mask; /* bit n: network n off by schedule */
 int sched_is_off(int n) { return (test_sched_mask >> n) & 1; }
@@ -327,7 +330,8 @@ int main(void) {
  setup("repeater");values[5]="";strcpy(cfg[CFG_WLN_ApCliSsid],"Test uplink");strcpy(cfg[CFG_WLN_ApCliWPAPSK],"uplink-stored-1");CGI_wifi_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_WLN_ApCliWPAPSK],"uplink-stored-1"));
  setup("repeater");values[5]="";strcpy(cfg[CFG_WLN_ApCliSsid],"Other");strcpy(cfg[CFG_WLN_ApCliWPAPSK],"uplink-stored-1");rejected();
  /* State reports uplink status in repeater mode and never passwords */
- setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");strcpy(cfg[CFG_SYS_ADMPASS],"secret-admin");CGI_wifi_state(&post);assert(strstr(output,"\"uplink_status\":\"connected\""));assert(strstr(output,"\"admin_password_set\":1"));assert(!strstr(output,"secret-admin"));assert(strstr(output,"\"chip\":\"MT7628KN\""));
+ setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");strcpy(cfg[CFG_SYS_ADMPASS],"secret-admin");CGI_wifi_state(&post);assert(strstr(output,"\"uplink_status\":\"connected\""));assert(strstr(output,"\"admin_password_set\":1"));assert(!strstr(output,"secret-admin"));assert(strstr(output,"\"chip\":\"MT7628KN\",\"board\":\"" BOARD_NAME "\",\"version\":"));assert(strstr(output,"\"ram_run\":0,"));
+ ram_run=1;output[0]=0;setup("repeater");CGI_wifi_state(&post);assert(strstr(output,"\"ram_run\":1,"));ram_run=0;
  /* Administration */
 #define ADMIN(u,p,c,cur) do{setup("ap");names[0]="USER";values[0]=(u);names[1]="PASSWORD";values[1]=(p);names[2]="CONFIRM";values[2]=(c);names[3]="CURRENT";values[3]=(cur);for(i=4;i<12;i++)names[i]=NULL;}while(0)
  ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(!strcmp(cfg[CFG_SYS_ADMPASS],"new-pass-1"));assert(HTTPD_reconf==1);

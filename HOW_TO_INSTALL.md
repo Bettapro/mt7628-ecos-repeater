@@ -153,6 +153,7 @@ The device does not restart by itself: press the reset button for about 1 second
 On restart U-Boot must show `Verifying Checksum ... OK` followed by `ZzOK`.
 
 Instead of step 7 you can use the web page, section **Firmware update** (Check → Install). It requires an admin password to be set.
+From 3.6.36 the same section can also look for a new version on GitHub and download it (your browser needs Internet access): then use **Test in RAM** and, if all is well, **Install**.
 
 ## 8. After installing
 

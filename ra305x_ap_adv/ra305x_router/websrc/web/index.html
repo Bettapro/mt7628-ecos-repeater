@@ -682,6 +682,11 @@
 
 <details class="pane" aria-labelledby="h-firmware"><summary><h2 id="h-firmware">Firmware update</h2></summary>
 <p class="lead">Upload a firmware image (.img). <strong>Check</strong> verifies it, <strong>Test in RAM</strong> runs it without writing flash (a restart returns to the installed firmware; with a Wi-Fi uplink it restarts by itself if the main router is not reached within 10 minutes), <strong>Install</strong> writes it and restarts: boot loader, settings and Wi-Fi calibration are kept. Do not unplug the device while installing. Requires an admin password.</p>
+<div class="row"><button type="button" id="gh-check" class="secondary">Look for a new version</button>
+<button type="button" id="gh-get" hidden>Download</button></div>
+<small>Asks GitHub from this browser, which needs Internet access, only when you press the button. Nothing is installed without your confirmation.</small>
+<p id="gh-msg" class="msg" role="status" aria-live="polite"></p>
+<p id="gh-notes" hidden><a id="gh-link" target="_blank" rel="noopener noreferrer">What is new in this version</a></p>
 <label for="fw-file">Firmware image</label>
 <input id="fw-file" type="file" accept=".img,.bin">
 <div class="row actions">

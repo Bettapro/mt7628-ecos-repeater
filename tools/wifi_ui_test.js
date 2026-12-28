@@ -134,6 +134,7 @@ async function fixture(state, opts = {}) {
     document: {hidden: false, body, addEventListener(type, fn) { (docL[type] = docL[type] || []).push(fn); }, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
       querySelectorAll(sel) { return sel === 'details.pane' ? paneEls : sel === 'nav.tabs button' ? navTabs : []; }},
     async fetch(url, options = {}) {
+      if (opts.web && url.startsWith('https:')) return opts.web(url, options);	/* another site */
       calls.push({url, options});
       if (url.startsWith('/wifi_scan.html')) { assert.strictEqual(options.method, 'POST', 'the scan is a POST'); return {async json() { return {error: '', raw: opts.survey || survey}; }}; }
       if (url.startsWith('/log.html')) return {async text() { return opts.log(url); }};
@@ -1210,6 +1211,68 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   await f.els['fw-install'].listeners.click(); assert(f.els['fw-msg'].textContent.includes('Choose')); assert.strictEqual(f.posts().length, 0);
   f.els['fw-file'].files = [{name: 'x.img', size: 50}];
   await f.els['fw-check'].listeners.click(); assert(f.els['fw-msg'].textContent.includes('not a firmware')); assert.strictEqual(f.posts().length, 0);
+
+  /* New version on GitHub: asked only by the button, downloaded by the browser, installed only through the usual buttons */
+  {
+    const RAW = 'https://raw.githubusercontent.com/Bettapro/mt7628-ecos-repeater/firmware/', B = 'LV-WR01M';
+    const admin = Object.assign({}, base, {admin_password_set: 1, version: '3.6.35', board: B});
+    const latest = {version: '3.6.36', images: {[B]: 1000000, HX7628_L2: 1000100}};
+    /* web: {file name: JSON object, blob size, HTTP status or 'down'} */
+    const gh = async (st, web, o) => {
+      let g; const asked = [];
+      /* the browser's own fetch, under the one of index.js: a header added there would be refused by GitHub */
+      const other = async (url, options) => {
+        assert(url.startsWith(RAW) && !(options.method && options.method !== 'GET') && options.credentials === 'omit' && !options.headers && !options.body, 'only a plain read of the firmware branch');
+        const n = url.slice(RAW.length), v = web[n]; asked.push(n);
+        assert(g.els['gh-check'].disabled, 'locked during the request');
+        if (v === 'down') throw new TypeError('Failed to fetch');
+        if (v === undefined || (typeof v === 'number' && v < 600)) return {ok: false, status: v || 404};
+        return {ok: true, status: 200, async json() { return v; }, async blob() { return {size: v, image: n}; }};
+      };
+      g = await fixture(st, Object.assign({web: other}, o)); g.asked = asked;
+      return g;
+    };
+    const look = g => g.els['gh-check'].listeners.click(), said = g => g.els['gh-msg'].textContent, name = 'eCos_LV-WR01M_3.6.36.img';
+    let g = await gh(admin, {'latest.json': latest, [name]: 1000000});
+    assert.deepStrictEqual(g.asked, [], 'opening the page asks GitHub nothing');
+    await look(g);
+    assert(said(g).includes('3.6.36 is available') && said(g).includes('runs 3.6.35') && !g.els['gh-get'].hidden && !g.els['gh-check'].disabled);
+    assert(g.els['gh-link'].href.endsWith('/releases/tag/v3.6.36') && !g.els['gh-notes'].hidden);
+    assert.deepStrictEqual(g.asked, ['latest.json'], 'the image is not downloaded before the button');
+    await g.els['gh-get'].listeners.click();
+    assert.deepStrictEqual(g.asked, ['latest.json', name], 'the image of this board'); assert(said(g).includes('is ready')); assert.strictEqual(g.posts().length, 0, 'nothing sent to the device by itself');
+    await g.els['fw-check'].listeners.click();
+    assert.strictEqual(g.posts()[0].url, '/firmware_apply.html?ACTION=check'); assert.strictEqual(g.posts()[0].options.body.firmware.image, name, 'the downloaded image is uploaded');
+    let q = ''; g.ctx.window.confirm = t => { q = t; return false; };
+    await g.els['fw-install'].listeners.click(); assert(q.startsWith('Install ' + name + ' to flash')); assert.strictEqual(g.posts().length, 1, 'install refused: nothing sent');
+    await g.els['fw-test'].listeners.click(); assert(q.startsWith('Run ' + name)); assert.strictEqual(g.posts().length, 1);
+    /* a file chosen afterwards is the one used */
+    g.els['fw-file'].files = [{name: 'x.img', size: 900000}]; g.els['fw-file'].listeners.change(); assert.strictEqual(said(g), '');
+    await g.els['fw-check'].listeners.click(); assert.strictEqual(g.posts()[1].options.body.firmware.name, 'x.img');
+    g.els['fw-file'].files = []; await g.els['fw-check'].listeners.click(); assert.strictEqual(g.posts().length, 2, 'the downloaded image was dropped');
+    /* same, older and newer versions: compared as numbers */
+    for (const [mine, theirs, offer] of [['3.6.36', '3.6.36', false], ['3.6.35', '3.6.32', false], ['3.6.9', '3.6.10', true], ['3.10.0', '3.9.9', false], ['3.6.35', '4.0.0', true]]) {
+      g = await gh(Object.assign({}, admin, {version: mine}), {'latest.json': Object.assign({}, latest, {version: theirs})}); await look(g);
+      assert.strictEqual(!g.els['gh-get'].hidden, offer, mine + ' -> ' + theirs); assert.strictEqual(said(g).startsWith('No new version'), !offer);
+    }
+    g = await gh(Object.assign({}, admin, {version: '3.6.36', ram_run: 1}), {'latest.json': latest}); await look(g);
+    assert(said(g).includes('running in RAM') && !g.els['gh-get'].hidden, 'tried in RAM: offered again to install it');
+    /* refused answers: nothing is offered */
+    for (const [web, st, text] of [
+      [{'latest.json': 'down'}, admin, 'Internet access'], [{}, admin, 'not published'], [{'latest.json': 500}, admin, 'HTTP 500'], [{'latest.json': 403}, admin, 'HTTP 403'], [{'latest.json': {version: '3.6.36<b>', images: {}}}, admin, 'unexpected answer'],
+      [{'latest.json': [null]}, admin, 'unexpected answer'], [{'latest.json': {version: '3.6.36', images: {HX7628_L2: 1000100}}}, admin, 'no image for this device'],
+      [{'latest.json': {version: '3.6.36', images: {[B]: 2000000}}}, admin, 'no image for this device'], [{'latest.json': latest}, Object.assign({}, admin, {board: undefined}), 'no image for this device']]) {
+      g = await gh(st, web); await look(g);
+      assert(said(g).startsWith('Not checked') && said(g).includes(text) && g.els['gh-msg'].className.includes('bad') && g.els['gh-get'].hidden && !g.els['gh-check'].disabled && !g.els['session-text'].textContent, text + ': ' + said(g));
+    }
+    /* a cut or failed download leaves nothing to install */
+    for (const [v, text] of [[999999, 'not complete'], ['down', 'Internet access'], [undefined, 'not published']]) {
+      g = await gh(admin, {'latest.json': latest, [name]: v}); await look(g); await g.els['gh-get'].listeners.click();
+      assert(said(g).startsWith('Not downloaded') && said(g).includes(text) && !g.els['gh-get'].disabled, text);
+      await g.els['fw-install'].listeners.click(); assert(g.els['fw-msg'].textContent.includes('Choose')); assert.strictEqual(g.posts().length, 0);
+    }
+  }
+  console.log('PASS: new version on GitHub (asked by button, right board, download checked, never installed by itself)');
 
   /* System actions need confirmation */
   f = await fixture(base, {confirm: false}); await f.els.factory.listeners.click(); assert.strictEqual(f.posts().length, 0);
