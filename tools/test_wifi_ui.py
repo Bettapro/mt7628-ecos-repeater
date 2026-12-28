@@ -3710,3 +3710,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-ld-tests-') as temp:
     for made, kept in (('target.ld', 'target.ld'), ('zload/zload.ld', 'zload/zload.ld'), ('init/start.S', 'init/start.S'), ('zload/load.S', 'zload/load.S')):
         assert (temp / made).read_bytes() == (router / kept).read_bytes(), f'arch/init_arch.sh would change {kept}'
 print('PASS: memory layout and its generator')
+
+# An IPv4 address as text takes up to 15 characters plus the terminator
+for rel in ('ipfilter/ip_def.c', 'ipfilter/urlfilter.c', 'cli/io_util.c'):
+    assert not re.search(r'\b(srcip|dstip|ipstr)\[15\]', source_of(rel)), f'{rel}: address buffer without room for the terminator'
+print('PASS: IPv4 text buffers hold the terminator')

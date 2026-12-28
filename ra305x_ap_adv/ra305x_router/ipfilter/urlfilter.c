@@ -458,7 +458,7 @@ match:
 	//diag_printf("URL filter match!! str:[%s]\n", url_en->url);
 #ifdef CONFIG_URLFLT_LOG
 	{
-		char srcip[15];
+		char srcip[16];
 		sip = ntohl(sip);
 		strcpy(srcip, inet_ntoa(*(struct in_addr *)&sip));
 		if((urlfil_dafault_action^1) == 1)

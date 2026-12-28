@@ -56,7 +56,7 @@ int getss(char *buf)
 
 char * long2ipstr(unsigned long ip)
 {
-static char ipstr[15];
+static char ipstr[16];
 
 #ifdef	BIG_ENDIAN
 	sprintf(ipstr,"%d.%d.%d.%d",ip>>24,(ip>>16)&0xff,(ip>>8)&0xff,ip&0xff);

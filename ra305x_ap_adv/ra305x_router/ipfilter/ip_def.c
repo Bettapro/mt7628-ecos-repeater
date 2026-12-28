@@ -86,8 +86,8 @@ void attacker_record(fr_info_t *fin)
 		{
 			if((ent->count)++ >= PORTSCAN_REC )
 			{
-				char srcip[15], dstip[15];
-				char block_msg[20];
+				char srcip[16], dstip[16];
+				char block_msg[40];
 				*block_msg='\0';
 				strcpy(srcip, inet_ntoa(*(struct in_addr *)&fin->fin_saddr));
 				strcpy(dstip, inet_ntoa(*(struct in_addr *)&fin->fin_daddr));
@@ -352,7 +352,7 @@ int ppsratecheck(struct rate_limit *rate)
 //------------------------------------------------------------------------------
 void security_log(fr_info_t *fin, char *typestr, int logclass)
 {
-	char srcip[15], dstip[15];
+	char srcip[16], dstip[16];
 	char *ptype;
 	
 	switch(fin->fin_p)
