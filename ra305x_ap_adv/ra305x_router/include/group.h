@@ -259,9 +259,14 @@ struct group_src {
 /* 1 if client i of src[s] is the entry to show for its MAC: over all the lists the latest
  * association wins (connected + age), then the least idle, then the first one */
 int group_clients_wins(const struct group_src *src, int n, int s, int i);
+/* 1 if mac is how a repeater with address node shows device to the node it is connected to
+ * (MAT "one MAC per client"): node's first 3 bytes with the local bit set, device's last 3.
+ * device == node: the repeater's own address. */
+int group_client_translated(const unsigned char mac[6], const unsigned char node[6], const unsigned char device[6]);
 
 /* The nodes of the group and their clients at one moment, for the web server.
- * node[0] is this node, the only one while the group is not active. A client appears once. */
+ * node[0] is this node, the only one while the group is not active. A client appears once;
+ * the translated address a repeater further down gives it is left out when its list is here. */
 #define GROUP_NODE_MAX	(1 + GROUP_CL_PEERS)
 struct group_node {
 	char name[33];			/* not sanitized, like SSID and client names: escape them */

@@ -1637,14 +1637,32 @@ $('cl-group').addEventListener('change', function () {
   try { localStorage.setItem('clGroup', clGroupOn ? '1' : '0'); } catch (e) {}
   clGroupShow();
 });
+/* mac is how a repeater with address node shows device upstream (one MAC per client): the
+ * node's first 3 bytes with the local bit, the device's last 3 (group_client_translated) */
+function clTranslated(mac, node, device) {
+  var b = parseInt(node.slice(0, 2), 16);
+  return (b & 2) === 0 && parseInt(mac.slice(0, 2), 16) === (b | 2) &&
+    mac.slice(2, 9) === node.slice(2, 9) && mac.slice(9) === device.slice(9);
+}
+/* a local client that is another device of the group, or one of its clients, translated */
+function clViaRepeater(g, mac) {
+  return g.nodes.some(function (n) {
+    var via = String(n.mac).toLowerCase();
+    return !n.self && n.state === 'ok' && (clTranslated(mac, via, via) || g.clients.some(function (d) {
+      return String(d.node).toLowerCase() === via && clTranslated(mac, via, d.mac.toLowerCase());
+    }));
+  });
+}
 /* The clients of the other devices. moved: those still in the local list (the driver keeps a
- * client that left for some minutes) that the group gives to another device */
+ * client that left for some minutes) that the group gives to another device, and those that
+ * are a repeater further down under a translated address */
 function clRemote(g, list) {
   var nodes = {}, here = {}, own = {}, seen = {}, out = {rows: [], moved: {}};
   if (!g) return out;
   g.nodes.forEach(function (n) { nodes[String(n.mac).toLowerCase()] = n; });
   list.forEach(function (c) { here[c.mac.toLowerCase()] = true; });
   g.clients.forEach(function (c) { if (c.self) own[c.mac.toLowerCase()] = true; });
+  Object.keys(here).forEach(function (mac) { if (clViaRepeater(g, mac)) out.moved[mac] = true; });
   g.clients.forEach(function (c) {
     var mac = c.mac.toLowerCase(), node = nodes[String(c.node).toLowerCase()] || {};
     if (c.self || own[mac] || seen[mac]) return;

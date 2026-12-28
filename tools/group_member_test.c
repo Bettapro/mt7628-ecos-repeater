@@ -200,6 +200,92 @@ static struct group_snapshot *snapshot(struct node *x, int active, long now, lon
 	return grp_cl_snapshot(&x->st, active ? x->peers : NULL, x->mac, "here", &x->list, now, up, !active);
 }
 
+/* node, client k of its list: mac */
+static void set_mac(struct node *x, int k, const unsigned char mac[6])
+{
+	memcpy(x->list.client[k].mac, mac, 6);
+}
+
+static int row(const struct group_snapshot *v, const unsigned char mac[6])
+{
+	int i, n = 0;
+
+	for (i = 0; i < v->n_clients; i++)
+		n += !memcmp(v->client[i].mac, mac, 6);
+	return n;
+}
+
+/* repeaters in a chain: "down" is connected to "up" and translates the addresses */
+static void client_chain(void)
+{
+	static struct node up, down;
+	static const unsigned char up_mac[6] = {0x00, 0x11, 0x22, 0x00, 0x00, 0x01};
+	static const unsigned char down_mac[6] = {0x00, 0x11, 0x22, 0x00, 0x00, 0x02};
+	static const unsigned char own[6] = {0x02, 0x11, 0x22, 0x00, 0x00, 0x02};	/* down's own address */
+	static const unsigned char phone[6] = {0x0a, 0x33, 0x44, 0xaa, 0xbb, 0xcc};	/* Wi-Fi client of down */
+	static const unsigned char phone_up[6] = {0x02, 0x11, 0x22, 0xaa, 0xbb, 0xcc};
+	static const unsigned char wired_up[6] = {0x02, 0x11, 0x22, 0x01, 0x02, 0x03};	/* wired on down */
+	static const unsigned char similar[6] = {0x02, 0x11, 0x22, 0xaa, 0xbb, 0xcd};	/* same prefix */
+	static const unsigned char tail[6] = {0x06, 0x55, 0x66, 0xaa, 0xbb, 0xcc};	/* same last 3 bytes */
+	struct group_snapshot *v;
+	long now = 1000;
+
+	/* only the exact address */
+	assert(group_client_translated(phone_up, down_mac, phone));
+	assert(group_client_translated(own, down_mac, down_mac));
+	assert(!group_client_translated(similar, down_mac, phone) && !group_client_translated(tail, down_mac, phone));
+	assert(!group_client_translated(down_mac, down_mac, down_mac));
+	assert(!group_client_translated(phone_up, down_mac, phone_up));
+	assert(!group_client_translated(own, own, own));	/* a node whose address is already local */
+
+	boot_node(&up, 1, 5);
+	boot_node(&down, 2, 1);
+	memcpy(up.mac, up_mac, 6);
+	memcpy(down.mac, down_mac, 6);
+	set_mac(&up, 0, own);
+	set_mac(&up, 1, phone_up);
+	set_mac(&up, 2, wired_up);
+	set_mac(&up, 3, similar);
+	set_mac(&up, 4, tail);
+	set_mac(&down, 0, phone);
+	knows(&up, &down, "down", now);
+	knows(&down, &up, "up", now);
+
+	/* the downstream node is known but its list is not here: every row stays */
+	v = snapshot(&up, 1, now, 100);
+	assert(v && v->n_nodes == 2 && v->n_clients == 5 && !v->complete);
+	group_snapshot_free(v);
+
+	send_list(&up, now);
+	receive(&down, &up, now);
+	send_list(&down, now);
+	receive(&up, &down, now);
+	send_list(&up, now);
+	receive(&down, &up, now);
+
+	/* seen from upstream: the phone once, on "down"; the wired client is in no list, so its
+	 * row cannot be told from a real one and stays */
+	v = snapshot(&up, 1, now, 100);
+	assert(v && v->complete && v->n_clients == 4);
+	assert(row(v, phone) == 1 && !row(v, phone_up) && !row(v, own));
+	assert(row(v, wired_up) == 1 && row(v, similar) == 1 && row(v, tail) == 1);
+	group_snapshot_free(v);
+	/* seen from downstream: the same */
+	v = snapshot(&down, 1, now, 100);
+	assert(v && v->complete && v->n_clients == 4 && row(v, phone) == 1 && !row(v, phone_up) && !row(v, own));
+	group_snapshot_free(v);
+	/* the group not active: the local list as it is */
+	v = snapshot(&up, 0, now, 100);
+	assert(v && v->n_clients == 5);
+	group_snapshot_free(v);
+	/* the list of "down" out of date: every row is back */
+	v = snapshot(&up, 1, now + GROUP_CL_AGE_S + 1, 100);
+	assert(v && !v->complete && v->n_clients == 5);
+	group_snapshot_free(v);
+	group_clients_clear(&up.st);
+	group_clients_clear(&down.st);
+}
+
 static void client_lists(void)
 {
 	static struct node a, b, old, stranger, filler;
@@ -363,5 +449,6 @@ int main(void)
 
 	puts("PASS: group command on the member (fetched when the controller names it, not for another member, a non-controller or twice)");
 	client_lists();
+	client_chain();
 	return 0;
 }

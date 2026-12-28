@@ -3539,6 +3539,24 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f = await fixture(member, Object.assign({}, o, {storage: {getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }}}));
     o.group = () => answer; await flip(f, true); await load(f);
     assert.strictEqual(rows(f).length, 3, 'works without storage');
+
+    /* repeaters in a chain: the translated rows of this device's list */
+    const nodeB = Object.assign(peer('repeater-b', 2, 'ok'), {mac: '00:11:22:00:00:02'});
+    const phone = '0a:33:44:aa:bb:cc';
+    const locals = ['02:11:22:00:00:02' /* repeater-b itself */, '02:11:22:AA:BB:CC' /* its client */,
+      '02:11:22:01:02:03' /* wired on it */, '02:11:22:aa:bb:cd' /* same prefix */, '06:55:66:aa:bb:cc' /* same end */];
+    const group = state => ({error: '', group: true, complete: true, nodes: [self, Object.assign({}, nodeB, {state})],
+      clients: [far(phone, nodeB.mac, {name: 'phone'})]});
+    const chain = {json: {'/clients.html': () => ({clients: locals.map(m => sta(m, {}))}), '/group_clients.html': () => chain.group()}, group: () => group('ok')};
+    f = await fixture(member, Object.assign({storage: mem({clGroup: '1'})}, chain)); await load(f);
+    assert.strictEqual(rows(f).length, 4);
+    assert(text(rows(f)[0]).includes('02:11:22:01:02:03') && text(rows(f)[1]).includes('02:11:22:aa:bb:cd') && text(rows(f)[2]).includes('06:55:66:aa:bb:cc'));
+    assert(text(rows(f)[3]).includes(phone) && text(rows(f)[3]).includes('on repeater-b'));
+    assert.strictEqual(f.els['h-clients'].textContent, 'Wi-Fi clients (3 here, 4 in the group)');
+    await flip(f, false);
+    assert.strictEqual(rows(f).length, 5, 'this device alone: the list as it is');
+    chain.group = () => group('stale'); await flip(f, true); await load(f);
+    assert.strictEqual(rows(f).length, 6, 'no recent list of the other device: nothing is hidden');
   }
   console.log('PASS: Whole group switch (hidden outside a group, off at first, remembered, remote rows, moved client, warnings, failed request)');
 

@@ -1390,6 +1390,33 @@ int group_clients_wins(const struct group_src *src, int n, int s, int i)
 	return 1;
 }
 
+int group_client_translated(const unsigned char mac[6], const unsigned char node[6], const unsigned char device[6])
+{
+	return mac[0] == (node[0] | 2) && mac[0] != node[0] && !memcmp(mac + 1, node + 1, 2)
+		&& !memcmp(mac + 3, device + 3, 3) && memcmp(mac, device, 6);
+}
+
+/* 1 if client i of src[s] is a repeater further down, or one of its clients, under its
+ * translated address: the node of another list explains it. Anything else stays. */
+static int grp_cl_translated(const struct group_src *src, const int *src_node, const struct group_node *node,
+			     int n, int s, int i)
+{
+	const unsigned char *mac = src[s].list->client[i].mac, *via;
+	int t, k;
+
+	for (t = 0; t < n; t++) {
+		if (t == s)
+			continue;
+		via = node[src_node[t]].mac;
+		if (group_client_translated(mac, via, via))
+			return 1;
+		for (k = 0; k < src[t].list->n; k++)
+			if (group_client_translated(mac, via, src[t].list->client[k].mac))
+				return 1;
+	}
+	return 0;
+}
+
 const char *group_peer_state(const struct group_announce *p, const unsigned char ctl_hash[16], const struct group_set *ctl_set)
 {
 	struct group_set acc, both;
@@ -2006,7 +2033,8 @@ static struct group_snapshot *grp_cl_snapshot(const struct group_cstate *st, str
 				const struct group_client *cl = &src[s].list->client[i];
 				struct group_view_client *o;
 
-				if (!group_clients_wins(src, n_src, s, i))
+				if (!group_clients_wins(src, n_src, s, i)
+				    || grp_cl_translated(src, src_node, node, n_src, s, i))
 					continue;
 				if (!v) {
 					count++;
