@@ -90,6 +90,7 @@ Publishing a version adds `_misc/notes/<version>.md` and one row here.
 | [3.6.30](3.6.30.md) | 26/12/2026 | 3.6.30: Wi-Fi clients of the whole group, read-only API tokens, QR code button in the header |
 | [3.6.31](3.6.31.md) | 26/12/2026 | 3.6.31: interfaces table on a phone, refresh on return to the Status tab |
 | [3.6.32](3.6.32.md) | 26/12/2026 | blocked Wi-Fi transmission, checks on received frames, watchdog during an install |
+| [3.6.33](3.6.33.md) | 28/12/2026 | group page, Wi-Fi stall data and recovery, a single log, mail removed |
 
 ## Sections not tied to a version
 
