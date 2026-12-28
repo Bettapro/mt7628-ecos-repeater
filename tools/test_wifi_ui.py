@@ -32,7 +32,7 @@ GROUPS = (
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
-    'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip',
+    'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -439,6 +439,22 @@ with tempfile.TemporaryDirectory(prefix='tomada-cfgsecret-tests-') as temp:
     run('cfg_secret', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/cli', '-o', str(binary), str(repo / 'tools/cfg_secret_test.c')], check=True)
     run('cfg_secret', [str(binary)], check=True)
 assert 'cfg_mask_secret_lines(' in (router / 'cli/cmd_wireless.c').read_text(errors='replace'), 'iwpriv show masks the keys and passphrases'
+
+# Wi-Fi driver net task mailbox (rt_ecos.h, rbus_main_end.c)
+driver = repo / 'ra305x_drivers/Jedi_7628/embedded'
+with tempfile.TemporaryDirectory(prefix='tomada-nettask-tests-') as temp:
+    header = (driver / 'include/os/rt_ecos.h').read_text(encoding='latin-1')
+    start = header.index('typedef void (*PNETFUNC)')
+    declarations = header[start:header.index('#define RTMP_OS_TASKLET_SCHE', start)]
+    source = (driver / 'os/ecos/rbus_main_end.c').read_text(encoding='latin-1')
+    counter = re.search(r'^volatile unsigned int rt_net_task_drops = 0;\n', source, re.M).group(0)
+    start = source.rindex('static void rt_ecos_deliver(')
+    deliver = source[start:source.index('#endif //#endif MT7628', start)]
+    cfile = Path(temp) / 'net_task_test.c'
+    binary = Path(temp) / 'net_task_test'
+    cfile.write_text((repo / 'tools/net_task_test.c').read_text().replace('/* IMPLEMENTATION */', declarations + counter + deliver))
+    run('net_task', ['gcc', '-m32', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('net_task', [str(binary)], check=True)
 
 # Wrong Wi-Fi password reports (init/wpa_fail.c)
 with tempfile.TemporaryDirectory(prefix='tomada-wpafail-tests-') as temp:

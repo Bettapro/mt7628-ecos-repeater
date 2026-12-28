@@ -6440,6 +6440,7 @@ INT show_mboxinfo_proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 	item=cyg_mbox_peek_itemqueue(pOSCookie->nettask_handle);
 
 	diag_printf("***mbox size:%d,count:%d\n",size,count);
+	diag_printf("***mbox add failed:%u\n",rt_net_task_drops);
 	for(i=0;i<count;i++)
 	{	
 		pNetTask = (PRTMP_NET_TASK_STRUCT)(*item);

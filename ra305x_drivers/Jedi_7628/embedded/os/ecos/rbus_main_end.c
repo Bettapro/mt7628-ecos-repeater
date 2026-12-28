@@ -781,6 +781,8 @@ static void rt_ecos_deliver(struct eth_drv_sc *sc)
 
 #else
 
+volatile unsigned int rt_net_task_drops = 0;
+
 static void rt_ecos_deliver(struct eth_drv_sc *sc)
 {
 	POS_COOKIE			    pOSCookie = NULL;    
@@ -804,6 +806,9 @@ static void rt_ecos_deliver(struct eth_drv_sc *sc)
         /* Note: here must call cyg_mbox_tryget, not cyg_mbox_get */
 		RTMP_INT_LOCK(&pAd->irq_lock, flags);
 		pNetTask = (PRTMP_NET_TASK_STRUCT) cyg_mbox_tryget(pOSCookie->nettask_handle);
+		/* Not pending before it runs: a request made meanwhile queues it again */
+		if (pNetTask != NULL && pNetTask->taskStatus == RTMP_NET_TASK_PENDING)
+			pNetTask->taskStatus = RTMP_NET_TASK_INITED;
 		RTMP_INT_UNLOCK(&pAd->irq_lock, flags);
 		
 		if (pNetTask == NULL)

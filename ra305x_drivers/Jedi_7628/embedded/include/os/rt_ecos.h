@@ -675,20 +675,27 @@ extern volatile UINT32 nettask_schedule;
 					
 #else 
 
-extern void spl_debug(void);
-#define tasklet_hi_schedule(_pTask)					                        						\
-	do{																		                        \
-		cyg_bool_t _retVal = 0;											                        \
-		POS_COOKIE pOSCookie = (POS_COOKIE) ((PRTMP_ADAPTER) ((_pTask)->data))->OS_Cookie;             \
-        if (pOSCookie->nettask_handle != 0)                                                      \
-    		_retVal = cyg_mbox_tryput(pOSCookie->nettask_handle, (void*) (_pTask));                    \
-		else 																                        \
-        	DBGPRINT_ERR(("NetTask(%s) nettask_handle is null!\n", (char *)((_pTask)->taskName)));	\
-		if (_retVal == 1)												                        \
-			(_pTask)->taskStatus = RTMP_NET_TASK_PENDING;					                        \
-		else																                        \
-        {DBGPRINT_ERR(("NetTask(%s) add failed!\n", (char *)((_pTask)->taskName)));	\
-        spl_debug();}\
+/* Additions to the net task mailbox that failed */
+extern volatile unsigned int rt_net_task_drops;
+
+/* One mailbox entry per pending task. Called from the ISR too: no printing here */
+#define tasklet_hi_schedule(_pTask)																\
+	do{																							\
+		cyg_uint32 _irq;																		\
+		HAL_DISABLE_INTERRUPTS(_irq);															\
+		HAL_REORDER_BARRIER();																	\
+		if ((_pTask)->taskStatus != RTMP_NET_TASK_PENDING) {									\
+			POS_COOKIE _cookie = (POS_COOKIE) ((PRTMP_ADAPTER) ((_pTask)->data))->OS_Cookie;	\
+			RTMP_NET_TASK_STATUS _old = (_pTask)->taskStatus;									\
+			(_pTask)->taskStatus = RTMP_NET_TASK_PENDING;										\
+			if (_cookie->nettask_handle == 0 ||													\
+				!cyg_mbox_tryput(_cookie->nettask_handle, (void*) (_pTask))) {					\
+				(_pTask)->taskStatus = _old;													\
+				rt_net_task_drops++;															\
+			}																					\
+		}																						\
+		HAL_REORDER_BARRIER();																	\
+		HAL_RESTORE_INTERRUPTS(_irq);															\
 	}while(0)
 	
 #endif		//ECOS_NETTASK_SCHDULE_NEW
