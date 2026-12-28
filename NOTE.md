@@ -97,7 +97,7 @@ Available U-Boot commands: no `cp.b`; `cp` accepts only the basic form. Default 
 ## New firmware running
 
 - The decompressor prints `ZzOK`, eCos starts, `flash: GD25Q16C`.
-- Without DHCP, the rescue IP **192.168.11.1** is used at once by default (`SYS_RESCUE_WAIT`, see README) (PC: 192.168.11.100/24 on the USB adapter "Ethernet 4").
+- Without DHCP, the rescue IP **192.168.11.1** is used at once by default (`SYS_RESCUE_WAIT`) (PC: 192.168.11.100/24 on the USB adapter "Ethernet 4").
 - Web UI working (verified by the user), telnet port 23. Factory defaults: no admin password, open Wi-Fi (see README); the passwords set at first setup are not written here.
 - On first boot it rewrote the configuration (`CFG_save`, SSID `WiFi-Repeater-00E020xxxxxx`).
 - `ramboot flash-info`: boot/env CRC (`9014cbea`) and calibration CRC (`33098bff`) identical to the backup.
@@ -128,9 +128,7 @@ curl.exe -u admin -H "Expect:" -F "firmware=@eCos_LV-WR01M_X.Y.Z.img" "http://<d
 
 ## Recovery
 
-- New firmware installed but unwanted: `ramboot install <IP-PC> stock.img CONFIRM-FLASH` (the original image from the backup passes validation).
-- Firmware in flash that does not boot: U-Boot stays intact → boot the new firmware from RAM (procedure above), then `ramboot install` the original.
-- Last resort: external SPI programmer with `backup/flash_full.bin`.
+See [HOW_TO_INSTALL.md](HOW_TO_INSTALL.md#going-back-to-the-original-firmware), "Going back to the original firmware".
 
 ## Lessons learned
 
@@ -210,7 +208,7 @@ The backlog was closed on 26/12/2026 by the owner's decision. What follows was *
 
 ## Open items (backlog)
 
-One open on 26/12/2026: BG146 (group clients on the wrong node in a chain with MAT); see "Not verified" above. New items go in [`_misc/backlog/`](_misc/backlog/README.md): one file per item (`<ID>.md`), index in `README.md`.
+One file per item (`<ID>.md`) in [`_misc/backlog/`](_misc/backlog/README.md), which has the index and the state of each one.
 
 ## Folder structure
 

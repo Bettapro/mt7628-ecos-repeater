@@ -97,7 +97,7 @@ python _misc/tools/ramtest2.py _misc/release/eCos_LV-WR01M_<version>.img 192.168
 When the script prints `Power cycle the repeater...`, unplug the power and plug it back in.
 The script enters the U-Boot CLI by itself, loads the image at `0x804FFFC0` and starts it with `go 0x80500000`.
 
-Why not menu option 1 or `bootm`: when starting from RAM, this U-Boot **does not copy** the image to its run address and jumps into stale data. The firmware hangs without any message.
+Do not use menu option 1 or `bootm` to start from RAM: the firmware hangs without any message (why: [NOTE.md](NOTE.md#booting-from-ram-via-u-boot-without-touching-the-flash)).
 
 Expected result in `_misc/build/ramtest.log`:
 

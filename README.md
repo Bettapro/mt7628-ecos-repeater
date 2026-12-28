@@ -1,141 +1,116 @@
 # mt7628-ecos-repeater
 
-Alternative eCos firmware for a generic MT7628KN Wi-Fi plug repeater
-(board HX7628_L2, 8 MB RAM, 2 MB SPI flash, U-Boot 1.1.3 with menu 1-9).
-Based on the MediaTek/Ralink eCos SDK published as `icplus/mtk7628_eCos`.
+Alternative firmware for small MT7628KN Wi-Fi plug repeaters with 8 MB of RAM and 2 MB of flash, based on eCos.
+It is for people who own one of the [supported boards](#supported-boards) and can use a serial adapter.
+It replaces the vendor firmware with a light web page, several Wi-Fi networks, diagnostics, a VPN client and firmware updates that can be tried in RAM first.
 
-## What changed from the SDK
-- Builds on a current Ubuntu runner (GitHub Actions, see `.github/workflows/build.yml`).
-- Console at 57600 baud, correct UART TX address for MT7628.
-- Telnet CLI (port 23) accepts LF, CR, CR+LF and CR+NUL as Enter.
-- LAN uses DHCP in AP / repeater modes; DHCP retries until a lease arrives.
-- **Rescue address**: `192.168.11.1/24` is added to the LAN unless a NAT network
-  already uses its range (then another free address is used, or none: see the
-  log). If no DHCP lease arrives it becomes the primary address at once (default;
-  `SYS_RESCUE_WAIT` can set 30 s, 2 min or never), so a PC with a static
-  `192.168.11.x` on the cable can reach the device.
-- **Reset button** (GPIO45, active low): short press reboots; hold 5 s or more and
-  release restores factory defaults *and saves them to flash*.
-- Factory defaults: Ethernet router mode, open network `Extender-<Wi-Fi MAC>` at
-  `192.168.11.1/24` with DHCP server, no admin password, Telnet off.
-- English web UI for AP / repeater setup, `/llms.txt`.
-- `ramboot` CLI command: download a uImage by TFTP and boot it from RAM, or
-  install it to the firmware partition only (`ramboot install <tftp-ip> <file> CONFIRM-FLASH`).
-  U-Boot, its environment, the config sector and the Wi-Fi calibration are never touched.
-- Hardware watchdog kept alive; a test image that hangs falls back to the flash image.
+> **Warning.** No warranty. Flashing can leave the device unusable.
+> Make a full flash backup first and try the image in RAM before installing it.
 
-## LV-WR01M support and improvements (since version 3.2.0)
+![Status page](_misc/images/status.png)
 
-Developed and tested on an **LV-WR01M-V1.1** repeater (MT7628KN, 8 MB RAM,
-GigaDevice GD25Q16C 2 MB flash, reset button on GPIO38). The original HX7628_L2
-board is still supported: `BOARD_LV_WR01M` in `include/board_profile.h`
-(1 = LV-WR01M, 0 = HX7628_L2). Version numbers start at 3.2.0 (3.1.0.0 was this
-repository); `SYS_INTERNEL_VER_STR` in `include/version.h`.
+## Features
 
-### Hardware
-- GD25Q16C in the SPI flash table (the probe fell back to a 4 MB part and
-  `ramboot install` refused the geometry).
-- Reset button on GPIO38 for the LV-WR01M; fixed operator precedence in
-  `~0x1<<n`, which cleared GPIO direction bits 0-13 instead of one bit.
+**Wi-Fi repeater and uplink**
+- Internet from the Ethernet cable or from a Wi-Fi network (repeater).
+- One MAC address or one per client towards the main router; optional pinning to one access point.
+- Network scan, signal quality with history, uplink watchdog.
+- Channel, channel width, transmit power, radio standard, region and channel occupancy.
 
-### Stability
-- **Thread stacks**: driver DSRs run on the interrupted thread's stack (no
-  separate interrupt stack), and under load the 3 KB `sched` stack overflowed
-  into its own thread object (`Except 2: TLBL`, then a watchdog reset).
-  `sched`, `syslog` and `cpuload` 8 KB; DHCP client and network threads 6 KB;
-  watchdog thread 4 KB.
-- **Corrupted TCP data over Wi-Fi** (`os/ecos/rbus_main_end.c`): the driver
-  wrote the Ethernet/IP/TCP headers into the free space in front of the data,
-  inside a cluster shared with the socket send buffer, overwriting earlier
-  unacknowledged data; pages, the log and the settings file sometimes arrived
-  with pieces of headers in them. Shared clusters are now copied (`M_WRITABLE`).
-- **Thread watchdog**: `httpd`, `mon`, `sched` and the network alarm thread
-  report liveness; if one is silent for 300 s the hardware watchdog is no longer
-  fed and the device restarts.
-- **Uplink watchdog**: restart after N minutes without the main router
-  (default 10, at most once an hour).
-- **Configuration backup copy** in the last flash sector, used at boot when the
-  main copy is missing or has a bad checksum.
-- Resource warnings (memory, stacks, network buffers) as events and log lines;
-  SNTP with fallback servers and retries; larger `CFG_get_str` buffers (it copies
-  without a length limit).
+**Networks and clients**
+- Up to 7 Wi-Fi networks, each bridged to the main network or with its own address range (NAT).
+- Per network: hidden, client isolation, on/off; for extra networks also schedule, VLAN and reach.
+- Known devices: names, fixed addresses, allow or block.
+- Minimum signal and speed limit per client.
+- Port forwarding, static routes, traffic rules between networks.
+- Wi-Fi QR code.
 
-### Wi-Fi uplink
-- **One MAC address towards the main router** (Network > Internet > Advanced,
-  `UPLINK_MAT=1`): the driver's MAT (MAC address translation, like relayd on
-  OpenWrt) instead of MAC repeater, so the main router sees one station and runs
-  one group key exchange. With MAC repeater the MT7628 can fail the main link's
-  group key rekey after a client reconnects (reason 16 every rekey interval).
-  The DHCP broadcast flag is forced again in MAT mode, so clients still get their
-  address from the main router.
-- Uplink drop reasons and group key exchanges in the log; PMK dumps removed;
-  repetitive per-connection driver messages moved to TRACE.
+**Group of repeaters**
+- One repeater shares its settings with the others.
+- State of every node on one page, with identify, sync and restart.
 
-### Network and security
-- Fixed device address in bridged mode, with DNS loaded from the saved
-  settings; configurable rescue address (`SYS_RESCUE_IP`), used as the
-  device's address at once when no DHCP lease arrives (or after 30 s, 2 min,
-  or never: `SYS_RESCUE_WAIT`); the original firmware had no address at all for
-  the first 2 minutes.
-- DHCP reservations (MAC to address, up to 16) for this device's DHCP servers:
-  the main one (router and gateway modes, as static leases) and the NAT
-  networks' one (`dhcps_net.c`).
-- Traceroute from the page, one row per hop (`icmp_trace_hop()` in `lib/ping.c`).
-- Interface counters: frames forwarded by the bridge are now counted as
-  received (only frames for the device itself were); 64-bit totals that do not
-  wrap at 4 GB, with a reset button.
-- On/off switch for every Wi-Fi network: 2-7 stop broadcasting, network 1
-  (needed by the Wi-Fi uplink) becomes hidden and closed; all off = Wi-Fi uplink
-  to Ethernet port only.
-- Wi-Fi region, time zone with automatic EU summer time, Telnet off switch,
-  scheduled daily restart.
-- Login rate limiting (web and Telnet), CSRF check on POST, settings no longer
-  changed by `CMD=` on a GET, passwords not printed to the log.
-- Wi-Fi clients: minimum signal, speed limit per client (download/upload),
-  disconnect and block, each with the matching 802.11 reason code (weak
-  signal 34, disconnect and block 2; the driver sent 3, 8 and 37); radio standards b/g/n, g/n or n with matching basic
-  rates, protection and guard interval.
+**Stability and diagnostics**
+- Hardware and software watchdogs, scheduled restart, backup copy of the settings.
+- CPU, memory, network buffers, traffic counters and one hour of traffic history.
+- Recent events, log download, remote syslog, ping and traceroute.
 
-### Web page
-- Redesigned page (Status, Network, VPN, System) with a wider desktop layout and
-  phone layout.
-- Status: connection to the main router (signal quality and one-hour signal
-  history kept on the device), overview of the active options, device (CPU,
-  memory, network buffers, connections, stack use, firmware space,
-  interface traffic), Wi-Fi clients (name and IP from DHCP, ARP, mDNS and
-  NetBIOS; rates and PHY both ways), recent events.
-- **Traffic history** (last hour) for interfaces and for clients, recorded by
-  the page at every refresh and kept in the browser (the device stores nothing):
-  All/download/upload, all items (clients stacked) or one item (two lines).
-- Logging options: quiet serial console after N minutes, Wi-Fi driver message
-  level, 32 KB log ring, remote syslog.
-- Largest page served raised to 192 KB (`init/config_options.c`); the build
-  stops if a page is larger (build script that comes with the patches).
+**Security**
+- Admin password, limit on repeated login attempts, protection against cross-site requests.
+- Telnet is off until a password and WPA2 are set, and can be turned off.
+- Read-only access tokens for other programs (for example Home Assistant).
 
-### Firmware update over HTTP
-`/firmware_apply.html?ACTION=check|test|install` also works when the page does
-not load. With curl, disable `Expect: 100-continue`, which this web server does
-not answer (otherwise curl fails with error 26):
+**VPN**
+- WireGuard client (one server), also carried over HTTPS for networks that block UDP. The page is reachable through the tunnel.
 
-    curl -u admin -H "Expect:" -F "firmware=@image.img" "http://<device>/firmware_apply.html?ACTION=test"
+**Updates and maintenance**
+- Firmware check, "Test in RAM" and install from the page or over HTTP.
+- Settings backup and restore, startup script, configurable LEDs and buttons.
 
-`test` runs the image in RAM (a restart returns to the installed firmware);
-`install` writes only the firmware partition. Always test before installing.
+**Web page**
+- Served by the device, works on desktop and phone, needs no Internet connection.
+- HTTP API described by the device itself at `/llms.txt`.
 
-### Build fixes
-- Build time stored as real UNIX time (the Makefile added 8 hours).
-- Build on a pinned upstream commit; repository tests are blocking.
+## Screenshots
 
-## Build
-Push to any branch; the artifact `firmware` holds `eCos_runner.img` (uImage, load/entry 0x80500000).
+| Network | Group |
+|---|---|
+| ![Network tab](_misc/images/network.png) | ![Group tab](_misc/images/group.png) |
+| **Maintenance** | **VPN** |
+| ![Maintenance tab](_misc/images/maintenance.png) | ![VPN tab](_misc/images/vpn.png) |
+| **System** | **Phone** |
+| ![System tab](_misc/images/system.png) | <img src="_misc/images/phone.png" alt="Page on a phone" width="260"> |
 
-## Test without flashing
-From a running build: `python3 tools/ramboot_client.py <device-ip> <tftp-ip> eCos_runner.img --boot`.
-Always test in RAM before installing.
+Screenshots use made-up data.
 
-## Default credentials
-None: after a factory reset the web page has no password and the Wi-Fi network is
-open. Set an admin password (user `admin`) and a Wi-Fi password at once. Telnet
-stays closed until both are set.
+## Supported boards
 
-No warranty. Keep a full flash backup before installing anything.
+| Board | SoC, RAM, flash | Reset button | Status |
+|---|---|---|---|
+| LV-WR01M-V1.1 (silkscreen on the board) | MT7628KN, 8 MB, 2 MB | GPIO38 | Developed and tested on this board |
+| HX7628_L2 (board of the original project) | MT7628KN, 8 MB, 2 MB | GPIO45 | Builds; not tested on the board with these versions |
+
+A short press of the reset button restarts the device; holding it for 5 seconds or more, then releasing it, restores the factory defaults.
+
+**Which board do I have?** The LV-WR01M checks (board marking, chips, U-Boot boot log) are in step 2 of [HOW_TO_INSTALL.md](HOW_TO_INSTALL.md#2-check-that-the-device-is-identical). If anything differs, do not install.
+
+**Another MT7628KN board with 8 MB of RAM and 2 MB of flash** may need changes and is not promised to work. At least:
+- the reset button GPIO in [`board_profile.h`](ra305x_ap_adv/ra305x_router/include/board_profile.h) (`BOARD_LV_WR01M`: 1 = LV-WR01M, 0 = HX7628_L2);
+- a flash chip that the SPI driver recognises;
+- LED and button pins (these can be set from the page).
+
+If you tried a board, please open an issue with: board marking, SoC, flash chip, U-Boot version and boot log, reset button GPIO, and what worked. Remove MAC addresses and network names from logs.
+
+## Getting started
+
+1. Download the image for your board and `SHA256SUMS.txt` from the [releases](https://github.com/Bettapro/mt7628-ecos-repeater/releases).
+2. Follow [HOW_TO_INSTALL.md](HOW_TO_INSTALL.md): hash check, board check, flash backup, test in RAM, install, way back.
+3. First access after a factory reset: join the open network `Extender-<MAC>` and open `http://192.168.11.1/`. There is no password: **set the admin and Wi-Fi passwords at once.**
+
+## Limits
+
+- 2.4 GHz only. 8 MB of RAM limits what fits and how many buffers are free under load.
+- Uplink and networks: open or WPA2 (the uplink also accepts WPA/WPA2 mixed). WPA3 and enterprise authentication are not supported.
+- Known open problems include a Wi-Fi transmit stall seen at some cold starts, and extra client entries with chained repeaters. See the [backlog](_misc/backlog/README.md).
+- Several functions were never tried on a device or for long periods. See ["Not verified"](NOTE.md#not-verified) and the notes of each version.
+
+## Building
+
+Releases and pushes are built by GitHub Actions for both boards (see [`.github/workflows/`](.github/workflows)).
+For a local Docker build, see [NOTE.md](NOTE.md#build-_misctoolsbuildsh).
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [HOW_TO_INSTALL.md](HOW_TO_INSTALL.md) | Installation and going back to the original firmware |
+| [NOTE.md](NOTE.md) | Hardware, flash layout, build, test in RAM, lessons learned, not verified |
+| [Version notes](_misc/notes/README.md) | History of every version |
+| [Backlog](_misc/backlog/README.md) | Open items |
+| [Changes from the SDK](_misc/notes/changes-from-sdk.md) | Low-level changes made by the original project and early versions |
+
+## Origin and credits
+
+- Based on [eloirotava/mt7628-ecos-repeater](https://github.com/eloirotava/mt7628-ecos-repeater) (archived), at commit `3e0ff01`.
+- That project is based on the MediaTek/Ralink eCos SDK published as `icplus/mtk7628_eCos`.
+
+There is no licence file in this repository; see the notices in the source files.

@@ -6,6 +6,8 @@ The current material (hardware, flash layout, procedures, lessons learned) stays
 
 Publishing a version adds `_misc/notes/<version>.md` and one row here.
 
+Not a version: [changes-from-sdk.md](changes-from-sdk.md), low-level changes not described elsewhere.
+
 ## Versions
 
 | Version | Date | Title |
