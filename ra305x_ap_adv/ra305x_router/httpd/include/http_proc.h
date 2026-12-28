@@ -111,7 +111,6 @@ typedef struct http_req_t{
 	char* origin;		/* Origin header ("" if missing): CSRF check on POST */
 	int xhr;		/* 1 with X-Requested-With: request from the page, 401 without the browser dialog */
 	char* settings_rev;	/* X-Settings-Rev header of the page, NULL without it */
-	int accept_gzip;	/* 1 if Accept-Encoding allows gzip: WEBP_GZIP copies are sent as stored */
 	char* remoteuser;
 	usockaddr client_addr;
 	http_upload_content *content;
@@ -158,8 +157,8 @@ typedef struct{
 #define NO_AUTH				0x0002
 #define CACHE				0x0004
 #define	WEBP_LOCKED			0x0008
-/* gzip copy of the entry just before it (same path, GZIP list in web.cfg): sent as it
- * is stored, with Content-Encoding: gzip, to clients that accept it; never decompressed */
+/* stored as gzip (GZIP list in web.cfg): sent as it is, with Content-Encoding: gzip,
+ * whatever the client accepts; never decompressed here */
 #define	WEBP_GZIP			0x0010
 
 typedef struct{

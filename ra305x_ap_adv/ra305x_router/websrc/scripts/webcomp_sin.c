@@ -242,7 +242,7 @@ static int compile( char *infile, char *prefix, char *outdir, char *indexfile, c
 	int				do_cgi=0;
 	int				inline_c = 0;	/* the page has <% %> code */
 	char			flag[255], *g;
-	int				gzip_copy = 0;
+	int				gzip_page = 0;
 	
 	
 		/* open source file to read */
@@ -526,15 +526,32 @@ bad:
 				fprintf(stderr, "Can't open indexfile: %s\n", indexfile);
 			return -1;
 			}
-			/* GZIP (web.cfg, "|GZIP" from webcomp.sh): not a flag of the page itself, it
-			 * asks for a second entry with a gzip copy (WEBP_GZIP, written below) */
+			/* GZIP (web.cfg, "|GZIP" from webcomp.sh): the page is stored as gzip instead of
+			 * LZMA (WEBP_GZIP in place of WEBP_COMPRESS/WEBP_NORMAL). httpd sends it as it is
+			 * stored (Content-Encoding: gzip): only for a page without inline C or cgi
+			 * function, whose content is the same at every request. */
 			snprintf(flag, sizeof(flag), "%s", pflag);
 			while ((g = strstr(flag, "|GZIP")) != NULL) {
 				memmove(g, g + 5, strlen(g + 5) + 1);
-				gzip_copy = 1;
+				gzip_page = 1;
 			}
 			pflag = flag;
-			if (strstr(pflag, "WEBP_COMPRESS") != NULL)	// compression
+			if (gzip_page)
+			{
+				char rest[255];
+
+				if (inline_c || do_cgi || nsection != 1)
+				{
+					fprintf(stderr, "ERROR: %s is in the GZIP list but is not static (<%% %%> code or DO_CGI)\n", infile);
+					fclose(idxfp);
+					return -1;
+				}
+				g = strchr(flag, '|');
+				strcpy(rest, g ? g : "");
+				snprintf(flag, sizeof(flag), "WEBP_GZIP%s", rest);
+				sprintf(cmdstr, "gzip -9 -n -c %s/web_%s.dbg > %s/web_%s.bin", outdir, basic_name, outdir, basic_name);
+			}
+			else if (strstr(pflag, "WEBP_COMPRESS") != NULL)	// compression
 			{
 				sprintf(cmdstr, "../../../tools/bin/lzma e %s/web_%s.dbg %s/web_%s.bin -d16", outdir, basic_name, outdir, basic_name);
 				//sprintf(cmdstr, "gzip -c %s/web_%s.dbg > %s/web_%s.bin", outdir, basic_name, outdir, basic_name);
@@ -543,7 +560,12 @@ bad:
 			{
 				sprintf(cmdstr, "cp %s/web_%s.dbg %s/web_%s.bin", outdir, basic_name, outdir, basic_name);
 			}
-			system(cmdstr);
+			if (system(cmdstr) != 0 && gzip_page)
+			{
+				fprintf(stderr, "ERROR: gzip of %s failed\n", infile);
+				fclose(idxfp);
+				return -1;
+			}
 
 			sprintf(cmdstr, "cat %s/web_%s.bin >> ../webdata.bin", outdir, basic_name);
 			system(cmdstr);
@@ -564,41 +586,6 @@ bad:
 			{
 				fprintf(idxfp, "{ \"%s\", web_%s, %d, %s, (void *)0, NULL, 0 },\n",
 						inputf, basic_name, size, pflag);
-			}
-
-			/* gzip copy, right after the entry above (httpd finds it as the next entry
-			 * with the same path) and after its data in webdata.bin. httpd sends it as
-			 * it is stored (Content-Encoding: gzip): only for a page without inline C
-			 * or cgi function, whose content is the same at every request. */
-			if (gzip_copy)
-			{
-				if (inline_c || do_cgi || nsection != 1)
-				{
-					fprintf(stderr, "ERROR: %s is in the GZIP list but is not static (<%% %%> code or DO_CGI)\n", infile);
-					fclose(idxfp);
-					return -1;
-				}
-				sprintf(cmdstr, "gzip -9 -n -c %s/web_%s.dbg > %s/web_%s.gz", outdir, basic_name, outdir, basic_name);
-				if (system(cmdstr) != 0)
-				{
-					fprintf(stderr, "ERROR: gzip of %s failed\n", infile);
-					fclose(idxfp);
-					return -1;
-				}
-				sprintf(cmdstr, "cat %s/web_%s.gz >> ../webdata.bin", outdir, basic_name);
-				system(cmdstr);
-				sprintf(cmdstr, "%s/web_%s.gz", outdir, basic_name);
-				if (rc=stat(cmdstr, &st))
-				{
-					printf("stat err =%d, %s\n", rc,strerror(rc));
-					fclose(idxfp);
-					return -1;
-				}
-				/* same flags, with WEBP_GZIP in place of WEBP_COMPRESS/WEBP_NORMAL */
-				g = strchr(pflag, '|');
-				fprintf(idxfp, "{ \"%s\", web_%s, %d, WEBP_GZIP%s, (void *)0, NULL, 0 },\n",
-						inputf, basic_name, (int)st.st_size, g ? g : "");
-				printf("gzip copy of %s: %d bytes\n", inputf, (int)st.st_size);
 			}
 
 			fclose(idxfp);

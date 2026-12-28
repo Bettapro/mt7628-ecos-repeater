@@ -113,7 +113,6 @@ static int match_one( const char *pattern, int patternlen,
 static int add_to_buf( char **bufP, int *bufsizeP, int *buflenP,
 			char *str, int len );
 static webpage_entry *file_lookup( char *filename, int quiet );
-static webpage_entry *file_gzip_twin( webpage_entry *entry );
 static void send_err_code( http_req *req, int err_code );
 //void process_multipart(http_req *req);
 
@@ -1102,43 +1101,6 @@ static int httpd_post_check(http_req *req)
 	return 0;
 }
 
-/* 1 if an Accept-Encoding value allows gzip ("gzip" or "x-gzip", not with q=0) */
-static int http_accepts_gzip(const char *v)
-{
-	const char *p = v, *e, *q;
-	size_t n;
-
-	while (*p) {
-		p += strspn(p, " \t,");
-		n = strcspn(p, " \t;,");
-		e = p + strcspn(p, ",");
-
-		if ((n == 4 && !strncasecmp(p, "gzip", 4)) ||
-		    (n == 6 && !strncasecmp(p, "x-gzip", 6))) {
-			for (q = p + n; q < e; q++) {
-				if ((*q == 'q' || *q == 'Q') && q[1] == '=') {
-					q += 2;
-
-					if (*q == '0') {
-						q += strspn(q, "0.");
-
-						if (q >= e || *q == ' ' || *q == '\t' || *q == ';')
-							return 0;	/* q=0: not acceptable */
-					}
-
-					break;
-				}
-			}
-
-			return 1;
-		}
-
-		p = e;
-	}
-
-	return 0;
-}
-
 static void handle_request(struct httpmsg *msg)
 {
 	char *method_str;
@@ -1275,8 +1237,6 @@ static void handle_request(struct httpmsg *msg)
 			cp = &line[15];
 			cp += strspn(cp, " \t");
 			req->settings_rev = cp;
-		} else if (strncasecmp(line, "Accept-Encoding:", 16) == 0) {
-			req->accept_gzip = http_accepts_gzip(&line[16]);
 		} else if (strncasecmp(line, "User-Agent:", 11) == 0) {
 			cp = &line[11];
 			cp += strspn(cp, " \t");
@@ -1485,7 +1445,6 @@ static void request_init(http_req *req)
 	req->origin = "";
 	req->xhr = 0;
 	req->settings_rev = NULL;
-	req->accept_gzip = 0;
 
 	req->content = NULL;
 	//req->content_size = 0;
@@ -1569,7 +1528,7 @@ static void do_file(http_req *req)
 	char fixed_type[255];
 	char extra[100];
 	char *type;
-	webpage_entry *fileptr, *gz;
+	webpage_entry *fileptr;
 	int last_mod = time_pages_created;
 	char *new_file = NULL;
 	int	err_code = HTTP_REQUEST_OK;
@@ -1667,17 +1626,7 @@ static void do_file(http_req *req)
 		if (!strcmp(req->file, "log.html") || !strcmp(req->file, "config_backup.html"))
 			snprintf(fixed_type, sizeof(fixed_type), "text/plain; charset=utf-8");
 
-		/* GZIP (web.cfg): a gzip copy of the page is stored right after it; the
-		 * answer depends on Accept-Encoding, so every answer for it says so (Vary) */
-		gz = file_gzip_twin(fileptr);
-		/* snprintf here is diag_snprintf, which writes the terminating NUL only after a
-		 * character: with nothing to write (no CACHE, no gzip copy) extra would keep stack
-		 * garbage and go out as a bogus header line */
-		extra[0] = '\0';
-		snprintf(extra, sizeof(extra), "%s%s%s",
-			 (fileptr->flag & CACHE) ? "Cache-Control: no-cache" : "",
-			 ((fileptr->flag & CACHE) && gz) ? "\r\n" : "",
-			 gz ? "Vary: Accept-Encoding" : "");
+		strcpy(extra, (fileptr->flag & CACHE) ? "Cache-Control: no-cache" : "");
 
 		/* a saved Wi-Fi password in the answer: the browser must not store it */
 		if (!strcmp(req->file, "wifi_key.html"))
@@ -1716,18 +1665,18 @@ static void do_file(http_req *req)
 
 #endif
 
-		/* the gzip copy goes out as it is stored: no malloc of the whole page and no
-		 * LZMA (index.js alone is ~105 KB decompressed). Clients without gzip get the
-		 * LZMA copy as before. */
-		if (gz && zweb_location && req->accept_gzip && req->method == METHOD_GET) {
+		/* GZIP (web.cfg): the page is stored only as gzip and goes out as it is: no malloc of
+		 * the whole page and no decompression. Whatever Accept-Encoding says: every browser
+		 * takes it, a program that asks for no gzip must decompress it (curl --compressed). */
+		if (fileptr->flag & WEBP_GZIP) {
 			char gzextra[140];
 
 			snprintf(gzextra, sizeof(gzextra), "%s%sContent-Encoding: gzip",
 				 extra, extra[0] ? "\r\n" : "");
-			add_headers( req, HTTP_REQUEST_OK, "Ok", gzextra, fixed_type, gz->size,
+			add_headers( req, HTTP_REQUEST_OK, "Ok", gzextra, fixed_type, fileptr->size,
 				     last_mod, !(fileptr->flag & CACHE));
 			send_response(req);
-			httpd_write(req, (char *)(zweb_location + gz->offset), gz->size);
+			httpd_write(req, (char *)(zweb_location + fileptr->offset), fileptr->size);
 
 			if (old_file != NULL)
 				req->file = old_file;
@@ -1915,20 +1864,6 @@ static webpage_entry *file_lookup(char *filename, int quiet)
 	}
 
 	return 0;
-}
-
-/* the WEBP_GZIP copy webcomp stores right after entry (GZIP list in web.cfg), with
- * its offset set, or NULL. entry comes from file_lookup (its offset is set). */
-static webpage_entry *file_gzip_twin(webpage_entry *entry)
-{
-	webpage_entry *next = entry + 1;
-
-	if ((entry->flag & WEBP_GZIP) || next->path == 0 || !(next->flag & WEBP_GZIP) ||
-	    strcmp(next->path, entry->path) != 0)
-		return 0;
-
-	next->offset = entry->offset + entry->size;
-	return next;
 }
 
 //------------------------------------------------------------------------------

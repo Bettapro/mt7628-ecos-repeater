@@ -68,7 +68,7 @@ Up to 16 console commands, one per line, run once at every boot, about 20 second
 
 ## API reference
 
-MT7628KN Wi-Fi extender. All paths are relative to the current device origin. When an admin password is set, every page except /llms.txt requires HTTP Basic authentication with the admin user and password (sent unencrypted over HTTP). With no admin password, no authentication is required. No cloud service is used.
+MT7628KN Wi-Fi extender. All paths are relative to the current device origin. The files of the web page (index.html, .css, .js) are always sent as gzip: with curl add --compressed. This file and the JSON endpoints are not compressed. When an admin password is set, every page except /llms.txt requires HTTP Basic authentication with the admin user and password (sent unencrypted over HTTP). With no admin password, no authentication is required. No cloud service is used.
 
 Requests that change settings use POST with application/x-www-form-urlencoded fields. Responses are OK when accepted, or ERROR: followed by an explanation. GET requests to these endpoints do not change settings.
 

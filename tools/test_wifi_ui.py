@@ -32,7 +32,7 @@ GROUPS = (
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
-    'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close',
+    'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1587,7 +1587,41 @@ web_code += c_definition(source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'cfg_page_sta
 web_code += ''.join(c_definition(source_of('init/httpd_config.c'), name) for name in ('content_alloc', 'add_to_content', 'free_request'))
 web_code += ''.join(c_definition(web_c, name) for name in (
     'request_init', 'get_request_line', 'add_to_buf', 'get_method_str', 'hexit', 'strdecode', 'de_dotdot',
-    'http_url_host_is', 'http_same_origin', 'http_accepts_gzip'))
+    'http_url_host_is', 'http_same_origin'))
+# the pages of the GZIP list are stored once, as gzip: made by the real page compiler, served by do_file
+gzip_pages = re.search(r'^GZIP=(.*)$', web_cfg, re.M).group(1).split()
+if selected('page_gzip'):  # the output of one step is the input of the next
+    with tempfile.TemporaryDirectory(prefix='tomada-page-gzip-') as temp:
+        top = Path(temp)
+        comp = top / 'webpages'
+        for d in (comp / 'web_c', top / 'out'):
+            d.mkdir(parents=True)
+        (top / 'autoconf.h').write_text('')
+        (top / 'webdata.bin').write_bytes(b'LZMA-1\0')
+        run('page_gzip', ['gcc', '-std=gnu89', '-w', '-o', str(comp / 'webcomp_sin'), str(router / 'webpages/webcomp_sin.c')], check=True)
+        table = comp / 'table.c'
+        table.write_text('')
+        for name in gzip_pages:
+            flags = 'WEBP_COMPRESS' + ('' if name.endswith('.html') else '|NO_AUTH') + '|CACHE|GZIP'
+            run('page_gzip', ['./webcomp_sin', str(web / name), str(web), './web_c', 'table.c', flags, '../autoconf.h'], check=True, cwd=comp, stdout=subprocess.DEVNULL)
+        rows = table.read_text()
+        assert [re.search(r'"([^"]+)"', r).group(1).lstrip('/') for r in rows.strip().splitlines()] == gzip_pages and rows.count('WEBP_GZIP|') == len(gzip_pages) and 'WEBP_COMPRESS' not in rows, 'one entry per page, gzip only: ' + rows
+        data = top / 'webdata.bin'
+        data.write_bytes(data.read_bytes() + b'LZMA-2\0')
+        rows = '{ "/first.html", page, 7, WEBP_COMPRESS, 0, 0, 0 },\n' + re.sub(r'", web_\w+,', '", page,', rows) + '{ "/last.txt", page, 7, WEBP_COMPRESS|NO_AUTH, 0, 0, 0 },\n{ 0 }\n'
+        page_types = web_types + cut_between(source_of('httpd/include/http_proc.h'), 'typedef struct{\n\tchar *path;', 'typedef struct{\n\tunsigned int magic;', 'webpage_entry')
+        page_code = ('static webpage_entry *file_lookup(char *filename, int quiet);\n'
+                     + ''.join(c_definition(web_c, name) for name in ('httpd_target', 'close_file')) + c_definition(web_c, 'read_file').replace('(int)entry', '1')
+                     + c_definition(web_c, 'get_file_handle').replace('int get_file_handle', 'static webpage_entry *get_file_handle').replace('(int)file_lookup', 'file_lookup')
+                     + c_definition(web_c, 'file_lookup') + c_definition(web_c, 'do_file'))
+        cfile = top / 'test.c'
+        binary = top / 'test'
+        cfile.write_bytes((repo / 'tools/page_gzip_test.c').read_text().replace('/* TYPES */', page_types)
+                          .replace('/* TABLE */', 'static webpage_entry webpage_table[] = {\n' + rows + '};\n').replace('/* IMPLEMENTATION */', page_code).encode('latin1'))
+        run('page_gzip', ['gcc', '-std=gnu99', '-w', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/httpd/include', str(cfile), '-o', str(binary)], check=True)
+        run('page_gzip', [str(binary), str(data), str(top / 'out')] + gzip_pages, check=True)
+        for name in gzip_pages:
+            assert __import__('gzip').decompress((top / 'out' / name).read_bytes()) == (web / name).read_bytes(), 'the page arrives whole: ' + name
 web_handle = c_definition(web_c, 'handle_request')
 assert web_handle.count('req = &request;\n') == 1, 'http_request: the fill goes before anything touches the request'
 web_code += web_handle.replace('req = &request;\n', 'req = &request;\n\tfill(req, sizeof *req);\n')
@@ -1992,7 +2026,7 @@ assert re.search(r'void DNS_update\(void\)\s*\{[^}]*?if \(opmode == 3\)\s*return
 assert re.search(r'void DDNS_init\(void\)\s*\{[^}]*?if \(opmode == 3\)\s*return;', ddns_src), 'DDNS_init does nothing in repeater mode'
 assert 'DNS relay is off in repeater mode' in net_src and net_src.index('DNS relay is off in repeater mode') < net_src.index('DNS_shutdown();', net_src.index('net_dns_cmd(int argc')), 'net dns restart reports repeater mode before touching the daemon'
 httpd_src = source_of('httpd/src/httpd.c')
-assert re.search(r"extra\[0\] = '\\0';\s*(?:/\*.*?\*/\s*)?snprintf\(extra,", httpd_src, re.S), 'do_file terminates extra[] before diag_snprintf'
+assert 'strcpy(extra, (fileptr->flag & CACHE) ? "Cache-Control: no-cache" : "");' in httpd_src, 'do_file always terminates extra[] (diag_snprintf with nothing to write does not)'
 assert re.search(r"item\[0\] = 0;\s*snprintf\(item, sizeof item, \"%s\", val\);", source_of('init/group.c')), 'grp_item_set terminates item before snprintf'
 rb14 = source_of('cli/ramboot.c')
 assert 'flash boot-env 0x%x-0x%x crc32=%08x' in rb14 and 'flash config-sector 0x%x-0x%x crc32=%08x' in rb14 and 'flash calibration 0x%x-0x%x crc32=%08x' in rb14 and 'TF_FW_FIRST-1,crc' in rb14, 'ramboot prints the flash ranges as first-last (for example 0x40000-0x4ffff)'
