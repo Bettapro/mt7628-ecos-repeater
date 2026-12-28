@@ -148,8 +148,8 @@ button.mini{padding:3px 8px;font-size:.8rem;font-weight:500;margin:0 4px 4px 0}
 a.mini-link{display:inline-block;padding:3px 8px;font-size:.8rem;font-weight:500;border:1px solid var(--accent);border-radius:6px;color:var(--accent);text-decoration:none;margin:0 4px 4px 0}
 /* Group tab: the summary line and one card per device */
 .grp-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:18px}#grp-summary{flex:1 1 14em;margin:0;font-size:1.15rem;font-weight:650}
-.grp-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:12px;align-items:start}
-.grp-card{border:1px solid var(--line);border-radius:10px;padding:12px 14px;min-width:0;overflow-wrap:anywhere}
+.grp-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:12px}
+.grp-card{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:10px;padding:12px 14px;min-width:0;overflow-wrap:anywhere}.grp-card>details{margin-top:auto;padding-top:8px}.grp-cards:has(details[open]) details{margin-top:0}
 .grp-card.down{border-color:var(--warn-line);border-left-width:4px;background:var(--warn-bg)}.grp-card.off{border-left-color:var(--bad)}
 .grp-head{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline}.grp-head h3{margin:0;padding:0;border:0;font-size:1.05rem}.grp-who{color:var(--muted);font-size:.85rem}.grp-head .fwr-badge{margin-left:auto}
 dl.grp-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px;margin:8px 0}.grp-grid dt{font-size:.78rem}.grp-grid dd{margin:0}.grp-seen{margin:6px 0 0;font-size:.85rem}

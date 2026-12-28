@@ -1844,6 +1844,7 @@ print('PASS: 3.6.12 DHCP manual timeout in ticks, WPS pin group GPIO, group comm
 
 # 3.6.12: compact "Devices in the group" table (source assertions)
 assert '<div class="grp-cards" id="grp-peers"' in page and 'grp-table' not in page + parts['index.css'] + parts['group.js'], 'group: cards, no table'
+assert re.search(r'\.grp-cards\{display:grid[^}]*gap:12px\}', parts['index.css']) and '.grp-card>details{margin-top:auto' in parts['index.css'], 'group: cards side by side have the same height'
 assert "'grp-acts'" in parts['group.js'], 'actions in one row container'
 assert re.search(r'\.grp-acts\{display:flex;flex-wrap:wrap', parts['index.css']), 'actions side by side'
 print('PASS: 3.6.12 compact group devices table')
