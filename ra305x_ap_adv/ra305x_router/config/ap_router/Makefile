@@ -44,10 +44,6 @@ CGI_SRC  = $(SRC)/cgi/$(shell echo $(CONFIG_CGI_DIR))
 AUTH_SRC = $(SRC)/auth/$(shell echo $(CONFIG_AUTH_DIR))
 
 RM_PAGES = 
-ifdef CONFIG_LOG_SINGLE_POOL
-RM_PAGES += securelog.bin
-endif
-
 #ifndef	CONFIG_PPTP
 #RM_PAGES += wan_pptp
 #endif

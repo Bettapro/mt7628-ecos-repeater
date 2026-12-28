@@ -51,7 +51,6 @@ extern void CFG_start(int cmd);
 extern void interface_config(void);
 extern void mon_start(int cmd);
 extern void ip_fastpath_init(void);
-extern int  InitEvent (void);
 extern int  LAN_start(int cmd);
 #ifdef	CONFIG_WIRELESS
 extern int WLAN_start(int cmd);
@@ -161,9 +160,6 @@ int main(void)
 		ip_fastpath_init();
 #endif
 
-#if (MODULE_SYSLOG == 1)
-	InitEvent();
-#endif
 	
 #if (MODULE_LANIF == 1)
 	LAN_start(1);

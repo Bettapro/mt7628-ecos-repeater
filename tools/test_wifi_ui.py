@@ -3495,7 +3495,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-buffers-') as temp:
         run(group, ['gcc', '-std=gnu99', '-Wall', '-Wno-unused', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{temp}', str(cfile), '-o', str(temp / group)], check=True)
         run(group, [str(temp / group)], check=True)
 assert 'char stack[6144];' in drv_src('include/rtmp_os.h') and 'sizeof(pTask->stack)' in drv_src('os/ecos/rt_ecos.c'), 'driver threads: room for a print with Telnet open'
-assert 'dhcpd_stack[6144]' in source_of('dhcpd/src/dhcpd.c') and re.search(r'CYGNUM_SYSLOGD_STACK_SIZE\s+6144', source_of('eventlog/src/eventlog.c'))
+assert 'dhcpd_stack[6144]' in source_of('dhcpd/src/dhcpd.c')
 
 # >>> dev27-core
 # the NAT rules of the routed networks of a bridge setup after NAT_flush and when wg0 appears
@@ -3657,9 +3657,9 @@ print('PASS NAT hash size')
 boot_line = 'SysLog(LOG_USER|SYS_LOG_INFO|LOGM_SYSTEM, "Firmware " SYS_INTERNEL_VER_STR ", built%s", build);'
 main_src = source_of('init/main.c')
 assert main_src.count(boot_line) == 1 and 'STR_Ver' not in main_src, 'one boot line with the firmware version and build time'
-assert main_src.index('logbuf_capture();') < main_src.index('InitEvent();') < main_src.index(boot_line), 'printed after the console capture and the event log are up'
+assert main_src.index('logbuf_capture();') < main_src.index(boot_line), 'printed after the console capture is up'
 noise = re.search(r'^var logNoise = /(.*)/;$', (web / 'maint.js').read_text(encoding='utf-8'), re.M)[1]
-assert not re.search(noise, '[00000216][SYS] Firmware 3.0.0, built Fri Dec 25 07:30:33 2026'), 'the version line is not hidden as noise'
+assert not re.search(noise, '12:00:00 [SYS] Firmware 3.0.0, built Fri Dec 25 07:30:33 2026'), 'the version line is not hidden as noise'
 print('PASS: boot log line with the firmware version')
 wpa_src = (repo / 'ra305x_drivers/Jedi_7628/embedded/common/cmm_wpa.c').read_text(encoding='latin1')
 mac_fmt = r' (client %02x:%02x:%02x:%02x:%02x:%02x)\n", '
@@ -3671,10 +3671,42 @@ assert re.search(r'<span class="t-label">Stack use</span><span class="t-value" i
 print('PASS: "Stack use" tile')
 
 # The SDK mail sender (SMTP) is gone: not compiled, nothing calls it, its setting indexes stay unused
-assert 'smtp' not in source_of('eventlog/Makefile') and not (router / 'eventlog/src/smtp.c').exists(), 'the SMTP client is not compiled'
-for rel in ('eventlog/src/eventlog.c', 'include/eventlog.h', 'cli/cmd_os.c', 'cfg/cfg_eventlog.c', 'websrc/cgi/cgi_v2/cgi_api.c', 'init/config_options.c'):
+assert not (router / 'eventlog').exists() and not (router / 'cfg/cfg_eventlog.c').exists(), 'the SDK event log and its SMTP client are gone'
+for rel in ('include/eventlog.h', 'cli/cmd_os.c', 'websrc/cgi/cgi_v2/cgi_api.c', 'init/config_options.c'):
     assert not re.search(r'EventSendMail|event_send_mail|smtp|mail_|_mail|MAIL', source_of(rel)), f'mail code left in {rel}'
 for i in (2, 4, 5):
     assert f'CFG_LOG_({i},' not in source_of('include/cfg_id.h'), f'log setting index {i} is reserved'
 assert not re.search(r'LOG_(RM_TYPE|MAIL_IP|E_MAIL)', source_of('cfg/cfg_data.c') + source_of('config/ap_router/outline/profile.txt'))
 print('PASS: no mail sending code')
+
+# One log: SysLog() prints with diag_printf (log page, syslog server), the old event log is not built
+assert '#define SysLog(a,c...) syslog_line((a), ##c)' in source_of('include/eventlog.h'), 'SysLog() is the thin macro'
+line_fn = c_function(source_of('init/logbuf.c'), 'void syslog_line(int flags, const char *fmt, ...)')
+assert 'diag_printf("%s %s\\n", tag' in line_fn and 'malloc' not in line_fn, 'SysLog() ends in diag_printf'
+for rel in ('Makefile', 'cfg/Makefile', 'config.in', '.config', 'include/config.h', 'init/main.c', 'init/mon_task.c', 'init/config_options.c', 'cli/cmd_os.c',
+            'websrc/cgi/cgi_v2/cgi_api.c', 'include/cgi_api.h'):
+    assert not re.search(r'CONFIG_SYSLOG|MODULE_SYSLOG|CONFIG_LOG_(BUF|MAX|SINGLE)|LogEventNow|InitEvent|eventlog_update|clear_system_log|CGI_print_log|\beventlog\b(?!\.h)', source_of(rel)), f'old event log left in {rel}'
+for i in (1, 3):
+    assert f'CFG_LOG_({i},' not in source_of('include/cfg_id.h'), f'log setting index {i} is reserved'
+assert not re.search(r'\bLOG_(RM_EN|SYS_IP)', source_of('cfg/cfg_data.c') + source_of('config/ap_router/outline/profile.txt'))
+assert "DDNS_DBG(\"\\n[DDNS]%s\",line)" not in source_of('ddns/ddns_main.c'), 'the DDNS setting line (user, password) is not logged'
+print('PASS: one log, no SDK event log')
+
+# Memory above the heap: the network pools follow it with no gap, and the generator agrees with target.ld
+def heap_layout(text):
+    end = re.search(r'__heap1_end = 0x80000000 \+ ([^;]+);', text)[1]
+    areas = re.findall(r'^(\w+_area\w*) = ([^;]+);', text, re.M)
+    return end, areas
+ld = source_of('target.ld')
+end, areas = heap_layout(ld)
+assert end == '8*0x100000 - 200*1024 - 2400*1024 - 0*1024' and areas == [('net_mbufs_area', '__heap1_end'), ('net_clusters_area', 'net_mbufs_area + 200*1024'), ('net_clusters_area_4k', 'net_clusters_area + 2400*1024')]
+with tempfile.TemporaryDirectory(prefix='tomada-ld-tests-') as temp:
+    temp = Path(temp)
+    for d in ('arch/mips', 'zload', 'init'):
+        (temp / d).mkdir(parents=True, exist_ok=True)
+    for rel in ('.config', 'arch/init_arch.sh', 'arch/mips/target.ld.tmp', 'arch/mips/zload.ld', 'arch/mips/start.S', 'arch/mips/load.S'):
+        (temp / rel).write_bytes((router / rel).read_bytes())
+    subprocess.run(['sh', str(temp / 'arch/init_arch.sh'), str(temp)], cwd=temp, check=True)
+    for made, kept in (('target.ld', 'target.ld'), ('zload/zload.ld', 'zload/zload.ld'), ('init/start.S', 'init/start.S'), ('zload/load.S', 'zload/load.S')):
+        assert (temp / made).read_bytes() == (router / kept).read_bytes(), f'arch/init_arch.sh would change {kept}'
+print('PASS: memory layout and its generator')

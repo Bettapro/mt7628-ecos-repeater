@@ -118,10 +118,6 @@ extern void UPNP_init(void);
 #if (MODULE_NTP ==1)
 extern void ntp_update(int flag);
 #endif
-#if (MODULE_SYSLOG == 1)
-extern void eventlog_update(void);
-//extern void eventlog_time_correct(void);
-#endif
 
 #ifdef	CONFIG_PPTP_PPPOE
 extern int pptp_vpn_mon_down(void);
@@ -451,16 +447,8 @@ static void mon_main(void)
 				cmd2 |= MOD_DHCPD;
 				cmd2 |= MOD_HTTPD;
 				cmd2 |= MOD_NTP;
-				cmd2 |= MOD_LOG;
 			}
 
-#if (MODULE_SYSLOG == 1)
-			if (cmd2 & MOD_LOG)
-			{
-				eventlog_update();
-			}
-#endif
-			
 #if (MODULE_LANIF == 1)
 			if (cmd2 & MOD_LAN)
 			{

@@ -59,10 +59,6 @@
 #include <stdlib.h>
 #include <cfg_id.h>
 
-#if	MODULE_SYSLOG
-#include <eventlog.h>
-#endif
-
 #include <cfg_def.h>
 #include <cfg_net.h>
 #include <time.h>
@@ -172,8 +168,6 @@ unsigned char CharToValue(char c);
 unsigned char TwoCharToByte(char h,char l);
 //end add
 int CGI_do_sys_config(http_req *req);
-int CGI_do_sys_log(http_req *req);
-int CGI_do_secure_log(http_req *req);
 int CGI_do_sys_chk_pass(http_req *req);
 int CGI_do_lan_dhcp_clients(http_req *req);
 int CGI_set_ap_only(http_req *req);
@@ -1472,18 +1466,6 @@ int CGI_do_sys_chk_pass(http_req *req) {
 }
 
 // 9
-#if		MODULE_SYSLOG
-int CGI_do_sys_log(http_req *req)
-{
-	clear_system_log();
-	return 0;
-}
-int CGI_do_secure_log(http_req *req)
-{
-	clear_seurity_log();
-	return 0;
-}
-#endif
 // 17
 #if		MODULE_DHCPS
 int CGI_do_lan_dhcp_clients(http_req *req) 
@@ -2141,87 +2123,6 @@ void CGI_show_upnp_pmap(http_req *req)
 			WEB_printf(req, ",");
 	   WEB_printf(req, "\n'%s'", entry);
 	}
-}
-#endif
-
-#if		MODULE_SYSLOG
-void CGI_print_log(http_req *req, int type)
-{ 
-    char time_info[32];
-    UINT32	ev_dateTime;
-	int	diff = ntp_time() - time(0);
-	
-    EventLogEntry *ev;
-	char *p;
-	//int i, index, count;
-	
-	//index = 1;
-	//count = 65535;
-
-	memset(time_info,0,sizeof(time_info));
-	syslog_mutex_lock();
-	//p = FindEvent(type);
-	//for (i=1; (p != 0) && (i < index); i++, p = NextEvent(p, type));
-	//for (i=0; (p != 0) && (i < count); i++, p = NextEvent(p, type))
-	for (p=FindEvent(type); p != 0; p=NextEvent(p, type))
-	{
-		ev = (EventLogEntry *)p;
-		//if ((ev->class & LOG_CLASS_MASK) == LOG_USER)
-		//{
-	    	ev_dateTime = gmt_translate2localtime(diff + ev->unix_dateTime);
-			ctime_r(&ev_dateTime, time_info);
-			time_info[strlen(time_info)-1] = 0;  // Strip \n
-			WEB_printf (req, "[%s]:%s %s \n",
-						time_info, 
-						EventModule(ev), 
-						ev->text);
-		//}
-	}
-	syslog_mutex_unlock();
-}
-
-void CGI_print_log_list(http_req *req, int type)
-{ 
-    char time_info[32] = {0};
-	UINT32	ev_dateTime;
-	unsigned long curr_time = time(0);
-	int	diff = ntp_time() - curr_time;
-	
-    EventLogEntry *ev;
-	char *p;
-	//int i, index, count,tt;
-	int i;
-	int tt;
-	
-	//index = 1;
-	//count = 65535;
-	
-	tt = Is_ntp_ever_sync();
-	
-	syslog_mutex_lock();
-	//p = FindEvent(type);
-	//for (i=1; (p != 0) && (i < index); i++, p = NextEvent(p, type));
-	for (i=0, p=FindEvent(type); p != 0; i++, p=NextEvent(p, type))
-	{
-		ev = (EventLogEntry *)p;
-		//p = NextEvent(p, type);
-		//if ((ev->class & LOG_CLASS_MASK) == LOG_USER)
-		//{
-			ev_dateTime = gmt_translate2localtime(diff + ev->unix_dateTime);
-			ctime_r(&ev_dateTime, time_info);
-			time_info[strlen(time_info)-1] = 0;  // Strip \n
-			WEB_printf (req, "%s\n'%d','%d','%d','%d','%s','%s %s'",
-						i ? "," : "",
-						i+1,
-						tt, 
-						(curr_time - ev->unix_dateTime), 
-						ev_dateTime, 
-						time_info, 
-						EventModule(ev), 
-						ev->text);
-		//}
-	}
-	syslog_mutex_unlock();
 }
 #endif
 

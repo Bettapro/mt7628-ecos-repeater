@@ -721,9 +721,6 @@ struct cfgid_str_t cfgid_str_table[]=
 	CFG_STR_ENTRY_( HW_CFG_LOC ),
 	CFG_STR_ENTRY_( HW_CFG_SZ ),
 	CFG_STR_ENTRY_( HW_WLN_GAIN ),
-
-    CFG_STR_ENTRY_( LOG_RM_EN ),
-    CFG_STR_ENTRY_( LOG_SYS_IP ),
     CFG_STR_ENTRY_( LOG_MODE ),
 
 	CFG_STR_ENTRY_( SOC_WDG ),

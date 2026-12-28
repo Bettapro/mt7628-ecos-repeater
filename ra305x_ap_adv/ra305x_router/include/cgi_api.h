@@ -461,10 +461,6 @@ typedef struct _NDIS_802_11_STATISTICS
 
 #define	CGI_MAP_ARRAY(name,id,num) 	CGI_var_map_array(req,#name,id,num)
 #define	CGI_GET_CLN_MAC()	WEB_printf(req, "'%s'", CGI_get_client_mac(req))
-#define	CGI_GET_SYSLOG()	CGI_print_log(req, SYSTEM_LOG)
-#define CGI_GET_SYSLOG_LIST() CGI_print_log_list(req, SYSTEM_LOG)
-#define	CGI_GET_SECURELOG()	CGI_print_log(req, SECURE_LOG)
-#define CGI_GET_SECURELOG_LIST() CGI_print_log_list(req, SECURE_LOG)
 
 #define CGI_HTTP_LOGOUT()	HTTP_logout(req)
 #define	CGI_WAN_STAT()		CGI_get_wan_state(req,1)
@@ -712,7 +708,6 @@ extern void CGI_show_dhcpd_leases_num(http_req *req);
 #if MODULE_UPNP
 extern void CGI_show_upnp_pmap(http_req *req);
 #endif
-extern void CGI_print_log(http_req *req, int type);
 
 extern char * CGI_put_var(http_req *req, char *var);
 extern int CGI_upgrade(http_req *req);

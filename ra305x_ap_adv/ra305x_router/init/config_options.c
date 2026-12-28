@@ -331,35 +331,6 @@ int get_non_ntp_flag()	{return 1;}
 
 #endif
 
-//********************
-// eventlog options
-//********************
-#ifdef	CONFIG_SYSLOG
-
-int	log_buf_len = CONFIG_LOG_BUF_LEN;
-
-int log_pool_num = 1;
-
-/*
-#if defined(CONFIG_LOG_SINGLE_POOL)
-int log_pool_num = 1;
-#else
-int log_pool_num = 2;
-#endif
-*/
-#if	defined(CONFIG_LOG_MAX_COUNT)
-int log_count_max = CONFIG_LOG_MAX_COUNT;
-#else
-int log_count_max = 100;
-#endif
-
-
-#else
-
-int LogEventNow()				{return 0;}
-
-#endif
-
 //********************************
 // Firewall for illegal TCP RST
 //********************************

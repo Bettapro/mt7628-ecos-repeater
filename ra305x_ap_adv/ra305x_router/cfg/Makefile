@@ -10,10 +10,6 @@ endif
 
 ALL_OBJS = cfg_prof.o cfg_chk.o cfg_data.o cfg_backup.o
 
-ifdef	CONFIG_SYSLOG
-ALL_OBJS += cfg_eventlog.o
-endif
-
 MODULE = $(shell pwd | sed "s/.*\///" ).o
 
 all: $(MODULE)

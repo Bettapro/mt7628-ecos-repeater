@@ -331,7 +331,7 @@ int printUI(const char *fmt, ...)
     va_end(ap);
     DbgBuffer[ret] = '\0';
     if (ret > 0)
-        SysLog(LOG_USER|LOG_INFO|LOGM_WLAN, DbgBuffer);	
+        SysLog(LOG_USER|LOG_INFO|LOGM_WLAN, (char *)DbgBuffer);	
     return (ret);
 }
 #endif /* BRANCH_ADV */
@@ -1068,7 +1068,7 @@ int RtmpOSWrielessEventSend(
         if ((pData!= NULL) 
                 && (dataLen > 0) 
                 && (flags != RT_WSC_UPNP_EVENT_FLAG)) {
-	        SysLog(LOG_USER|LOG_INFO|LOGM_WLAN, pData);	
+	        SysLog(LOG_USER|LOG_INFO|LOGM_WLAN, (char *)pData);	
         }
 #endif /* WSC_INCLUDED */
 #endif /* BRANCH_ADV */

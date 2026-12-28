@@ -875,10 +875,7 @@
 
 //syslog
 #define CFG_LOG_(idx,type)  CFG_ID_(CFG_ID_LOG,idx,type,0)
-#define CFG_LOG_RM_EN		CFG_LOG_(1,CFG_TYPE_INT)
-/* CFG_LOG_ index 2 is reserved (removed mail log setting): do not reuse */
-#define CFG_LOG_SYS_IP		CFG_LOG_(3,CFG_TYPE_IP)
-/* CFG_LOG_ indexes 4 and 5 (mail server, addresses) are reserved: do not reuse */
+/* CFG_LOG_ indexes 1 to 5 are reserved (removed event log and mail settings): do not reuse */
 #define CFG_LOG_MODE		CFG_LOG_(6,CFG_TYPE_INT)
 
 

@@ -221,7 +221,7 @@ int load_config(void)
 	{
 
 	
-	DDNS_DBG("\n[DDNS]%s",line);
+	DDNS_DBG("\n[DDNS] entry %d",i);
 		if ((str2arglist(line, arglists, ';', 9) == 9) && (atoi(arglists[0]) == 1))
 		{
 			service = find_service(arglists[1]); //this value may return NULL

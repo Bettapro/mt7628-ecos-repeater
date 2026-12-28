@@ -21,9 +21,15 @@
 #define CYG_INTERRUPT_STATE int
 #define HAL_DISABLE_INTERRUPTS(s) ((s) = 0)
 #define HAL_RESTORE_INTERRUPTS(s) ((void)(s))
+#include <stdarg.h>
+#include <stdio.h>
+int diag_printf(const char *fmt, ...);
+static unsigned long test_ticks;
+#define cyg_current_time() test_ticks
 #endif
 #include "logbuf.h"
 #include <ipv4_strict.h>
+#include <eventlog.h>
 
 /* power of two; 32 KB: at 8 KB the boot messages alone filled it */
 #define LOG_SIZE 32768
@@ -98,6 +104,78 @@ int logbuf_parse_server(const char *s, unsigned long *ip, unsigned short *port)
 	*ip = in.s_addr;
 	*port = htons((unsigned short)p);
 	return 0;
+}
+
+/* One SysLog() message is at most SYSLOG_LINE - 1 characters. NOTICE messages can be
+ * caused from outside (port scans, wrong passwords): each module prints at most
+ * SYSLOG_BURST of them every SYSLOG_WINDOW ticks (60 s) and counts the rest. */
+#define SYSLOG_LINE	200
+#define SYSLOG_BURST	6
+#define SYSLOG_WINDOW	6000
+#define SYSLOG_MODULES	32
+
+static const char *syslog_tag(int module)
+{
+	switch (module) {
+	case LOGM_SYSTEM:	return STR_SYS;
+	case LOGM_DHCPC:	return STR_DHCPC;
+	case LOGM_PPPOE:	return STR_POE;
+	case LOGM_PPTP:		return STR_PTP;
+	case LOGM_L2TP:		return STR_L2TP;
+	case LOGM_PPPD:		return STR_PPP;
+	case LOGM_DHCPD:	return STR_DHCPD;
+	case LOGM_HTTPD:	return STR_HTP;
+	case LOGM_FIREWALL:	return STR_FIRE;
+	case LOGM_NTP:		return STR_NTP;
+	case LOGM_DDNS:		return STR_DDNS;
+	case LOGM_WLAN:		return STR_WLAN;
+	}
+	return "[LOG]";
+}
+
+/* SysLog() of include/eventlog.h. Not for DSRs (vsnprintf, stack). */
+void syslog_line(int flags, const char *fmt, ...)
+{
+	static struct { unsigned long start; unsigned int sent, skipped; } limit[SYSLOG_MODULES];
+	char line[SYSLOG_LINE];
+	const char *tag = syslog_tag(flags & 0xffc0);
+	va_list ap;
+	int n;
+
+	if ((flags & (0x07 << 3)) == LOG_DROPPK)	/* one for every dropped packet */
+		return;
+	if ((flags & 0x07) == SYS_LOG_NOTICE) {
+		unsigned long now = (unsigned long)cyg_current_time();
+		int m = (flags >> 6) & (SYSLOG_MODULES - 1);
+
+		if (now - limit[m].start >= SYSLOG_WINDOW) {
+			limit[m].start = now;
+			limit[m].sent = 0;
+		}
+		if (limit[m].sent >= SYSLOG_BURST) {
+			limit[m].skipped++;
+			return;
+		}
+		limit[m].sent++;
+		if (limit[m].skipped) {
+			diag_printf("%s %u more messages not shown\n", tag, limit[m].skipped);
+			limit[m].skipped = 0;
+		}
+	}
+	va_start(ap, fmt);
+	n = vsnprintf(line, sizeof line, fmt, ap);
+	va_end(ap);
+	if (n < 0)
+		return;
+	if (n >= (int)sizeof line)
+		n = sizeof line - 1;
+	while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+		n--;
+	line[n] = 0;
+	for (n = 0; line[n] == '\n' || line[n] == '\r'; n++)
+		;
+	if (line[n])
+		diag_printf("%s %s\n", tag, line + n);
 }
 
 #ifndef LOGBUF_HOST_TEST

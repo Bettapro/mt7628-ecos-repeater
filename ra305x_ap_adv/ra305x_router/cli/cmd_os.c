@@ -39,7 +39,6 @@ static int os_show_threads(int argc , char* argv[]);
 static int os_thread_cmd(int argc , char* argv[]);
 static int os_spi_cmd(int argc , char* argv[]);
 static int os_i2c_cmd(int argc , char* argv[]);
-static void os_show_log(int argc , char* argv[]);
 
 #ifdef CONFIG_CLI_NET_CMD
 #define CLI_OSCMD_FLAG			0
@@ -65,9 +64,6 @@ stCLI_cmd os_cmds[] =
 #ifdef CONFIG_CPULOAD
 	{"cpuload",cpuload_cmd,"show the CPU load (1 s, 10 s, 1/5/15 min)",CLI_OSCMD_FLAG,0,0},
 	{"cpubusy",cpubusy_cmd,"cpubusy time(unit second)",CLI_OSCMD_FLAG,0,0},
-#endif
-#ifdef	CONFIG_SYSLOG
-	{ "event",os_show_log, "Show log", 0, 0, 0},
 #endif
 };
 
@@ -519,102 +515,6 @@ static int cpubusy_cmd(int argc , char* argv[])
   		cyg_thread_resume(cpubusy_thread_handle);
 	}
 	return 0; 
-}
-#endif
-#ifdef	CONFIG_SYSLOG
-#include <eventlog.h>
-extern int log_pool_num ;
-static void os_show_log(int argc, char* argv[])
-{
-	int i, count;
-	char time_info[32]={0};
-	UINT32	ev_dateTime;
-	int	diff = ntp_time() - time(0);
-	
-    if (argc == 0)
-    {
-	    goto help;
-    }
-	
-	if (strcmp(argv[0],"print") == 0) 
-	{
-		EventLogEntry *ev;
-		char *p;
-		int j, index;
-		
-		index = (argc<2) ? 1 : atoi(argv[1]);
-		count = (argc<3) ? 65535 : atoi(argv[2]);
-		
-		syslog_mutex_lock();
-		
-		for (j=0;j<log_pool_num;j++)
-		{
-			if(j == SYSTEM_LOG)
-				diag_printf("/*----------System Log-----------------*/\n");
-			if(j == SECURE_LOG)
-				diag_printf("/*----------Security Log---------------*/\n");
-			p = FindEvent(j);	
-			for (i=1; (p != 0) && (i < index); i++, p = NextEvent(p,j));
-			for (i=0; (p != 0) && (i < count); i++, p = NextEvent(p,j))
-			{
-				ev = (EventLogEntry *)p;
-		    	ev_dateTime = gmt_translate2localtime(diff + ev->unix_dateTime);
-				ctime_r(&ev_dateTime, time_info);
-				if (strlen(time_info)==0)
-					{
-					diag_printf("[%s:%d]time_info==0\n",__FUNCTION__,__LINE__);
-					return ;
-					}
-				time_info[strlen(time_info)-1] = 0;  // Strip \n
-				diag_printf ("[%s]: <%s-%s> %s %s\n", 
-							time_info, 
-							EventClass(ev), 
-							EventLevel(ev), 
-							EventModule(ev), 
-							ev->text);
-			}
-		}
-		
-		syslog_mutex_unlock();
-	}
-	else if ( strcmp(argv[0],"reset") == 0 ) 
-	{
-		clear_system_log();
-		clear_seurity_log();
-	}
-	else if ( strcmp(argv[0], "gen") == 0)
-	{
-		static int gen_count = 0;
-		extern int log_count_max;
-		
-		count = (argc<2) ?  log_count_max : atoi(argv[1]);
-		if (count <0 || count >CONFIG_LOG_MAX_COUNT)
-			count = CONFIG_LOG_MAX_COUNT;
-		
-		for (i=0; i<count && i < CONFIG_LOG_MAX_COUNT; i++)
-		{
-			SysLog(LOG_USER|SYS_LOG_INFO|LOGM_LOGD,"Evenglog Gen %d", gen_count);
-			gen_count++;
-			
-			if ((i%10) == 9)
-				cyg_thread_delay(200);
-		}
-		
-		diag_printf("Generate %d logs\n", count);
-	}
-	else
-	{
-	    goto help;
-	}
-
-    return;
-    
-help:
-    diag_printf("Use following for more info.\n");
-    diag_printf("  event print <start-index> <count>\n");
-    diag_printf("  event gen <count>\n");
-    diag_printf("  event reset\n");	
-    return;
 }
 #endif
 

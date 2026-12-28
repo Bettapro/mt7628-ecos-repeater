@@ -147,10 +147,6 @@ ifdef CONFIG_DHCPV6
 	APPSUBDIRS +=dhcpv6
 endif #CONFIG_DHCPV6
 
-ifdef CONFIG_SYSLOG
-	APPSUBDIRS += eventlog
-endif #CONFIG_SYSLOG
-
 ifneq ("$(CONFIG_NAT)$(CONFIG_FW)" , "")
 	APPSUBDIRS += ipfilter
 endif

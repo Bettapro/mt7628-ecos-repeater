@@ -105,12 +105,6 @@
 	#define MODULE_DDNS		0
 #endif
 
-#ifdef	CONFIG_SYSLOG
-	#define MODULE_SYSLOG	1
-#else
-	#define MODULE_SYSLOG	0
-#endif
-
 #ifdef	CONFIG_NAT
 	#define MODULE_NAT		1
 #else

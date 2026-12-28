@@ -115,8 +115,16 @@ next:
         jr      ra
         .end    start
 
+/* MT7628KN reports 32 KiB D-cache and 64 KiB I-cache.
+ * The old 16/32 KiB bounds can leave dirty data/stale instructions
+ * when another image was uploaded before this decompression. */
+#ifdef CONFIG_MT7628_ASIC
+#define DCACHE_SZ		0x8000
+#define ICACHE_SZ		0x10000
+#else
 #define DCACHE_SZ		0x4000
 #define ICACHE_SZ		0x8000
+#endif
 #define DCACHE_LINE_SZ		32
 #define ICACHE_LINE_SZ		32
 /*---------------------------------------------------------------------------
@@ -136,6 +144,7 @@ cache_sync_all:
 		addiu	a0, a0, DCACHE_LINE_SZ
 		bne	v0, a0, 1b
 
+		sync
 		/*  Invalidate entire icache  */
 		la	a0, 0x80000000
 		la	v0, ICACHE_SZ
@@ -145,6 +154,7 @@ cache_sync_all:
 		addiu	a0, a0, ICACHE_LINE_SZ
 		bne	v0, a0, 2b
 
+		sync
 		jr		ra
 		
 		.end	cache_sync_all
