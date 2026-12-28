@@ -972,6 +972,30 @@ VOID APCleanupPsQueue(RTMP_ADAPTER *pAd, QUEUE_HEADER *pQueue)
 	}
 }
 
+/* LV-WR01M: recompute fAnyStationInPsm from the clients of the AP (the uplink and repeater
+ * entries are not clients). The flag is never cleared and then rebuilt, and the scheduler is
+ * locked, so that a client going to sleep (MtPsIndicate, receive thread) is not lost. */
+static VOID lvwr_psm_refresh(RTMP_ADAPTER *pAd, int startWcid)
+{
+	int i;
+	BOOLEAN bAnyPsm = FALSE;
+	ULONG irqflags;
+
+	RTMP_IRQ_LOCK(&pAd->irq_lock, irqflags);
+	for (i = startWcid; i < MAX_LEN_OF_MAC_TABLE; i++)
+	{
+		MAC_TABLE_ENTRY *pEntry = &pAd->MacTab.Content[i];
+
+		if (IS_ENTRY_CLIENT(pEntry) && (pEntry->PsMode == PWR_SAVE))
+		{
+			bAnyPsm = TRUE;
+			break;
+		}
+	}
+	pAd->MacTab.fAnyStationInPsm = bAnyPsm;
+	RTMP_IRQ_UNLOCK(&pAd->irq_lock, irqflags);
+}
+
 /*
 	==========================================================================
 	Description:
@@ -1001,19 +1025,11 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 #endif /* defined(PRE_ANT_SWITCH) || defined(CFO_TRACK) */
 	CHAR avgRssi;
 	BSS_STRUCT *pMbss;
-#ifdef MT_MAC
-	BOOLEAN bPreAnyStationInPsm = FALSE;
-#endif /* MT_MAC */
 
 	NdisZeroMemory(fAnyStationPortSecured, sizeof(fAnyStationPortSecured));
 
 	pMacTable = &pAd->MacTab;
 
-#ifdef MT_MAC
-	bPreAnyStationInPsm = pMacTable->fAnyStationInPsm;
-#endif /* MT_MAC */
-
-	pMacTable->fAnyStationInPsm = FALSE;
 	pMacTable->fAnyStationBadAtheros = FALSE;
 	pMacTable->fAnyTxOPForceDisable = FALSE;
 	pMacTable->fAllStationAsRalink = TRUE;
@@ -1143,7 +1159,6 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 				MCAST/BCAST frames should be stored in PSQ till DtimCount=0
 		*/
 		if (pEntry->PsMode == PWR_SAVE) {
-			pMacTable->fAnyStationInPsm = TRUE;
 			if (pEntry->wdev && pEntry->wdev->wdev_type == WDEV_TYPE_AP) {
 				// TODO: it looks like pEntry->wdev->tr_tb_idx is not assigned?
 				pAd->MacTab.tr_entry[pEntry->wdev->tr_tb_idx].PsMode = PWR_SAVE;
@@ -1495,9 +1510,12 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
 	}
 
 
+	lvwr_psm_refresh(pAd, startWcid);
+
 #ifdef MT_MAC
-	/* If we check that any preview stations are in Psm and no stations are in Psm now. */
-	/* AP will dequeue all buffer broadcast packets */
+	/* If no stations are in Psm now, AP will dequeue all buffer broadcast packets. */
+	/* LV-WR01M: whatever the flag was before: it can have been raised and cleared again
+	 * since the last pass */
 
 	if ((pAd->chipCap.hif_type == HIF_MT) && (pMacTable->fAnyStationInPsm == FALSE)) {
 		UINT apidx = 0;
@@ -1512,7 +1530,7 @@ VOID MacTableMaintenance(RTMP_ADAPTER *pAd)
             wcid = pMbss->wdev.tr_tb_idx;
             tr_entry = &pAd->MacTab.tr_entry[wcid];
 
-			if ((bPreAnyStationInPsm == TRUE) &&  (tr_entry->tx_queue[QID_AC_BE].Head != NULL)) {
+			if (tr_entry->tx_queue[QID_AC_BE].Head != NULL) {
 					if (tr_entry->tx_queue[QID_AC_BE].Number > MAX_PACKETS_IN_MCAST_PS_QUEUE)
 						RTMPDeQueuePacket(pAd, FALSE, NUM_OF_TX_RING, wcid, MAX_PACKETS_IN_MCAST_PS_QUEUE);
 					else

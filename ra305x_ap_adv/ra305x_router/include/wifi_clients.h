@@ -89,6 +89,12 @@ struct wifi_ui_reorder {
 	unsigned long rx_drops;		/* received frames of network 1 discarded by the driver, since start */
 	unsigned int entries;		/* stations in the radio table now (clients, uplink, repeater entries) */
 	unsigned long rx_fifo_full;	/* times the receive FIFO of the radio (all interfaces) was full, since start */
+	/* parts of rx_drops; the rest are frames with errors reported by the hardware */
+	unsigned long rx_dup;		/* duplicates */
+	unsigned long rx_unknown;	/* sender not in the radio table */
+	unsigned long rx_refused;	/* refused by the driver checks */
+	unsigned long rx_short;		/* shorter than their headers */
+	int chan_busy;				/* percent of time the channel was busy, -1 not measured */
 };
 
 /* Driver: 1 and data in *r, 0 if not available. */

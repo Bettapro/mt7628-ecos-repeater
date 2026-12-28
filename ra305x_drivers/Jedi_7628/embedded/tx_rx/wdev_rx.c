@@ -434,7 +434,8 @@ VOID Indicate_ARalink_Packet(
 	wdev = pAd->wdev_list[wdev_idx];
 
 	Msdu2Size = *(pRxBlk->pData) + (*(pRxBlk->pData+1) << 8);
-	if ((Msdu2Size <= 1536) && (Msdu2Size < pRxBlk->DataSize))
+	/* the second frame, 802.3 header included, must lie within what was received */
+	if ((Msdu2Size >= LENGTH_802_3) && (Msdu2Size <= 1536) && (Msdu2Size + 2 <= pRxBlk->DataSize))
 	{
 		/* skip two byte MSDU2 len */
 		pRxBlk->pData += 2;
@@ -450,6 +451,13 @@ VOID Indicate_ARalink_Packet(
 	RTMP_802_11_REMOVE_LLC_AND_CONVERT_TO_802_3(pRxBlk, Header802_3);
 
 	ASSERT(pRxBlk->pRxPacket);
+
+	/* the LLC header is gone: check again before the subtraction */
+	if (Msdu2Size > pRxBlk->DataSize)
+	{
+		RELEASE_NDIS_PACKET(pAd, pRxBlk->pRxPacket, NDIS_STATUS_FAILURE);
+		return;
+	}
 
 	pAd->RalinkCounters.OneSecRxARalinkCnt++;
 	Payload1Size = pRxBlk->DataSize - Msdu2Size;
@@ -1066,7 +1074,9 @@ VOID dev_rx_ctrl_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 
 				if (bar->BARControl.Compressed == 0) {
 					UCHAR tid = bar->BARControl.TID;
-					BARecSessionTearDown(pAd, pRxBlk->wcid, tid, FALSE);
+
+					if (tid < NUM_OF_TID)
+						BARecSessionTearDown(pAd, pRxBlk->wcid, tid, FALSE);
 				}
 			}
 			break;
@@ -1672,6 +1682,9 @@ VOID rx_data_frm_announce(
 }
 
 
+/* "ra0 rx dropped" split by reason (LVWR_RXDROP_*), since start; read without lock */
+unsigned long lvwr_rx_drop_why[LVWR_RXDROP_REASONS];
+
 #define SN_NQOS_INDEX 8
 static INT rx_chk_duplicate_frame(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 {
@@ -1754,6 +1767,7 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 	UCHAR *pData;
 	struct wifi_dev *wdev;
 	BOOLEAN drop_err = TRUE;
+	UCHAR drop_why = LVWR_RXDROP_OTHER;
 #if defined(SOFT_ENCRYPT) || defined(ADHOC_WPA2PSK_SUPPORT)
 	NDIS_STATUS status;
 #endif /* defined(SOFT_ENCRYPT) || defined(ADHOC_WPA2PSK_SUPPORT) */
@@ -1842,6 +1856,7 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 #endif /* CONFIG_AP_SUPPORT */
 		}
 
+		drop_why = pEntry ? LVWR_RXDROP_REFUSED : LVWR_RXDROP_UNKNOWN;
 		goto drop;
 	}
 
@@ -1849,6 +1864,7 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 	if (hdr_len == 0) {
 		if (pFmeCtrl->SubType & 0x04) /* no data: not a loss */
 			drop_err = FALSE;
+		drop_why = LVWR_RXDROP_REFUSED;
 		goto drop;
 	}
 
@@ -1910,7 +1926,7 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 		}
 		else
 		{
-			if (pAd->MacTab.Content[pRxBlk->wcid].BARecWcidArray[pRxBlk->TID] != 0)
+			if (pRxBlk->TID < NUM_OF_TID && pAd->MacTab.Content[pRxBlk->wcid].BARecWcidArray[pRxBlk->TID] != 0)
 				RX_BLK_SET_FLAG(pRxBlk, fRX_AMPDU);
 		}
 #endif /* DOT11_N_SUPPORT */
@@ -1921,10 +1937,28 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 	}
 	pRxBlk->UserPriority = UserPriority;
 
+	/* Drop NULL, CF-ACK(no data), CF-POLL(no data), and CF-ACK+CF-POLL(no data) data frame.
+	   Before the duplicate check: their sequence number must not replace that of the last data frame */
+	if (pFmeCtrl->SubType & 0x04) /* bit 2 : no DATA */
+	{
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_INFO, ("%s(): Null/QosNull frame!\n", __FUNCTION__));
+
+		drop_err = FALSE;
+		goto drop;
+	}
+
+	/* TIDs above 7 are not used and must not index the per-TID tables */
+	if ((pFmeCtrl->SubType & 0x08) && (UserPriority >= NUM_OF_TID || pRxBlk->TID >= NUM_OF_TID))
+	{
+		drop_why = LVWR_RXDROP_REFUSED;
+		goto drop;
+	}
+
 	/*check if duplicate frame, ignore it and then drop*/
 	if(rx_chk_duplicate_frame(pAd,pRxBlk) == NDIS_STATUS_FAILURE)
 	{
 		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(): duplicate frame drop it!\n", __FUNCTION__));
+		drop_why = LVWR_RXDROP_DUP;
 		goto drop;
 	}
 
@@ -1952,15 +1986,6 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 		}
 	}
 
-	/* Drop NULL, CF-ACK(no data), CF-POLL(no data), and CF-ACK+CF-POLL(no data) data frame */
-	if (pFmeCtrl->SubType & 0x04) /* bit 2 : no DATA */
-	{
-		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_INFO, ("%s(): Null/QosNull frame!\n", __FUNCTION__));
-
-		drop_err = FALSE;
-		goto drop;
-	}
-
 	/* 4. skip HW padding */
 	if (pRxInfo->L2PAD)
 	{
@@ -1971,7 +1996,10 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 
 	/* a frame shorter than its headers: DataSize has wrapped around */
 	if (pData - (UCHAR *)pHeader > pRxBlk->MPDUtotalByteCnt)
+	{
+		drop_why = LVWR_RXDROP_SHORT;
 		goto drop;
+	}
 
 	pRxBlk->pData = pData;
 
@@ -2155,6 +2183,8 @@ drop:
 		{
 			pAd->ApCfg.MBSSID[pRxBlk->bss_idx].RxDropCount ++;
 			pAd->ApCfg.MBSSID[pRxBlk->bss_idx].RxErrorCount ++;
+			if (pRxBlk->bss_idx == 0)
+				lvwr_rx_drop_why[drop_why]++;
 		}
 	}
 #endif /* CONFIG_AP_SUPPORT */

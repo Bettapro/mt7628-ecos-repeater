@@ -466,6 +466,16 @@ int wifi_ui_get_reorder(void *dev, struct wifi_ui_reorder *r)
 	r->timeout = BaReorderTimeoutFrames();
 	/* aligned counters, read without lock */
 	r->rx_drops = pAd->ApCfg.MBSSID[0].RxDropCount;
+	r->rx_dup = lvwr_rx_drop_why[LVWR_RXDROP_DUP];
+	r->rx_unknown = lvwr_rx_drop_why[LVWR_RXDROP_UNKNOWN];
+	r->rx_refused = lvwr_rx_drop_why[LVWR_RXDROP_REFUSED];
+	r->rx_short = lvwr_rx_drop_why[LVWR_RXDROP_SHORT];
+	/* share of time the primary channel was busy, 0-255 in the driver, averaged over 50 beacons */
+	r->chan_busy = -1;
+#ifdef AP_QLOAD_SUPPORT
+	if (pAd->phy_ctrl.FlgQloadEnable)
+		r->chan_busy = (pAd->phy_ctrl.QloadChanUtil * 100 + 127) / 255;
+#endif /* AP_QLOAD_SUPPORT */
 	r->rx_fifo_full = pAd->Counters8023.RxNoBuffer;
 	r->entries = pAd->MacTab.Size;
 	r->uplink_ba = -1;

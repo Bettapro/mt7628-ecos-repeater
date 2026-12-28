@@ -405,13 +405,16 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
  * the reordering lists, the blocks left, the frames released by the timeout and whether the
  * uplink aggregates ("-": no uplink), the received frames discarded on ra0 since start, the times
  * the receive FIFO of the radio was full and the
- * stations in the radio table, to follow them over time in a downloaded log; no event */
+ * stations in the radio table, then a second line with the discarded frames by reason and how busy
+ * the channel is, to follow them over time in a downloaded log; no event */
 #define BUF_LOG_ROUNDS	120
 
 static void health_buf_log(unsigned int used, unsigned int total, unsigned int peak, unsigned long drops,
 	const struct wifi_ui_reorder *r)
 {
 	static unsigned int round;
+	unsigned long known = r->rx_dup + r->rx_unknown + r->rx_refused + r->rx_short;
+	char busy[32] = "";
 
 	if (++round < BUF_LOG_ROUNDS)
 		return;
@@ -420,6 +423,12 @@ static void health_buf_log(unsigned int used, unsigned int total, unsigned int p
 		used / 1024, total / 1024, peak / 1024, drops, r->held, r->free, r->timeout,
 		r->uplink_ba < 0 ? "-" : r->uplink_ba ? "yes" : "no",
 		r->rx_drops, r->rx_fifo_full, r->entries);
+	if (r->chan_busy >= 0)
+		snprintf(busy, sizeof(busy), "; channel busy %d%%", r->chan_busy);
+	/* the counters are read while the driver updates them: no negative rest */
+	diag_printf("health: ra0 rx dropped detail: %lu duplicate, %lu unknown sender, %lu refused, %lu short, %lu other%s\n",
+		r->rx_dup, r->rx_unknown, r->rx_refused, r->rx_short,
+		r->rx_drops > known ? r->rx_drops - known : 0, busy);
 }
 
 /* Failed handshake events are rate-limited per device: one device retrying with a wrong
@@ -589,6 +598,7 @@ static void health_resources(void)
 	if (!wifi_ui_get_reorder(ra0_dev(), &ro)) {
 		memset(&ro, 0, sizeof(ro));
 		ro.uplink_ba = -1;
+		ro.chan_busy = -1;
 	}
 	health_buf_log(cu, ct, cp, drops, &ro);
 	pct = mt ? mu * 100 / mt : 0;

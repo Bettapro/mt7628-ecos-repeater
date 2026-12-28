@@ -608,8 +608,13 @@ VOID QBSS_LoadUpdate(
 
 	/* do busy time statistics */
 #ifdef DOT11_N_SUPPORT
+	/* on HIF_MT the secondary channel read clears the same MIB_MSDR16 as the primary one: not read */
+	if (pAd->chipCap.hif_type == HIF_MT)
+		pAd->phy_ctrl.QloadLatestChannelBusyTimeSec = 0;
+
 	if ((pAd->CommonCfg.AddHTInfo.AddHtInfo.ExtChanOffset != 0) &&
-		(pAd->CommonCfg.AddHTInfo.AddHtInfo.RecomWidth != 0))
+		(pAd->CommonCfg.AddHTInfo.AddHtInfo.RecomWidth != 0) &&
+		(pAd->chipCap.hif_type != HIF_MT))
 	{
 		/* in 20MHz, no need to check busy time of secondary channel */
 		BusyTime = AsicGetChBusyCnt(pAd, 1);
@@ -692,7 +697,9 @@ VOID QBSS_LoadUpdate(
 
 		ChanUtilDe <<= 10; /* ms to us */
 
-		pAd->phy_ctrl.QloadChanUtil = (UINT8)(ChanUtilNu/ChanUtilDe);
+		/* a late call covers more than one beacon period: do not wrap the 8-bit value */
+		ChanUtilNu /= ChanUtilDe;
+		pAd->phy_ctrl.QloadChanUtil = (UINT8)(ChanUtilNu > 255 ? 255 : ChanUtilNu);
 
 		/* re-accumulate channel busy time */
 		pAd->phy_ctrl.QloadChanUtilBeaconCnt = 0;

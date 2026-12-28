@@ -9391,5 +9391,14 @@ INT Set_DPD_SAVE_TEST_Proc(
     RTMP_STRING          *arg);
 #endif /* RTMP_FLASH_SUPPORT */
 
+/* reasons of the "ra0 rx dropped" frames (tx_rx/wdev_rx.c); OTHER: errors reported by the hardware */
+#define LVWR_RXDROP_OTHER	0
+#define LVWR_RXDROP_DUP		1
+#define LVWR_RXDROP_UNKNOWN	2
+#define LVWR_RXDROP_REFUSED	3
+#define LVWR_RXDROP_SHORT	4
+#define LVWR_RXDROP_REASONS	5
+extern unsigned long lvwr_rx_drop_why[LVWR_RXDROP_REASONS];
+
 #endif  /* __RTMP_H__ */
 

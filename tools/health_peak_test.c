@@ -10,14 +10,21 @@
 static int log_calls;
 static char log_last[192];
 
+static char log_detail[192];
+
 static void diag_printf(const char *fmt, ...)
 {
 	va_list ap;
 
 	va_start(ap, fmt);
-	vsnprintf(log_last, sizeof(log_last), fmt, ap);
+	/* the second line of each pair is kept apart and not counted */
+	if (strstr(fmt, "dropped detail"))
+		vsnprintf(log_detail, sizeof(log_detail), fmt, ap);
+	else {
+		vsnprintf(log_last, sizeof(log_last), fmt, ap);
+		log_calls++;
+	}
 	va_end(ap);
-	log_calls++;
 }
 
 /* IMPLEMENTATION */
@@ -83,6 +90,35 @@ int main(void)
 	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
 		health_buf_log(20480, 262144, 194560, 7, &ro);
 	assert(log_calls == 4 && strstr(log_last, "uplink BA -; "));
-	puts("PASS: network buffer peak and drop events, periodic log line");
+	/* discarded frames by reason, and the channel: 0, half, maximum, not measured */
+	ro.rx_drops = 2500;
+	ro.rx_dup = 2000;
+	ro.rx_unknown = 300;
+	ro.rx_refused = 40;
+	ro.rx_short = 5;
+	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
+		health_buf_log(20480, 262144, 194560, 7, &ro);
+	assert(!strcmp(log_detail, "health: ra0 rx dropped detail: 2000 duplicate, 300 unknown sender, 40 refused, 5 short, 155 other; channel busy 0%\n"));
+	ro.chan_busy = 50;
+	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
+		health_buf_log(20480, 262144, 194560, 7, &ro);
+	assert(strstr(log_detail, "; channel busy 50%\n"));
+	ro.chan_busy = 100;
+	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
+		health_buf_log(20480, 262144, 194560, 7, &ro);
+	assert(strstr(log_detail, "; channel busy 100%\n"));
+	/* not measured: no channel part; a total read before its parts gives no negative rest */
+	ro.chan_busy = -1;
+	ro.rx_drops = 1;
+	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
+		health_buf_log(20480, 262144, 194560, 7, &ro);
+	assert(strstr(log_detail, "5 short, 0 other\n") && !strstr(log_detail, "channel"));
+	/* the longest line fits */
+	ro.rx_dup = ro.rx_unknown = ro.rx_refused = ro.rx_short = 4294967295u;
+	ro.chan_busy = 100;
+	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
+		health_buf_log(20480, 262144, 194560, 7, &ro);
+	assert(strstr(log_detail, "channel busy 100%\n"));
+	puts("PASS: network buffer peak and drop events, periodic log lines");
 	return 0;
 }

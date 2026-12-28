@@ -619,7 +619,14 @@ BOOLEAN MtPsIndicate(RTMP_ADAPTER *pAd, UCHAR *pAddr, UCHAR wcid, UCHAR Psm)
 	tr_entry->PsMode = Psm;
 
 	if (IS_ENTRY_CLIENT(pEntry) && (pEntry->Sst == SST_ASSOC))
+	{
 		pEntry->PsmPktCount++;
+
+		/* LV-WR01M: hold broadcast and multicast for the DTIM from now on, not from the
+		 * next pass of MacTableMaintenance(), which is also the one that clears the flag */
+		if (Psm == PWR_SAVE)
+			pAd->MacTab.fAnyStationInPsm = TRUE;
+	}
 
 
 	if ((old_psmode == PWR_SAVE) && (Psm == PWR_ACTIVE))

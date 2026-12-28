@@ -32,7 +32,7 @@ GROUPS = (
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
-    'bcn_stall', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close',
+    'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2513,6 +2513,21 @@ wb_allow = cut_between(wb_data, '\tif (pEntry && pEntry->wdev && pEntry->wdev->r
 wb_drop = wb_data[wb_data.index('\ndrop:\n'):]
 wb_cm_counter = '\n'.join(re.findall(r'^unsigned int lvwr_rx_cm_passed;', wb_rx, re.M))
 wb_cm = cut_between(c_function(wb_rx, 'static INT rtmp_chk_rx_err('), '\t\tif (rxd_base->rxd_2.icv_err) {', '\t\tif (rxd_base->rxd_2.tkip_mic_err)', 'CM bit')
+wb_mlme = driver_text('include/mlme.h')
+wb_reasons = '\n'.join(re.findall(r'^#define NUM_OF_TID[^\n]*', driver_text('include/rtmp_def.h'), re.M) +
+                        re.findall(r'^#define LVWR_RXDROP_\w+[^\n]*', driver_text('include/rtmp.h'), re.M) +
+                        re.findall(r'^#define IMMED_BA[^\n]*', wb_mlme, re.M))
+wb_headers = '\n'.join([wb_headers,
+    cut_between(wb_mlme, 'typedef struct GNU_PACKED _DELBA_PARM{', '/*BAControl and BARControl are the same */', 'Block Ack fields'),
+    'typedef struct GNU_PACKED { HEADER_802_11 Hdr; UCHAR Octet[1]; } FRAME_802_11, *PFRAME_802_11;',
+    cut_between(wb_mlme, 'typedef struct GNU_PACKED _FRAME_ADDBA_REQ {', 'FRAME_DELBA_REQ, *PFRAME_DELBA_REQ;', 'ADDBA frames'),
+    'FRAME_DELBA_REQ, *PFRAME_DELBA_REQ;'])
+wb_parts += [c_function(driver_text('common/cmm_sanity.c'), f'BOOLEAN {name}(\n')
+             for name in ('PeerAddBAReqActionSanity', 'PeerAddBARspActionSanity', 'PeerDelBAActionSanity')]
+wb_aralink = c_function(wb_rx, 'VOID Indicate_ARalink_Packet(')
+wb_dup = cut_between(wb_rx, '#define SN_NQOS_INDEX', '/*\n All Rx routines', 'duplicate check')
+wb_bar = re.search(r'if \(bar->BARControl\.Compressed == 0\) \{.*?BARecSessionTearDown\([^\n]*\n\s*\}', wb_rx, re.S).group(0)
+wb_busy = cut_between(driver_text('os/ecos/ap_ioctl.c'), '\tr->chan_busy = -1;', '#endif /* AP_QLOAD_SUPPORT */', 'channel busy').replace('#ifdef AP_QLOAD_SUPPORT\n', '')
 with tempfile.TemporaryDirectory(prefix='tomada-wifi-bounds-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
@@ -2520,7 +2535,9 @@ with tempfile.TemporaryDirectory(prefix='tomada-wifi-bounds-') as temp:
     for mark, part in (('HEADERS', wb_headers), ('IMPLEMENTATION', '\n'.join(wb_parts)), ('WPS_APPEND', wb_wps),
                        ('ASSOC_RSN', wb_assoc), ('LINKUP_RSN', wb_linkup),
                        ('HEADER_SKIP', wb_skip), ('TKIP_MIC', wb_mic), ('RX_ALLOW', wb_allow), ('RX_DROP', wb_drop),
-                       ('RX_CM_COUNTER', wb_cm_counter), ('RX_CM', wb_cm)):
+                       ('RX_CM_COUNTER', wb_cm_counter), ('RX_CM', wb_cm),
+                       ('RX_REASONS', wb_reasons), ('RX_ARALINK', wb_aralink), ('RX_DUPLICATE', wb_dup),
+                       ('BAR_TID', wb_bar), ('CHAN_BUSY', wb_busy)):
         assert source.count(f'/* {mark} */') == 1
         source = source.replace(f'/* {mark} */', part)
     cfile.write_bytes(source.encode('latin1'))
@@ -2528,6 +2545,29 @@ with tempfile.TemporaryDirectory(prefix='tomada-wifi-bounds-') as temp:
     run('wifi_bounds', ['gcc', '-std=gnu99', '-g', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
                         '-fno-sanitize=alignment', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('wifi_bounds', [str(binary)], check=True)
+# channel busy: HIF_MT reads MIB_MSDR16 once (primary); a failed reorder read leaves chan_busy at -1
+qload_text = driver_text('ap/ap_qload.c')
+assert qload_text.count('(pAd->chipCap.hif_type != HIF_MT))\n\t{\n\t\t/* in 20MHz') == 1, 'secondary busy read skipped on HIF_MT'
+assert qload_text.count('AsicGetChBusyCnt(pAd, 1)') == 1 and 'QloadLatestChannelBusyTimeSec = 0;' in qload_text, 'secondary value is 0 on HIF_MT'
+health_ro = cut_between(source_of('init/health.c'), 'if (!wifi_ui_get_reorder(ra0_dev(), &ro)) {', 'health_buf_log(cu, ct, cp, drops, &ro);', 'chan_busy -1 on failed read')
+assert health_ro.count('\t\tro.chan_busy = -1;\n') == 1 and health_ro.index('ro.chan_busy = -1;') > health_ro.index('memset(&ro, 0, sizeof(ro));'), 'health.c: chan_busy -1 after memset'
+# broadcast held for sleeping clients (tools/psm_flag_test.c)
+psm_ap = driver_text('ap/ap.c')
+psm_parts = [c_function(driver_text('common/mt_ps.c'), 'BOOLEAN MtPsIndicate(RTMP_ADAPTER'),
+             c_function(psm_ap, 'static VOID lvwr_psm_refresh(')]
+psm_drain = cut_between(psm_ap, '\tif ((pAd->chipCap.hif_type == HIF_MT) && (pMacTable->fAnyStationInPsm == FALSE)) {', '#endif', 'broadcast drain')
+assert c_function(psm_ap, 'VOID MacTableMaintenance(').count('fAnyStationInPsm = ') == 0, 'the flag is assigned by lvwr_psm_refresh only'
+with tempfile.TemporaryDirectory(prefix='tomada-psm-flag-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    source = (repo / 'tools/psm_flag_test.c').read_text()
+    for mark, part in (('IMPLEMENTATION', '\n'.join(psm_parts)), ('DRAIN', psm_drain)):
+        assert source.count(f'/* {mark} */') == 1
+        source = source.replace(f'/* {mark} */', part)
+    cfile.write_bytes(source.encode('latin1'))
+    run('psm_flag', ['gcc', '-std=gnu99', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
+                     str(cfile), '-o', str(binary)], check=True)
+    run('psm_flag', [str(binary)], check=True)
 rx_handle = c_function(mat_c, 'PUCHAR MATEngineRxHandle(')
 assert rx_handle.index('NdisAcquireSpinLock') < rx_handle.index('pHandle->rx(') < rx_handle.index('NdisMoveMemory(pPktHdr') < rx_handle.index('NdisReleaseSpinLock'), 'MAT address copied under the lock'
 assert 'pAd->MatCfg.nodeCount = 0;' in c_function(mat_c, 'NDIS_STATUS MATEngineExit('), 'MAT node count after the tables are freed'

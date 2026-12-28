@@ -80,13 +80,19 @@ enum { WDEV_TYPE_AP = 1 };
 
 /* HEADERS */
 
+/* RX_REASONS */
+unsigned long lvwr_rx_drop_why[LVWR_RXDROP_REASONS];
+#define MAX_LEN_OF_TR_TABLE MAX_LEN_OF_MAC_TABLE
+#define LENGTH_802_3 14
+#define COPY_MAC_ADDR(a, b) memcpy(a, b, 6)
+
 static UCHAR WPA_OUI[] = { 0x00, 0x50, 0xf2, 0x01 }, RSN_OUI[] = { 0x00, 0x0f, 0xac }, OUI_WPA2[] = { 0x00, 0x0f, 0xac };
 static UCHAR SES_OUI[] = { 0x00, 0x90, 0x4c };
 static UCHAR SNAP_802_1H[] = { 0xaa, 0xaa, 0x03, 0, 0, 0 }, EAPOL[] = { 0x88, 0x8e };
 
 typedef struct GNU_PACKED { UCHAR Eid, Len, Octet[1]; } EID_STRUCT, *PEID_STRUCT;
 typedef struct { int PairCipher, PairCipherAux, GroupCipher; USHORT RsnCapability; BOOLEAN bMixMode; } CIPHER_SUITE;
-struct wifi_dev { int wdev_type, func_idx, wdev_idx, AuthMode, WepStatus, GroupKeyWepStatus, WpaMixPairCipher; UCHAR DefaultKeyId, bssid[6]; int (*rx_pkt_allowed)(); };
+struct wifi_dev { void *if_dev; int VLAN_VID, VLAN_Priority; int wdev_type, func_idx, wdev_idx, AuthMode, WepStatus, GroupKeyWepStatus, WpaMixPairCipher; UCHAR DefaultKeyId, bssid[6]; int (*rx_pkt_allowed)(); };
 typedef struct { struct wifi_dev wdev; UCHAR GMK[32], GNonce[32], GTK[32], RSN_IE[2][255]; ULONG RxDropCount, RxErrorCount; } BSS_STRUCT;
 typedef struct {
 	struct wifi_dev wdev;
@@ -97,13 +103,13 @@ typedef struct {
 typedef struct {
 	BOOLEAN client, apcli;
 	int AuthMode, WepStatus, Sst, WpaState, GTKState, PrivacyFilter, ReTryCounter, wcid, Aid, func_tb_idx;
-	int StaConnectTime, BARecWcidArray[1];
+	int StaConnectTime, BARecWcidArray[NUM_OF_TID];
 	UCHAR Addr[6], PTK[80], R_Counter[8];
 	CIPHER_KEY PairwiseKey;
 	UCHAR RSN_IE[255], RSNIE_Len, after[4];
 	struct wifi_dev *wdev;
 } MAC_TABLE_ENTRY, *PMAC_TABLE_ENTRY;
-typedef struct { int PortSecured; } STA_TR_ENTRY;
+typedef struct { int PortSecured, cacheSn[NUM_OF_TID + 1]; } STA_TR_ENTRY;
 typedef struct { PNDIS_PACKET pFragPacket; ULONG RxSize; USHORT Sequence, LastFrag; ULONG Flags; } FRAGMENT_FRAME;
 typedef struct {
 	struct { MAC_TABLE_ENTRY Content[MAX_LEN_OF_MAC_TABLE]; STA_TR_ENTRY tr_entry[MAX_LEN_OF_MAC_TABLE]; } MacTab;
@@ -111,6 +117,8 @@ typedef struct {
 	struct { int hif_type, RXWISize; } chipCap;
 	struct wifi_dev *wdev_list[WDEV_NUM_MAX];
 	FRAGMENT_FRAME FragFrame;
+	int OpMode;
+	struct { int OneSecRxARalinkCnt; } RalinkCounters;
 } RTMP_ADAPTER, *PRTMP_ADAPTER;
 typedef struct { ULONG MsgLen; USHORT Priv; UCHAR Msg[1700]; } MLME_QUEUE_ELEM;
 typedef struct { int x; } RXWI_STRUC;
@@ -189,13 +197,31 @@ static MAC_TABLE_ENTRY *MacTableLookup(RTMP_ADAPTER *a, UCHAR *addr) { return &a
 #define REPORT_MGMT_FRAME_TO_MLME(a, w, buf, len, ...) (to_mlme_n++)
 static void Indicate_Legacy_Packet(RTMP_ADAPTER *a, RX_BLK *b, UCHAR w) { to_lan_n++; free(b->pRxPacket); }
 static void Indicate_AMSDU_Packet(RTMP_ADAPTER *a, RX_BLK *b, UCHAR w) { to_lan_n++; free(b->pRxPacket); }
+/* ---- Ralink aggregation: stubs around the real function, which is renamed ---- */
+static UCHAR *agg_end;
+static int agg_first, agg_second;
+#define TPID 0x8100
+#define RTMP_802_11_REMOVE_LLC_AND_CONVERT_TO_802_3(b, h) \
+	do { (void)(h); if (!memcmp((b)->pData, SNAP_802_1H, 6)) { (b)->pData += 8; (b)->DataSize -= 8; } } while (0)
+#define RT_80211_TO_8023_PACKET(a, v, p, b, h, w, t) \
+	do { assert((b)->pData + (b)->DataSize <= agg_end); agg_first = (b)->DataSize; } while (0)
+#define Announce_or_Forward_802_3_Packet(a, p, w, o) free(p)
+static PNDIS_PACKET duplicate_pkt_vlan(void *dev, int vid, int pri, UCHAR *hdr, int hlen, UCHAR *data, int len, int tpid)
+{
+	assert(hdr + hlen == data && len >= 0 && data + len <= agg_end);
+	agg_second = len;
+	return malloc(1);
+}
+#define Indicate_ARalink_Packet real_ARalink_Packet
+/* RX_ARALINK */
+#undef Indicate_ARalink_Packet
 #define Indicate_ARalink_Packet(a, e, b, w) Indicate_Legacy_Packet(a, b, w)
 /* an EAPOL frame is never held for reordering: an A-MSDU is split and sent on (common/ba_action.c) */
 static int ampdu_n;
 static void Indicate_AMPDU_Packet(RTMP_ADAPTER *a, RX_BLK *b, UCHAR w) { ampdu_n++; to_lan_n++; free(b->pRxPacket); }
 #define RTMPCheckWPAframe(a, e, d, l, w, eth) (!memcmp(d, SNAP_802_1H, 6) && !memcmp((d) + 6, EAPOL, 2))
 #define MlmeDeAuthAction(a, e, r, x)
-#define rx_chk_duplicate_frame(a, b) 0
+/* RX_DUPLICATE */
 static int mic_size;
 static BOOLEAN rtmp_chk_tkip_mic(RTMP_ADAPTER *a, MAC_TABLE_ENTRY *e, RX_BLK *b) { mic_size = b->DataSize; free(b->pRxPacket); return FALSE; }
 
@@ -675,7 +701,7 @@ static void test_beacon_truncated(void)
 
 /* ---- frames refused by rx_pkt_allowed ---- */
 static BOOLEAN APChkCls2Cls3Err(RTMP_ADAPTER *a, int wcid, HEADER_802_11 *h) { return FALSE; }
-static int allow_len, passed_n;
+static int allow_len, passed_n, no_sender;
 
 static int allow_stub()
 {
@@ -690,8 +716,9 @@ static void dispatch(int hdr_len, int subtype, int to_ap)
 	RXINFO_STRUC info = { 0, 0, 1 }, *pRxInfo = &info;
 	RX_BLK b = { .pHeader = pHeader, .pRxPacket = pRxPacket, .pRxInfo = pRxInfo, .wcid = 1 }, *pRxBlk = &b;
 	RTMP_ADAPTER *pAd = &ad;
-	MAC_TABLE_ENTRY *pEntry = sta;
+	MAC_TABLE_ENTRY *pEntry = no_sender ? NULL : sta;
 	BOOLEAN drop_err = TRUE;
+	UCHAR drop_why = LVWR_RXDROP_OTHER;
 
 	pFmeCtrl->SubType = subtype;
 	pFmeCtrl->ToDs = to_ap;
@@ -732,6 +759,32 @@ static void test_refused(void)
 	dispatch(0, 0, 0);
 	assert(passed_n == 0 && mbss->RxDropCount == 2);
 }
+
+/* ---- "ra0 rx dropped" by reason ---- */
+static void test_drop_reasons(void)
+{
+	BSS_STRUCT *mbss = &ad.ApCfg.MBSSID[0];
+
+	station(Ndis802_11AuthModeWPA2PSK, 1);
+	sta->wdev = &mbss->wdev;
+	sta->wdev->rx_pkt_allowed = allow_stub;
+	ad.ApCfg.BssidNum = 1;
+	mbss->RxDropCount = 0;
+	memset(lvwr_rx_drop_why, 0, sizeof(lvwr_rx_drop_why));
+
+	dispatch(0, 8, 1);
+	assert(mbss->RxDropCount == 1 && lvwr_rx_drop_why[LVWR_RXDROP_REFUSED] == 1);
+	dispatch(0, 12, 1);	/* no data: counted nowhere */
+	assert(mbss->RxDropCount == 1 && lvwr_rx_drop_why[LVWR_RXDROP_REFUSED] == 1);
+	no_sender = 1;
+	dispatch(0, 8, 1);
+	no_sender = 0;
+	assert(mbss->RxDropCount == 2 && lvwr_rx_drop_why[LVWR_RXDROP_UNKNOWN] == 1);
+	assert(lvwr_rx_drop_why[LVWR_RXDROP_DUP] == 0 && lvwr_rx_drop_why[LVWR_RXDROP_SHORT] == 0);
+}
+
+/* what skip_headers() receives besides the lengths, and how it dropped the frame */
+static int in_subtype = -1, in_tid, in_hw_tid, in_sn, in_retry, out_why, out_err;
 
 /* ---- frames let through on the CM bit ---- */
 /* RX_CM_COUNTER */
@@ -801,10 +854,16 @@ static int skip_headers(int mpdu, int hdr_len, int qos, int order)
 	RTMP_ADAPTER *pAd = &ad;
 	UCHAR UserPriority = 0;
 	BOOLEAN drop_err = TRUE;
+	UCHAR drop_why = LVWR_RXDROP_OTHER;
 	int size;
 
-	pFmeCtrl->SubType = qos ? 8 : 0;
+	pFmeCtrl->SubType = in_subtype >= 0 ? in_subtype : qos ? 8 : 0;
 	pFmeCtrl->Order = order;
+	pFmeCtrl->Retry = in_retry;
+	pHeader->Sequence = in_sn;
+	pRxBlk->TID = in_hw_tid;
+	if (qos)
+		pkt[hdr_len] = in_tid;
 #define DOT11_N_SUPPORT
 	/* HEADER_SKIP */
 #undef DOT11_N_SUPPORT
@@ -813,8 +872,143 @@ static int skip_headers(int mpdu, int hdr_len, int qos, int order)
 	free(pkt);
 	return size;
 drop:
+	out_why = drop_why;
+	out_err = drop_err;
 	free(pkt);
 	return -1;
+}
+
+/* a QoS frame of 130 bytes: the data size left, -1 when dropped */
+static int qos_frame(int subtype, int tid, int sn, int retry)
+{
+	int size;
+
+	in_subtype = subtype;
+	in_tid = in_hw_tid = tid;
+	in_sn = sn;
+	in_retry = retry;
+	out_why = out_err = -1;
+	size = skip_headers(130, 24, 1, 0);
+	in_subtype = -1;
+	in_tid = in_hw_tid = in_sn = in_retry = 0;
+	return size;
+}
+
+/* ---- TIDs 8-15 in a data frame ---- */
+static void test_data_tid(void)
+{
+	int tid;
+
+	station(Ndis802_11AuthModeWPA2PSK, 1);
+	memset(ad.MacTab.tr_entry, 0, sizeof(ad.MacTab.tr_entry));
+	assert(qos_frame(8, 7, 1, 0) == 104);
+	for (tid = 8; tid <= 15; tid += 7) {
+		assert(qos_frame(8, tid, 1, 0) == -1 && out_err && out_why == LVWR_RXDROP_REFUSED);
+		/* the same, retried: never looked up */
+		assert(qos_frame(8, tid, 1, 1) == -1 && out_why == LVWR_RXDROP_REFUSED);
+	}
+}
+
+/* ---- duplicates and frames without data ---- */
+static void test_duplicates(void)
+{
+	station(Ndis802_11AuthModeWPA2PSK, 1);
+	memset(ad.MacTab.tr_entry, 0, sizeof(ad.MacTab.tr_entry));
+	assert(qos_frame(8, 0, 5, 0) == 104);
+	assert(qos_frame(8, 0, 5, 1) == -1 && out_err && out_why == LVWR_RXDROP_DUP);
+	/* an empty frame, repeated: not a loss, and the last data sequence number stays */
+	assert(qos_frame(12, 0, 9, 0) == -1 && !out_err);
+	assert(qos_frame(12, 0, 9, 1) == -1 && !out_err);
+	assert(ad.MacTab.tr_entry[1].cacheSn[0] == 5);
+	assert(qos_frame(8, 0, 5, 1) == -1 && out_why == LVWR_RXDROP_DUP);
+	assert(qos_frame(8, 0, 6, 1) == 104);
+	assert(skip_headers(25, 24, 1, 0) == -1 && out_why == LVWR_RXDROP_SHORT);
+}
+
+/* ---- Ralink aggregation: length of the second frame ---- */
+static int aggregate(int second, int size, int llc)
+{
+	UCHAR *buf = calloc(1, size > 2 ? size : 2), *pkt = malloc(1);
+	struct wifi_dev dev = { 0 };
+	RX_BLK b = { .pData = buf, .DataSize = size, .pRxPacket = pkt }, *pRxBlk = &b;
+
+	buf[0] = second & 0xff;
+	buf[1] = second >> 8;
+	if (llc)
+		memcpy(buf + 2, SNAP_802_1H, 6);
+	agg_end = buf + size;
+	agg_first = agg_second = -1;
+	ad.wdev_list[0] = &dev;
+	real_ARalink_Packet(&ad, sta, pRxBlk, 0);
+	ad.wdev_list[0] = NULL;
+	free(buf);
+	return agg_second;
+}
+
+static void test_aggregation(void)
+{
+	station(Ndis802_11AuthModeWPA2PSK, 1);
+	assert(aggregate(0, 200, 0) == -1);
+	assert(aggregate(13, 200, 0) == -1);
+	assert(aggregate(14, 200, 0) == 0 && agg_first == 184);
+	assert(aggregate(100, 200, 1) == 86 && agg_first == 90);
+	assert(aggregate(1536, 1538, 0) == 1522 && agg_first == 0);
+	assert(aggregate(1537, 1600, 0) == -1);
+	/* more than what is left after the length, then after the LLC header */
+	assert(aggregate(199, 200, 0) == -1);
+	assert(aggregate(191, 200, 1) == -1);
+	assert(aggregate(190, 200, 1) == 176 && agg_first == 0);
+	assert(aggregate(14, 15, 0) == -1);
+	assert(aggregate(14, 1, 0) == -1);
+}
+
+/* ---- TID of the Block Ack messages ---- */
+static int bar_torn_down;
+#define BARecSessionTearDown(a, w, t, p) (bar_torn_down = (t))
+
+static int block_ack_request(int tid, int compressed)
+{
+	struct { struct { int Compressed, TID; } BARControl; } frame = { { compressed, tid } }, *bar = &frame;
+	RX_BLK b = { .wcid = 1 }, *pRxBlk = &b;
+	RTMP_ADAPTER *pAd = &ad;
+
+	bar_torn_down = -1;
+	/* BAR_TID */
+	return bar_torn_down;
+}
+
+static void test_block_ack_tid(void)
+{
+	UCHAR buf[128], addr[6];
+	PFRAME_ADDBA_REQ req = (PFRAME_ADDBA_REQ)buf;
+	PFRAME_ADDBA_RSP rsp = (PFRAME_ADDBA_RSP)buf;
+	PFRAME_DELBA_REQ del = (PFRAME_DELBA_REQ)buf;
+	int tid;
+
+	for (tid = 7; tid <= 15; tid += tid == 7 ? 1 : 7) {
+		memset(buf, 0, sizeof(buf));
+		req->BaParm.BAPolicy = IMMED_BA;
+		req->BaParm.TID = tid;
+		assert(PeerAddBAReqActionSanity(&ad, buf, sizeof(*req), addr) == (tid < 8));
+		memset(buf, 0, sizeof(buf));
+		rsp->BaParm.BAPolicy = IMMED_BA;
+		rsp->BaParm.TID = tid;
+		assert(PeerAddBARspActionSanity(&ad, buf, sizeof(*rsp)) == (tid < 8));
+		memset(buf, 0, sizeof(buf));
+		del->DelbaParm.TID = tid;
+		assert(PeerDelBAActionSanity(&ad, 1, buf, sizeof(*del)) == (tid < 8));
+		assert(block_ack_request(tid, 0) == (tid < 8 ? tid : -1));
+	}
+}
+
+/* ---- channel busy share (os/ecos/ap_ioctl.c) ---- */
+static int busy_percent(int enabled, int value)
+{
+	struct { struct { int FlgQloadEnable, QloadChanUtil; } phy_ctrl; } a = { { enabled, value } }, *pAd = &a;
+	struct { int chan_busy; } out, *r = &out;
+
+	/* CHAN_BUSY */
+	return r->chan_busy;
 }
 
 static void test_short_frames(void)
@@ -1012,5 +1206,16 @@ int main(void)
 	puts("PASS: frames shorter than their headers or than the TKIP MIC are dropped");
 	test_amsdu_eapol();
 	puts("PASS: an A-MSDU that looks like EAPOL is refused before the handshake");
+	test_aggregation();
+	puts("PASS: a Ralink aggregate with impossible lengths is refused");
+	test_block_ack_tid();
+	test_data_tid();
+	puts("PASS: TIDs above 7 are refused in Block Ack messages and data frames");
+	test_duplicates();
+	test_drop_reasons();
+	puts("PASS: frames without data stay out of the duplicate check, drops counted by reason");
+	assert(busy_percent(1, 0) == 0 && busy_percent(1, 128) == 50 && busy_percent(1, 255) == 100);
+	assert(busy_percent(0, 128) == -1);
+	puts("PASS: channel busy share in percent, -1 when not measured");
 	return 0;
 }

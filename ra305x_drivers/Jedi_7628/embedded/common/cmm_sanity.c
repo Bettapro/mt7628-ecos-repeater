@@ -181,6 +181,10 @@ BOOLEAN PeerAddBAReqActionSanity(
 		return FALSE;
 	}
 
+	/* the TID indexes tables of NUM_OF_TID entries */
+	if (pAddFrame->BaParm.TID >= NUM_OF_TID)
+		return FALSE;
+
 	return TRUE;
 }
 
@@ -218,6 +222,9 @@ BOOLEAN PeerAddBARspActionSanity(
 		return FALSE;
 	}
 
+	if (pAddFrame->BaParm.TID >= NUM_OF_TID)
+		return FALSE;
+
 	return TRUE;
 
 }
@@ -240,6 +247,9 @@ BOOLEAN PeerDelBAActionSanity(
 
 	*(USHORT *)(&pDelFrame->DelbaParm) = cpu2le16(*(USHORT *)(&pDelFrame->DelbaParm));
 	pDelFrame->ReasonCode = cpu2le16(pDelFrame->ReasonCode);
+
+	if (pDelFrame->DelbaParm.TID >= NUM_OF_TID)
+		return FALSE;
 
 	return TRUE;
 }

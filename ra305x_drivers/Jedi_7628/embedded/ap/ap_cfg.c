@@ -6354,6 +6354,10 @@ INT Show_Sat_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 	printk("TransmittedFrameCount = %d\n", pAd->WlanCounters.TransmittedFragmentCount.u.LowPart);
 	printk("WEPUndecryptableCount = %d\n", pAd->WlanCounters.WEPUndecryptableCount.u.LowPart);
 	printk("RxCipherMismatchPassed = %u\n", lvwr_rx_cm_passed);
+	printk("ra0 rx dropped = %lu (duplicate %lu, unknown sender %lu, refused %lu, short %lu)\n",
+		(ULONG)pAd->ApCfg.MBSSID[0].RxDropCount, lvwr_rx_drop_why[LVWR_RXDROP_DUP],
+		lvwr_rx_drop_why[LVWR_RXDROP_UNKNOWN], lvwr_rx_drop_why[LVWR_RXDROP_REFUSED],
+		lvwr_rx_drop_why[LVWR_RXDROP_SHORT]);
 
 #ifdef DOT11_N_SUPPORT
 	printk("\n===Some 11n statistics variables: \n");
