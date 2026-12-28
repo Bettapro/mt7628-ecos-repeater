@@ -6327,7 +6327,7 @@ done:
 #endif /* RTMP_MAC_PCI */
 
 
-extern unsigned int lvwr_rx_cm_passed;	/* tx_rx/wdev_rx.c */
+extern unsigned int lvwr_rx_cm_seen, lvwr_rx_cm_dropped;	/* tx_rx/wdev_rx.c */
 
 INT Show_Sat_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 {
@@ -6353,7 +6353,7 @@ INT Show_Sat_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 #endif
 	printk("TransmittedFrameCount = %d\n", pAd->WlanCounters.TransmittedFragmentCount.u.LowPart);
 	printk("WEPUndecryptableCount = %d\n", pAd->WlanCounters.WEPUndecryptableCount.u.LowPart);
-	printk("RxCipherMismatchPassed = %u\n", lvwr_rx_cm_passed);
+	printk("RxCipherMismatch = %u (dropped %u)\n", lvwr_rx_cm_seen, lvwr_rx_cm_dropped);
 	printk("ra0 rx dropped = %lu (duplicate %lu, unknown sender %lu, refused %lu, short %lu)\n",
 		(ULONG)pAd->ApCfg.MBSSID[0].RxDropCount, lvwr_rx_drop_why[LVWR_RXDROP_DUP],
 		lvwr_rx_drop_why[LVWR_RXDROP_UNKNOWN], lvwr_rx_drop_why[LVWR_RXDROP_REFUSED],

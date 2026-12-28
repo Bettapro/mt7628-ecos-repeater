@@ -1164,8 +1164,9 @@ VOID dev_rx_ctrl_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 }
 
 
-/* frames let through on the CM (cipher mismatch) bit, shown by "iwpriv ra0 show stat" */
-unsigned int lvwr_rx_cm_passed;
+/* Data frames with the CM (cipher mismatch) bit: the hardware did not decrypt them, either because they
+ * are in clear or because their key is not the one of the sender. Shown by "iwpriv ra0 show stat" */
+unsigned int lvwr_rx_cm_seen, lvwr_rx_cm_dropped;
 
 /*
 	========================================================================
@@ -1193,7 +1194,10 @@ static INT rtmp_chk_rx_err(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk, HEADER_802_11 *pHd
 		}
 		if (rxd_base->rxd_2.cm && !rxd_base->rxd_2.null_frm && !rxd_base->rxd_2.ndata) {
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_INFO, ("CM\n"));
-			lvwr_rx_cm_passed++;
+			lvwr_rx_cm_seen++;
+			/* judged by rx_data_frm_announce: EAPOL in clear is allowed, and a client
+			 * that still uses old keys must get its de-authentication */
+			RX_BLK_SET_FLAG(pRxBlk, fRX_CM);
 			//dump_rxblk(pAd, pRxBlk);
 			//hex_dump("CMPkt",  (UCHAR *)rxd_base, rxd_base->rxd_0.rx_byte_cnt);
 			return NDIS_STATUS_SUCCESS;
@@ -1518,6 +1522,8 @@ VOID rx_data_frm_announce(
 	UCHAR *pData = pRxBlk->pData;
 	UINT data_len = pRxBlk->DataSize;
 	UCHAR wdev_idx = wdev->wdev_idx;
+	/* not decrypted, on a link that uses encryption */
+	BOOLEAN not_decrypted = RX_BLK_TEST_FLAG(pRxBlk, fRX_CM) && (pEntry->WepStatus != Ndis802_11WEPDisabled);
 
 	ASSERT(wdev_idx < WDEV_NUM_MAX);
 	if (wdev_idx >= WDEV_NUM_MAX) {
@@ -1561,8 +1567,13 @@ VOID rx_data_frm_announce(
 		}
 #endif /* CONFIG_AP_SUPPORT */
 
-
-
+		/* data in clear, or still encrypted */
+		if (not_decrypted)
+		{
+			lvwr_rx_cm_dropped++;
+			RELEASE_NDIS_PACKET(pAd, pRxBlk->pRxPacket, NDIS_STATUS_FAILURE);
+			return;
+		}
 
 #ifdef IGMP_SNOOP_SUPPORT
 		if ((IS_ENTRY_CLIENT(pEntry) || IS_ENTRY_WDS(pEntry))
@@ -1628,6 +1639,14 @@ VOID rx_data_frm_announce(
 			return;
 		}
 #endif /* CONFIG_AP_SUPPORT */
+
+		/* the same for an A-MSDU in clear after the handshake, from a client or from the main router */
+		if (not_decrypted && RX_BLK_TEST_FLAG(pRxBlk, fRX_AMSDU))
+		{
+			lvwr_rx_cm_dropped++;
+			RELEASE_NDIS_PACKET(pAd, pRxBlk->pRxPacket, NDIS_STATUS_FAILURE);
+			return;
+		}
 
 		RX_BLK_SET_FLAG(pRxBlk, fRX_EAP);
 

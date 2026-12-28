@@ -2,7 +2,7 @@
  * beacon (common/cmm_sanity.c), EAPOL-Key frames (common/cmm_wpa.c), WPA and RSN elements
  * (ap/ap_wpa.c, ap/ap_assoc.c, ap/ap_apcli.c), EAPOL before the handshake and fragments
  * (tx_rx/wdev_rx.c), suite lists of a beacon (common/mlme.c), frames shorter than their headers
- * or than the TKIP MIC, frames refused by rx_pkt_allowed, count of the frames passed on the CM bit (tx_rx/wdev_rx.c). The code under test is cut from the driver and built with the address
+ * or than the TKIP MIC, frames refused by rx_pkt_allowed, frames not decrypted by the hardware (CM bit, tx_rx/wdev_rx.c). The code under test is cut from the driver and built with the address
  * sanitizer; every limit is tried at the limit, one above it and with a normal frame. */
 #include <assert.h>
 #include <stddef.h>
@@ -133,7 +133,7 @@ typedef struct {
 	USHORT VarIELen;
 	PUCHAR VarIEs;
 } BSS_ENTRY;
-enum { fRX_EAP = 1, fRX_AMPDU = 2, fRX_AMSDU = 4, fRX_PAD = 8, fRX_ARALINK = 16 };
+enum { fRX_EAP = 1, fRX_AMPDU = 2, fRX_AMSDU = 4, fRX_PAD = 8, fRX_ARALINK = 16, fRX_CM = 32 };
 #define RX_BLK_SET_FLAG(b, f) ((b)->Flags |= (f))
 #define RX_BLK_TEST_FLAG(b, f) ((b)->Flags & (f))
 #define BSS_ADHOC 0
@@ -154,6 +154,8 @@ static RTMP_ADAPTER ad;
 #define IS_ENTRY_CLIENT(e) ((e)->client)
 #define IS_ENTRY_APCLI(e) ((e)->apcli)
 #define IS_ENTRY_AP(e) 0
+
+/* RX_CM_COUNTER */
 
 /* what the code under test calls */
 static int calls[8], report_counter_measure, handshakes, removed_keys, to_mlme_n, to_lan_n;
@@ -220,7 +222,8 @@ static PNDIS_PACKET duplicate_pkt_vlan(void *dev, int vid, int pri, UCHAR *hdr, 
 static int ampdu_n;
 static void Indicate_AMPDU_Packet(RTMP_ADAPTER *a, RX_BLK *b, UCHAR w) { ampdu_n++; to_lan_n++; free(b->pRxPacket); }
 #define RTMPCheckWPAframe(a, e, d, l, w, eth) (!memcmp(d, SNAP_802_1H, 6) && !memcmp((d) + 6, EAPOL, 2))
-#define MlmeDeAuthAction(a, e, r, x)
+static int deauth_n;
+#define MlmeDeAuthAction(a, e, r, x) (deauth_n++)
 /* RX_DUPLICATE */
 static int mic_size;
 static BOOLEAN rtmp_chk_tkip_mic(RTMP_ADAPTER *a, MAC_TABLE_ENTRY *e, RX_BLK *b) { mic_size = b->DataSize; free(b->pRxPacket); return FALSE; }
@@ -786,27 +789,33 @@ static void test_drop_reasons(void)
 /* what skip_headers() receives besides the lengths, and how it dropped the frame */
 static int in_subtype = -1, in_tid, in_hw_tid, in_sn, in_retry, out_why, out_err;
 
-/* ---- frames let through on the CM bit ---- */
-/* RX_CM_COUNTER */
+/* ---- frames with the CM bit: marked here, judged by rx_data_frm_announce ---- */
+static RX_BLK *cm_block;
+#define cm_flag (cm_block->Flags & fRX_CM)
+
 static int check_cm(int icv, int cm, int null_frm, int ndata, int clm)
 {
 	RXD_BASE_STRUCT rxd = { .rxd_2 = { icv, cm, null_frm, ndata, clm, 0 } }, *rxd_base = &rxd;
+	static RX_BLK b;
+	RX_BLK *pRxBlk = &b;
 
+	cm_block = &b;
+	b.Flags = 0;
 	/* RX_CM */
 	return -1;	/* goes on with the other checks */
 }
 
-static void test_cm_counter(void)
+static void test_cm_flag(void)
 {
-	lvwr_rx_cm_passed = 0;
-	assert(check_cm(0, 0, 0, 0, 0) == -1 && lvwr_rx_cm_passed == 0);
-	assert(check_cm(0, 1, 0, 0, 0) == NDIS_STATUS_SUCCESS && lvwr_rx_cm_passed == 1);
-	assert(check_cm(0, 1, 0, 0, 1) == NDIS_STATUS_SUCCESS && lvwr_rx_cm_passed == 2);
+	lvwr_rx_cm_seen = 0;
+	assert(check_cm(0, 0, 0, 0, 0) == -1 && !cm_flag && lvwr_rx_cm_seen == 0);
+	assert(check_cm(0, 1, 0, 0, 0) == NDIS_STATUS_SUCCESS && cm_flag && lvwr_rx_cm_seen == 1);
+	assert(check_cm(0, 1, 0, 0, 1) == NDIS_STATUS_SUCCESS && cm_flag && lvwr_rx_cm_seen == 2);
 	assert(check_cm(1, 1, 0, 0, 0) == NDIS_STATUS_FAILURE);
 	assert(check_cm(0, 1, 1, 0, 0) == -1);
 	assert(check_cm(0, 1, 0, 1, 0) == -1);
 	assert(check_cm(0, 0, 0, 0, 1) == NDIS_STATUS_FAILURE);
-	assert(lvwr_rx_cm_passed == 2);
+	assert(lvwr_rx_cm_seen == 2);
 }
 
 /* ---- EAPOL before the handshake ---- */
@@ -1092,6 +1101,53 @@ static void test_amsdu_eapol(void)
 	assert(ampdu_n == 1);
 }
 
+/* ---- frames not decrypted by the hardware (CM bit) ---- */
+static int cm_frame(int client, int cipher, int filter, int flags, int wep, int eapol_type)
+{
+	UCHAR *pkt = calloc(1, 200);
+	RX_BLK b = { .pHeader = (HEADER_802_11 *)pkt, .pData = pkt + 24, .DataSize = 107, .pRxPacket = pkt, .wcid = 1, .Flags = flags };
+
+	station(Ndis802_11AuthModeWPA2PSK, client);
+	sta->WepStatus = cipher;
+	sta->PrivacyFilter = filter;
+	sta->StaConnectTime = 10;
+	if (filter == Ndis802_11PrivFilter8021xWEP)
+		sta->WpaState = AS_AUTHENTICATION;
+	ad.ApCfg.MBSSID[0].wdev.wdev_type = WDEV_TYPE_AP;
+	ad.wdev_list[0] = &ad.ApCfg.MBSSID[0].wdev;
+	b.pHeader->FC.Wep = wep;
+	memcpy(pkt + 24, SNAP_802_1H, 6);
+	memcpy(pkt + 30, eapol_type ? EAPOL : (UCHAR *)"\x08\x00", 2);
+	pkt[33] = 3;
+	to_mlme_n = to_lan_n = ampdu_n = deauth_n = 0;
+	lvwr_rx_cm_dropped = 0;
+	rx_data_frm_announce(&ad, sta, &b, &ad.ApCfg.MBSSID[0].wdev);
+	return to_lan_n + to_mlme_n;
+}
+
+static void test_not_decrypted(void)
+{
+	const int aes = Ndis802_11AESEnable, open = Ndis802_11WEPDisabled, all = Ndis802_11PrivFilterAcceptAll;
+	int client, wep, flags;
+
+	for (client = 0; client <= 1; client++)
+		for (wep = 0; wep <= 1; wep++)
+			for (flags = 0; flags < 8; flags += 2) {	/* plain, A-MPDU, A-MSDU, both */
+				/* decrypted, or a link without encryption: goes on */
+				assert(cm_frame(client, aes, all, flags, wep, 0) == 1 && !lvwr_rx_cm_dropped);
+				assert(cm_frame(client, open, all, flags | fRX_CM, wep, 0) == 1 && !lvwr_rx_cm_dropped);
+				/* not decrypted: dropped, in clear or not */
+				assert(cm_frame(client, aes, all, flags | fRX_CM, wep, 0) == 0 && lvwr_rx_cm_dropped == 1);
+			}
+	/* EAPOL in clear with the keys in place: allowed, but not in an A-MSDU */
+	assert(cm_frame(1, aes, all, fRX_CM, 0, 1) == 1 && to_mlme_n == 1 && !lvwr_rx_cm_dropped);
+	assert(cm_frame(1, aes, all, fRX_CM | fRX_AMPDU, 0, 1) == 1 && ampdu_n == 1 && !lvwr_rx_cm_dropped);
+	assert(cm_frame(1, aes, all, fRX_CM | fRX_AMSDU, 0, 1) == 0 && lvwr_rx_cm_dropped == 1);
+	assert(cm_frame(0, aes, all, fRX_CM | fRX_AMSDU | fRX_AMPDU, 0, 1) == 0 && lvwr_rx_cm_dropped == 1);
+	/* a client that sends with old keys before its handshake is still de-authenticated */
+	assert(cm_frame(1, aes, Ndis802_11PrivFilter8021xWEP, fRX_CM, 1, 0) == 0 && deauth_n == 1);
+}
+
 /* ---- fragments ---- */
 typedef struct { int seq, frag, more, wep, to, from, room, size; } FRAG;
 static RX_BLK last;
@@ -1199,13 +1255,15 @@ int main(void)
 	test_beacon();
 	test_beacon_truncated();
 	test_refused();
-	test_cm_counter();
+	test_cm_flag();
 	puts("PASS: suite lists of a beacon within their element");
 	test_short_frames();
 	test_tkip_mic();
 	puts("PASS: frames shorter than their headers or than the TKIP MIC are dropped");
 	test_amsdu_eapol();
 	puts("PASS: an A-MSDU that looks like EAPOL is refused before the handshake");
+	test_not_decrypted();
+	puts("PASS: data not decrypted by the hardware is dropped on encrypted links, EAPOL in clear is not");
 	test_aggregation();
 	puts("PASS: a Ralink aggregate with impossible lengths is refused");
 	test_block_ack_tid();

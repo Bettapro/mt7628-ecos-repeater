@@ -2507,7 +2507,7 @@ wb_assoc = re.search(r'\n( +if \([^\n]*eid_ptr->Len >= MIN_LEN_OF_RSNIE\)\)\n.*?
 wb_linkup = cut_to_block_end(c_function(wb_apcli, 'BOOLEAN ApCliLinkUp('), '\t\t\t\tPUCHAR pVIE;\n', 'uplink RSN element')
 wb_allow = cut_between(wb_data, '\tif (pEntry && pEntry->wdev && pEntry->wdev->rx_pkt_allowed)', '\twdev = pEntry->wdev;', 'rx_pkt_allowed')
 wb_drop = wb_data[wb_data.index('\ndrop:\n'):]
-wb_cm_counter = '\n'.join(re.findall(r'^unsigned int lvwr_rx_cm_passed;', wb_rx, re.M))
+wb_cm_counter = '\n'.join(re.findall(r'^unsigned int lvwr_rx_cm_seen, lvwr_rx_cm_dropped;', wb_rx, re.M))
 wb_cm = cut_between(c_function(wb_rx, 'static INT rtmp_chk_rx_err('), '\t\tif (rxd_base->rxd_2.icv_err) {', '\t\tif (rxd_base->rxd_2.tkip_mic_err)', 'CM bit')
 wb_mlme = driver_text('include/mlme.h')
 wb_reasons = '\n'.join(re.findall(r'^#define NUM_OF_TID[^\n]*', driver_text('include/rtmp_def.h'), re.M) +

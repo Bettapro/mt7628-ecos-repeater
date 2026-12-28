@@ -4952,6 +4952,7 @@ typedef enum RX_BLK_FLAGS{
 	fRX_RETRIEVE = (1 << 15), 	// Packet received from mcu
 	fRX_CMD_RSP = (1 << 16),	// Pakket received from mcu command response
 	fRX_TXRX_RXV = (1 << 17),   // RxV received from Rx Ring1
+	fRX_CM = (1 << 18),		// cipher mismatch: the hardware did not decrypt the frame
 }RX_BLK_FLAGS;
 
 
