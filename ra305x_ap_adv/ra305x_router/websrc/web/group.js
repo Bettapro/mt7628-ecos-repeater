@@ -6,6 +6,7 @@
  * survive a tab change. POST /group_apply.html: ROLE, KEY, SET (controller), ACCEPT and
  * RESTART (member);
  * FORGET=1 with ROLE=off; SYNC=1; COMMAND and MAC (controller: Identify, Sync, Restart for a member).
+ * The tab shows a summary line and one card per device; "Restart all" (controller) is run by this page.
  * ES5 only: the page's helpers (post, getJSON, delay) return promises, used with then(). */
 (function (glob) {
 'use strict';
@@ -65,7 +66,6 @@ function showRole() {
   $('grp-share-actions').hidden = role === 'off';
   $('grp-restart-cfg').hidden = role !== 'member';
   $('grp-restart-noat').hidden = $('grp-restart-when').value !== '1' || !!ui.state().reboot_at;
-  $('grp-sync').hidden = role !== 'member' || !member;
   /* role off (here and on the device) and a stored passphrase: it can be forgotten */
   var forgettable = role === 'off' && !!(data && data.role === 'off' && data.key);
   $('grp-forget').hidden = !forgettable;
@@ -137,13 +137,6 @@ $('grp-key-copy').addEventListener('click', function () {
     function () { msg(out, 'Copy failed: press Show and copy it manually.', 'bad'); });
 });
 
-function cell(tr, text, sub) {
-  var td = document.createElement('td'), s;
-  td.textContent = text;
-  if (sub) { s = document.createElement('span'); s.className = 'sub'; s.textContent = sub; td.appendChild(s); }
-  tr.appendChild(td);
-  return td;
-}
 function memText(kb) { return kb >= 1024 ? (kb / 1024).toFixed(1) + ' MB' : kb + ' KB'; }
 function uptime(s) {
   s = +s || 0;
@@ -151,59 +144,341 @@ function uptime(s) {
   if (s >= 3600) return Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min';
   return Math.floor(s / 60) + ' min';
 }
-var BADGE = {'in sync': 'good', 'in sync (partial)': 'good', controller: '', error: 'bad'};
-function peerRow(p, controller) {
-  var tr = document.createElement('tr'), badge = document.createElement('span'), state = p.state || (p.sync ? 'in sync' : 'not in sync');
-  var member = p.role === 'member', up = p.uplink === 'wifi' ? 'Wi-Fi' : 'cable', acts, open, td;
-  if (p.uplink === 'wifi' && p.rssi) up += ' ' + p.rssi + ' dBm';
-  if (p.uplink === 'wifi' && p.rate) up += ' · ' + p.rate + ' Mbps';
-  if (p.channel) up += ' · ch ' + p.channel;
-  cell(tr, p.name || p.mac, p.role).title = p.mac;
-  cell(tr, p.ip);
-  cell(tr, up);
-  cell(tr, p.clients == null ? '–' : String(p.clients));
-  cell(tr, p.cpu == null ? '–' : p.cpu + '%' + (p.mem_kb == null ? '' : ' · ' + memText(p.mem_kb) + ' free'));
-  cell(tr, p.fw, p.uptime == null ? '' : 'up ' + uptime(p.uptime));
-  cell(tr, member ? acceptText(p.accept) : '–');
-  badge.className = 'fwr-badge' + (BADGE[state] != null ? (BADGE[state] ? ' ' + BADGE[state] : '') : ' warn');
-  badge.textContent = state;
-  cell(tr, '').appendChild(badge);
-  if (p.pending) tr.lastChild.appendChild(document.createTextNode(' ' + CMD_LABEL[p.pending] + ' waiting'));
-  if (p.age > 35) tr.lastChild.appendChild(document.createTextNode(' not heard for ' + p.age + ' s'));
-  /* small buttons side by side in one row, as in the Wi-Fi clients table; Restart in red like Block */
-  td = cell(tr, '');
-  td.className = 'right c-btn';
-  acts = document.createElement('div');
-  acts.className = 'grp-acts';
-  td.appendChild(acts);
-  open = document.createElement('a');
-  open.href = 'http://' + p.ip + '/'; open.target = '_blank'; open.rel = 'noopener'; open.textContent = 'Open';
-  open.className = 'mini-link';
-  acts.appendChild(open);
-  if (controller && member) ['identify', 'sync', 'restart'].forEach(function (c) {
-    var b = document.createElement('button');
-    b.type = 'button'; b.className = c === 'restart' ? 'mini danger' : 'mini secondary'; b.textContent = CMD_LABEL[c];
-    b.addEventListener('click', function () { return command(p, c, b); });
-    acts.appendChild(b);
-  });
-  return tr;
+function el(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
 }
+/* only when it changes: live regions are not announced again at each reading */
+function set(e, text) { if (e.textContent !== text) e.textContent = text; }
+function who(p) { return p.name || p.mac; }
+/* "link" (online, silent, offline) wins over "state": the other values of a device not heard are old */
+function down(p) { return p.link === 'silent' || p.link === 'offline'; }
+var STATES = {'in sync': ['In sync', 'good'], 'in sync (partial)': ['Partial', 'good'], controller: ['Online', 'good'], waiting: ['Syncing', 'warn'],
+  'changed here': ['Changed locally', 'warn'], paused: ['Paused', 'warn'], error: ['Error', 'bad']};
+function status(p) {
+  if (p.link === 'offline') return ['Offline', 'bad'];
+  if (p.link === 'silent') return ['Not responding', 'warn'];
+  return STATES[p.state] || [p.state || (p.sync ? 'In sync' : 'Not in sync'), p.sync ? 'good' : 'warn'];
+}
+function heard(age) { return 'Last heard ' + (age < 120 ? age + ' s' : Math.floor(age / 60) + ' min') + ' ago.'; }
+function validIP(ip) {
+  var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip || '');
+  return !!m && ip !== '0.0.0.0' && m.slice(1).every(function (n) { return +n <= 255; });
+}
+/* since the restart command: a new announcement with an uptime shorter than the command's age */
+function restarted(p) { return p.uptime != null && p.uptime + p.age + 2 < p.cmd_age; }
+/* the outcome of the last command given to a member: [text, class] */
+function outcome(p) {
+  var c = CMD_LABEL[p.cmd], age = +p.cmd_age || 0;
+  if (!c) return ['', ''];
+  if (p.cmd_state === 'expired') return [c + ': no answer, the device did not take the command.', 'bad'];
+  if (p.cmd_state !== 'taken') return [c + ' sent, waiting for the device…', ''];
+  if (p.cmd === 'identify') return age > 40 ? ['', ''] : ['Identify: the LEDs blink for 30 s.', 'good'];
+  if (p.cmd === 'restart') {
+    if (!restarted(p)) return age > 180 ? ['Restart: taken, but the device was not seen restarting.', 'bad'] : ['Restarting…', ''];
+    if (age > 600) return ['', ''];
+    if (!down(p) && /^in sync/.test(p.state)) return ['Restarted, in sync.', 'good'];
+    return ['Restarted.', ''];
+  }
+  if (!down(p) && /^in sync/.test(p.state)) return age > 600 ? ['', ''] : ['Sync: done.', 'good'];
+  return ['Sync taken by the device.', ''];
+}
+
+/* one card per device, kept from one reading to the next: an open "Details", the focused button and
+ * the button a question came from stay as they are */
+var cards = {}, order = '', running = false, stopAsked = false;
+function pair(dl, label) {
+  var box = el('div'), dd = el('dd');
+  box.appendChild(el('dt', '', label));
+  box.appendChild(dd);
+  dl.appendChild(box);
+  return dd;
+}
+function newCard() {
+  var c = {el: el('div'), name: el('h3'), role: el('span', 'grp-who'), badge: el('span'), seen: el('p', 'grp-seen'), acts: el('div', 'grp-acts'),
+    result: el('p'), det: el('details', 'more'), note: el('small', '', 'Stays listed until this device restarts or needs the room for a new one.'), btns: {}};
+  var head = el('div', 'grp-head'), dl = el('dl', 'grp-grid'), more = el('dl');
+  c.el.setAttribute('role', 'group');
+  head.appendChild(c.name); head.appendChild(c.role); head.appendChild(c.badge);
+  c.uplink = pair(dl, 'Uplink'); c.clients = pair(dl, 'Clients'); c.fw = pair(dl, 'Firmware'); c.up = pair(dl, 'Uptime');
+  c.open = el('a', 'mini-link', 'Open');
+  c.open.target = '_blank'; c.open.rel = 'noopener';
+  c.acts.appendChild(c.open);
+  ['identify', 'sync', 'restart'].forEach(function (cmd) {
+    var b = el('button', cmd === 'restart' ? 'mini danger' : 'mini secondary', CMD_LABEL[cmd]);
+    b.type = 'button';
+    b.addEventListener('click', function () { return command(c.peer, cmd, b); });
+    c.btns[cmd] = b;
+    c.acts.appendChild(b);
+  });
+  c.result.setAttribute('role', 'status');
+  c.det.appendChild(el('summary', '', 'Details'));
+  c.dd = {};
+  [['ip', 'Address'], ['channel', 'Channel'], ['cpu', 'CPU'], ['mem', 'Free memory'], ['accept', 'Accepts']].forEach(function (f) {
+    var dt = el('dt', '', f[1]), dd = el('dd');
+    more.appendChild(dt); more.appendChild(dd);
+    c.dd[f[0]] = dd; c.dd[f[0] + 'Label'] = dt;
+  });
+  c.det.appendChild(more);
+  [head, c.seen, dl, c.acts, c.result, c.det, c.note].forEach(function (e) { c.el.appendChild(e); });
+  return c;
+}
+function updateCard(c, p, self, controller) {
+  var st = status(p), gone = down(p), member = p.role === 'member', up = p.uplink === 'wifi' ? 'Wi-Fi' : 'Cable';
+  var other = !p.self && self && p.fw && self.fw && p.fw !== self.fw, commands = controller && member && !p.self && !gone, out = outcome(p);
+  c.peer = p;
+  c.el.className = 'grp-card' + (gone ? ' down' : '') + (p.link === 'offline' ? ' off' : '');
+  c.el.setAttribute('aria-label', who(p));
+  set(c.name, who(p));
+  c.name.title = p.mac;
+  set(c.role, (p.self ? 'this device · ' : '') + p.role);
+  c.badge.className = 'fwr-badge ' + st[1];
+  set(c.badge, st[0]);
+  c.seen.hidden = !gone;
+  set(c.seen, gone ? heard(p.age) + ' The values below are the last known ones.' : '');
+  if (p.uplink === 'wifi' && p.rssi) up += ' ' + p.rssi + ' dBm';
+  if (p.uplink === 'wifi' && p.rate) up += ', ' + p.rate + ' Mbps';
+  set(c.uplink, up);
+  set(c.clients, p.clients == null ? '–' : String(p.clients));
+  set(c.fw, (p.fw || '–') + (other ? ', different' : ''));
+  c.fw.className = other ? 'warn-text' : '';
+  set(c.up, p.uptime == null ? '–' : uptime(p.uptime));
+  c.open.hidden = !!p.self || p.link === 'offline' || !validIP(p.ip);
+  if (!c.open.hidden) { c.open.href = 'http://' + p.ip + '/'; c.open.setAttribute('aria-label', 'Open the page of ' + who(p)); }
+  ['identify', 'sync', 'restart'].forEach(function (cmd) {
+    var b = c.btns[cmd];
+    b.hidden = !commands;
+    b.disabled = running || !!b.busy;
+    b.setAttribute('aria-label', CMD_LABEL[cmd] + ' ' + who(p));
+  });
+  c.acts.hidden = c.open.hidden && !commands;
+  if (!controller || p.self) out = ['', ''];
+  c.result.className = 'msg' + (out[1] ? ' ' + out[1] : '');
+  c.result.hidden = !out[0];
+  set(c.result, out[0]);
+  set(c.dd.ip, p.ip || '–');
+  set(c.dd.channel, p.channel ? String(p.channel) : '–');
+  set(c.dd.cpu, p.cpu == null ? '–' : p.cpu + '%');
+  set(c.dd.mem, p.mem_kb == null ? '–' : memText(p.mem_kb));
+  c.dd.accept.hidden = c.dd.acceptLabel.hidden = !member;
+  set(c.dd.accept, member ? acceptText(p.accept) : '');
+  c.note.hidden = p.link !== 'offline';
+}
+function peersOf(d) {
+  var list = d.role === 'off' ? [] : d.peers || [];
+  return list.filter(function (p) { return p.self; }).concat(list.filter(function (p) { return !p.self; }));
+}
+function others(d) { return d ? peersOf(d).filter(function (p) { return !p.self; }) : []; }
+function renderCards(d) {
+  var box = $('grp-peers'), list = peersOf(d), self = list[0] && list[0].self ? list[0] : null, kept = {}, keys = [], f;
+  list.forEach(function (p) {
+    kept[p.mac] = cards[p.mac] || newCard();
+    updateCard(kept[p.mac], p, self, d.role === 'controller');
+    keys.push(p.mac);
+  });
+  cards = kept;
+  if (keys.join() !== order) {
+    order = keys.join();
+    f = document.activeElement;
+    if (!(f && box.contains && box.contains(f))) f = null;
+    box.textContent = '';
+    keys.forEach(function (k) { box.appendChild(cards[k].el); });
+    if (f && f.focus) f.focus();
+  }
+  box.hidden = !list.length;
+  $('grp-none').hidden = others(d).length > 0;
+  $('grp-none').textContent = d.role === 'off' ? 'Not in a group. Choose a role in Role and passphrase.' : 'No other device of the group heard yet.';
+}
+
+/* the line above the sections */
+function summary(d) {
+  var rest = others(d), all = rest.length + 1, n;
+  if (d.role === 'off') return 'Not in a group.';
+  if (!rest.length) return 'No other device of the group heard yet.';
+  n = rest.filter(down).length;
+  if (n) return n + ' of ' + all + ' devices not responding';
+  function count(re) { return peersOf(d).filter(function (p) { return re.test(p.state); }).length; }
+  if ((n = count(/^error$/))) return all + ' devices, ' + n + ' with a sync error';
+  if ((n = count(/^(waiting|changed here|paused)$/))) return all + ' devices, ' + n + ' not in sync';
+  return all + ' devices, all in sync' + (count(/partial/) ? ' (some partially)' : '');
+}
+function alerts(d) {
+  var t = [];
+  if (d.role !== 'off' && d.no_controller) t.push('Controller not heard. This device keeps its settings; changes and commands wait.');
+  if ((d.role === 'member' && d.controllers > 1) || (d.role === 'controller' && d.controllers > 0)) t.push('Two controllers in this group.');
+  return t.join(' ');
+}
+
 function command(p, cmd, b) {
-  var who = p.name || p.mac, out = $('grp-peers-msg'), body = new URLSearchParams();
-  body.set('COMMAND', cmd);
-  body.set('MAC', p.mac);
+  var name = who(p), out = $('grp-peers-msg');
   if (cmd !== 'restart') return send();
-  return ui.ask({title: 'Restart ' + who + '?', text: 'Its clients lose the connection for about a minute.', action: 'Restart device', from: b}, send);
+  return ui.ask({title: 'Restart ' + name + '?', text: 'Its clients lose the connection for about a minute.', action: 'Restart device', from: b}, send);
   function send() {
-  b.disabled = true;
-  return post('/group_apply.html', body).then(function (text) {
-    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
-    msg(out, CMD_LABEL[cmd] + ' sent to ' + who + ': it takes it within a few seconds.', 'good');
+  b.busy = b.disabled = true;
+  return sendCommand(p, cmd).then(function () {
+    msg(out, CMD_LABEL[cmd] + ' sent to ' + name + ': it takes it within a few seconds.', 'good');
+    return load(false);
   }).then(null, function (err) {
     msg(out, err.message || 'Could not send the command.', 'bad');
-  }).then(function () { b.disabled = false; });
+  }).then(function () { b.busy = b.disabled = false; });
   }
 }
+function sendCommand(p, cmd) {
+  var body = new URLSearchParams();
+  body.set('COMMAND', cmd);
+  body.set('MAC', p.mac);
+  return post('/group_apply.html', body).then(function (text) {
+    if (text !== 'OK') throw new Error(text.replace(/^ERROR:\s*/, ''));
+  });
+}
+
+/* Restart all (controller): one member at a time, the next only once the one before has restarted and
+ * is in sync again; this device last. It stops at the first failure; Cancel acts between two devices. */
+function readState() {
+  return ui.getJSON('/group_state.html').then(function (d) {
+    if (d.error) return null;
+    fill(d, false);
+    return d;
+  }, function () { return null; });
+}
+function find(d, mac) { return peersOf(d).filter(function (p) { return p.mac === mac; })[0]; }
+/* a member restart (of a card, or of another page) not over yet */
+function restarting(d) {
+  return others(d).some(function (p) {
+    return p.role === 'member' && p.cmd === 'restart' && (p.cmd_state === 'waiting' || (p.cmd_state === 'taken' && !restarted(p) && p.cmd_age < 180));
+  });
+}
+var BUSY = 'A restart is already in progress', SLEPT = 'slept';
+/* resolves with '' when the member is back, else with what went wrong. was: its state before the
+ * restart; one paused or changed there may never be in sync: back online is enough, unless in error.
+ * slept: true when the page was suspended since the check before */
+function waitBack(mac, was, slept) {
+  var t0 = Date.now(), n = 0, seen = false, held = was === 'paused' || was === 'changed here';
+  function step() {
+    return ui.delay(3000).then(readState).then(function (d) {
+      var p = d && find(d, mac);
+      if (slept()) return SLEPT;
+      if (d && !p) return 'is no longer listed';
+      if (p) {
+        if (p.cmd !== 'restart') return 'lost the restart command';
+        if (p.cmd_state === 'expired') return 'did not take the command';
+        if (restarted(p)) {
+          seen = true;
+          if (!down(p)) {
+            if (/^in sync/.test(p.state) || (held && p.state !== 'error')) return '';
+            if (/^(error|paused|changed here)$/.test(p.state)) return 'restarted but is not in sync (' + status(p)[0] + ')';
+          }
+        }
+      }
+      if (++n >= 60 || Date.now() - t0 >= 180000) return seen ? 'restarted but was not back in sync within 3 minutes' : 'did not come back within 3 minutes';
+      return step();
+    });
+  }
+  return step();
+}
+function allRunning(on) {
+  running = on;
+  $('grp-restart-cancel').hidden = !on;
+  $('grp-restart-cancel').disabled = false;
+  $('grp-restart-all').disabled = on;
+  if (data) renderCards(data);
+}
+function restartSequence(members, skipped) {
+  var out = $('grp-all-msg'), done = [], missed = [], i = 0, sent = false, downSince = 0, polls = 0, checked = Date.now();
+  stopAsked = false;
+  allRunning(true);
+  function tail() {
+    var no = skipped.concat(missed);
+    return (done.length ? ' Restarted: ' + done.join(', ') + '.' : '') + (no.length ? ' Skipped, not responding: ' + no.join(', ') + '.' : '');
+  }
+  function end(text, cls) { allRunning(false); msg(out, text + tail(), cls); }
+  /* more than 3 minutes between two checks: not a device that takes long, the page was suspended
+   * (the checks are 3 s apart), and the confirmation is too old to go on */
+  function slept() {
+    var now = Date.now(), gap = now - checked > 180000;
+    checked = now;
+    return gap;
+  }
+  function suspended() { end('Restart all stopped: this page was suspended for more than 3 minutes. This device and the ones not yet restarted were left as they are.', 'bad'); }
+  function again(text) {
+    msg(out, text + ' Keep this page open.' + tail());
+    return ui.delay(3000).then(next);
+  }
+  function next() {
+    return readState().then(function (d) {
+      var m = members[i], p, was;
+      if (slept()) return suspended();
+      if (stopAsked) return end('Restart all cancelled: the other devices were not restarted.');
+      if (d && restarting(d)) {
+        if (!sent) return end(BUSY + ': nothing was restarted.', 'bad');
+        downSince = 0;
+        return again(BUSY + ': waiting for it.');
+      }
+      if (!m) {
+        if (missed.length) return end('Restart all stopped: ' + missed.join(', ') + ' did not answer, so this device was not restarted.', 'bad');
+        return last();
+      }
+      /* one heard at the confirmation may hang below the one just restarted: up to 90 s for it */
+      p = d && find(d, m.mac);
+      if (!p || down(p)) {
+        if (!downSince) { downSince = Date.now(); polls = 0; }
+        if (++polls <= 30 && Date.now() - downSince < 90000) return again('Waiting for ' + who(m) + ', not responding.');
+        missed.push(who(m));
+        downSince = 0;
+        i++;
+        return next();
+      }
+      downSince = 0;
+      sent = true;
+      i++;
+      msg(out, 'Restarting ' + who(m) + ' (' + i + ' of ' + members.length + ') and waiting for it. Keep this page open.' + tail());
+      was = p.state;
+      return sendCommand(m, 'restart').then(function () { return waitBack(m.mac, was, slept); }).then(function (why) {
+        if (why === SLEPT) return suspended();
+        if (why) return end('Restart all stopped: ' + who(m) + ' ' + why + '. This device and the ones after it were not restarted.', 'bad');
+        done.push(who(m));
+        return next();
+      }, function (err) {
+        end('Restart all stopped: ' + who(m) + ': ' + (err.message || 'could not send the command') + '.', 'bad');
+      });
+    });
+  }
+  function last() {
+    var body = new URLSearchParams();
+    body.set('ACTION', 'reboot');
+    $('grp-restart-cancel').hidden = true;
+    return ui.saveRestart(out, $('grp-restart-all'), '/system_apply.html', body, {text: (tail() + ' Restarting this device…').slice(1)})
+      .then(function () { running = false; if (data) renderCards(data); });
+  }
+  return next();
+}
+$('grp-restart-all').addEventListener('click', function () {
+  var b = $('grp-restart-all'), out = $('grp-all-msg');
+  if (running) return;
+  return readState().then(function (d) {
+    var members, online, skipped, self;
+    if (!d || d.role !== 'controller') return msg(out, 'Could not read the group state: nothing was restarted.', 'bad');
+    if (restarting(d)) return msg(out, BUSY + ': nothing was restarted.', 'bad');
+    self = peersOf(d).filter(function (p) { return p.self; })[0];
+    members = others(d).filter(function (p) { return p.role === 'member'; });
+    /* Wi-Fi uplinks first: they may hang below another member */
+    online = members.filter(function (p) { return !down(p) && p.uplink === 'wifi'; })
+      .concat(members.filter(function (p) { return !down(p) && p.uplink !== 'wifi'; }));
+    skipped = members.filter(down).map(who);
+    return ui.ask({title: 'Restart all devices?', action: 'Restart all', from: b, risk: true,
+      text: 'One at a time, each once the one before is back online (and in sync, unless paused or changed there), in this order: ' + online.map(who).concat('this device' + (self ? ' (' + who(self) + ')' : '')).join(', then ') + '.' +
+        (skipped.length ? ' Skipped, not responding: ' + skipped.join(', ') + '.' : '') +
+        ' Clients lose the connection for about a minute at each restart. If one of these stops responding, this device is not restarted. Keep this page open until the end: closing it stops the sequence.'},
+      function () { return restartSequence(online, skipped); });
+  });
+});
+$('grp-restart-cancel').addEventListener('click', function () {
+  stopAsked = true;
+  $('grp-restart-cancel').disabled = true;
+  msg($('grp-all-msg'), 'Cancelling: no further device is restarted after the one now restarting.');
+});
 
 /* what the device says of the key and the search for the group (state.join), and of devices
  * of the old protocol or of another group on the LAN */
@@ -238,10 +513,13 @@ function fill(d, form) {
   }
   showRole();
   $('grp-pending').hidden = !d.restart_pending;
-  var st = d.role === 'off' ? 'Not in a group.' : 'State: ' + d.state + '.';
-  if (d.role === 'controller') st += ' Generation ' + d.gen + '; shares ' + describe(d.set) + '.';
+  set($('grp-summary'), summary(d));
+  var al = alerts(d), st = '';
+  set($('grp-alert'), al);
+  $('grp-alert').hidden = !al;
+  if (d.role === 'controller') st += ' Shares ' + describe(d.set) + '.';
   if (d.role === 'member') {
-    st += d.managed ? ' Generation ' + d.gen + ' applied; from the group: ' + describe(d.managed) + '.' : ' Nothing received yet.';
+    st += d.managed ? ' From the group: ' + describe(d.managed) + '.' : ' Nothing received yet.';
     if (d.accept && d.accept !== DEFAULT_ACCEPT) st += ' Accepts: ' + acceptText(d.accept) + '.';
     if (d.local) st += ' A setting received from the group was changed here: the controller’s value comes back within about a minute.';
   }
@@ -250,16 +528,14 @@ function fill(d, form) {
     for (var k = 1; k <= 7; k++) if (d.gap & (1 << (k - 1))) gap.push(k);
     st += ' ' + nets(gap) + ': not switched on or off as on the controller, because the networks here are numbered without gaps.';
   }
-  if (d.last) st += ' Last: ' + d.last + '.';
+  if (d.role !== 'off' && !/^(off|controller|in sync|waiting)?$/.test(d.state || '')) st += ' State: ' + d.state + '.' + (d.last ? ' Last: ' + d.last + '.' : '');
   st += joinText(d);
-  $('grp-state').textContent = st;
+  set($('grp-state'), st.slice(1));
+  $('grp-state').hidden = !st;
   fastPoll(d.role !== 'off' && (d.join === 'deriving' || d.join === 'searching'));
-  var tb = $('grp-peers'), peers = d.role === 'off' ? [] : d.peers || [], held = ui.asking(tb);
-  if (!held) tb.textContent = '';
-  $('grp-table').hidden = !peers.length;
-  $('grp-none').hidden = peers.length > 0;
-  $('grp-none').textContent = d.role === 'off' ? 'Not in a group.' : 'No other device of the group heard yet.';
-  if (!held) peers.forEach(function (p) { tb.appendChild(peerRow(p, d.role === 'controller')); });
+  $('grp-sync').hidden = d.role !== 'member';
+  $('grp-restart-all').hidden = d.role !== 'controller' || !others(d).some(function (p) { return p.role === 'member'; });
+  renderCards(d);
 }
 function load(form) {
   return ui.getJSON('/group_state.html').then(function (d) { if (d.error) throw new Error(d.error); fill(d, form); })
@@ -286,7 +562,7 @@ function save(b, out) {
   if (role === 'controller') {
     set = boxText('grp-c-', shareNets);
     if ($('grp-c-wifi').checked && set.indexOf('wifi:') < 0) return badField(out, $('grp-c-wifi'), 'Choose at least one Wi-Fi network, or untick Wi-Fi networks.');
-    var more = data && data.role === 'controller' && (data.peers || []).length ? added(data.set, set) : '';
+    var more = data && data.role === 'controller' && others(data).length ? added(data.set, set) : '';
     if (more) question = {title: 'Replace settings on the members?', text: 'The members will replace their ' + more + ' with this device’s (each member only if it accepts them).'};
     body.set('SET', set);
   }

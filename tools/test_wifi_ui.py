@@ -254,11 +254,11 @@ assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of th
 # Access first in System; Internet and Wi-Fi networks one form with a single submit
 assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', 'group', 'maintenance', 'system']
 assert page.count('<details class="pane"') == page.count('<summary><h2 id="h-')
-assert '<section' not in page and re.findall(r'<details class="pane" open aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink'], 'Overview and connection: panes open in the markup, first in Status'
+assert '<section' not in page and re.findall(r'<details class="pane" open aria-labelledby="([^"]+)"', page) == ['h-status', 'h-uplink', 'h-grp-peers'], 'Overview, connection and group devices: panes open in the markup'
 tab_system = page[page.index('id="tab-system"'):]
 assert re.findall(r'<h2 id="([^"]+)"', tab_system) == ['h-admin', 'h-token', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']
 tab_group = page[page.index('id="tab-group"'):page.index('id="tab-maint"')]
-assert re.findall(r'<h2 id="([^"]+)"', tab_group) == ['h-group', 'h-grp-share', 'h-grp-state', 'h-grp-peers'], 'Group tab: role, shared settings, state, devices'
+assert re.findall(r'<h2 id="([^"]+)"', tab_group) == ['h-grp-peers', 'h-grp-share', 'h-group'], 'Group tab: devices, shared settings, role'
 form = page[page.index('<form id="setup-form"'):]
 form = form[:form.index('</form>')]
 assert 'id="h-internet"' in form and 'id="h-networks"' in form and form.count('type="submit"') == 1
@@ -1413,6 +1413,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-wait-') as temp:
     run('group_wait', ['gcc', '-std=gnu99', '-w', '-DGROUP_HOST_TEST', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/init', f'-I{router}/include',
                        f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
     run('group_wait', [str(binary)], check=True)
+assert 'grp_page_hashes(self.hash, ctl_hash, ctl != NULL, g_have_set, g_retry.pending);' in c_function(cmd_src, 'int group_state_json(char *buf, int size)'), 'the card of a member uses the hashes of grp_page_hashes'
 announce_src = c_function(cmd_src, 'static void grp_announce(int s)')
 assert 'g_retry.pending' in announce_src and 'memset(a.hash, 0, 16);' in announce_src, 'a member does not announce a package it has not saved'
 for sig in ('static void grp_pull(struct grp_peer *ctl, char *buf)', 'static int grp_save_retry(long now)'):
@@ -1842,15 +1843,9 @@ assert 'lstate_full' in source_of('websrc/web/llms.txt')
 print('PASS: 3.6.12 DHCP manual timeout in ticks, WPS pin group GPIO, group commands locked, button reconnect vs Wi-Fi worker, entropy lock, fast NAT prototypes and NULL check, 32 login slots, state table pressure')
 
 # 3.6.12: compact "Devices in the group" table (source assertions)
-grp_head = re.search(r'<table id="grp-table"[^>]*><thead><tr>(.*?)</tr></thead>', parts['index.html']).group(1)
-assert re.findall(r'<th>([^<]*)</th>', grp_head) == ['Device', 'Address', 'Uplink', 'Clients', 'Load', 'Firmware', 'Accepts', 'State', 'Actions'], 'group table header: Role, Channel and Up columns merged'
-assert "cell(tr, p.role)" not in parts['group.js'] and "p.channel ? String(p.channel)" not in parts['group.js'], 'no separate Role/Channel cells'
-assert "cell(tr, p.name || p.mac, p.role)" in parts['group.js'], 'role under the device name'
-assert "' \u00b7 ch ' + p.channel" in parts['group.js'], 'channel joined to the uplink text'
-assert "function memText(kb)" in parts['group.js'] and "'up ' + uptime(p.uptime)" in parts['group.js'], 'compact load, uptime under the firmware'
-assert "className = 'grp-acts'" in parts['group.js'], 'actions in one row container'
+assert '<div class="grp-cards" id="grp-peers"' in page and 'grp-table' not in page + parts['index.css'] + parts['group.js'], 'group: cards, no table'
+assert "'grp-acts'" in parts['group.js'], 'actions in one row container'
 assert re.search(r'\.grp-acts\{display:flex;flex-wrap:wrap', parts['index.css']), 'actions side by side'
-assert '#grp-table td.c-btn button' not in parts['index.css'], 'buttons no longer stacked full width'
 print('PASS: 3.6.12 compact group devices table')
 
 # 3.6.13: light backlog items (group command slot, memory text, idle deadline, peer default; empty state table, dead code, lan_start/net_rt warnings, SPI program errors, port range from 1)
@@ -1862,7 +1857,7 @@ assert 'listen(s, 4) < 0' in c_function(grp_src, 'static int grp_tcp_listen(void
 assert 'cmd = g_cmds[i].cmd;' in find_b and 'return cmd;' in find_b and 'slot' not in find_b, 'the command is copied under the lock'
 assert 'slot' not in serve_b and 'cmd = grp_cmd_find(mac, from.sin_addr.s_addr);' in serve_b, 'no slot used after the unlock'
 assert re.search(r'cyg_scheduler_lock\(\);\n\t+for \(i = 0; i < GROUP_PEERS; i\+\+\)\n\t+if \(g_cmds\[i\]\.cmd == cmd && !memcmp\(g_cmds\[i\]\.mac, mac, 6\)\)', serve_b), 'the delivered command is cleared by MAC under the lock'
-assert "(p.mem_kb == null ? '' : ' · ' + memText(p.mem_kb) + ' free')" in parts['group.js'], 'no "undefined KB" for a peer without memory'
+assert "p.mem_kb == null ? '–' : memText(p.mem_kb)" in parts['group.js'], 'no "undefined KB" for a peer without memory'
 
 assert peer is None or 'accept=(0x2F, 0x7F)' in peer.read_text(), 'the PC peer announces the firmware default accept (all but admin and maintenance)'
 # 3.6.13: light system fixes (source assertions)

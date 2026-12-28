@@ -126,6 +126,65 @@ static void test_late_fetch(void)
 	assert(fetch(M, M_IP) == GROUP_CMD_NONE);
 }
 
+/* what became of the last command of a member, as the page sees it */
+static int cmd_state(const unsigned char mac[6])
+{
+	int i;
+
+	for (i = 0; i < GROUP_PEERS; i++)
+		if (g_cmds[i].last && !memcmp(g_cmds[i].mac, mac, 6))
+			return group_cmd_state(&g_cmds[i], clock_s);
+	return GROUP_CMD_ST_NONE;
+}
+
+static void test_outcome(void)
+{
+	unsigned char mac[6] = { 2, 0, 0, 0, 1, 0 };
+	int i;
+
+	memset(g_cmds, 0, sizeof g_cmds);
+	announced(M, M_IP);
+	assert(cmd_state(M) == GROUP_CMD_ST_NONE);
+	queue(M, GROUP_CMD_RESTART);
+	assert(cmd_state(M) == GROUP_CMD_ST_WAITING);
+	assert(fetch(M, M_IP) == GROUP_CMD_RESTART);
+	assert(cmd_state(M) == GROUP_CMD_ST_TAKEN);
+	clock_s += 1000;
+	assert(cmd_state(M) == GROUP_CMD_ST_TAKEN);	/* never turns into expired */
+
+	/* not taken: waiting while a reply could still be on its way, then expired for good */
+	queue(M, GROUP_CMD_SYNC);
+	clock_s += GROUP_CMD_AGE_S + GROUP_CMD_WRITE_S;
+	assert(cmd_state(M) == GROUP_CMD_ST_WAITING);
+	clock_s++;
+	assert(cmd_state(M) == GROUP_CMD_ST_EXPIRED);
+	announced(M, M_IP);
+	assert(fetch(M, M_IP) == GROUP_CMD_NONE);
+	assert(cmd_state(M) == GROUP_CMD_ST_EXPIRED);
+
+	/* replaced: only the new one counts */
+	queue(M, GROUP_CMD_RESTART);
+	queue(M, GROUP_CMD_IDENTIFY);
+	for (i = 0; i < GROUP_PEERS && !g_cmds[i].last; i++)
+		;
+	assert(g_cmds[i].last == GROUP_CMD_IDENTIFY && cmd_state(M) == GROUP_CMD_ST_WAITING);
+
+	/* a member keeps its slot; others take unused ones, then the oldest with nothing waiting */
+	for (i = 1; i < GROUP_PEERS; i++) {
+		clock_s++;
+		mac[5] = (unsigned char)i;
+		queue(mac, GROUP_CMD_SYNC);
+	}
+	mac[5] = 100;
+	assert(group_command(mac, GROUP_CMD_SYNC) == -1);	/* all waiting */
+	clock_s += GROUP_CMD_AGE_S + 1;
+	queue(mac, GROUP_CMD_SYNC);
+	assert(cmd_state(M) == GROUP_CMD_ST_NONE && cmd_state(mac) == GROUP_CMD_ST_WAITING);
+	mac[5] = 1;
+	assert(cmd_state(mac) == GROUP_CMD_ST_EXPIRED);
+	memset(g_cmds, 0, sizeof g_cmds);
+}
+
 /* a command added by a newer controller reaches this member: ignored */
 static void test_member(void)
 {
@@ -146,7 +205,8 @@ int main(void)
 {
 	test_delivery();
 	test_late_fetch();
+	test_outcome();
 	test_member();
-	puts("PASS: group commands (delivered once to the announcing address, kept until a reply goes out, expiry, unknown command ignored)");
+	puts("PASS: group commands (delivered once to the announcing address, kept until a reply goes out, expiry, outcome taken or expired, replaced, unknown command ignored)");
 	return 0;
 }

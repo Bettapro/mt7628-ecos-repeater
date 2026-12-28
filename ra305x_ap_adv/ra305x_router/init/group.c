@@ -82,7 +82,8 @@ int ioctl(int, unsigned long, ...);
 #include <restart_reason.h>
 
 #define GROUP_ANNOUNCE_S	10	/* announcement and package check period */
-#define GROUP_PEER_AGE_S	35	/* a node not heard for this long is gone */
+#define GROUP_PEER_AGE_S	35	/* a node not heard for this long is not responding */
+#define GROUP_OFFLINE_S		(GROUP_PEER_AGE_S * 4)	/* and after this long it is offline */
 #define GROUP_PEERS		8
 #define GROUP_PATHS		3	/* addresses remembered for one device */
 #define GROUP_JOIN_RES_S	300	/* "no group matches" and "no group heard" stay on the page this long */
@@ -1525,6 +1526,26 @@ int group_cmd_pick(const struct group_cmd *t, int n, int last, long now)
 	return -1;
 }
 
+/* seconds from at to now, also across a wrap of the counter; 0 if at is ahead */
+static long grp_elapsed(long now, long at)
+{
+	long d = (long)((unsigned long)now - (unsigned long)at);
+
+	return d < 0 ? 0 : d;
+}
+
+int group_cmd_state(const struct group_cmd *c, long now)
+{
+	if (!c->last)
+		return GROUP_CMD_ST_NONE;
+	if (c->taken)
+		return GROUP_CMD_ST_TAKEN;
+	/* one picked up at the last second is still on its way: not yet expired */
+	if (c->cmd && grp_elapsed(now, c->at) <= GROUP_CMD_AGE_S + GROUP_CMD_WRITE_S)
+		return GROUP_CMD_ST_WAITING;
+	return GROUP_CMD_ST_EXPIRED;
+}
+
 int group_cmd_parse(const char *s)
 {
 	if (!s) return GROUP_CMD_NONE;
@@ -1719,7 +1740,8 @@ static void grp_jstr(struct grp_jbuf *j, const char *s)
 
 /* one device of the group: first is 1 for the first of the list (no comma before it) */
 static void grp_peer_json(struct grp_jbuf *j, int first, const struct group_announce *a, const char *ip, long age,
-			  const unsigned char ctl_hash[16], const struct group_set *ctl_set, const char *pending)
+			  const unsigned char ctl_hash[16], const struct group_set *ctl_set, const char *pending,
+			  int self, const char *cmd, const char *cmd_state, long cmd_age)
 {
 	struct group_set acc;
 	char v[96], h[33];
@@ -1737,9 +1759,12 @@ static void grp_peer_json(struct grp_jbuf *j, int first, const struct group_anno
 	acc.cats = a->accept_cats;
 	acc.nets = a->accept_nets;
 	group_set_format(&acc, v, sizeof v);
-	GRP_JADD(j, ",\"accept\":\"%s\",\"uptime\":%lu,\"rssi\":%d,\"rate\":%u,\"clients\":%u,\"channel\":%u,\"cpu\":%u,\"mem_kb\":%u,\"pending\":\"%s\"}",
+	GRP_JADD(j, ",\"accept\":\"%s\",\"uptime\":%lu,\"rssi\":%d,\"rate\":%u,\"clients\":%u,\"channel\":%u,\"cpu\":%u,\"mem_kb\":%u,\"pending\":\"%s\"",
 		 a->role == GROUP_ROLE_MEMBER ? v : "", a->uptime, a->rssi, a->rate, a->clients, a->channel,
 		 a->cpu, a->mem_kb, pending);
+	GRP_JADD(j, ",\"self\":%s,\"link\":\"%s\",\"cmd\":\"%s\",\"cmd_state\":\"%s\",\"cmd_age\":%ld}",
+		 self ? "true" : "false", age > GROUP_OFFLINE_S ? "offline" : age > GROUP_PEER_AGE_S ? "silent" : "online",
+		 cmd, cmd_state, cmd_age);
 }
 
 /* One address a device was heard from. An announcement carries no nonce of the receiver, so a
@@ -1760,7 +1785,7 @@ static unsigned grp_tries;	/* transfers so far, the order kept in tried */
 
 static int grp_path_fresh(const struct grp_peer *p, long now)
 {
-	return p->seen && now - p->seen <= GROUP_PEER_AGE_S;
+	return p->seen && grp_elapsed(now, p->seen) <= GROUP_PEER_AGE_S;
 }
 
 /* how far back the last transfer is: the difference holds when the counter wraps */
@@ -1828,8 +1853,10 @@ static void group_peer_heard(struct grp_peer tab[][GROUP_PATHS], const struct gr
 
 	*joined = !row;
 	if (!row) {
-		/* an empty or long silent row, else the one silent longest, proven devices last */
-		long low = 0;
+		/* an empty row, else the one offline longest, else the one silent longest, proven devices
+		 * last: a device that went offline stays listed until its row is needed */
+		struct grp_peer *off = NULL;
+		long low = 0, off_age = 0;
 		int low_proven = 0;
 		for (i = 0; i < GROUP_PEERS; i++) {
 			long last = 0;
@@ -1839,9 +1866,13 @@ static void group_peer_heard(struct grp_peer tab[][GROUP_PATHS], const struct gr
 					last = tab[i][k].seen;
 				proven |= tab[i][k].proven;
 			}
-			if (!last || now - last > GROUP_PEER_AGE_S * 4) {
-				row = tab[i];
+			if (!last) {
+				off = tab[i];
 				break;
+			}
+			if (grp_elapsed(now, last) > GROUP_OFFLINE_S && grp_elapsed(now, last) > off_age) {
+				off = tab[i];
+				off_age = grp_elapsed(now, last);
 			}
 			if (!row || proven < low_proven || (proven == low_proven && last < low)) {
 				row = tab[i];
@@ -1849,6 +1880,8 @@ static void group_peer_heard(struct grp_peer tab[][GROUP_PATHS], const struct gr
 				low_proven = proven;
 			}
 		}
+		if (off)
+			row = off;
 		memset(row, 0, GROUP_PATHS * sizeof *row);
 	}
 	for (k = 0; k < GROUP_PATHS; k++)
@@ -1911,6 +1944,93 @@ static struct grp_peer *group_peer_controller(struct grp_peer tab[][GROUP_PATHS]
 			best = p;
 	}
 	return best;
+}
+
+/* ---------------- the devices of the group, for the page ---------------- */
+
+/* a member does not keep the manifest of the last package across a restart: what it applied
+ * from it is then the part of the controller's set it knows */
+static const struct group_set *grp_ctl_set(const struct group_set *got, const struct group_set *applied)
+{
+	return got->cats ? got : applied;
+}
+
+/* the hashes the page compares for a member: its own card does not show a package not saved yet
+ * (as its announcement), and with no controller heard and nothing applied nothing is in sync */
+static void grp_page_hashes(unsigned char self_hash[16], unsigned char ctl_hash[16], int heard, int have_set, int unsaved)
+{
+	if (unsaved)
+		memset(self_hash, 0, 16);
+	if (!heard && !have_set)
+		memset(ctl_hash, 0xff, 16);
+}
+
+/* devices of the table that are offline */
+static int grp_offline_count(struct grp_peer tab[][GROUP_PATHS], long now)
+{
+	int i, n = 0;
+
+	for (i = 0; i < GROUP_PEERS; i++) {
+		struct grp_peer *p = group_peer_best(tab[i], now);
+		n += p && grp_elapsed(now, p->seen) > GROUP_OFFLINE_S;
+	}
+	return n;
+}
+
+/* 1 on a member with a key that hears no controller, once it has listened long enough */
+static int grp_no_controller(struct grp_peer tab[][GROUP_PATHS], int role, int have_key, long now)
+{
+	int c;
+
+	if (role != GROUP_ROLE_MEMBER || !have_key || now <= GROUP_PEER_AGE_S)
+		return 0;
+	group_peer_controller(tab, now, &c);
+	return !c;
+}
+
+/* "peers": this device first (self, NULL without a role), then every device of the table,
+ * offline ones included. cmds: a copy of the GROUP_PEERS command slots */
+static void grp_devices_json(struct grp_jbuf *j, struct grp_peer tab[][GROUP_PATHS], const struct group_announce *self,
+			     unsigned long self_ip, const unsigned char ctl_hash[16], const struct group_set *ctl_set,
+			     const struct group_cmd *cmds, long now)
+{
+	static const char *const states[] = { "", "waiting", "taken", "expired" };
+	static const char *const names[] = { "", "identify", "sync", "restart" };	/* GROUP_CMD_* */
+	const unsigned char *b;
+	char ip[16];
+	int i, k, first = 1;
+
+	GRP_JADD(j, "\"peers\":[");
+	if (self) {
+		b = (const unsigned char *)&self_ip;	/* network byte order */
+		snprintf(ip, sizeof ip, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+		grp_peer_json(j, first, self, ip, 0, ctl_hash, ctl_set, "", 1, "", "", 0);
+		first = 0;
+	}
+	for (i = 0; i < GROUP_PEERS; i++) {
+		struct grp_peer *p = group_peer_best(tab[i], now);
+		const char *pending = "", *cmd = "", *state = "";
+		long cmd_age = 0;
+
+		if (!p)
+			continue;
+		for (k = 0; k < GROUP_PEERS; k++) {
+			const struct group_cmd *c = &cmds[k];
+
+			if (!c->last || memcmp(c->mac, p->a.mac, 6))
+				continue;
+			cmd = names[c->last & 3];
+			state = states[group_cmd_state(c, now)];
+			cmd_age = grp_elapsed(now, c->at);
+			if (c->cmd && cmd_age <= GROUP_CMD_AGE_S)
+				pending = names[c->cmd & 3];
+		}
+		b = (const unsigned char *)&p->ip;
+		snprintf(ip, sizeof ip, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+		grp_peer_json(j, first, &p->a, ip, grp_elapsed(now, p->seen), ctl_hash, ctl_set, pending, 0, cmd, state, cmd_age);
+		first = 0;
+	}
+	GRP_JADD(j, "]");
 }
 
 /* ---------------- the client lists of the group ---------------- */
@@ -2872,36 +2992,58 @@ static void grp_old_protocol(long now)
 	}
 }
 
-static void grp_announce(int s)
+/* this device as its announcement says it (no command MAC): for the announcement and the page */
+static void grp_self_info(struct group_announce *a)
 {
-	struct group_announce a;
-	struct sockaddr_in to;
 	struct mallinfo mi;
-	unsigned char out[GROUP_ANN_LEN], nonce[12];
 	unsigned int m1, m5, m15;
 	int rssi, rate, clients, channel;
 	char v[64];
 
-	memset(&a, 0, sizeof a);
-	a.role = (unsigned char)g_role;
+	memset(a, 0, sizeof *a);
+	a->role = (unsigned char)g_role;
 	v[0] = 0;
 	CFG_get_strn(CFG_WLN_ApCliEnable, v, sizeof v);
-	a.uplink = atoi(v) ? 2 : 1;
-	a.gen = g_gen;
-	memcpy(a.hash, g_role == GROUP_ROLE_MEMBER ? g_ctl_hash : g_hash, 16);
+	a->uplink = atoi(v) ? 2 : 1;
+	a->gen = g_gen;
+	memcpy(a->hash, g_role == GROUP_ROLE_MEMBER ? g_ctl_hash : g_hash, 16);
+	grp_mac(a->mac);
+	a->uptime = (unsigned long)grp_now();
+	CFG_get_strn(CFG_SYS_MDNS_NAME, a->name, sizeof a->name);
+	snprintf(a->fw, sizeof a->fw, "%s", SYS_INTERNEL_VER_STR);
+	if (g_role == GROUP_ROLE_MEMBER) {
+		a->accept_cats = (unsigned char)g_accept.cats;
+		a->accept_nets = (unsigned char)g_accept.nets;
+		a->flags = (grp_local_changed() ? GROUP_F_LOCAL : 0) | (g_gap ? GROUP_F_GAP : 0)
+			| (g_err ? GROUP_F_ERROR : 0) | (!g_accept.cats ? GROUP_F_PAUSED : 0);
+	}
+	health_group_inputs(&rssi, &rate, &clients, &channel);
+	if (!channel) {
+		v[0] = 0;
+		CFG_get_strn(CFG_WLN_Channel, v, sizeof v);
+		channel = atoi(v);
+	}
+	a->rssi = (signed char)rssi;
+	a->rate = (unsigned short)(rate > 65535 ? 65535 : rate);
+	a->clients = (unsigned char)(clients > 255 ? 255 : clients);
+	a->channel = (unsigned char)channel;
+	cpuload_averages(&m1, &m5, &m15);
+	a->cpu = (unsigned char)(m1 / 10 > 100 ? 100 : m1 / 10);
+	mi = mallinfo();
+	a->mem_kb = (unsigned short)(mi.fordblks / 1024 > 65535 ? 65535 : mi.fordblks / 1024);
+}
+
+static void grp_announce(int s)
+{
+	struct group_announce a;
+	struct sockaddr_in to;
+	unsigned char out[GROUP_ANN_LEN], nonce[12];
+
+	grp_self_info(&a);
 	/* the controller restarts once it sees its hash: not before the package is in the flash */
 	if (g_role == GROUP_ROLE_MEMBER && g_retry.pending)
 		memset(a.hash, 0, 16);
-	grp_mac(a.mac);
-	a.uptime = (unsigned long)grp_now();
-	CFG_get_strn(CFG_SYS_MDNS_NAME, a.name, sizeof a.name);
-	snprintf(a.fw, sizeof a.fw, "%s", SYS_INTERNEL_VER_STR);
-	if (g_role == GROUP_ROLE_MEMBER) {
-		a.accept_cats = (unsigned char)g_accept.cats;
-		a.accept_nets = (unsigned char)g_accept.nets;
-		a.flags = (grp_local_changed() ? GROUP_F_LOCAL : 0) | (g_gap ? GROUP_F_GAP : 0)
-			| (g_err ? GROUP_F_ERROR : 0) | (!g_accept.cats ? GROUP_F_PAUSED : 0);
-	} else {
+	if (g_role != GROUP_ROLE_MEMBER) {
 		int i;
 		cyg_scheduler_lock();	/* g_cmds is also written by httpd (group_command) */
 		i = group_cmd_pick(g_cmds, GROUP_PEERS, g_cmd_last, grp_now());
@@ -2911,20 +3053,6 @@ static void grp_announce(int s)
 		}
 		cyg_scheduler_unlock();
 	}
-	health_group_inputs(&rssi, &rate, &clients, &channel);
-	if (!channel) {
-		v[0] = 0;
-		CFG_get_strn(CFG_WLN_Channel, v, sizeof v);
-		channel = atoi(v);
-	}
-	a.rssi = (signed char)rssi;
-	a.rate = (unsigned short)(rate > 65535 ? 65535 : rate);
-	a.clients = (unsigned char)(clients > 255 ? 255 : clients);
-	a.channel = (unsigned char)channel;
-	cpuload_averages(&m1, &m5, &m15);
-	a.cpu = (unsigned char)(m1 / 10 > 100 ? 100 : m1 / 10);
-	mi = mallinfo();
-	a.mem_kb = (unsigned short)(mi.fordblks / 1024 > 65535 ? 65535 : mi.fordblks / 1024);
 	if (x_getrandom(nonce, sizeof nonce) < 0)
 		return;
 	group_announce_seal(g_key, g_gid, g_salt, nonce, &a, out);
@@ -3240,8 +3368,10 @@ static void grp_serve(int ls, char *buf)
 		if (!grp_write_by(s, (unsigned char *)buf, n, cyg_current_time() + 500) && cmd) {
 			cyg_scheduler_lock();
 			for (i = 0; i < GROUP_PEERS; i++)
-				if (g_cmds[i].cmd == cmd && !memcmp(g_cmds[i].mac, mac, 6))
+				if (g_cmds[i].cmd == cmd && !memcmp(g_cmds[i].mac, mac, 6)) {
 					g_cmds[i].cmd = GROUP_CMD_NONE;
+					g_cmds[i].taken = 1;
+				}
 			cyg_scheduler_unlock();
 			grp_who(mac, who, sizeof who);
 			snprintf(g_last, sizeof g_last, "%s sent to %s", grp_cmd_name(cmd), who);
@@ -3895,11 +4025,14 @@ int group_command(const unsigned char mac[6], int cmd)
 		return -1;
 	cyg_scheduler_lock();	/* g_cmds is also used by the group thread */
 	for (i = 0; i < GROUP_PEERS; i++) {
-		if (g_cmds[i].cmd && !memcmp(g_cmds[i].mac, mac, 6)) {
+		if (g_cmds[i].last && !memcmp(g_cmds[i].mac, mac, 6)) {
 			slot = i;
 			break;
 		}
-		if (slot < 0 && (!g_cmds[i].cmd || now - g_cmds[i].at > GROUP_CMD_AGE_S))
+		/* else a slot never used, or the oldest with nothing waiting */
+		if ((!g_cmds[i].cmd || now - g_cmds[i].at > GROUP_CMD_AGE_S)
+		    && (slot < 0 || (g_cmds[slot].last
+				     && (!g_cmds[i].last || grp_elapsed(now, g_cmds[i].at) > grp_elapsed(now, g_cmds[slot].at)))))
 			slot = i;
 	}
 	if (slot < 0) {
@@ -3909,6 +4042,8 @@ int group_command(const unsigned char mac[6], int cmd)
 	memcpy(g_cmds[slot].mac, mac, 6);
 	g_cmds[slot].at = now;
 	g_cmds[slot].cmd = (unsigned char)cmd;
+	g_cmds[slot].last = (unsigned char)cmd;
+	g_cmds[slot].taken = 0;
 	cyg_scheduler_unlock();
 	g_ann_now = 1;		/* announced at once: the member fetches it within a second */
 	grp_who(mac, who, sizeof who);
@@ -3949,7 +4084,9 @@ int group_state_json(char *buf, int size)
 	struct grp_peer *ctl;
 	struct grp_jbuf jb, *j = &jb;
 	long now = grp_now();
-	int i, first = 1, c, join;
+	int c, join;
+	struct group_announce self;
+	struct group_cmd cmds[GROUP_PEERS];
 
 	if (!g_started)
 		grp_load_cfg();		/* no thread: show the stored settings */
@@ -3959,11 +4096,15 @@ int group_state_json(char *buf, int size)
 		ctl_set = g_set;
 	} else {
 		memcpy(ctl_hash, ctl ? ctl->a.hash : g_ctl_hash, 16);
-		ctl_set = g_got;
+		ctl_set = *grp_ctl_set(&g_got, &g_set);
 	}
 	join = g_started ? g_join_res : GRP_J_NONE;
 	if (join < 0 || join > GRP_J_ERROR)
 		join = GRP_J_NONE;
+	if (g_role != GROUP_ROLE_OFF)
+		grp_self_info(&self);
+	if (g_role == GROUP_ROLE_MEMBER)
+		grp_page_hashes(self.hash, ctl_hash, ctl != NULL, g_have_set, g_retry.pending);
 	grp_jinit(j, buf, size);
 	GRP_JADD(j, "{\"role\":\"%s\",\"key\":%s,\"port\":%d,\"state\":", roles[g_role], g_have_key ? "true" : "false", GROUP_PORT);
 	grp_jstr(j, g_started ? g_state : g_role == GROUP_ROLE_OFF ? "off" : "starting");
@@ -3993,24 +4134,17 @@ int group_state_json(char *buf, int size)
 	grp_hex(h, g_role == GROUP_ROLE_MEMBER ? g_ctl_hash : g_hash, 4);
 	GRP_JADD(j, ",\"gen\":%lu,\"hash\":\"%s\",\"gap\":%u,\"local\":%s,\"last\":", g_gen, h, g_gap, grp_local_changed() ? "true" : "false");
 	grp_jstr(j, g_last);
-	GRP_JADD(j, ",\"peers\":[");
-	for (i = 0; i < GROUP_PEERS; i++) {
-		struct grp_peer *p = group_peer_best(g_peers[i], now);
-		struct in_addr ia;
-		long age;
-		int k, pending = 0;
-		if (!p || (age = now - p->seen) > GROUP_PEER_AGE_S * 4)
-			continue;
-		cyg_scheduler_lock();
-		for (k = 0; k < GROUP_PEERS; k++)
-			if (g_cmds[k].cmd && !memcmp(g_cmds[k].mac, p->a.mac, 6) && now - g_cmds[k].at <= GROUP_CMD_AGE_S)
-				pending = g_cmds[k].cmd;
-		cyg_scheduler_unlock();
-		ia.s_addr = p->ip;
-		grp_peer_json(j, first, &p->a, inet_ntoa(ia), age, ctl_hash, &ctl_set, pending ? grp_cmd_name(pending) : "");
-		first = 0;
-	}
-	GRP_JADD(j, "]}");
+	GRP_JADD(j, ",");
+	cyg_scheduler_lock();	/* g_cmds is also written by httpd and the group thread */
+	memcpy(cmds, g_cmds, sizeof cmds);
+	cyg_scheduler_unlock();
+	grp_cl_lock();
+	group_peer_controller(g_peers, now, &c);
+	GRP_JADD(j, "\"offline\":%d,\"controllers\":%d,\"no_controller\":%s,", grp_offline_count(g_peers, now), c,
+		 grp_no_controller(g_peers, g_role, g_have_key, now) ? "true" : "false");
+	grp_devices_json(j, g_peers, g_role != GROUP_ROLE_OFF ? &self : NULL, SYS_lan_ip, ctl_hash, &ctl_set, cmds, now);
+	grp_cl_unlock();
+	GRP_JADD(j, "}");
 	if (j->bad) {
 		/* never a JSON cut off in the middle: a short answer the page reads as an error */
 		if (size < 32)
@@ -4019,5 +4153,18 @@ int group_state_json(char *buf, int size)
 		return (int)strlen(buf);
 	}
 	return j->n;
+}
+
+void group_health(int *offline, int *no_controller)
+{
+	long now = grp_now();
+
+	*offline = *no_controller = 0;
+	if (!g_started || g_role == GROUP_ROLE_OFF)
+		return;
+	grp_cl_lock();
+	*offline = grp_offline_count(g_peers, now);
+	*no_controller = grp_no_controller(g_peers, g_role, g_have_key, now);
+	grp_cl_unlock();
 }
 #endif

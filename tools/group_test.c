@@ -1152,6 +1152,40 @@ static void test_truncation(void)
 	printf("truncation of packages ok\n");
 }
 
+/* the card of a member itself: what its hashes make of its state */
+static void test_page_hashes(void)
+{
+	struct group_announce a;
+	struct group_set cs;
+	unsigned char self[16], ctl[16];
+
+	memset(&a, 0, sizeof a);
+	a.role = GROUP_ROLE_MEMBER;
+	group_set_parse("", &cs);
+	/* saved, controller heard */
+	memset(self, 5, 16);
+	memset(ctl, 5, 16);
+	grp_page_hashes(self, ctl, 1, 1, 0);
+	memcpy(a.hash, self, 16);
+	assert(!strncmp(group_peer_state(&a, ctl, &cs), "in sync", 7));
+	/* a package applied and not saved */
+	grp_page_hashes(self, ctl, 1, 1, 1);
+	memcpy(a.hash, self, 16);
+	assert(!strcmp(group_peer_state(&a, ctl, &cs), "waiting"));
+	/* no controller: what was applied stays in sync, nothing applied is waiting */
+	memset(self, 5, 16);
+	memset(ctl, 5, 16);
+	grp_page_hashes(self, ctl, 0, 1, 0);
+	memcpy(a.hash, self, 16);
+	assert(!strncmp(group_peer_state(&a, ctl, &cs), "in sync", 7));
+	memset(self, 0, 16);
+	memset(ctl, 0, 16);
+	grp_page_hashes(self, ctl, 0, 0, 0);
+	memcpy(a.hash, self, 16);
+	assert(!strcmp(group_peer_state(&a, ctl, &cs), "waiting"));
+	puts("PASS: card of a member (package not saved, no controller and nothing received)");
+}
+
 static void test_json(void)
 {
 	static char big[GROUP_JSON_MAX * 2];
@@ -1244,21 +1278,21 @@ static void test_json(void)
 	cs.cats = GROUP_C_ALL;
 	cs.nets = 0x7f;
 	grp_jinit(&j, big, sizeof big);
-	for (peers = 0; peers < GROUP_PEERS; peers++) {
+	for (peers = 0; peers <= GROUP_PEERS; peers++) {	/* and this one */
 		int before = j.n;
-		grp_peer_json(&j, !peers, &a, "255.255.255.255", 99999999L, ch, &cs, "restart");
+		grp_peer_json(&j, !peers, &a, "255.255.255.255", 2147483647L, ch, &cs, "identify", 0, "identify", "waiting", 2147483647L);
 		assert(!j.bad);
 		if (j.n - before > peer_max)
 			peer_max = j.n - before;
 	}
 	/* the rest (about 600 bytes at the most): the state text, the join fields, the sets, the last
 	 * event of 96 characters, the brackets; 800 with a margin */
-	printf("json worst case: %d bytes per device, %d for 8; buffer %d\n", peer_max, j.n, GROUP_JSON_MAX);
+	printf("json worst case: %d bytes per device, %d for 9; buffer %d\n", peer_max, j.n, GROUP_JSON_MAX);
 	fflush(stdout);
 	assert(j.n + 800 <= GROUP_JSON_MAX);
 	/* a device that does not fit: the state is an error, never half a JSON */
 	grp_jinit(&j, small, sizeof small);
-	grp_peer_json(&j, 1, &a, "10.0.0.2", 3, ch, &cs, "");
+	grp_peer_json(&j, 1, &a, "10.0.0.2", 3, ch, &cs, "", 0, "", "", 0);
 	assert(j.bad);
 	printf("json ok\n");
 }
@@ -2029,6 +2063,7 @@ int main(int argc, char **argv)
 	test_accept();
 	test_uplink_follow();
 	test_peer_state();
+	test_page_hashes();
 	test_commands();
 	test_on_lan();
 	test_key_cat();

@@ -47,6 +47,7 @@ volatile int cfg_user_unsaved;	/* as cfg/cfg_prof.c: set by a save that fails, c
 static int saves;
 static int CFG_save_user(void) { saves++; cfg_user_unsaved = save_fail != 0; return save_fail ? -1 : 0; }
 int group_restart_pending(void) { return 0; }
+void group_health(int *offline, int *no_controller) { *offline = 2; *no_controller = 1; }
 static unsigned long up_ip, up_mask; static int cable_loop; static unsigned up_overlap;
 int net_extra_upstream(unsigned long *ip, unsigned long *mask) { *ip = up_ip; *mask = up_mask; return up_ip != 0; }
 int net_extra_same_range(unsigned long ip, unsigned long mask, unsigned long ip2, unsigned long mask2) { return ((ip ^ ip2) & mask & mask2) == 0; }
@@ -313,7 +314,7 @@ int main(void) {
  setup("ap");fail_at=7;CGI_wifi_apply(&post);assert(strstr(output,"ERROR:"));for(i=0;i<256;i++)assert(!strcmp(cfg[i],"original"));
  setup("ap");strcpy(cfg[CFG_WLN_SSID1],"</script>\"&");CGI_wifi_state(&post);assert(strstr(output,"\\u003c/script\\u003e"));assert(!strstr(output,"</script>"));assert(!strstr(output,"test-pass"));
  /* last restart: the reason read at boot (none yet: power on), then each reason by its name */
- setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"power_on\""));assert(strstr(output,"\"group_restart_pending\":0"));
+ setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"power_on\""));assert(strstr(output,"\"group_restart_pending\":0"));assert(strstr(output,"\"group_offline\":2,\"group_no_controller\":1"));
  restart_reason_set(RR_WATCHDOG,1);assert(restart_reason_take(0)==RR_WATCHDOG);setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"watchdog\""));
  assert(restart_reason_take(0)==RR_UNANNOUNCED);setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"last_restart\":\"unannounced\""));
  /* Device network security */

@@ -40,6 +40,7 @@
 
 <details class="pane" open aria-labelledby="h-status"><summary><h2 id="h-status">Overview</h2></summary>
 <p class="banner" id="st-grp-restart" hidden>Restart pending: Wi-Fi changes from the group are not active yet. <a href="#group-role">Open the Group tab</a>.</p>
+<p class="banner" id="st-grp-lost" hidden><span id="st-grp-lost-text"></span> <a href="#group-devices">Open the Group tab</a>.</p>
 <div class="cols2">
 <div><h3>Services</h3>
 <dl>
@@ -544,32 +545,21 @@
 <div id="grp-pending" class="banner" hidden>Restart pending: Wi-Fi changes from the group are saved but not active. Until the restart this device keeps the old Wi-Fi names and passwords, while the controller already uses the new ones.
 <button type="button" class="mini danger" id="grp-restart-now">Restart now</button></div>
 <p id="grp-restart-msg" class="msg" role="status" aria-live="polite"></p>
-<details class="pane" aria-labelledby="h-group" id="group-role"><summary><h2 id="h-group">Role and passphrase</h2></summary>
-<p class="lead">Devices with this firmware on the same network can share chosen settings: you change them on the controller and the members copy them. Each member keeps all its other settings, and chooses which shared settings it accepts.</p>
-<form id="grp-form" novalidate>
-<label for="grp-role">Role of this device</label>
-<select id="grp-role">
-<option value="off">Not in a group</option>
-<option value="controller">Controller (its chosen settings are shared)</option>
-<option value="member">Member (copies the settings the controller shares)</option>
-</select>
-<div id="grp-cfg" hidden>
-<label for="grp-key">Group passphrase</label>
-<div class="inline">
-<input id="grp-key" aria-describedby="grp-key-hint" type="password" maxlength="63" autocomplete="new-password" spellcheck="false">
-<button type="button" id="grp-key-show" class="secondary" aria-pressed="false">Show</button>
-<button type="button" id="grp-key-gen" class="secondary">Generate</button>
-<button type="button" id="grp-key-copy" class="secondary">Copy</button>
+<div class="grp-top">
+<p id="grp-summary" role="status" aria-live="polite">–</p>
+<button type="button" class="secondary" id="grp-sync" hidden>Sync now</button>
+<button type="button" class="secondary" id="grp-restart-all" hidden>Restart all</button>
+<button type="button" class="secondary" id="grp-restart-cancel" hidden>Cancel</button>
 </div>
-<p id="grp-key-warn" class="msg warn" hidden></p>
-<small id="grp-key-hint">A new secret for the group, not a password you already have: make one up or press Generate on the first device, then type the same one on every device of the group (12–63 printable characters; Generate makes 20). It encrypts what the devices send each other, including the Wi-Fi passwords. The device keeps only a key made from it, not the passphrase, so a saved one cannot be shown again; empty: keep the saved key. A member needs the controller on and in range when it saves a passphrase: it looks for the group for up to a minute.</small>
-</div>
-<div class="row actions"><button type="button" id="grp-save">Save</button><button type="button" id="grp-forget" class="secondary" hidden>Forget key</button></div>
-<small id="grp-forget-info" hidden>Not in a group, but a key made from the passphrase (with its salt) and the settings to share are still saved. Forget key removes both from this device; joining a group again needs the passphrase again.</small>
-</form>
-<p id="grp-msg" class="msg" role="status" aria-live="polite"></p>
-<small>Devices of a group share the list of their Wi-Fi clients (MAC, name, IP).</small>
-<small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. A role needs an admin password (System &gt; Access). Every device of a group needs firmware 3.6.15 or later (devices with older firmware are not heard; one on the LAN is reported in Sync state).</small>
+<p id="grp-alert" class="banner" role="status" hidden></p>
+<p id="grp-state" class="lead" hidden></p>
+<p id="grp-sync-msg" class="msg" role="status" aria-live="polite"></p>
+<p id="grp-all-msg" class="msg" role="status" aria-live="polite"></p>
+<details class="pane" open aria-labelledby="h-grp-peers" id="group-devices"><summary><h2 id="h-grp-peers">Devices in the group</h2></summary>
+<div class="grp-cards" id="grp-peers" hidden></div>
+<p id="grp-none">–</p>
+<p id="grp-peers-msg" class="msg" role="status" aria-live="polite"></p>
+<small>Refreshed every 10 s. Identify blinks the LEDs for 30 s; Sync fetches the settings now.</small>
 </details>
 
 <details class="pane" aria-labelledby="h-grp-share" id="group-share"><summary><h2 id="h-grp-share">Shared settings</h2></summary>
@@ -609,17 +599,32 @@
 <p id="grp-share-msg" class="msg" role="status" aria-live="polite"></p>
 </details>
 
-<details class="pane" aria-labelledby="h-grp-state" id="group-state"><summary><h2 id="h-grp-state">Sync state</h2></summary>
-<p id="grp-state">–</p>
-<div class="row actions"><button type="button" class="secondary" id="grp-sync" hidden>Sync now</button></div>
-<p id="grp-sync-msg" class="msg" role="status" aria-live="polite"></p>
-</details>
-
-<details class="pane" aria-labelledby="h-grp-peers" id="group-devices"><summary><h2 id="h-grp-peers">Devices in the group</h2></summary>
-<div class="scroll"><table id="grp-table" hidden><thead><tr><th>Device</th><th>Address</th><th>Uplink</th><th>Clients</th><th>Load</th><th>Firmware</th><th>Accepts</th><th>State</th><th>Actions</th></tr></thead><tbody id="grp-peers"></tbody></table></div>
-<p id="grp-none">–</p>
-<p id="grp-peers-msg" class="msg" role="status" aria-live="polite"></p>
-<small>The devices of the group this one hears, refreshed every 10 s while this tab is open. On the controller, Identify blinks a member's LEDs for 30 s, Sync makes it fetch the settings now, Restart restarts it; a member takes the command within a few seconds. Announcements: UDP 4388 broadcast on the LAN; transfer: TCP 4388, encrypted with the passphrase.</small>
+<details class="pane" aria-labelledby="h-group" id="group-role"><summary><h2 id="h-group">Role and passphrase</h2></summary>
+<p class="lead">Devices with this firmware on the same network can share chosen settings: you change them on the controller and the members copy them. Each member keeps all its other settings, and chooses which shared settings it accepts.</p>
+<form id="grp-form" novalidate>
+<label for="grp-role">Role of this device</label>
+<select id="grp-role">
+<option value="off">Not in a group</option>
+<option value="controller">Controller (its chosen settings are shared)</option>
+<option value="member">Member (copies the settings the controller shares)</option>
+</select>
+<div id="grp-cfg" hidden>
+<label for="grp-key">Group passphrase</label>
+<div class="inline">
+<input id="grp-key" aria-describedby="grp-key-hint" type="password" maxlength="63" autocomplete="new-password" spellcheck="false">
+<button type="button" id="grp-key-show" class="secondary" aria-pressed="false">Show</button>
+<button type="button" id="grp-key-gen" class="secondary">Generate</button>
+<button type="button" id="grp-key-copy" class="secondary">Copy</button>
+</div>
+<p id="grp-key-warn" class="msg warn" hidden></p>
+<small id="grp-key-hint">A new secret for the group, not a password you already have: make one up or press Generate on the first device, then type the same one on every device of the group (12–63 printable characters; Generate makes 20). It encrypts what the devices send each other, including the Wi-Fi passwords. The device keeps only a key made from it, not the passphrase, so a saved one cannot be shown again; empty: keep the saved key. A member needs the controller on and in range when it saves a passphrase: it looks for the group for up to a minute.</small>
+</div>
+<div class="row actions"><button type="button" id="grp-save">Save</button><button type="button" id="grp-forget" class="secondary" hidden>Forget key</button></div>
+<small id="grp-forget-info" hidden>Not in a group, but a key made from the passphrase (with its salt) and the settings to share are still saved. Forget key removes both from this device; joining a group again needs the passphrase again.</small>
+</form>
+<p id="grp-msg" class="msg" role="status" aria-live="polite"></p>
+<small>Devices of a group share the list of their Wi-Fi clients (MAC, name, IP).</small>
+<small>All devices of a group must be on the same LAN with network 1 bridged: access points on cable, repeaters of the main router, or both. The main router must not isolate its Wi-Fi clients. A role needs an admin password (System &gt; Access). Every device of a group needs firmware 3.6.15 or later (devices with older firmware are not heard; one on the LAN is reported at the top of this tab).</small>
 </details>
 </div>
 

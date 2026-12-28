@@ -5,6 +5,7 @@
  * snapshot for the web server.
  * Built with -DGROUP_HOST_TEST and crypto/aead.c, crypto/blake2s.c, crypto/sha2.c. */
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -417,6 +418,187 @@ static void client_lists(void)
 	puts("PASS: client lists of the group (two nodes, no client, unknown sender, old firmware, snapshot, stale, no memory, release)");
 }
 
+/* ---------------- the devices for the page ---------------- */
+
+static struct group_announce ann(int id, const char *name)
+{
+	struct group_announce a;
+
+	memset(&a, 0, sizeof a);
+	a.role = GROUP_ROLE_MEMBER;
+	a.mac[0] = 2;
+	a.mac[4] = 7;
+	a.mac[5] = (unsigned char)id;
+	snprintf(a.name, sizeof a.name, "%s", name);
+	a.uptime = 500;
+	return a;
+}
+
+static void peer_at(struct grp_peer tab[][GROUP_PATHS], int id, const char *name, long now)
+{
+	struct group_announce a = ann(id, name);
+	int joined;
+
+	group_peer_heard(tab, &a, 0x0100000au + id, now, &joined);
+}
+
+static const char *devices(struct grp_peer tab[][GROUP_PATHS], const struct group_announce *self,
+			   const struct group_cmd *cmds, long now)
+{
+	static char buf[GROUP_JSON_MAX];
+	static const unsigned char hash[16];
+	static const struct group_cmd none[GROUP_PEERS];
+	struct group_set set = { 0, 0 };
+	struct grp_jbuf j;
+
+	grp_jinit(&j, buf, sizeof buf);
+	grp_devices_json(&j, tab, self, 0x0100000au, hash, &set, cmds ? cmds : none, now);
+	assert(!j.bad);
+	return buf;
+}
+
+static void device_list(void)
+{
+	static struct grp_peer tab[GROUP_PEERS][GROUP_PATHS];
+	static struct node x;
+	struct group_cmd cmds[GROUP_PEERS];
+	struct group_announce self = ann(0, "me");
+	struct group_snapshot *v;
+	const char *s, *p;
+	static char wide[33], fw[13];
+	static char buf[GROUP_JSON_MAX];
+	struct group_set set, got, applied;
+	struct grp_jbuf j;
+	static const unsigned char hash[16];
+	long now = 1000;
+	int i, n;
+
+	/* this device first, also alone; without a role the list is empty */
+	assert(!strcmp(devices(tab, NULL, NULL, now), "\"peers\":[]"));
+	s = devices(tab, &self, NULL, now);
+	assert(strstr(s, "\"peers\":[{\"mac\":\"02:00:00:00:07:00\",\"ip\":\"10.0.0.1\"") == s);
+	assert(strstr(s, "\"self\":true,\"link\":\"online\""));
+
+	peer_at(tab, 1, "hall", now);
+	s = devices(tab, &self, NULL, now + 34);
+	assert(strstr(s, "\"self\":true") < strstr(s, "\"name\":\"hall\""));
+	assert(strstr(s, "\"age\":34,") && strstr(s, "\"self\":false,\"link\":\"online\",\"cmd\":\"\",\"cmd_state\":\"\""));
+	assert(strstr(devices(tab, &self, NULL, now + 35), "\"self\":false,\"link\":\"online\""));
+	assert(strstr(devices(tab, &self, NULL, now + 36), "\"link\":\"silent\""));
+	assert(strstr(devices(tab, &self, NULL, now + 140), "\"link\":\"silent\""));
+	assert(!grp_offline_count(tab, now + 140) && grp_offline_count(tab, now + 141) == 1);
+	s = devices(tab, &self, NULL, now + 100000);
+	assert(strstr(s, "\"name\":\"hall\"") && strstr(s, "\"age\":100000,") && strstr(s, "\"link\":\"offline\""));
+	/* back: online again, not a new device */
+	peer_at(tab, 1, "hall", now + 100001);
+	assert(!grp_offline_count(tab, now + 100001));
+	assert(!strstr(devices(tab, &self, NULL, now + 100001), "offline"));
+
+	/* the command of a device */
+	memset(cmds, 0, sizeof cmds);
+	memcpy(cmds[3].mac, ann(1, "").mac, 6);
+	cmds[3].cmd = cmds[3].last = GROUP_CMD_RESTART;
+	cmds[3].at = now + 100001;
+	s = devices(tab, &self, cmds, now + 100011);
+	assert(strstr(s, "\"pending\":\"restart\"") && strstr(s, "\"cmd\":\"restart\",\"cmd_state\":\"waiting\",\"cmd_age\":10}"));
+	cmds[3].cmd = 0;
+	cmds[3].taken = 1;
+	s = devices(tab, &self, cmds, now + 100011);
+	assert(strstr(s, "\"pending\":\"\"") && strstr(s, "\"cmd_state\":\"taken\""));
+	cmds[3].taken = 0;
+	assert(strstr(devices(tab, &self, cmds, now + 100011), "\"cmd_state\":\"expired\""));
+
+	/* no controller heard: only a member with a key, after it has listened */
+	assert(grp_no_controller(tab, GROUP_ROLE_MEMBER, 1, now));
+	assert(!grp_no_controller(tab, GROUP_ROLE_MEMBER, 1, GROUP_PEER_AGE_S));
+	assert(!grp_no_controller(tab, GROUP_ROLE_CONTROLLER, 1, now) && !grp_no_controller(tab, GROUP_ROLE_MEMBER, 0, now));
+	{
+		struct group_announce a = ann(9, "ctl");
+		int joined;
+
+		a.role = GROUP_ROLE_CONTROLLER;
+		group_peer_heard(tab, &a, 9, now, &joined);
+	}
+	assert(!grp_no_controller(tab, GROUP_ROLE_MEMBER, 1, now + 35));
+	assert(grp_no_controller(tab, GROUP_ROLE_MEMBER, 1, now + 36));
+
+	/* a full table: an offline row is taken only for a new device, the longest offline first;
+	 * an empty row before any */
+	memset(tab, 0, sizeof tab);
+	peer_at(tab, 1, "old1", 100);
+	peer_at(tab, 2, "old2", 50);
+	peer_at(tab, 3, "new3", 1000);
+	assert(group_peer_row(tab, ann(2, "").mac));
+	for (i = 4; i <= GROUP_PEERS; i++)
+		peer_at(tab, i, "n", 1000);
+	peer_at(tab, 20, "x", 1000);
+	assert(!group_peer_row(tab, ann(2, "").mac) && group_peer_row(tab, ann(1, "").mac));
+	peer_at(tab, 21, "y", 1000);
+	assert(!group_peer_row(tab, ann(1, "").mac) && group_peer_row(tab, ann(20, "").mac));
+
+	/* the counter of seconds wraps: ages stay right */
+	memset(tab, 0, sizeof tab);
+	peer_at(tab, 1, "hall", LONG_MAX - 10);
+	s = devices(tab, &self, NULL, (long)((unsigned long)LONG_MAX + 10));
+	assert(strstr(s, "\"age\":20,") && !strstr(s, "silent"));
+	assert(grp_offline_count(tab, (long)((unsigned long)LONG_MAX + 200)) == 1);
+
+	/* offline devices give no clients */
+	boot_node(&x, 1, 2);
+	memset(x.peers, 0, sizeof x.peers);
+	peer_at(x.peers, 1, "hall", 1000);
+	v = grp_cl_snapshot(&x.st, x.peers, x.mac, "here", &x.list, 1141, 2000, 0);
+	assert(v && v->n_nodes == 1 && v->n_clients == 2 && v->client[0].self && v->client[1].self);
+	group_snapshot_free(v);
+
+	/* a member that has not seen the manifest since its restart */
+	got.cats = got.nets = 0;
+	applied.cats = 3;
+	applied.nets = 1;
+	assert(grp_ctl_set(&got, &applied) == &applied);
+	got.cats = 1;
+	assert(grp_ctl_set(&got, &applied) == &got);
+
+	/* worst case: every row taken, every text as long as it gets and escaped */
+	memset(wide, 0xff, 32);
+	memset(fw, 0xff, 12);
+	memset(tab, 0, sizeof tab);
+	memset(cmds, 0, sizeof cmds);
+	for (i = 0; i < GROUP_PEERS; i++) {
+		struct group_announce a = ann(30 + i, wide);
+		int joined;
+
+		memcpy(a.fw, fw, sizeof a.fw);
+		a.uptime = a.gen = 0xffffffffu;
+		a.accept_cats = GROUP_C_ALL;
+		a.accept_nets = 0x7f;
+		a.rssi = -128;
+		a.rate = a.mem_kb = 65535;
+		a.clients = a.channel = 255;
+		a.cpu = 100;
+		group_peer_heard(tab, &a, 0xffffffffu, 1, &joined);
+		memcpy(cmds[i].mac, a.mac, 6);
+		cmds[i].cmd = cmds[i].last = GROUP_CMD_IDENTIFY;
+		cmds[i].at = 2000000000;
+		if (!i)
+			self = a;
+	}
+	set.cats = GROUP_C_ALL;
+	set.nets = 0x7f;
+	grp_jinit(&j, buf, sizeof buf);
+	grp_devices_json(&j, tab, &self, 0xffffffffu, hash, &set, cmds, 2000000000);
+	/* 1 KB stays for the fields before the list */
+	assert(!j.bad && j.n + 1024 <= GROUP_JSON_MAX);
+	for (n = 0, p = buf; (p = strstr(p, "\"mac\"")) != NULL; p++)
+		n++;
+	assert(n == GROUP_PEERS + 1);
+	/* and a buffer too small says so instead of cutting the text */
+	grp_jinit(&j, buf, 2000);
+	grp_devices_json(&j, tab, &self, 0xffffffffu, hash, &set, cmds, 2000000000);
+	assert(j.bad);
+	puts("PASS: devices of the group for the page (this one first, age thresholds, offline kept and reused, return, commands, no controller, counter wrap, worst case size)");
+}
+
 int main(void)
 {
 	g_accept.cats = 1;
@@ -450,5 +632,6 @@ int main(void)
 	puts("PASS: group command on the member (fetched when the controller names it, not for another member, a non-controller or twice)");
 	client_lists();
 	client_chain();
+	device_list();
 	return 0;
 }

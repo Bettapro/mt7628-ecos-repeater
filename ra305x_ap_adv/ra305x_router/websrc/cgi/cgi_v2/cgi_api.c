@@ -466,6 +466,8 @@ void CGI_wifi_state(http_req *req)
         /* group of nodes (init/group.c): the role and, on a member, what the controller
          * manages there (the page marks those settings as coming from the group) */
         extern int group_restart_pending(void);
+        extern void group_health(int *offline, int *no_controller);
+        int offline, no_controller;
         char g[96];
         g[0] = '\0'; CFG_get_strn(CFG_SYS_GROUP_ROLE, g, sizeof g);
         WEB_printf(req, ",\"group_role\":"); wifi_ui_json(req, g[0] ? g : "off");
@@ -473,6 +475,8 @@ void CGI_wifi_state(http_req *req)
         else CFG_get_strn(CFG_SYS_GROUP_MANAGED, g, sizeof g);
         WEB_printf(req, ",\"group_managed\":"); wifi_ui_json(req, g);
         WEB_printf(req, ",\"group_restart_pending\":%d", group_restart_pending());
+        group_health(&offline, &no_controller);
+        WEB_printf(req, ",\"group_offline\":%d,\"group_no_controller\":%d", offline, no_controller);
     }
     {
         /* network conflicts for the status page: the cable on the uplink's network (bridge.c) and

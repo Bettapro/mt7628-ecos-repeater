@@ -506,6 +506,11 @@ function renderStatus() {
   var rt = rs.join(' · ');
   $('st-restart').textContent = rt.charAt(0).toUpperCase() + rt.slice(1);
   $('st-grp-restart').hidden = !state.group_restart_pending;
+  var lost = [], off = +state.group_offline || 0;
+  if (+state.group_no_controller) lost.push('Group controller not heard.');
+  if (off) lost.push(off + (off === 1 ? ' device' : ' devices') + ' of the group offline.');
+  $('st-grp-lost').hidden = !lost.length;
+  $('st-grp-lost-text').textContent = lost.join(' ');
   var wg = state.wireguard || {};
   var wgEl = $('st-wg');
   if (!wg.enabled) { wgEl.textContent = 'Off'; wgEl.className = ''; }
@@ -574,7 +579,7 @@ var settingsRev = '', revBusy = null, revDoubt = false, doubtShown = false;
 function savesSettings(url, body) {
   function has(k) { return body && typeof body.get === 'function' ? body.get(k) : null; }
   if (!/^\/[a-z_]+_apply\.html$/.test(url)) return false;
-  if (url === '/group_apply.html') return !has('SYNC') && !has('CMD');
+  if (url === '/group_apply.html') return !has('SYNC') && !has('COMMAND');
   if (url === '/token_apply.html') return has('ACTION') !== 'status';
   if (url !== '/system_apply.html') return true;
   return !/^(reboot|factory|diag|trace|counters)$/.test(has('ACTION')) && has('OP') !== 'disconnect';

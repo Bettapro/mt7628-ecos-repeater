@@ -77,7 +77,7 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 #define GROUP_PASS_MAX		63
 #define GROUP_JOIN_S		60	/* member: how long a new passphrase is kept to find the group's salt */
 #define GROUP_JOIN_MAX		8	/* groups (salt and id pairs) tried in one search */
-#define GROUP_JSON_MAX		6144	/* group_state_json: 8 devices with 32-byte names, worst case, and the state */
+#define GROUP_JSON_MAX		9216	/* group_state_json: 9 devices with 32-byte names, worst case, and the state */
 void group_key_derive_n(const char *pass, const unsigned char salt[GROUP_SALT_LEN], unsigned iterations,
 			unsigned char key[32]);
 void group_key_derive(const char *pass, const unsigned char salt[GROUP_SALT_LEN], unsigned char key[32]);
@@ -327,12 +327,21 @@ int group_reply_len(const unsigned char gid[8], const unsigned char *hdr);
 int group_reply_open(const unsigned char key[32], const unsigned char gid[8], const unsigned char nonce_m[16],
 		     unsigned char *in, int n, unsigned long *gen, int *cmd, char **blob, int *len);
 
-/* controller: commands waiting for members */
+/* controller: commands waiting for members, and what became of the last one of each */
 struct group_cmd {
 	unsigned char mac[6];
-	unsigned char cmd;		/* GROUP_CMD_*, 0 = free slot */
+	unsigned char cmd;		/* GROUP_CMD_* waiting, 0 = nothing waits */
 	long at;			/* when it was given */
+	unsigned char last;		/* the last command given to this member, 0 = slot never used */
+	unsigned char taken;		/* 1: a reply carrying it went out to the member */
 };
+#define GROUP_CMD_ST_NONE	0
+#define GROUP_CMD_ST_WAITING	1
+#define GROUP_CMD_ST_TAKEN	2
+#define GROUP_CMD_ST_EXPIRED	3	/* never taken, and it cannot be any more */
+/* a reply picked up in time may take this long to be written (grp_serve), in seconds */
+#define GROUP_CMD_WRITE_S	6
+int group_cmd_state(const struct group_cmd *c, long now);
 /* the next command to hint in the announcement, after slot last (round robin), skipping
  * free and expired slots; -1 if none */
 int group_cmd_pick(const struct group_cmd *t, int n, int last, long now);
@@ -400,6 +409,8 @@ int group_wait_left(void);	/* seconds it still waits, 0: none */
 unsigned group_shared_nets(void);
 int group_reboot_minutes(void);	/* this device's offset for SYS_REBOOT_AT, 0 if none */
 int group_state_json(char *buf, int size);
+/* for the status page: devices offline, and 1 on a member that hears no controller */
+void group_health(int *offline, int *no_controller);
 int group_restart_pending(void);	/* member: 1 while Wi-Fi changes wait for a restart */
 void group_restart_if_pending(void);	/* networks were switched on or off: restart if changes wait */
 /* settings commit and save, one at a time (group thread and web server) */

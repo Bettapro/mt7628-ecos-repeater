@@ -71,6 +71,14 @@ function element(id) {
   return el;
 }
 
+/* the parts of the n-th card of the Group tab */
+function card(f, n) {
+  const c = f.els['grp-peers'].children[n], [head, seen, dl, acts, result, det, note] = c.children, v = i => dl.children[i].children[1];
+  const [open, identify, sync, restart] = acts.children, more = det.children[1].children, dd = {};
+  ['ip', 'channel', 'cpu', 'mem', 'accept'].forEach((k, i) => { dd[k] = more[2 * i + 1]; });
+  return {el: c, name: head.children[0], role: head.children[1], badge: head.children[2], seen, uplink: v(0), clients: v(1), fw: v(2), up: v(3), acts, open, btns: {identify, sync, restart}, result, det, dd, note};
+}
+
 async function fixture(state, opts = {}) {
   const els = {};
   ids.forEach(id => els[id] = element(id));
@@ -436,11 +444,11 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.deepStrictEqual(order, [
       ['tab-status', 'h-status', 'h-uplink', 'h-device', 'h-clients', 'h-events'],
       ['tab-network', 'h-internet', 'h-networks', 'h-radio', 'h-address', 'h-devices', 'h-fwr-rules', 'h-pfwd', 'h-routes'],
-      ['tab-vpn', 'h-wg'], ['tab-group', 'h-group', 'h-grp-share', 'h-grp-state', 'h-grp-peers'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-token', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
-    /* every card is a pane whose summary holds its h2; only Overview and the connection to the
-     * main router start open, and they close like the others */
+      ['tab-vpn', 'h-wg'], ['tab-group', 'h-grp-peers', 'h-grp-share', 'h-group'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-token', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
+    /* every card is a pane whose summary holds its h2; only Overview, the connection to the
+     * main router and the devices of the group start open, and they close like the others */
     assert(!page.includes('<section'), 'no plain cards');
-    assert.deepStrictEqual(model.panes.filter(p => p.open).map(p => p.h2), ['h-status', 'h-uplink']);
+    assert.deepStrictEqual(model.panes.filter(p => p.open).map(p => p.h2), ['h-status', 'h-uplink', 'h-grp-peers']);
     assert.strictEqual(model.panes.length, order.reduce((n, t) => n + t.length - 1, 0), 'one pane per card');
     model.panes.forEach(p => assert(p.h2 && page.includes('<summary><h2 id="' + p.h2 + '"'), p.h2));
     /* Uplink and Wi-Fi networks: one form, one submit, at the end of the networks */
@@ -457,8 +465,8 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     ['dv-list', 'dv-mac', 'dv-name', 'dv-ip', 'dv-access', 'dv-use', 'dv-add', 'dv-save', 'dv-msg'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
     ['allowed-list', 'blocked-list', 'acl-mac', 'acl-allow', 'res-list', 'res-save', 'h-dhcpres'].forEach(id => assert(!ids.includes(id), 'removed: ' + id));
     assert.strictEqual(inPane('fwr-edit'), 'h-fwr-rules');
-    /* every pane closed in the markup except the first two of Status (checked above) */
-    assert.strictEqual(model.panes.filter(p => p.open).length, 2);
+    /* every pane closed in the markup except the three checked above */
+    assert.strictEqual(model.panes.filter(p => p.open).length, 3);
   }
 
   /* CPU card: averages over 1, 5 and 15 minutes, each with its interval (tenths of a percent) */
@@ -2335,13 +2343,12 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
         /* Restart of another device of the group; the 10 s reading keeps the row the question is about */
         const f = await fixture(admin, Object.assign({intervals: []}, grpOpts)), d = dialog(f), tb = f.els['grp-peers'];
         await flush();
-        const b = tb.children[0].children[tb.children[0].children.length - 1].children[0].children.find(x => x.textContent === 'Restart');
-        tb.contains = n => { const has = e => e === n || (e.children || []).some(has); return has(tb); };
+        const b = card(f, 0).btns.restart;
         b.listeners.click(); await flush();
         assert(d.open && f.els['ask-ok'].textContent === 'Restart device' && /kitchen/.test(f.els['ask-title'].textContent));
         const row = tb.children[0];
         f.timers.forEach(fn => fn()); await flush();
-        assert(tb.children[0] === row && d.open, 'the group reading leaves the row and the dialog');
+        assert(tb.children[0] === row && card(f, 0).btns.restart === b && d.open, 'the group reading leaves the card and the dialog');
         await press(f, 'ask-ok'); await flush();
         assert(f.posts().length === 1 && f.posts()[0].options.body.get('COMMAND') === 'restart' && b.focused, 'one command, focus back');
       }
@@ -2903,24 +2910,21 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.els['grp-role'].value, 'controller');
     assert(f.els['grp-c-wifi'].checked && f.els['grp-c-clients'].checked && !f.els['grp-c-fw'].checked);
     assert(f.els['grp-nets'].children[0].children[0].checked && !f.els['grp-nets'].children[2].children[0].checked);
-    assert(/Generation 4; shares Wi-Fi network 1, devices and client limits./.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
-    const row = f.els['grp-peers'].children[0];
-    assert.deepStrictEqual(row.children.slice(0, 7).map(c => c.textContent),
-      ['kitchen', '192.168.1.20', 'Wi-Fi -61 dBm · 144 Mbps · ch 6', '3', '12% · 2.1 MB free', '3.6.7', 'Wi-Fi network 1, time, LEDs and buttons']);
-    assert.strictEqual(row.children.length, 9, 'no Role and Channel columns');
-    assert.strictEqual(f.els['grp-peers'].children[1].children[4].textContent, '7%', 'a peer without a memory value: no "undefined KB"');
-    assert.deepStrictEqual(row.children[0].children.map(c => c.textContent), ['member'], 'role under the device');
-    assert.deepStrictEqual(row.children[5].children.map(c => c.textContent), ['up 1 d 2 h'], 'uptime under the firmware');
-    assert.strictEqual(row.children[0].title, '00:11:22:33:44:55');
-    assert(row.children[7].children[0].textContent === 'in sync (partial)' && /good/.test(row.children[7].children[0].className));
-    /* actions: open the member's page; on the controller Identify, Sync, Restart, all in one row */
-    assert.strictEqual(row.children[8].children.length, 1, 'one container');
-    assert(/grp-acts/.test(row.children[8].children[0].className));
-    const acts = row.children[8].children[0].children;
-    assert(acts[0].href === 'http://192.168.1.20/' && acts[0].textContent === 'Open' && acts[0].rel === 'noopener');
-    const btns = acts.filter(a => a.type === 'button');
+    assert(/Shares Wi-Fi network 1, devices and client limits./.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
+    assert.strictEqual(f.els['grp-summary'].textContent, '3 devices, all in sync (some partially)');
+    const row = card(f, 0);
+    assert.deepStrictEqual([row.name, row.role, row.badge, row.uplink, row.clients, row.fw, row.up].map(e => e.textContent),
+      ['kitchen', 'member', 'Partial', 'Wi-Fi -61 dBm, 144 Mbps', '3', '3.6.7', '1 d 2 h']);
+    assert.deepStrictEqual([row.dd.ip, row.dd.channel, row.dd.cpu, row.dd.mem, row.dd.accept].map(e => e.textContent),
+      ['192.168.1.20', '6', '12%', '2.1 MB', 'Wi-Fi network 1, time, LEDs and buttons']);
+    assert.strictEqual(card(f, 1).dd.mem.textContent, '–', 'a peer without a memory value: no "undefined KB"');
+    assert.strictEqual(row.name.title, '00:11:22:33:44:55');
+    assert(/good/.test(row.badge.className));
+    /* actions: open the member's page; on the controller Identify, Sync, Restart */
+    assert(row.open.href === 'http://192.168.1.20/' && row.open.textContent === 'Open' && row.open.rel === 'noopener' && row.open.className === 'mini-link');
+    const btns = [row.btns.identify, row.btns.sync, row.btns.restart];
     assert.deepStrictEqual(btns.map(b => b.textContent), ['Identify', 'Sync', 'Restart']);
-    assert(/c-btn/.test(row.children[8].className) && acts[0].className === 'mini-link', 'small buttons, as in the clients table');
+    assert(btns.every(b => !b.hidden && b.type === 'button') && btns[2].attrs['aria-label'] === 'Restart kitchen');
     assert.deepStrictEqual(btns.map(b => b.className), ['mini secondary', 'mini secondary', 'mini danger'], 'Restart in red like Block');
     await btns[0].listeners.click();
     let cp = f.posts().pop();
@@ -2933,7 +2937,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     f.ctx.window.confirm = () => true;
     await btns[2].listeners.click();
     assert.strictEqual(f.posts().pop().options.body.get('COMMAND'), 'restart');
-    assert(!f.els['grp-table'].hidden && f.els['grp-none'].hidden);
+    assert(!f.els['grp-peers'].hidden && f.els['grp-none'].hidden);
     assert(!f.els['grp-share'].hidden && !f.els['grp-share-actions'].hidden && f.els['grp-sync'].hidden && !f.els['grp-cfg'].hidden);
     assert(/copy what is ticked here \(each only the part it accepts\)/.test(f.els['grp-share-info'].textContent));
     /* networks 1 and 3 and the traffic rules, no more client access; another tab and back keeps the choice */
@@ -3010,8 +3014,8 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     o.json['/group_state.html'] = Object.assign({}, gs, {role: 'off', key: false, peers: [], state: 'off'});
     f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
     await tick(); await tick();
-    assert(f.els['grp-cfg'].hidden && f.els['grp-state'].textContent === 'Not in a group.');
-    assert(f.els['grp-table'].hidden && !f.els['grp-none'].hidden && f.els['grp-none'].textContent === 'Not in a group.');
+    assert(f.els['grp-cfg'].hidden && f.els['grp-summary'].textContent === 'Not in a group.' && f.els['grp-state'].hidden);
+    assert(f.els['grp-peers'].hidden && !f.els['grp-none'].hidden && /^Not in a group\./.test(f.els['grp-none'].textContent));
     assert(/Only the controller/.test(f.els['grp-share-info'].textContent) && f.els['grp-share'].hidden && f.els['grp-share-actions'].hidden);
     /* choosing Controller opens Shared settings */
     f.pane('h-grp-share').open = false;
@@ -3091,7 +3095,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     o.json['/group_state.html'] = Object.assign({}, gs, {role: 'member', set: '', managed: 'wifi:2,3', gap: 4, state: 'in sync, some networks could not follow', last: 'generation 4 applied (wifi:2,3)'});
     f = await fixture(Object.assign({}, base, {admin_password_set: 1}), o);
     await tick(); await tick();
-    assert(/from the group: Wi-Fi networks 2, 3\. Wi-Fi network 3: not switched on or off/.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
+    assert(/From the group: Wi-Fi networks 2, 3\. Wi-Fi network 3: not switched on or off/.test(f.els['grp-state'].textContent), f.els['grp-state'].textContent);
     assert(/applies Wi-Fi networks 2, 3 from the controller/.test(f.els['grp-share-info'].textContent), f.els['grp-share-info'].textContent);
     assert(!f.els['grp-sync'].hidden);
     await f.els['grp-sync'].listeners.click();
@@ -3206,7 +3210,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.els['grp-key'].placeholder, 'saved (unchanged)');
     /* a role off says only that, whatever the old fields hold */
     f = await joinState({role: 'off', key: false, state: 'off'});
-    assert.strictEqual(f.els['grp-state'].textContent, 'Not in a group.');
+    assert.strictEqual(f.els['grp-summary'].textContent, 'Not in a group.');
     /* an error answer of the device (state too large, insufficient memory) is shown, not "State: undefined" */
     f = await joinState({error: 'state too large'});
     assert(/Could not read the group state: state too large/.test(f.els['grp-msg'].textContent) && !/undefined/.test(f.els['grp-state'].textContent), f.els['grp-msg'].textContent + ' / ' + f.els['grp-state'].textContent);
@@ -3216,6 +3220,199 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(groupCode.includes("setInterval(function () { if (!document.hidden && ui.visible()) load(false); }, 2000)") && /d\.join === 'deriving' \|\| d\.join === 'searching'/.test(groupCode), 'fast polling while joining');
     /* group.js is ES5 as the rest of the page's code: no async functions, arrow functions, template strings, let, const or globalThis */
     assert(!/\basync\b|\bawait\b|=>|`|\blet\b|\bconst\b|globalThis/.test(groupCode), 'group.js is ES5');
+  }
+
+  /* Group tab: cards, summary, command outcomes, Restart all, Overview */
+  {
+    const me = (o) => Object.assign({mac: '02:00:00:00:00:01', ip: '192.0.2.1', name: 'office', fw: '3.6.33', role: 'controller', uplink: 'cable', age: 0, state: 'controller', uptime: 90000, self: true, link: 'online', cmd: '', cmd_state: '', cmd_age: 0}, o);
+    const member = (n, name, o) => Object.assign({mac: '02:00:00:00:00:0' + n, ip: '192.0.2.' + n, name, fw: '3.6.33', role: 'member', uplink: 'wifi', rssi: -58, age: 6, sync: true, state: 'in sync', accept: '', uptime: 86000, self: false, link: 'online', cmd: '', cmd_state: '', cmd_age: 0}, o);
+    const state = (peers, o) => Object.assign({role: 'controller', key: true, state: 'controller', set: 'wifi:1', gen: 4, gap: 0, accept: '', controllers: 0, no_controller: false, peers}, o);
+    const admin = Object.assign({}, base, {admin_password_set: 1, group_role: 'controller'});
+    const show = async (gs, extra) => {
+      const g = await fixture(admin, Object.assign({json: {'/group_state.html': gs}, hash: '#group'}, extra));
+      await tick(); await tick(); return g;
+    };
+    /* every state, and "link" over "state" */
+    const cases = [['in sync', 'online', 'In sync', 'good'], ['in sync (partial)', 'online', 'Partial', 'good'], ['waiting', 'online', 'Syncing', 'warn'], ['changed here', 'online', 'Changed locally', 'warn'],
+      ['paused', 'online', 'Paused', 'warn'], ['error', 'online', 'Error', 'bad'], ['controller', 'online', 'Online', 'good'], ['in sync', 'silent', 'Not responding', 'warn'], ['error', 'offline', 'Offline', 'bad']];
+    for (const [st, link, label, cls] of cases) {
+      const g = await show(state([me(), member(2, 'hall', {state: st, link, age: link === 'online' ? 6 : link === 'silent' ? 80 : 700})]));
+      const c = card(g, 1);
+      assert(c.badge.textContent === label && c.badge.className === 'fwr-badge ' + cls, st + ' ' + link + ': ' + c.badge.textContent);
+      const gone = link !== 'online';
+      assert.strictEqual(c.seen.hidden, !gone);
+      assert.strictEqual(c.btns.restart.hidden, gone, 'no unusable buttons on a device not heard');
+      assert.strictEqual(c.open.hidden, link === 'offline');
+      assert.strictEqual(c.note.hidden, link !== 'offline');
+      assert.strictEqual(c.el.className.includes('down'), gone);
+    }
+    /* summary in every case; banners */
+    const sum = async (peers, o) => (await show(state(peers, o))).els['grp-summary'].textContent;
+    assert.strictEqual(await sum([me()]), 'No other device of the group heard yet.');
+    assert.strictEqual(await sum([me(), member(2, 'hall')]), '2 devices, all in sync');
+    assert.strictEqual(await sum([me(), member(2, 'hall', {link: 'silent', age: 80}), member(3, 'attic')]), '1 of 3 devices not responding');
+    assert.strictEqual(await sum([me(), member(2, 'hall', {state: 'waiting'})]), '2 devices, 1 not in sync');
+    assert.strictEqual(await sum([me(), member(2, 'hall', {state: 'error'})]), '2 devices, 1 with a sync error');
+    assert.strictEqual(await sum([], {role: 'off', state: 'off'}), 'Not in a group.');
+    let g = await show(state([me(), member(2, 'hall', {link: 'silent', age: 80})]));
+    assert(/^Last heard 80 s ago\./.test(card(g, 1).seen.textContent) && g.els['grp-alert'].hidden);
+    g = await show(state([me(), member(2, 'hall', {link: 'offline', age: 700})]));
+    assert(/^Last heard 11 min ago\./.test(card(g, 1).seen.textContent) && /until this device restarts/.test(card(g, 1).note.textContent));
+    g = await show(state([me({role: 'member', state: 'in sync'})], {role: 'member', no_controller: true}));
+    assert(g.els['grp-alert'].textContent === 'Controller not heard. This device keeps its settings; changes and commands wait.' && !g.els['grp-alert'].hidden);
+    assert.strictEqual((await show(state([me()], {controllers: 1}))).els['grp-alert'].textContent, 'Two controllers in this group.');
+    assert.strictEqual((await show(state([me()], {role: 'member', controllers: 2}))).els['grp-alert'].textContent, 'Two controllers in this group.');
+    assert((await show(state([me()], {role: 'member', controllers: 1}))).els['grp-alert'].hidden);
+    /* self first, marked, without buttons; only others count for the save question and "No other device" */
+    g = await show(state([member(2, 'hall', {fw: '3.6.32'}), me()]));
+    assert(card(g, 0).role.textContent === 'this device · controller' && card(g, 0).acts.hidden && card(g, 0).result.hidden);
+    assert(card(g, 1).fw.textContent === '3.6.32, different' && card(g, 1).fw.className === 'warn-text' && card(g, 0).fw.textContent === '3.6.33');
+    assert(g.els['grp-sync'].hidden && !g.els['grp-restart-all'].hidden);
+    {
+      const asked = [];
+      g = await show(state([me()]), {confirms: asked});
+      assert(!g.els['grp-none'].hidden && g.els['grp-restart-all'].hidden);
+      g.els['grp-c-fw'].checked = true;
+      await g.els['grp-share-save'].listeners.click();
+      assert(!asked.length && g.posts().length === 1, 'no member: nothing to replace');
+    }
+    /* a member: Sync now in the summary, no commands on the cards */
+    g = await show(state([me({role: 'member', state: 'in sync'}), member(2, 'hall', {role: 'controller', state: 'controller'})], {role: 'member', managed: 'wifi:1'}));
+    assert(!g.els['grp-sync'].hidden && g.els['grp-restart-all'].hidden && card(g, 1).btns.restart.hidden && !card(g, 1).open.hidden && card(g, 1).dd.accept.hidden);
+    /* names and addresses received from other devices are text; Open only with a valid address */
+    const evil = '<img src=x onerror=alert(1)>';
+    g = await show(state([me(), member(2, evil, {ip: 'javascript:alert(1)'}), member(3, 'x', {ip: '999.0.0.1'})]));
+    assert(card(g, 1).name.textContent === evil && !card(g, 1).name.children.length && card(g, 1).open.hidden && !card(g, 1).open.href && card(g, 2).open.hidden);
+    assert(!/innerHTML|insertAdjacentHTML|outerHTML|document\.write/.test(groupCode));
+    /* command outcomes */
+    const res = async o => card(await show(state([me(), member(2, 'hall', o)])), 1).result;
+    const out = async o => (await res(o)).textContent;
+    assert.strictEqual(await out({}), '');
+    assert.strictEqual(await out({cmd: 'identify', cmd_state: 'waiting', cmd_age: 2}), 'Identify sent, waiting for the device…');
+    assert.strictEqual(await out({cmd: 'identify', cmd_state: 'taken', cmd_age: 8}), 'Identify: the LEDs blink for 30 s.');
+    assert.strictEqual(await out({cmd: 'sync', cmd_state: 'taken', cmd_age: 8}), 'Sync: done.');
+    assert.strictEqual(await out({cmd: 'sync', cmd_state: 'taken', cmd_age: 8, state: 'waiting'}), 'Sync taken by the device.');
+    const expired = await res({cmd: 'sync', cmd_state: 'expired', cmd_age: 70});
+    assert(/^Sync: no answer/.test(expired.textContent) && expired.className === 'msg bad');
+    assert.strictEqual(await out({cmd: 'restart', cmd_state: 'taken', cmd_age: 8}), 'Restarting…');
+    assert.strictEqual(await out({cmd: 'restart', cmd_state: 'taken', cmd_age: 90, uptime: 30, age: 3}), 'Restarted, in sync.');
+    assert.strictEqual(await out({cmd: 'restart', cmd_state: 'taken', cmd_age: 90, uptime: 30, age: 3, state: 'waiting'}), 'Restarted.');
+    assert(/not seen restarting/.test(await out({cmd: 'restart', cmd_state: 'taken', cmd_age: 200, link: 'offline', age: 200})));
+    /* a reading keeps the open Details, the cards and the focused button */
+    {
+      let peers = [me(), member(2, 'hall'), member(3, 'attic')];
+      g = await show(() => state(peers), {intervals: []});
+      const before = card(g, 1);
+      before.det.open = true;
+      peers = [me(), member(2, 'hall', {clients: 4}), member(3, 'attic')];
+      g.timers.forEach(fn => fn()); await tick(); await tick();
+      assert(card(g, 1).el === before.el && card(g, 1).det.open && card(g, 1).clients.textContent === '4');
+      /* a device more: the box is filled again with the same cards, the focus goes back */
+      g.doc.activeElement = before.btns.sync;
+      before.btns.sync.focused = false;
+      peers = peers.concat(member(4, 'garage'));
+      g.timers.forEach(fn => fn()); await tick(); await tick();
+      assert(g.els['grp-peers'].children.length === 4 && card(g, 1).el === before.el && card(g, 1).det.open && before.btns.sync.focused);
+    }
+    /* Restart all: members one at a time, this device last */
+    const settle = async g => { for (let i = 0; i < 40; i++) await tick(); return g; };
+    const restartAll = async (opts) => {
+      const nodes = {2: member(2, 'hall', opts.hall), 3: member(3, 'attic', Object.assign({uplink: 'cable'}, opts.attic)), 4: member(4, 'shed', {link: 'offline', age: 900})};
+      const asked = [], log = [];
+      let up = 0, g2, reads = 0, clock = 1000000;
+      const json = {
+        '/group_state.html': () => {
+          if (g2) {
+            /* a clock of this page only: 3 s a reading, opts.sleep adds a suspension */
+            g2.ctx.Date = class extends Date { static now() { return clock; } };
+            clock += 3000 + (opts.sleep ? opts.sleep(++reads, log) : 0);
+            const posts = g2.posts().filter(p => p.url === '/group_apply.html');
+            if (posts.length) {
+              const mac = posts[posts.length - 1].options.body.get('MAC'), n = +mac.slice(-1);
+              if (!log.includes(n)) log.push(n);
+              Object.assign(nodes[n], {cmd: 'restart', cmd_state: 'taken', cmd_age: 100}, opts.after ? opts.after(n, g2) : {uptime: 30, age: 3});
+            }
+            if (opts.read) opts.read(nodes, log);
+          }
+          return state([me(), nodes[2], nodes[3], nodes[4]]);
+        },
+        '/device_state.html': () => ({uptime: up++ ? 10 : 90000})
+      };
+      g2 = await show(json['/group_state.html'], {confirms: asked, confirm: opts.confirm, json});
+      await g2.els['grp-restart-all'].listeners.click();
+      await settle(g2);
+      return {g: g2, asked, log, msg: g2.els['grp-all-msg'].textContent, posts: g2.posts().map(p => p.options.body.get('COMMAND') || p.options.body.get('ACTION'))};
+    };
+    let r = await restartAll({});
+    assert(/in this order: hall, then attic, then this device \(office\)\. Skipped, not responding: shed\./.test(r.asked[0]) && /Keep this page open/.test(r.asked[0]), r.asked[0]);
+    assert.deepStrictEqual(r.posts, ['restart', 'restart', 'reboot'], r.msg);
+    assert.deepStrictEqual(r.log, [2, 3], 'Wi-Fi uplink first, then cable; the offline one not touched');
+    assert(r.g.loc.reloads === 1 && r.g.els['grp-restart-cancel'].hidden, r.msg);
+    r = await restartAll({confirm: false});
+    assert.strictEqual(r.posts.length, 0, 'nothing without a confirmation');
+    /* a member that does not come back */
+    r = await restartAll({after: () => ({})});
+    assert.deepStrictEqual(r.posts, ['restart']);
+    assert(/Restart all stopped: hall did not come back within 3 minutes\./.test(r.msg) && /Skipped, not responding: shed/.test(r.msg), r.msg);
+    assert(!r.g.els['grp-restart-all'].disabled && r.g.els['grp-restart-cancel'].hidden && !card(r.g, 1).btns.restart.disabled);
+    /* back but not in sync */
+    r = await restartAll({after: () => ({uptime: 30, age: 3, state: 'error'})});
+    assert(/hall restarted but is not in sync \(Error\)/.test(r.msg) && r.posts.length === 1, r.msg);
+    r = await restartAll({after: () => ({uptime: 30, age: 3, state: 'waiting'})});
+    assert(/hall restarted but was not back in sync within 3 minutes/.test(r.msg) && r.posts.length === 1, r.msg);
+    /* paused or changed there before the restart: back online is enough, an error still stops */
+    for (const was of ['paused', 'changed here']) {
+      r = await restartAll({hall: {state: was}, after: () => ({uptime: 30, age: 3})});
+      assert.deepStrictEqual(r.posts, ['restart', 'restart', 'reboot'], was + ': ' + r.msg);
+      r = await restartAll({hall: {state: was}, after: n => n === 2 ? {uptime: 30, age: 3, state: 'error'} : {uptime: 30, age: 3}});
+      assert(/hall restarted but is not in sync \(Error\)/.test(r.msg) && r.posts.length === 1, r.msg);
+      r = await restartAll({hall: {state: was}, after: () => ({})});
+      assert(/hall did not come back within 3 minutes/.test(r.msg) && r.posts.length === 1, r.msg);
+    }
+    r = await restartAll({after: () => ({cmd_state: 'expired'})});
+    assert(/hall did not take the command/.test(r.msg) && r.posts.length === 1, r.msg);
+    /* cancelled while the first restarts: no other one */
+    r = await restartAll({after: (n, g2) => { g2.els['grp-restart-cancel'].listeners.click(); return {uptime: 30, age: 3}; }});
+    assert.deepStrictEqual(r.posts, ['restart']);
+    assert(/^Restart all cancelled.*Restarted: hall\./.test(r.msg), r.msg);
+    /* a restart already in progress on a member: refused at the click */
+    for (const busy of [{cmd: 'restart', cmd_state: 'waiting', cmd_age: 2}, {cmd: 'restart', cmd_state: 'taken', cmd_age: 20}]) {
+      r = await restartAll({attic: busy});
+      assert(!r.asked.length && !r.posts.length && /A restart is already in progress/.test(r.msg), r.msg);
+    }
+    /* started after the click, before the first step */
+    let left = 0;
+    r = await restartAll({sleep: () => 0, read: (nodes) => { Object.assign(nodes[3], {cmd: 'restart', cmd_state: 'waiting', cmd_age: 2}); }});
+    assert(!r.posts.length && /A restart is already in progress: nothing was restarted/.test(r.msg), r.msg);
+    /* started in the middle: waited for, nobody skipped */
+    r = await restartAll({read: (nodes, log) => { if (log.length === 1 && ++left < 8) Object.assign(nodes[3], {cmd: 'restart', cmd_state: 'taken', cmd_age: 20}); else if (log.length === 1) Object.assign(nodes[3], {uptime: 5, age: 1, cmd_age: 60}); }});
+    assert(left >= 8, 'waited');
+    assert.deepStrictEqual(r.posts, ['restart', 'restart', 'reboot'], r.msg);
+    /* a member online at the confirmation, not heard for a while: waited for */
+    left = 0;
+    r = await restartAll({read: (nodes, log) => { if (log.length === 1) Object.assign(nodes[3], ++left < 15 ? {link: 'silent', age: 50} : {link: 'online', age: 3}); }});
+    assert.deepStrictEqual(r.posts, ['restart', 'restart', 'reboot'], r.msg);
+    /* never back: skipped after 90 s, this device not restarted */
+    left = 0;
+    r = await restartAll({read: (nodes, log) => { if (log.length === 1) { left++; Object.assign(nodes[3], {link: 'silent', age: 50}); } }});
+    assert(left >= 30, 'not skipped at once');
+    assert.deepStrictEqual(r.posts, ['restart'], r.msg);
+    assert(/attic did not answer, so this device was not restarted\..*Skipped, not responding: shed, attic\./.test(r.msg), r.msg);
+    assert(!r.g.loc.reloads && !r.g.els['grp-restart-all'].disabled);
+    /* the page suspended between two checks: the sequence stops; 100 s is not enough */
+    for (const [ms, stops] of [[200000, true], [100000, false]]) {
+      let slept = false;
+      r = await restartAll({sleep: (n, log) => { if (slept || !log.length && n < 2) return 0; slept = true; return ms; }, after: () => ({uptime: 30, age: 3})});
+      if (stops) assert(/this page was suspended for more than 3 minutes/.test(r.msg) && r.posts.length < 2 && !r.g.loc.reloads, r.msg);
+      else assert.deepStrictEqual(r.posts, ['restart', 'restart', 'reboot'], r.msg);
+    }
+    /* Overview */
+    g = await fixture(Object.assign({}, admin, {group_offline: 2, group_no_controller: 0}));
+    assert(!g.els['st-grp-lost'].hidden && g.els['st-grp-lost-text'].textContent === '2 devices of the group offline.');
+    g = await fixture(Object.assign({}, admin, {group_offline: 0, group_no_controller: 1}));
+    assert.strictEqual(g.els['st-grp-lost-text'].textContent, 'Group controller not heard.');
+    g = await fixture(Object.assign({}, admin, {group_offline: 0, group_no_controller: 0}));
+    assert(g.els['st-grp-lost'].hidden && /id="st-grp-lost"[^>]*>[^\n]*href="#group-devices"/.test(page));
   }
 
   /* Field errors: the text after the field and its help, aria-invalid and aria-describedby on the field */
@@ -3445,6 +3642,10 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     }
     const n = await fixture(Object.assign({}, base, {device_name: 'x'}), {modPatch: grab});
     await n.ctx.testP.post('/system_apply.html', new URLSearchParams({ACTION: 'name'})); assert.strictEqual(n.posts()[0].options.headers['X-Settings-Rev'], undefined);
+    /* group commands and Sync are not saves: no revision, so a change made elsewhere cannot refuse them */
+    const c = await fixture(Object.assign({}, base, {settings_rev: 'dddd0001'}), {modPatch: grab});
+    for (const body of [{COMMAND: 'restart', MAC: '02:00:00:00:00:02'}, {SYNC: '1'}, {ROLE: 'off'}]) await c.ctx.testP.post('/group_apply.html', new URLSearchParams(body));
+    assert.deepStrictEqual(c.posts().map(p => p.options.headers && p.options.headers['X-Settings-Rev']), [undefined, undefined, 'dddd0001']);
   }
   console.log('PASS: field errors next to the field (text, ARIA, removal, device errors)');
 
