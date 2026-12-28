@@ -71,8 +71,11 @@ Builds a commit of this repository (`HEAD` of the work branch `main` by default)
 ```bash
 _misc/tools/build.sh                # builds HEAD (run from the repository root)
 _misc/tools/build.sh <ref>          # another branch, tag or commit (or SRC_REF=<ref>); warns if it is not HEAD
-# env: CONTAINER (default ecosbuild), OUT_DIR (default _misc/build)
+_misc/tools/build.sh --clean        # only removes the old scratch copies from the container
+# env: CONTAINER (default ecosbuild), OUT_DIR (default _misc/build), KEEP_HOURS (default 48)
 ```
+
+Cleanup: every build first removes from the container the scratch copies (`/w-*`, `/work-*`, `/work_*`, content of `/tmp`) where nothing changed in the last `KEEP_HOURS`; `/work` and `/router` are kept. On Windows the virtual disk of Docker Desktop (`DockerDesktop.vhdx`) is a sparse file: the freed space returns to the host by itself, only "Size on disk" shrinks ("Size" does not), and `diskpart` refuses to compact it.
 
 Steps in the container: install tools, unpack the tree in `/work`, UI tests (blocking), page size check, `make kernel`, `make module`, uImage check (magic, header and data CRC, data size = file size - 64). The historical patches are no longer used.
 Output in `_misc/build/` (ignored by git), named with the short commit hash: `eCos_root_<hash7>.img` (uImage, gzip/LZMA with `zload` loader), `test_<hash7>.log`, `kernel_<hash7>.log`, `module_<hash7>.log`, and `xrouter_<hash7>.elf` (the symbol map, copied from `/work/ra305x_ap_adv/ra305x_router/xrouter`).

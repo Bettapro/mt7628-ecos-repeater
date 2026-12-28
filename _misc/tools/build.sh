@@ -2,27 +2,34 @@
 # Builds the firmware from the commits of the repository (work branch main) in an Ubuntu 24.04 container.
 #
 # Usage: _misc/tools/build.sh [--diag] [ref]   (ref = branch, tag or commit of this repository; default $SRC_REF or HEAD)
+#        _misc/tools/build.sh --clean          (only removes the old scratch copies from the container, no build)
 #   --diag: diagnostic build with the Wi-Fi TX diagnostics (LVWR_TXD_DIAG 1); output files end in _diag
-#   Env: SRC_REF (same as the argument), CONTAINER (default ecosbuild), OUT_DIR (default <repo>/_misc/build, ignored by git)
+#   Env: SRC_REF (same as the argument), CONTAINER (default ecosbuild), OUT_DIR (default <repo>/_misc/build, ignored by git),
+#        KEEP_HOURS (default 48: scratch copies changed more recently are kept)
 #
 # Run on the host, the script exports the committed tree of the ref (git archive: uncommitted changes of the working tree do
 # not enter the build), copies it into the container, runs itself there and copies the output to $OUT_DIR.
 # Run inside the container (/.dockerenv), it does the build of the tree found in $SRC_TAR.
+# Every build first removes the old scratch copies left in the container (see clean_old).
 set -e -o pipefail
 # upstream commit this repository is based on (the container starts from the committed tree only)
 UPSTREAM_COMMIT=3e0ff01e62e8d7c523c480586062c09d0e64c4fc
 SRC_TAR=/router/src.tar
 RUN_OUT=/router/build-out-run
 DIAG=
+CLEAN=
 SUFFIX=
 REF_ARG=
 for a in "$@"; do
     case "$a" in
         --diag) DIAG=--diag; SUFFIX=_diag ;;
+        --clean) CLEAN=--clean ;;
         -*) echo "unknown option $a"; exit 1 ;;
         *) REF_ARG=$a ;;
     esac
 done
+KEEP_HOURS=${KEEP_HOURS:-48}
+case "$KEEP_HOURS" in ''|*[!0-9]*) echo "KEEP_HOURS must be a whole number of hours"; exit 1 ;; esac
 
 if [ ! -f /.dockerenv ]; then
     # ---- host side ----
@@ -31,6 +38,12 @@ if [ ! -f /.dockerenv ]; then
     REF=${REF_ARG:-${SRC_REF:-HEAD}}
     CONTAINER=${CONTAINER:-ecosbuild}
     OUT_DIR=${OUT_DIR:-$ROOT/_misc/build}
+    if [ -n "$CLEAN" ]; then
+        docker exec "$CONTAINER" mkdir -p /router/tools
+        docker cp "$ROOT/_misc/tools/build.sh" "$CONTAINER:/router/tools/build.sh"
+        docker exec -e KEEP_HOURS="$KEEP_HOURS" -w / "$CONTAINER" bash /router/tools/build.sh --clean
+        exit 0
+    fi
     HASH=$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")
     HEAD_HASH=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}")
     if [ "$HASH" != "$HEAD_HASH" ]; then
@@ -49,7 +62,7 @@ if [ ! -f /.dockerenv ]; then
     docker exec "$CONTAINER" mkdir -p /router/tools
     docker cp "$TMPW/src.tar" "$CONTAINER:$SRC_TAR"
     docker cp "$ROOT/_misc/tools/build.sh" "$CONTAINER:/router/tools/build.sh"
-    docker exec -w /tmp "$CONTAINER" bash /router/tools/build.sh $DIAG
+    docker exec -e KEEP_HOURS="$KEEP_HOURS" -w /tmp "$CONTAINER" bash /router/tools/build.sh $DIAG
     mkdir -p "$OUT_DIR"
     docker cp "$CONTAINER:$RUN_OUT/." "$OUT_DIR/"
     echo "output copied to $OUT_DIR"
@@ -57,6 +70,25 @@ if [ ! -f /.dockerenv ]; then
 fi
 
 # ---- container side ----
+# Each copy of the tree takes about 500 MB and the container never frees them by itself: they had grown to 100 GB.
+# Removes /w-*, /work-*, /work_* and the content of /tmp when nothing inside changed in the last KEEP_HOURS.
+# The age is the inode change time: cp -a and tar restore old modification times on new copies.
+# /work, /router and any other folder are never touched. CLEAN_ROOT is only for testing on a fake tree.
+clean_old() {
+    local root=${CLEAN_ROOT:-} list d n=0
+    list=$(mktemp /router/clean.XXXXXX) || return 1
+    while IFS= read -r -d '' d; do
+        [ -z "$(find "$d" -xdev -cmin "-$((KEEP_HOURS * 60))" -print -quit)" ] || continue
+        printf '%s\0' "$d" >> "$list"
+        n=$((n + 1))
+    done < <(find "$root/" -mindepth 1 -maxdepth 1 \( -name 'w-*' -o -name 'work-*' -o -name 'work_*' \) -print0
+             find "$root/tmp" -mindepth 1 -maxdepth 1 -print0)
+    xargs -0 -r -P4 -n4 rm -rf --one-file-system -- < "$list"
+    rm -f "$list"
+    echo "cleanup: $n old scratch copies removed (unchanged for $KEEP_HOURS h)"
+}
+clean_old || echo "WARNING: cleanup of the old scratch copies failed"
+if [ -n "$CLEAN" ]; then exit 0; fi
 # libstdc++5 (i386) for the MIPS compiler: verified hash of the downloaded package
 LIBSTDCXX5_DEB=libstdc++5_3.3.6-30ubuntu2_i386.deb
 LIBSTDCXX5_SHA256=cfb0e2db802c863026ec32dcac2edcbe76a509853c9a91cae500ad1f7af1dda0

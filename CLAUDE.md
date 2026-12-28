@@ -79,6 +79,7 @@ Update `SYS_INTERNEL_VER_STR` in `include/version.h`. The assertion in `tools/te
 Docker container `ecosbuild` (Ubuntu 24.04, toolchain `mipsisa32-elf-gcc` 4.3.2). The folder is not shared with Docker: files are copied with `docker cp`. If Docker Desktop is paused, resume it.
 
 - **Clean build** (the check that matters before publishing): `_misc/tools/build.sh [ref]` (default `HEAD`; warns if the ref is not HEAD; git archive, container, tests, make, uImage check). It builds only committed code and warns about uncommitted changes; it deletes `webpages/webcomp_sin` before `make` (tar zeroes the dates: the same applies to a manual build).
+- **Scratch copies in the container:** each copy of the tree takes about 500 MB. Name them `/work_<task>` (or put them in `/tmp`) and delete them when the task ends. `build.sh` removes at every run those unchanged for 48 hours (`KEEP_HOURS`); `_misc/tools/build.sh --clean` does only the cleanup. Never leave the only copy of a change in the container.
 - **Iterating on tests:** copy the changed files to `/work` (`docker cp`) and rerun `python3 tools/test_wifi_ui.py`.
 - `test_wifi_ui.py` contains all the tests: C host tests (`tools/*_test.c`, `-D..._HOST_TEST`), CGI harness (`tools/wifi_ui_test.c`, compiles part of `cgi_api.c`), page tests in Node (`tools/wifi_ui_test.js`, `tools/firewall_ui_test.js`), source assertions.
 - A failed test stops the build. Every new function has its tests.
