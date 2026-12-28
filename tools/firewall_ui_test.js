@@ -50,13 +50,13 @@ const sample = {max: 24, time_known: 1, time: '14:05', weekday: 3,
   networks: [{id: 1, nat: 1, ssid: 'Home'}, {id: 2, nat: 1, ssid: 'Guest'}, {id: 3, nat: 0, ssid: 'Kids'}, {id: 4, nat: 0, bridged: 1, ssid: 'IoT'}],
   wan: 1, wg: 0,
   rules: [
-    {on: 1, name: 'Block_Guest_LAN', proto: 'tcpudp', src: 'net2', src_ip: '', src_port: '', dest: 'any', dest_ip: '10.147.0.0/16', dest_port: '',
+    {on: 1, name: 'Block_Guest_LAN', proto: 'tcpudp', src: 'net2', src_ip: '', src_port: '', dest: 'any', dest_ip: '10.50.0.0/16', dest_port: '',
       action: 'reject', time: '08:00-18:00', days: '12345', active: 1, status: 'applied'},
     {on: 0, name: 'Web', proto: 'tcp', src: '*', src_ip: '10.0.2.50', src_port: '', dest: 'wan', dest_ip: '', dest_port: '80', action: 'accept',
       time: '', days: '67', active: 0, status: 'off'},
     {on: 1, name: 'Night', proto: 'any', src: 'net1', src_ip: '', src_port: '', dest: 'device', dest_ip: '', dest_port: '', action: 'accept',
       time: '22:00-06:00', days: '', active: 0, status: 'outside schedule'}]};
-const LINES = ['1;Block_Guest_LAN;tcpudp;net2;;;any;10.147.0.0/16;;reject;08:00-18:00;12345', '0;Web;tcp;*;10.0.2.50;;wan;;80;accept;;67', '1;Night;any;net1;;;device;;;accept;22:00-06:00;'];
+const LINES = ['1;Block_Guest_LAN;tcpudp;net2;;;any;10.50.0.0/16;;reject;08:00-18:00;12345', '0;Web;tcp;*;10.0.2.50;;wan;;80;accept;;67', '1;Night;any;net1;;;device;;;accept;22:00-06:00;'];
 
 async function fixture(state, opts = {}) {
   const els = {};
@@ -198,7 +198,7 @@ function fill(f, v) {
   f = await fixture(sample);
   let r = f.rows();
   assert.strictEqual(r['fwr-r0-name'].textContent, 'Block_Guest_LAN');
-  assert.strictEqual(r['fwr-r0-sum'].textContent, 'TCP/UDP from network 2 (Guest) to 10.147.0.0/16 → reject, Mon–Fri 08:00–18:00');
+  assert.strictEqual(r['fwr-r0-sum'].textContent, 'TCP/UDP from network 2 (Guest) to 10.50.0.0/16 → reject, Mon–Fri 08:00–18:00');
   assert.strictEqual(r['fwr-r1-sum'].textContent, 'TCP from 10.0.2.50 in any network to the network on the Internet side port 80 → accept, Sat, Sun');
   assert.strictEqual(r['fwr-r2-sum'].textContent, 'Any traffic from network 1 (Home) to this device → accept, every day 22:00–06:00');
   assert.strictEqual(r['fwr-r0-badge'].textContent, 'Applied'); assert(r['fwr-r0-badge'].className.includes('good'));
@@ -284,12 +284,12 @@ function fill(f, v) {
   /* Edit rule 1: values in the form, changed line in place */
   f = await fixture(sample);
   f.rows()['fwr-r0-edit'].listeners.click();
-  assert.strictEqual(f.els['fwr-name'].value, 'Block_Guest_LAN'); assert.strictEqual(f.els['fwr-dest-ip'].value, '10.147.0.0/16');
+  assert.strictEqual(f.els['fwr-name'].value, 'Block_Guest_LAN'); assert.strictEqual(f.els['fwr-dest-ip'].value, '10.50.0.0/16');
   assert.strictEqual(f.els['fwr-from'].value, '08:00'); assert(f.els['fwr-day5'].checked && !f.els['fwr-day6'].checked);
   fill(f, {proto: 'icmp', action: 'drop', from: '', to: '', days: ''});
   assert(f.els['fwr-src-port-box'].hidden && f.els['fwr-dest-port'].disabled, 'no ports with ICMP');
   await submit(f);
-  assert.strictEqual(f.body(0), ['1;Block_Guest_LAN;icmp;net2;;;any;10.147.0.0/16;;drop;;', LINES[1], LINES[2]].join('\n'));
+  assert.strictEqual(f.body(0), ['1;Block_Guest_LAN;icmp;net2;;;any;10.50.0.0/16;;drop;;', LINES[1], LINES[2]].join('\n'));
 
   /* Hidden fields are not sent: destination address only with "Any", ports only with TCP/UDP */
   f = await fixture(sample); f.rows()['fwr-r0-edit'].listeners.click();
@@ -372,7 +372,7 @@ function fill(f, v) {
   assert.strictEqual(g.rows()['fwr-r0-badge'].textContent, 'Destination unknown'); assert(g.rows()['fwr-r0-badge'].className.includes('warn'));
   assert.strictEqual(g.rows()['fwr-r1-badge'].textContent, 'Invalid'); assert(g.rows()['fwr-r1-badge'].className.includes('bad'));
   f.rows()['fwr-r0-edit'].listeners.click(); fill(f, {name: 'Renamed'}); await submit(f);
-  assert.strictEqual(f.body(0), '1;Renamed;tcpudp;net3;;;any;10.147.0.0/16;;reject;08:00-18:00;12345');
+  assert.strictEqual(f.body(0), '1;Renamed;tcpudp;net3;;;any;10.50.0.0/16;;reject;08:00-18:00;12345');
 
   /* Signed out: the banner appears */
   f = await fixture(sample, {status: 401});

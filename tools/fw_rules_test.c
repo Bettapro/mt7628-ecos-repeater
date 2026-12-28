@@ -70,7 +70,7 @@ static void env_init(struct fw_env *env)
 	env->net[2].reach_device = 0;
 	/* network 3: bridged, not filtered */
 	env->net[3].nat = 0;
-	env->wan_ip = inet_addr("10.147.254.20");
+	env->wan_ip = inet_addr("10.50.254.20");
 	env->wan_mask = inet_addr("255.255.0.0");
 }
 
@@ -81,8 +81,8 @@ int main(void)
 	int minute, weekday;
 
 	/* the example of the screenshot, and canonical forms */
-	roundtrip("1;Block_Guest_LAN;tcpudp;net2;;;any;10.147.0.0/16;;reject;;",
-	          "1;Block_Guest_LAN;tcpudp;net2;;;any;10.147.0.0/16;;reject;;");
+	roundtrip("1;Block_Guest_LAN;tcpudp;net2;;;any;10.50.0.0/16;;reject;;",
+	          "1;Block_Guest_LAN;tcpudp;net2;;;any;10.50.0.0/16;;reject;;");
 	roundtrip("0;Web;tcp;*;192.168.5.7;;wan;;80-443;accept;22:00-06:30;67",
 	          "0;Web;tcp;*;192.168.5.7;;wan;;80-443;accept;22:00-06:30;67");
 	/* host bits are dropped from a network, a single port stays single */
@@ -163,19 +163,19 @@ int main(void)
 
 	/* reject TCP+UDP from network 2 (two interfaces) to a range beyond the uplink */
 	nout = 0;
-	parse_ok("1;Block_Guest_LAN;tcpudp;net2;;;any;10.147.0.0/16;;reject;;", &r);
+	parse_ok("1;Block_Guest_LAN;tcpudp;net2;;;any;10.50.0.0/16;;reject;;", &r);
 	assert(fw_rule_lines(&r, &env, collect) == 4);
-	assert(has_line("block return-rst in quick on ra1 proto tcp from any to 10.147.0.0/16\n"));
-	assert(has_line("block return-icmp(port-unr) in quick on ra1 proto udp from any to 10.147.0.0/16\n"));
-	assert(has_line("block return-rst in quick on eth1 proto tcp from any to 10.147.0.0/16\n"));
-	assert(has_line("block return-icmp(port-unr) in quick on eth1 proto udp from any to 10.147.0.0/16\n"));
+	assert(has_line("block return-rst in quick on ra1 proto tcp from any to 10.50.0.0/16\n"));
+	assert(has_line("block return-icmp(port-unr) in quick on ra1 proto udp from any to 10.50.0.0/16\n"));
+	assert(has_line("block return-rst in quick on eth1 proto tcp from any to 10.50.0.0/16\n"));
+	assert(has_line("block return-icmp(port-unr) in quick on eth1 proto udp from any to 10.50.0.0/16\n"));
 
 	/* accept with ports and addresses; every NAT network (1 and 2, not the bridged 3) */
 	nout = 0;
 	parse_ok("1;dns;udp;*;;;wan;;53;accept;;", &r);
 	assert(fw_rule_lines(&r, &env, collect) == 3);
-	assert(has_line("pass in quick on br0 proto udp from any to 10.147.0.0/16 port = 53 keep state\n"));
-	assert(has_line("pass in quick on ra1 proto udp from any to 10.147.0.0/16 port = 53 keep state\n"));
+	assert(has_line("pass in quick on br0 proto udp from any to 10.50.0.0/16 port = 53 keep state\n"));
+	assert(has_line("pass in quick on ra1 proto udp from any to 10.50.0.0/16 port = 53 keep state\n"));
 
 	/* port ranges: inside, open-ended; protocol any; drop */
 	nout = 0;
@@ -230,7 +230,7 @@ int main(void)
 	nout = 0;
 	parse_ok("1;iot;any;net4;;;wan;;;drop;;", &r);
 	assert(fw_rule_lines(&r, &env, collect) == 1);
-	assert(has_line("block in quick on ra3 from any to 10.147.0.0/16\n"));
+	assert(has_line("block in quick on ra3 from any to 10.50.0.0/16\n"));
 	nout = 0;
 	parse_ok("1;iot;tcp;net4;;;net2;;22;reject;;", &r);	/* to a routed network: passes the device */
 	assert(fw_rule_lines(&r, &env, collect) == 1);
@@ -240,7 +240,7 @@ int main(void)
 	assert(fw_rule_lines(&r, &env, collect) == 0);
 	parse_ok("1;all;any;*;;;wan;;;drop;;", &r);		/* every network: also the bridged one */
 	assert(fw_rule_lines(&r, &env, collect) == 4);
-	assert(has_line("block in quick on ra3 from any to 10.147.0.0/16\n") && has_line("block in quick on br0 from any to 10.147.0.0/16\n"));
+	assert(has_line("block in quick on ra3 from any to 10.50.0.0/16\n") && has_line("block in quick on br0 from any to 10.50.0.0/16\n"));
 	nout = 0;
 	parse_ok("1;a;any;net4;;;any;;;drop;;", &rules[0]);	/* web page guard on its raN too */
 	assert(fw_rules_guard(rules, 1, &env, collect) == 1);

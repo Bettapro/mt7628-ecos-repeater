@@ -238,16 +238,16 @@ static void unit_addresses(void)
 		strcpy(cfg[CFG_WLN_NoForwarding], iso ? "0;1" : "0;0");
 		strcpy(cfg[CFG_SYS_NET2_INTERNET], inet ? "1" : "0");
 		strcpy(cfg[CFG_SYS_NET2_VIA], via ? "wg" : "");
-		SYS_lan_ip = inet_addr("10.147.254.100");
+		SYS_lan_ip = inet_addr("10.50.254.100");
 		load();
 		for (k = 0; k < 4; k++) assert(passes("ra1", own[k], 80) == dev);
-		assert(passes("ra1", "10.147.254.100", 80) == dev && passes("ra1", "10.147.254.100", 23) == dev);
-		assert(!passes("ra1", "10.147.254.1", 80) && !passes("ra1", "10.147.254.101", 80) && !passes("ra1", "10.147.255.9", 80));
+		assert(passes("ra1", "10.50.254.100", 80) == dev && passes("ra1", "10.50.254.100", 23) == dev);
+		assert(!passes("ra1", "10.50.254.1", 80) && !passes("ra1", "10.50.254.101", 80) && !passes("ra1", "10.50.255.9", 80));
 		assert(!passes("ra1", "10.0.3.9", 80) && !passes("ra1", "10.8.0.1", 80));
 		/* a new lease */
-		SYS_lan_ip = inet_addr("10.147.254.77");
+		SYS_lan_ip = inet_addr("10.50.254.77");
 		load();
-		assert(passes("ra1", "10.147.254.77", 80) == dev && !passes("ra1", "10.147.254.100", 80));
+		assert(passes("ra1", "10.50.254.77", 80) == dev && !passes("ra1", "10.50.254.100", 80));
 		/* no lease yet */
 		SYS_lan_ip = 0;
 		load();

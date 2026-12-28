@@ -10,6 +10,6 @@
 
 ### Fixed IP test on v18 (18/11/2026)
 
-- Set from the "Device address" page: fixed IP 10.147.254.252 (gateway 10.147.254.254). In the log: `CFG_commit: 6 update!` and `CFG_save` (IP, mask, gateway, DNS, fixed DNS, `SYS_LAN_STATIC`), reboot requested, then `eth0: Get IP by manual`, `LAN: default route via 10.147.254.254`, `LAN: rescue address 192.168.11.1 added`.
-- Check: ping 0% lost and web page on 10.147.254.252; 192.168.11.1 still reachable over the cable. No exceptions in the log.
+- Set from the "Device address" page: a fixed IP on the main network for production unit A (gateway: the main router). In the log: `CFG_commit: 6 update!` and `CFG_save` (IP, mask, gateway, DNS, fixed DNS, `SYS_LAN_STATIC`), reboot requested, then `eth0: Get IP by manual`, `LAN: default route via <gateway-ip>`, `LAN: rescue address 192.168.11.1 added`.
+- Check: ping 0% lost and web page on `<device-ip>`; 192.168.11.1 still reachable over the cable. No exceptions in the log.
 

@@ -19,7 +19,7 @@
  *   time      empty (always) or HH:MM-HH:MM local time, may cross midnight
  *   days      empty (every day) or the days it applies, 1 Monday ... 7 Sunday,
  *             ascending, e.g. 12345
- * Example: 1;Block_Guest_LAN;tcpudp;net2;;;any;10.147.0.0/16;;reject;;
+ * Example: 1;Block_Guest_LAN;tcpudp;net2;;;any;10.50.0.0/16;;reject;;
  *
  * The rules are checked in order, first match wins, before the isolation of
  * the routed networks (REACH): a rule can block what REACH allows or allow

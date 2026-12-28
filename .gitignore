@@ -62,6 +62,7 @@ __pycache__/
 ramtest.log
 .claude/settings.local.json
 .claude/az-orchestrator/
+CLAUDE.local.md
 
 # local folders inside the repository (images, logs, published releases)
 _misc/build/

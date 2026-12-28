@@ -13,7 +13,7 @@ Work diary: flash backup, analysis and testing of the firmware
 | Flash | GigaDevice GD25Q16CSIG, 2 MB (JEDEC `c8 40 15`) |
 | Bootloader | U-Boot 1.1.3 Ralink 4.3.0.0 (7 Aug 2016) |
 | Original firmware | eCos "zxrouter" Ver 2.1.2.121 (24 Dec 2016) |
-| Ethernet port | 1 (LAN MAC 00:e0:20:2a:ff:18, Wi-Fi 00:e0:20:2a:ff:17) |
+| Ethernet port | 1 (LAN MAC 00:e0:20:xx:xx:xx = Wi-Fi MAC + 1, Wi-Fi 00:e0:20:xx:xx:xx) |
 | Serial | 4-pin pads under the flash, 57600 8N1 (on the PC: COM5) |
 | Reset button | **GPIO38**, active low (not GPIO45 as on the repo's HX7628_L2) |
 | WPS button | **GPIO45** (found with `button test`, 07/12/2026); GPIO45-46 are the UART1 group |
@@ -96,7 +96,7 @@ Available U-Boot commands: no `cp.b`; `cp` accepts only the basic form. Default 
 - The decompressor prints `ZzOK`, eCos starts, `flash: GD25Q16C`.
 - Without DHCP, the rescue IP **192.168.11.1** is used at once by default (`SYS_RESCUE_WAIT`, see README) (PC: 192.168.11.100/24 on the USB adapter "Ethernet 4").
 - Web UI working (verified by the user), telnet port 23. Factory defaults: no admin password, open Wi-Fi (see README); the passwords set at first setup are not written here.
-- On first boot it rewrote the configuration (`CFG_save`, SSID `WiFi-Repeater-00E0202AFF17`).
+- On first boot it rewrote the configuration (`CFG_save`, SSID `WiFi-Repeater-00E020xxxxxx`).
 - `ramboot flash-info`: boot/env CRC (`9014cbea`) and calibration CRC (`33098bff`) identical to the backup.
 - `ramboot install-check` passed for both `eCos_root.img` and the original `stock.img`: the write would touch only 0x50000–0x110000 (0x130000 for the original).
 - The CLI has submenus: `os` enters, `up` returns to the top level.
@@ -114,8 +114,8 @@ ramboot install <TFTP-IP> <uImage-file> CONFIRM-FLASH
 The HTTP API `/firmware_apply.html` is a separate address from the page: it works even if `index.html` does not load (e.g. 3.4.0, error 500). From PowerShell in the folder with the image (`curl.exe` is part of Windows; it asks for the admin password):
 
 ```powershell
-curl.exe -u admin -H "Expect:" -F "firmware=@eCos_LV-WR01M_X.Y.Z.img" "http://10.147.254.252/firmware_apply.html?ACTION=test"
-curl.exe -u admin -H "Expect:" -F "firmware=@eCos_LV-WR01M_X.Y.Z.img" "http://10.147.254.252/firmware_apply.html?ACTION=install"
+curl.exe -u admin -H "Expect:" -F "firmware=@eCos_LV-WR01M_X.Y.Z.img" "http://<device-ip>/firmware_apply.html?ACTION=test"
+curl.exe -u admin -H "Expect:" -F "firmware=@eCos_LV-WR01M_X.Y.Z.img" "http://<device-ip>/firmware_apply.html?ACTION=install"
 ```
 
 - `ACTION=check` only validates, `test` runs the image in RAM (a restart returns to the installed firmware), `install` writes the firmware partition (settings and calibration kept) and restarts. Answer `OK` = image accepted; otherwise `ERROR: ...`.
@@ -178,7 +178,7 @@ The backlog was closed on 26/12/2026 by the owner's decision. What follows was *
 
 ### Group, API tokens, QR button (3.6.30)
 
-**Not tried:** **Home Assistant** (only the logic of the `llms.txt` example, by a script); a real client roaming between the repeaters; a phone on the guest network, also in standby and out of range; the group view from `10.147.254.252`; the page on a real phone; a group member with an older firmware; `complete` after a drop of the uplink; load and memory after hours (about 25 minutes at most). The API tokens and more than 16 clients (with a simulated node) were tried in RAM on the test unit with 3.6.31, which is not installed in flash. Details in the notes of [3.6.30](_misc/notes/3.6.30.md) and [3.6.31](_misc/notes/3.6.31.md).
+**Not tried:** **Home Assistant** (only the logic of the `llms.txt` example, by a script); a real client roaming between the repeaters; a phone on the guest network, also in standby and out of range; the group view from production unit A; the page on a real phone; a group member with an older firmware; `complete` after a drop of the uplink; load and memory after hours (about 25 minutes at most). The API tokens and more than 16 clients (with a simulated node) were tried in RAM on the test unit with 3.6.31, which is not installed in flash. Details in the notes of [3.6.30](_misc/notes/3.6.30.md) and [3.6.31](_misc/notes/3.6.31.md).
 
 ### Test sessions never run
 

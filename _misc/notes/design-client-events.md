@@ -139,7 +139,7 @@ disassociation paths run in DSR context.
 - Both boards: run the suite with `BOARD_LV_WR01M` 1 and 0 (as in patch 0039). Both must pass 91+ PASS.
 - `tools/js_scope_check.js` and `logNoise` in `index.js`: check the new strings against the page filters (CLAUDE.md rule).
 
-### 6.2 Device tests (test unit `.251` only, RAM first)
+### 6.2 Device tests (test unit only, RAM first)
 - Test in RAM (`CLAUDE.md`, "Test in RAM"): save settings first (a save restarts into the flash image).
 - Join latency: connect a phone to ra0 and to ra1; the "Client joined" line must appear within about 2 s of association (serial log timestamp).
 - Leave latency: switch Wi-Fi off on the phone (deauth) and walk out of range (aging). Both must produce "Client left" within about 5 s

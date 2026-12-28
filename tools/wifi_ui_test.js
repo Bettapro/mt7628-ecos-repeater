@@ -625,16 +625,16 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
 
   /* Network boxes: collapsible, with a summary when closed */
   const cnets = fnets.map(x => Object.assign({}, x));
-  cnets[0] = Object.assign({}, cnets[0], {ssid: 'WIFI-N-1', security: 'wpa2'});
-  cnets[1] = {id: 2, enabled: 1, ssid: 'WIFI-N-GUEST', security: 'wpa2', isolate: 0, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan'};
+  cnets[0] = Object.assign({}, cnets[0], {ssid: 'TEST-NET-1', security: 'wpa2'});
+  cnets[1] = {id: 2, enabled: 1, ssid: 'TEST-NET-GUEST', security: 'wpa2', isolate: 0, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan'};
   cnets[2] = {id: 3, enabled: 1, ssid: 'open-one', security: 'open', isolate: 0, type: 'bridge', address: '', reach: '', internet: 1, via: 'wan', off: 1};
   const open = (f, n) => !f.els['net' + n + '-body'].hidden, sum = (f, n) => f.els['net' + n + '-sum'].textContent;
   f = await fixture(Object.assign({}, fbase, {networks: cnets}));
   assert(!open(f, 1) && !open(f, 2) && !open(f, 3), 'two or more active networks: all boxes closed');
   assert.strictEqual(f.els['net1-head'].attrs['aria-expanded'], 'false'); assert.strictEqual(f.els['net1-head'].attrs['aria-controls'], 'net1-body');
   assert.strictEqual(f.els['net1-head'].type, 'button'); assert(!f.els['net2-sum'].hidden);
-  assert.strictEqual(sum(f, 1), 'WIFI-N-1 · WPA2 · NAT 192.168.11.1/24');
-  assert.strictEqual(sum(f, 2), 'WIFI-N-GUEST · WPA2 · NAT 10.0.2.1/24');
+  assert.strictEqual(sum(f, 1), 'TEST-NET-1 · WPA2 · NAT 192.168.11.1/24');
+  assert.strictEqual(sum(f, 2), 'TEST-NET-GUEST · WPA2 · NAT 10.0.2.1/24');
   assert.strictEqual(sum(f, 3), 'open-one · open · Bridge · off', 'bridge, open, switched off');
   /* the header opens and closes the box (the summary shows only when closed) */
   f.els['net2-head'].listeners.click(); assert(open(f, 2) && f.els['net2-sum'].hidden && f.els['net2-head'].attrs['aria-expanded'] === 'true');
@@ -666,7 +666,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(Object.assign({}, fbase, {networks: cnets})); f.els['net2-password'].value = 'guest-pass-1'; f.els['net1-password'].value = 'main-pass-1';
   [1, 2, 3].forEach(n => f.els['net' + n + '-head'].listeners.click());
   await submit(f); assert.strictEqual(f.posts()[0].options.body.toString(), closedBody, 'collapsing does not change the request');
-  assert(/COUNT=3/.test(closedBody) && /SSID2=WIFI-N-GUEST/.test(closedBody) && /ADDRESS2=10\.0\.2\.1%2F24/.test(closedBody));
+  assert(/COUNT=3/.test(closedBody) && /SSID2=TEST-NET-GUEST/.test(closedBody) && /ADDRESS2=10\.0\.2\.1%2F24/.test(closedBody));
 
   /* Address range of a NAT network: shown when the network's own DHCP server is used, sent only when edited */
   {
