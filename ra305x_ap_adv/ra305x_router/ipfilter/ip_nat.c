@@ -45,6 +45,7 @@ extern struct ifnet vpnif;
 
 #include <ip_fil.h>
 #include <ip_nat.h>
+#include "lvwr_nat_age.h"
 #include <ip_frag.h>
 #include <ip_state.h>
 #include <ip_proxy.h>
@@ -85,6 +86,8 @@ ipnat_t	*trig_rules = NULL; /* 11/11/03 Roger,  add */
 ipnat_t *nat_default_rule=NULL; /* 09/12/04 Roger,  add*/	
 static u_32_t hm_nat_sess_limit;
 static u_32_t nat_sess_himark;
+/* a scan of speedup_natexpire() is waiting for ip_natexpire() */
+static int nat_speedup_done;
 
 u_long	fr_defnatage = DEF_NAT_AGE,
 	fr_defnaticmpage = 6;		/* 3 seconds */
@@ -333,7 +336,7 @@ nat_t *nat_alloc(int dir, int flags)
 {
 	nat_t *nat;
 	
-	if (nat_stats.ns_inuse >= nat_sess_himark) 
+	if (nat_stats.ns_inuse >= nat_sess_himark && lvwr_nat_speedup_due(&nat_speedup_done))
 	{
 		speedup_natexpire();
 //		return NULL;
@@ -1877,6 +1880,7 @@ int direction;
 	
 	if(nat->nat_p == IPPROTO_ESP)
 		append = 1;
+	nat->nat_unreplied = (nat->nat_p == IPPROTO_UDP);
 		
 	nat_insert(nat, append);
 	
@@ -3589,13 +3593,15 @@ maskloop:
 		}
 #endif
 		MUTEX_ENTER(&nat->nat_lock);
+		if (lvwr_nat_udp_reply(fin->fin_p, nat->nat_dir == NAT_INBOUND, 0))
+			nat->nat_unreplied = 0;
 		if (fin->fin_p != IPPROTO_TCP) {
 			if (np && np->in_age[1])
 				nat->nat_age = np->in_age[1];
 			else if (!icmpset && (fin->fin_p == IPPROTO_ICMP))
 				nat->nat_age = fr_defnaticmpage;
 			else
-				nat->nat_age = fr_defnatage;
+				nat->nat_age = lvwr_nat_udp_age(fr_defnatage, nat->nat_unreplied);
 		}
 		//nat->nat_bytes += ip->ip_len;
 		//nat->nat_pkts++;
@@ -3935,6 +3941,8 @@ test_exit:
 		if (natadd && (fin->fin_fl & FI_FRAG) && np)
 			ipfr_nat_newfrag(ip, fin, nat);
 		MUTEX_ENTER(&nat->nat_lock);
+		if (lvwr_nat_udp_reply(fin->fin_p, nat->nat_dir == NAT_INBOUND, 1))
+			nat->nat_unreplied = 0;
 		
 		if (fin->fin_p != IPPROTO_TCP) {
 			if (np && np->in_age[0])
@@ -3942,7 +3950,7 @@ test_exit:
 			else if (!icmpset && (fin->fin_p == IPPROTO_ICMP))
 				nat->nat_age = fr_defnaticmpage;
 			else
-				nat->nat_age = fr_defnatage;
+				nat->nat_age = lvwr_nat_udp_age(fr_defnatage, nat->nat_unreplied);
 		}
 		/* 07/05/04 Roger ++,  */	
 		//if (np && (np->in_apr != NULL) && ((np->in_dport == 0 ||
@@ -4179,6 +4187,7 @@ void ip_natexpire()
 
 	SPL_NET(s);
 	WRITE_ENTER(&ipf_nat);
+	nat_speedup_done = 0;
 	for (natp = &nat_instances; (nat = *natp); ) {
 		nat->nat_age--;
 		if (nat->nat_age && !(nat->nat_flags & IPN_DELETE)) {
@@ -4215,7 +4224,7 @@ void speedup_natexpire(void)
 			switch(nat->nat_p)
 			{
 				case IPPROTO_UDP:
-					if(nat->nat_age < fr_defnatage/2)
+					if(nat->nat_age < lvwr_nat_udp_idle_age(fr_defnatage, nat->nat_unreplied))
 						nat->nat_age = 1;
 					break;
 				case IPPROTO_TCP:

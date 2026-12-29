@@ -33,7 +33,7 @@ GROUPS = (
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
-    'lan_conflict', 'dhcp_lease',
+    'lan_conflict', 'nat_age', 'dhcp_lease',
     'entropy', 'seed_save',
 )
 MAX_JOBS = 8
@@ -1552,7 +1552,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-fcrecheck-') as temp:
     code = (repo / 'tools/fcrecheck_test.c').read_text().replace('/* FASTPATH_DEFINES */', fc_defs)
     code = code.replace('/* FASTPATH */', fc_fast).replace('/* NAT */', fc_nat).replace('/* PASS_OUT */', fc_pass)
     cfile.write_bytes(code.encode('latin1'))
-    run('fcrecheck', ['gcc', '-std=gnu99', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('fcrecheck', ['gcc', '-std=gnu99', '-w', f'-I{router}/ipfilter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('fcrecheck', [str(binary)], check=True)
 print('PASS: 3.6.10 restart waits for flash writes, console spi wr/er refused, Host check without a password (DNS rebinding), bridged filter under splnet')
 
@@ -3077,15 +3077,21 @@ ps_recovery = c_function(ps_mt_c, 'VOID MtPsRecovery(')
 assert re.findall(r'MtEnqTxSwqFromPsQueue\(\s*pAd\s*,\s*(\w+)\s*,', ps_recovery) == ['QID_AC_BE']
 print('PASS: 3.6.23 power save retrieve queue (counters, drain with rotation, timeout, per-client limit)')
 
-# short DHCP lease without DNS
-with tempfile.TemporaryDirectory(prefix='tomada-dhcp-lease-') as temp:
+# short DHCP lease without DNS, age of unanswered UDP sessions
+with tempfile.TemporaryDirectory(prefix='tomada-nat-age-') as temp:
     binary = Path(temp) / 'test'
+    run('nat_age', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/ipfilter', '-o', str(binary), str(repo / 'tools/nat_age_test.c')], check=True)
+    run('nat_age', [str(binary)], check=True)
     run('dhcp_lease', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/dhcpd/src', '-o', str(binary), str(repo / 'tools/dhcp_lease_test.c')], check=True)
     run('dhcp_lease', [str(binary)], check=True)
 dhcps_src = source_of('dhcpd/src/dhcps_net.c')
 assert 'lease = htonl(LEASE_TIME(n))' in dhcps_src and 'l->expires = now() + LEASE_TIME(n);' in dhcps_src, 'the lease kept is the one sent'
 assert 'n->short_secs = n->dns ? 0 : short_secs;' in dhcps_src, 'networks with their own DNS keep full leases'
-print('PASS: short DHCP lease without DNS')
+nat_src = source_of('ipfilter/ip_nat.c')
+assert 'nat_speedup_done = 0;' in c_function(nat_src, 'void ip_natexpire()'), 'one scan of the full table per expiry period'
+assert 'nat->nat_unreplied = (nat->nat_p == IPPROTO_UDP);' in nat_src
+assert 'if(!nat->nat_unreplied)' in c_function(source_of('ipfilter/ip_fastnat.c'), 'void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)')
+print('PASS: short DHCP lease without DNS, unanswered UDP sessions, one NAT table scan per period')
 
 # switches: each overridable, defaults = release behaviour (F1 on, diagnostics off, injector off)
 txd_h = drv_src('include/os/lvwr_txd_diag.h')

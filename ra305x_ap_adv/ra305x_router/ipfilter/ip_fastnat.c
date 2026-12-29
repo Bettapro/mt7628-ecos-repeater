@@ -249,7 +249,9 @@ void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)
 				
 				break;
 			case IPPROTO_UDP:
-				nat->nat_flags |= IPN_FASTCACHE;
+				/* the fast path would give it the full life again */
+				if(!nat->nat_unreplied)
+					nat->nat_flags |= IPN_FASTCACHE;
 				break;
 			default:
 				break;

@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <netinet/in.h>
+#include "lvwr_nat_age.h"
 
 typedef unsigned int u_32_t;
 
@@ -92,6 +93,7 @@ typedef struct nat {
 	struct nat *nat_next;
 	u_int nat_flags, nat_age, nat_mssclamp;
 	int nat_p, nat_dir, nat_lock;
+	u_char nat_unreplied;
 	struct { frentry_t *rule; } nat_fstate;
 	struct rtentry *nat_rt, *nat_ort;
 	struct in_addr nat_oip, nat_inip, nat_outip;
@@ -273,12 +275,35 @@ static void test_cycle(int p)
 	assert(s.nat_flags == (base | IPN_FASTCACHE));
 }
 
+/* A UDP session nobody has answered: short life and off the fast path until a packet comes the
+ * other way, which for a port forward (opened from outside) is the outgoing one. */
+static void test_unreplied(int dir)
+{
+	session(IPPROTO_UDP);
+	s.nat_dir = dir;
+	s.nat_unreplied = 1;
+	/* more of the way that opened it */
+	if (dir == NAT_OUTBOUND)
+		outgoing(FR_PASS);
+	else
+		incoming();
+	assert(!FAST(s) && s.nat_unreplied && s.nat_age == LVWR_NAT_UDP_UNREPLIED_AGE);
+	/* the answer */
+	if (dir == NAT_OUTBOUND)
+		incoming();
+	else
+		outgoing(FR_PASS);
+	assert(FAST(s) && !s.nat_unreplied && s.nat_age == fr_defnatage);
+}
+
 int main(void)
 {
 	static frentry_t block = { FR_BLOCK };
 
 	test_cycle(IPPROTO_TCP);
 	test_cycle(IPPROTO_UDP);
+	test_unreplied(NAT_OUTBOUND);
+	test_unreplied(NAT_INBOUND);
 
 	/* re-checked, but the session no longer qualifies */
 	rule_change(IPPROTO_TCP);

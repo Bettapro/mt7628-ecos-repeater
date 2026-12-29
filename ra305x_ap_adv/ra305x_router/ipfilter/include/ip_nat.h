@@ -102,6 +102,7 @@ typedef	struct	nat	{
 	//u_short	nat_use;
 	u_char	nat_tcpstate[2];
 	u_char	nat_p;			/* protocol for NAT */
+	u_char	nat_unreplied;		/* UDP with no answer yet: short life, no fast path */
 	u_short	nat_mssclamp;	/* if != zero clamp MSS to this */
 	struct	ipnat	*nat_ptr;	/* pointer back to the rule */
 	struct	hostmap	*nat_hm;

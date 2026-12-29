@@ -126,7 +126,7 @@ typedef struct nat {
 	struct rtentry *nat_rt, *nat_ort;
 	struct in_addr nat_oip, nat_inip;
 	int nat_p, nat_dir;
-	u_char nat_tcpstate[2];
+	u_char nat_tcpstate[2], nat_unreplied;
 } nat_t;
 
 static nat_t *nat_instances;
