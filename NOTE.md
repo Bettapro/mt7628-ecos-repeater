@@ -169,6 +169,10 @@ BG146, IW148, EU153, BW154 and BN155 were closed by the owner's decision with on
 
 Tried in RAM on 29/12/2026: the owner reported that everything went well, with no result recorded for each check ([`3.6.40.md`](_misc/notes/3.6.40.md)). Not tried: router and gateway modes (LAN address conflict, speed limit on routed traffic), a change made while the settings are written to flash, the seed renewal after one hour, the Telnet login deadline, the image installed in flash.
 
+### 3.6.41, not fully verified
+
+Tried in RAM on 29/12/2026 with a trial build of the same source files: the owner reported that everything went well, with no result recorded for each check ([`3.6.41.md`](_misc/notes/3.6.41.md)). Not tried: the image in flash, a long series of password attempts from many addresses on the device.
+
 ### Wi-Fi: open causes
 
 **BW095, Wi-Fi TX engine wedged at cold boot, sensitive to init timing. Cause unknown; to observe.** **Reopened on 26/12/2026 after a case on a production unit: see [`_misc/backlog/BW095.md`](_misc/backlog/BW095.md).** Two symptoms, maybe different defects:
