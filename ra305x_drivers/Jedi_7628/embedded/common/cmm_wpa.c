@@ -27,6 +27,10 @@
 	Paul Lin	03-11-28		Modify for supplicant
 */
 #include "rt_config.h"
+#include "os/lvwr_wpa_hs.h"
+
+/* indexed by the wcid of the client */
+static struct lvwr_wpa_hs lvwr_hs[MAX_LEN_OF_MAC_TABLE];
 
 /* WPA OUI*/
 UCHAR		OUI_WPA[3]				= {0x00, 0x50, 0xF2};
@@ -665,7 +669,19 @@ BOOLEAN PeerWpaMessageSanity(
 			bReplayDiff = TRUE;
     	}
  	}
-	else if (MsgType == EAPOL_PAIR_MSG_2 || MsgType == EAPOL_PAIR_MSG_4 || MsgType == EAPOL_GROUP_MSG_2)	/* For authenticator*/
+	else if (MsgType == EAPOL_PAIR_MSG_2 || MsgType == EAPOL_PAIR_MSG_4)
+	{
+		/* any counter of the message it answers (MsgType - 1), repetitions included. Before the port
+		 * opens, also a message 2 with a new SNonce for a newer message 1, while 3 is unanswered */
+		if (!lvwr_wpa_hs_accepts(&lvwr_hs[pEntry->wcid], MsgType - 1, pMsg->KeyDesc.ReplayCounter, pEntry->R_Counter) &&
+			!((MsgType == EAPOL_PAIR_MSG_2) &&
+				(pEntry->WpaState == AS_PTKINIT_NEGOTIATING) &&
+				(pAd->MacTab.tr_entry[pEntry->wcid].PortSecured != WPA_802_1X_PORT_SECURED) &&
+				!NdisEqualMemory(pMsg->KeyDesc.KeyNonce, pEntry->SNonce, LEN_KEY_DESC_NONCE) &&
+				lvwr_wpa_hs_late(&lvwr_hs[pEntry->wcid], pMsg->KeyDesc.ReplayCounter, pEntry->R_Counter)))
+			bReplayDiff = TRUE;
+	}
+	else if (MsgType == EAPOL_GROUP_MSG_2)	/* For authenticator*/
 	{
 		/* check Replay Counter coresponds to MSG from authenticator, otherwise discard*/
     	if (!NdisEqualMemory(pMsg->KeyDesc.ReplayCounter, pEntry->R_Counter, LEN_KEY_DESC_REPLAY))
@@ -866,6 +882,7 @@ VOID WPAStart4WayHS(
 	PUINT8			pBssid = NULL;
 	UCHAR			group_cipher = Ndis802_11WEPDisabled;
 	STA_TR_ENTRY *tr_entry;
+	int repeat;
 #ifdef CONFIG_AP_SUPPORT
 	BSS_STRUCT *pMbss;
 #endif /* CONFIG_AP_SUPPORT */
@@ -928,8 +945,13 @@ VOID WPAStart4WayHS(
 	/* Increment replay counter by 1*/
 	ADD_ONE_To_64BIT_VAR(pEntry->R_Counter);
 
-	/* Randomly generate ANonce */
-	GenRandom(pAd, (UCHAR *)pBssid, pEntry->ANonce);
+	/* Randomly generate ANonce, once for each handshake. With the port open (new pairwise key)
+	 * every message 1 starts one: only its own counter is accepted */
+	repeat = lvwr_wpa_hs_msg1(&lvwr_hs[pEntry->wcid],
+				(pEntry->ReTryCounter != PEER_MSG1_RETRY_TIMER_CTR) && (pEntry->WpaState == AS_PTKSTART) &&
+				(pAd->MacTab.tr_entry[pEntry->wcid].PortSecured != WPA_802_1X_PORT_SECURED));
+	if (!repeat)
+		GenRandom(pAd, (UCHAR *)pBssid, pEntry->ANonce);
 
 	/* Allocate memory for output*/
 	os_alloc_mem(NULL, (PUCHAR *)&mpool, TX_EAPOL_BUFFER);
@@ -1161,6 +1183,7 @@ VOID PeerPairMsg2Action(
     IN MLME_QUEUE_ELEM  *Elem)
 {
 	UCHAR				PTK[80];
+	UCHAR				prev_ptk[sizeof(pEntry->PTK)];
     BOOLEAN             Cancelled;
     //PHEADER_802_11      pHeader;
 	UCHAR   			*mpool;
@@ -1253,8 +1276,9 @@ VOID PeerPairMsg2Action(
 	pMsg2 = (PEAPOL_PACKET)&Elem->Msg[LENGTH_802_11 + LENGTH_802_1_H];
 	MsgLen = Elem->MsgLen - LENGTH_802_11 - LENGTH_802_1_H;
 
-	/* Store SNonce*/
-	NdisMoveMemory(pEntry->SNonce, pMsg2->KeyDesc.KeyNonce, LEN_KEY_DESC_NONCE);
+	/* a refused message 2 must leave the keys of a pending message 3 as they are: the PTK is put
+	 * back, the SNonce is stored after the checks */
+	NdisMoveMemory(prev_ptk, pEntry->PTK, sizeof(prev_ptk));
 
 #ifdef CONFIG_HOTSPOT_R2
 	if (CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_OSEN_CAPABLE))
@@ -1264,7 +1288,7 @@ VOID PeerPairMsg2Action(
                      (UCHAR *)pmk_ptr,
                      pEntry->ANonce,
                      (UCHAR *)pBssid,
-                     pEntry->SNonce,
+                     pMsg2->KeyDesc.KeyNonce,
                      pEntry->Addr,
                      PTK,
                      LEN_AES_PTK);   /* Must is 48 bytes */
@@ -1286,7 +1310,7 @@ VOID PeerPairMsg2Action(
 					(UCHAR *)pmk_ptr,
 					pEntry->ANonce, 		/* ANONCE*/
 					(UCHAR *)pBssid,
-					pEntry->SNonce, 		/* SNONCE*/
+					pMsg2->KeyDesc.KeyNonce, 		/* SNONCE*/
 					pEntry->Addr,
 					PTK,
 					LEN_PTK);
@@ -1296,7 +1320,10 @@ VOID PeerPairMsg2Action(
 
 	/* Sanity Check peer Pairwise message 2 - Replay Counter, MIC, RSNIE*/
 	if (PeerWpaMessageSanity(pAd, pMsg2, MsgLen, EAPOL_PAIR_MSG_2, pEntry) == FALSE)
+	{
+		NdisMoveMemory(pEntry->PTK, prev_ptk, sizeof(prev_ptk));
 		return;
+	}
 
     do
     {
@@ -1309,6 +1336,7 @@ VOID PeerPairMsg2Action(
 		if (mpool == NULL)
 	    {
 	        MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("!!!%s : no memory!!!\n", __FUNCTION__));
+			NdisMoveMemory(pEntry->PTK, prev_ptk, sizeof(prev_ptk));
 	        return;
 	    }
 
@@ -1321,8 +1349,14 @@ VOID PeerPairMsg2Action(
 		/* Change state*/
         pEntry->WpaState = AS_PTKINIT_NEGOTIATING;
 
+		/* Store SNonce*/
+		NdisMoveMemory(pEntry->SNonce, pMsg2->KeyDesc.KeyNonce, LEN_KEY_DESC_NONCE);
+		lvwr_wpa_hs_answered(&lvwr_hs[pEntry->wcid], pMsg2->KeyDesc.ReplayCounter, pEntry->R_Counter);
+
 		/* Increment replay counter by 1*/
 		ADD_ONE_To_64BIT_VAR(pEntry->R_Counter);
+		/* the counters of message 1 end here */
+		lvwr_wpa_hs_sent(&lvwr_hs[pEntry->wcid], EAPOL_PAIR_MSG_3);
 
 #if defined(CONFIG_HOTSPOT) && defined(CONFIG_AP_SUPPORT)
 		if (pAd->ApCfg.MBSSID[apidx].HotSpotCtrl.HotSpotEnable &&
@@ -1461,6 +1495,10 @@ VOID WPAPairMsg3Retry(
 
 	/* Increment replay counter by 1*/
 	ADD_ONE_To_64BIT_VAR(pEntry->R_Counter);
+	/* with the port open only the last message 3 may be answered */
+	if (pAd->MacTab.tr_entry[pEntry->wcid].PortSecured == WPA_802_1X_PORT_SECURED)
+		lvwr_wpa_hs_close(&lvwr_hs[pEntry->wcid]);
+	lvwr_wpa_hs_sent(&lvwr_hs[pEntry->wcid], EAPOL_PAIR_MSG_3);
 
 #if defined(CONFIG_HOTSPOT) && defined(CONFIG_AP_SUPPORT)
 	if (pAd->ApCfg.MBSSID[apidx].HotSpotCtrl.HotSpotEnable &&
@@ -1773,6 +1811,9 @@ VOID PeerPairMsg4Action(
         /* Sanity Check peer Pairwise message 4 - Replay Counter, MIC*/
 		if (PeerWpaMessageSanity(pAd, pMsg4, MsgLen, EAPOL_PAIR_MSG_4, pEntry) == FALSE)
 			break;
+
+		/* handshake done: a repeated message 4 is not accepted again */
+		lvwr_wpa_hs_close(&lvwr_hs[pEntry->wcid]);
 
         /* 3. Install pairwise key */
 #ifdef MT_MAC

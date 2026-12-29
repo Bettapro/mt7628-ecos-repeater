@@ -33,7 +33,7 @@ GROUPS = (
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
-    'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'uplink_rejoin',
+    'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'uplink_rejoin',
     'entropy', 'seed_save',
 )
 MAX_JOBS = 8
@@ -2595,6 +2595,8 @@ wb_parts = [c_function(driver_text('common/crypt_aes.c'), 'INT AES_Key_Unwrap ('
             c_function(wb_rx, 'PNDIS_PACKET RTMPDeFragmentDataFrame('), c_function(wb_rx, 'VOID rx_eapol_frm_handle('),
             '#define DOT11_N_SUPPORT\n' + c_function(wb_rx, 'VOID rx_data_frm_announce(') + '#undef DOT11_N_SUPPORT\n',
             c_function(driver_text('common/mlme.c'), 'VOID BssCipherParse(')]
+wb_parts += ['#undef PeerPairMsg2Action\n#undef PeerPairMsg4Action']
+wb_parts += [c_function(wb_wpa, f'\nVOID {name}(') for name in ('PeerPairMsg2Action', 'WPAPairMsg3Retry', 'PeerPairMsg4Action')]
 wb_data = c_function(wb_rx, 'VOID dev_rx_data_frm(')
 wb_skip = cut_between(wb_data, '\t/* 1. skip 802.11 HEADER */', '#if defined(SOFT_ENCRYPT)', 'header skip')
 wb_mic = cut_between(wb_data, '\t\tif (bFragment && (pFmeCtrl->Wep)', '#ifdef CONFIG_AP_SUPPORT', 'TKIP MIC length')
@@ -2621,6 +2623,7 @@ wb_aralink = c_function(wb_rx, 'VOID Indicate_ARalink_Packet(')
 wb_dup = cut_between(wb_rx, '#define SN_NQOS_INDEX', '/*\n All Rx routines', 'duplicate check')
 wb_bar = re.search(r'if \(bar->BARControl\.Compressed == 0\) \{.*?BARecSessionTearDown\([^\n]*\n\s*\}', wb_rx, re.S).group(0)
 wb_busy = cut_between(driver_text('os/ecos/ap_ioctl.c'), '\tr->chan_busy = -1;', '#endif /* AP_QLOAD_SUPPORT */', 'channel busy').replace('#ifdef AP_QLOAD_SUPPORT\n', '')
+wb_headers += '\n' + driver_text('include/os/lvwr_wpa_hs.h') + re.search(r'^static struct lvwr_wpa_hs lvwr_hs[^\n]*', wb_wpa, re.M).group(0)
 with tempfile.TemporaryDirectory(prefix='tomada-wifi-bounds-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
@@ -3125,6 +3128,14 @@ assert 'urj_due(&st, lan_uplink_connected(), now_s)' in rejoin and 'net_extra_br
 assert rejoin.index('wifi_ui_is_busy()') < rejoin.index('st.phase = URJ_DONE;') < rejoin.index('wlan_drv_set(ifn, cmd)')
 assert 'lan_rejoin_poll();' in c_function(source_of('init/btn_func.c'), 'static void btn_thread(cyg_addrword_t arg)')
 print('PASS: clients of bridged networks join again once the uplink is up')
+
+# replay counters of the 4-way handshake (include/os/lvwr_wpa_hs.h)
+with tempfile.TemporaryDirectory(prefix='tomada-wpa-hs-') as temp:
+    binary = Path(temp) / 'wpa_hs_test'
+    run('wpa_hs', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-fsanitize=address,undefined',
+                   '-I', str(repo / 'ra305x_drivers/Jedi_7628/embedded/include'),
+                   '-o', str(binary), str(repo / 'tools/wpa_hs_test.c')], check=True)
+    run('wpa_hs', [str(binary)], check=True)
 
 # switches: each overridable, defaults = release behaviour (F1 on, diagnostics off, injector off)
 txd_h = drv_src('include/os/lvwr_txd_diag.h')
@@ -3867,6 +3878,14 @@ mac_fmt = r' (client %02x:%02x:%02x:%02x:%02x:%02x)\n", '
 assert 'MIC Different in pairwise msg %d of 4-way handshake!' + mac_fmt + 'MsgType, PRINT_MAC(pEntry->Addr)));' in wpa_src, 'pairwise MIC error names the client'
 assert 'MIC Different in group msg %d of 2-way handshake!' + mac_fmt + '(MsgType - EAPOL_PAIR_MSG_4), PRINT_MAC(pEntry->Addr)));' in wpa_src, 'group MIC error names the client'
 print('PASS: MIC error lines name the client')
+hs_start = c_function(wpa_src, 'VOID WPAStart4WayHS(')
+assert 'if (!repeat)\n\t\tGenRandom(pAd, (UCHAR *)pBssid, pEntry->ANonce);' in hs_start, 'ANonce once for each handshake'
+hs_msg2 = c_function(wpa_src, 'VOID PeerPairMsg2Action(')
+assert hs_msg2.index('PeerWpaMessageSanity(') < hs_msg2.index('/* Store SNonce*/'), 'a refused message 2 leaves SNonce alone'
+assert hs_msg2.count('NdisMoveMemory(pEntry->PTK, prev_ptk, sizeof(prev_ptk));') == 2, 'and the PTK'
+assert hs_msg2.count('lvwr_wpa_hs_sent(') == 1 and c_function(wpa_src, 'VOID WPAPairMsg3Retry(').count('lvwr_wpa_hs_sent(') == 1
+assert 'lvwr_wpa_hs_close(' in c_function(wpa_src, 'VOID PeerPairMsg4Action('), 'no counter left after message 4'
+print('PASS: 4-way handshake replay counters wired into the driver')
 page_src = (web / 'index.html').read_text(encoding='utf-8')
 assert re.search(r'<span class="t-label">Stack use</span><span class="t-value" id="dev-stk-v">', page_src) and 'Stack headroom' not in page_src, 'the tile shows the stack used'
 print('PASS: "Stack use" tile')

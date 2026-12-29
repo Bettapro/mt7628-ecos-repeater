@@ -73,7 +73,7 @@ typedef void VOID, *PVOID, *PNDIS_PACKET;
 #define PAIRWISEKEYTABLE 0
 #define IE_WPA2 48
 enum { HIF_RTMP, HIF_RLT, HIF_MT };
-enum { NDIS_STATUS_SUCCESS = 0, SST_ASSOC = 1, NDIS_STATUS_FAILURE = 1, GROUP_MSG1_RETRY_TIMER_CTR = 1, PEER_MSG1_RETRY_TIMER_CTR = 1, WPA_802_1X_PORT_NOT_SECURED = 2 };
+enum { NDIS_STATUS_SUCCESS = 0, SST_ASSOC = 1, NDIS_STATUS_FAILURE = 1, GROUP_MSG1_RETRY_TIMER_CTR = 1, PEER_MSG1_RETRY_TIMER_CTR = 1, WPA_802_1X_PORT_NOT_SECURED = 2, WPA_802_1X_PORT_SECURED = 1 };
 enum { MLME_SUCCESS, MLME_UNSPECIFY_FAIL, MLME_INVALID_GROUP_CIPHER = 41, MLME_INVALID_PAIRWISE_CIPHER, MLME_INVALID_AKMP };
 enum { CIPHER_NONE, CIPHER_WEP64, CIPHER_TKIP, CIPHER_AES };
 enum { WDEV_TYPE_AP = 1 };
@@ -93,18 +93,20 @@ static UCHAR SNAP_802_1H[] = { 0xaa, 0xaa, 0x03, 0, 0, 0 }, EAPOL[] = { 0x88, 0x
 typedef struct GNU_PACKED { UCHAR Eid, Len, Octet[1]; } EID_STRUCT, *PEID_STRUCT;
 typedef struct { int PairCipher, PairCipherAux, GroupCipher; USHORT RsnCapability; BOOLEAN bMixMode; } CIPHER_SUITE;
 struct wifi_dev { void *if_dev; int VLAN_VID, VLAN_Priority; int wdev_type, func_idx, wdev_idx, AuthMode, WepStatus, GroupKeyWepStatus, WpaMixPairCipher; UCHAR DefaultKeyId, bssid[6]; int (*rx_pkt_allowed)(); };
-typedef struct { struct wifi_dev wdev; UCHAR GMK[32], GNonce[32], GTK[32], RSN_IE[2][255]; ULONG RxDropCount, RxErrorCount; } BSS_STRUCT;
+typedef struct { struct wifi_dev wdev; UCHAR GMK[32], GNonce[32], GTK[32], PMK[32], RSN_IE[2][255]; UCHAR RSNIE_Len[2]; ULONG RxDropCount, RxErrorCount; } BSS_STRUCT;
 typedef struct {
 	struct wifi_dev wdev;
 	int PairCipher, GroupCipher;
 	BOOLEAN bMixAuthMode, bMixCipher;
 	struct { USHORT VarIELen; UCHAR VarIEs[MAX_VIE_LEN]; } MlmeAux;
+	int Valid, MacTabWCID;
 } APCLI_STRUCT, *PAPCLI_STRUCT;
 typedef struct {
 	BOOLEAN client, apcli;
 	int AuthMode, WepStatus, Sst, WpaState, GTKState, PrivacyFilter, ReTryCounter, wcid, Aid, func_tb_idx;
 	int StaConnectTime, BARecWcidArray[NUM_OF_TID];
-	UCHAR Addr[6], PTK[80], R_Counter[8];
+	UCHAR Addr[6], PTK[80], R_Counter[8], SNonce[32], ANonce[32];
+	int RetryTimer, PMKID_CacheIdx;
 	CIPHER_KEY PairwiseKey;
 	UCHAR RSN_IE[255], RSNIE_Len, after[4];
 	struct wifi_dev *wdev;
@@ -227,6 +229,27 @@ static int deauth_n;
 /* RX_DUPLICATE */
 static int mic_size;
 static BOOLEAN rtmp_chk_tkip_mic(RTMP_ADAPTER *a, MAC_TABLE_ENTRY *e, RX_BLK *b) { mic_size = b->DataSize; free(b->pRxPacket); return FALSE; }
+
+/* ---- message 2, message 3 retry and message 4 of the authenticator: the real functions ---- */
+#define LEN_PTK 64
+#define ADD_ONE_To_64BIT_VAR(c) do { int _i = 8; while (_i-- && !++(c)[_i]) ; } while (0)
+#define IF_DEV_CONFIG_OPMODE_ON_AP(a) if (1)
+#define DBGPRINT(level, msg)
+#define TX_EAPOL_BUFFER 1500
+#define PEER_MSG3_RETRY_TIMER_CTR 5
+#define VALID_WCID(w) ((w) < MAX_LEN_OF_MAC_TABLE)
+static int installed_keys, sent_msg3;
+static UCHAR installed_key;
+/* the PTK of the test carries the SNonce it comes from; the MIC of a good frame is all zero */
+#define WpaDerivePTK(a, pmk, an, aa, sn, sa, out, len) memset(out, (sn)[0], len)
+#define AsicGetTxTsc(a, i, tsc) memset(tsc, 0, 6)
+#define ConstructEapolMsg(e, c, type, k, n, tsc, gtk, ie, len, frame) ((void)(k), (void)(n))
+#define MAKE_802_3_HEADER(h, d, s, t) ((void)(h))
+#define RTMPToWirelessSta(a, e, h, hl, d, l, clear) (sent_msg3++)
+#define RTMPCancelTimer(t, c) (*(c) = TRUE)
+#define RTMPSetTimer(t, i) ((void)0)
+#define WPAInstallPairwiseKey(a, bss, e, ae) (installed_keys++, installed_key = (e)->PTK[0])
+void MtAsicApCliHwDump(RTMP_ADAPTER *pAd, UCHAR wcid, const char *why) { }
 
 /* IMPLEMENTATION */
 
@@ -369,6 +392,8 @@ static int message(int type, int ver, int data_len, const UCHAR *data, int n)
 	assert(n <= data_len);
 	memcpy(p->KeyDesc.KeyData, data, n);
 	group_key_len = 0;
+	if (type == EAPOL_PAIR_MSG_2)
+		lvwr_wpa_hs_msg1(&lvwr_hs[sta->wcid], 0);	/* message 1 sent with this counter */
 	return PeerWpaMessageSanity(&ad, p, elem.MsgLen - 32, type, sta);
 }
 
@@ -1237,6 +1262,109 @@ static void test_fragments(void)
 	free(ad.FragFrame.pFragPacket);
 }
 
+/* message 1 goes out, as WPAStart4WayHS does before the port opens */
+static void hs_msg1(int retry)
+{
+	ADD_ONE_To_64BIT_VAR(sta->R_Counter);
+	lvwr_wpa_hs_msg1(&lvwr_hs[sta->wcid], retry);
+	sta->WpaState = AS_PTKSTART;
+}
+
+static void hs_start(void)
+{
+	station(Ndis802_11AuthModeWPA2PSK, 1);
+	sta->WpaState = AS_PTKSTART;
+	ad.MacTab.tr_entry[1].PortSecured = WPA_802_1X_PORT_NOT_SECURED;
+	lvwr_wpa_hs_close(&lvwr_hs[1]);
+	installed_keys = sent_msg3 = 0;
+	installed_key = 0;
+	hs_msg1(0);		/* counter 1 */
+}
+
+/* a message 2 or 4 from the client; snonce 0: message 4 */
+static void hs_answer(int counter, int snonce, int good_mic)
+{
+	KEY_INFO info = { .KeyMic = 1, .KeyDescVer = KEY_DESC_AES, .KeyType = PAIRWISEKEY };
+	EAPOL_PACKET *p = key_frame(info, snonce ? 22 : 0);
+
+	p->KeyDesc.ReplayCounter[LEN_KEY_DESC_REPLAY - 1] = counter;
+	memset(p->KeyDesc.KeyNonce, snonce, LEN_KEY_DESC_NONCE);
+	p->KeyDesc.KeyMic[0] = !good_mic;
+	if (snonce)
+		PeerPairMsg2Action(&ad, sta, &elem);
+	else
+		PeerPairMsg4Action(&ad, sta, &elem);
+}
+
+/* SNonce, PTK and installed key of the client are those of snonce; msg3 messages 3 sent */
+static int hs_keys(int snonce, int msg3, int installs)
+{
+	return sta->SNonce[0] == snonce && sta->PTK[0] == snonce && installed_key == snonce &&
+		sent_msg3 == msg3 && installed_keys == installs;
+}
+
+static void test_late_msg2(void)
+{
+	int counter, state_before;
+
+	/* a new SNonce for every message 1, the answers one after the other */
+	hs_start();
+	hs_msg1(1);			/* 2 */
+	hs_msg1(1);			/* 3 */
+	hs_answer(1, 11, 1);		/* message 3 is 4 */
+	assert(hs_keys(11, 1, 1));
+	hs_answer(2, 22, 1);		/* 5 */
+	assert(hs_keys(22, 2, 2));
+	hs_answer(3, 33, 1);		/* 6 */
+	assert(hs_keys(33, 3, 3));
+	hs_answer(6, 0, 1);
+	assert(sta->WpaState == AS_PTKINITDONE && ad.MacTab.tr_entry[1].PortSecured == WPA_802_1X_PORT_SECURED);
+
+	/* the same SNonce again: no new key, no new message 3 */
+	hs_start();
+	hs_msg1(1);
+	hs_answer(1, 11, 1);
+	hs_answer(2, 11, 1);
+	assert(hs_keys(11, 1, 1) && sta->R_Counter[7] == 3);
+
+	/* late answer with a bad MIC, and with a counter never sent: nothing changes */
+	hs_start();
+	hs_msg1(1);
+	hs_answer(1, 11, 1);
+	counter = sta->R_Counter[7];
+	state_before = sta->ReTryCounter;
+	hs_answer(2, 22, 0);
+	assert(hs_keys(11, 1, 1) && sta->R_Counter[7] == counter && sta->ReTryCounter == state_before);
+	hs_answer(9, 22, 1);
+	assert(hs_keys(11, 1, 1) && sta->WpaState == AS_PTKINIT_NEGOTIATING);
+	/* the pending message 3 is still answered, and the good late answer still taken before that */
+	hs_answer(2, 22, 1);
+	assert(hs_keys(22, 2, 2));
+
+	/* message 2 after the good message 4 */
+	hs_start();
+	hs_msg1(1);
+	hs_answer(1, 11, 1);
+	hs_answer(3, 0, 1);
+	assert(sta->WpaState == AS_PTKINITDONE);
+	hs_answer(2, 22, 1);
+	assert(hs_keys(11, 1, 1) && sta->WpaState == AS_PTKINITDONE);
+
+	/* new pairwise key with the port open: only the current counter */
+	hs_start();
+	ad.MacTab.tr_entry[1].PortSecured = WPA_802_1X_PORT_SECURED;
+	hs_msg1(0);			/* 2 */
+	hs_answer(1, 11, 1);
+	assert(!sent_msg3);
+	hs_answer(2, 22, 1);		/* 3 */
+	assert(hs_keys(22, 1, 1));
+	WPAPairMsg3Retry(&ad, sta, 0);	/* 4 */
+	hs_answer(3, 0, 1);
+	assert(sta->WpaState == AS_PTKINIT_NEGOTIATING);
+	hs_answer(4, 0, 1);
+	assert(sta->WpaState == AS_PTKINITDONE);
+}
+
 int main(void)
 {
 	test_wps();
@@ -1272,6 +1400,8 @@ int main(void)
 	test_duplicates();
 	test_drop_reasons();
 	puts("PASS: frames without data stay out of the duplicate check, drops counted by reason");
+	test_late_msg2();
+	puts("PASS: a late message 2 of a newer message 1 replaces the keys only before message 4");
 	assert(busy_percent(1, 0) == 0 && busy_percent(1, 128) == 50 && busy_percent(1, 255) == 100);
 	assert(busy_percent(0, 128) == -1);
 	puts("PASS: channel busy share in percent, -1 when not measured");
