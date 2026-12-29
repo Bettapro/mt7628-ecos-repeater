@@ -151,19 +151,31 @@ void x_log(const char *m)
  * seed saved in flash (renewed when a WireGuard key is made and after an hour of
  * uptime with WireGuard or the group on, wg/wg_ecos.c), MAC, uptime and network
  * timing. Output: BLAKE2s(key || counter || Count), and the key is
- * ratcheted after every call so earlier output cannot be recomputed. */
+ * ratcheted after every call so earlier output cannot be recomputed.
+ *
+ * Two steps: a short collection before the Wi-Fi networks go on, which keys the
+ * pool (their group keys come from x_getrandom), then the full one from the
+ * WireGuard boot thread, folded into that key. Count restarts at every clock
+ * tick, so a sample only holds the jitter of the wakeup. */
+
+/* ticks sampled by one round, and the full collection's rounds */
+#define ENTROPY_SAMPLES	64
+#define ENTROPY_ROUNDS	8
 
 static blake2s_ctx pool;
 static uint8_t pool_key[32];
 static uint32_t pool_ctr;
-static int pool_ready;
+static int pool_ready;		/* keyed: x_getrandom answers */
+static int pool_full;		/* the full collection is in the key */
 
+#ifndef ENTROPY_HOST_TEST
 static inline uint32_t cp0_count(void)
 {
 	uint32_t c;
 	__asm__ __volatile__("mfc0 %0, $9" : "=r"(c));
 	return c;
 }
+#endif
 
 void crypto_entropy_add(const void *d, size_t n)
 {
@@ -191,14 +203,13 @@ void crypto_entropy_add(const void *d, size_t n)
 	cyg_scheduler_unlock();
 }
 
-/* Blocks for about 5 s: call from a worker thread, never from httpd. */
-void crypto_entropy_collect(void)
+static void pool_sample(int rounds)
 {
-	uint32_t s[64];
+	uint32_t s[ENTROPY_SAMPLES];
 	int i, j;
 
-	for (j = 0; j < 8; j++) {
-		for (i = 0; i < 64; i++) {
+	for (j = 0; j < rounds; j++) {
+		for (i = 0; i < ENTROPY_SAMPLES; i++) {
 			s[i] = cp0_count();
 			/* Wake on the next tick: the cycle count at wakeup varies
 			 * with interrupt and scheduling latency. */
@@ -210,13 +221,40 @@ void crypto_entropy_collect(void)
 		cyg_tick_count_t t = cyg_current_time();
 		crypto_entropy_add(&t, sizeof t);
 	}
-	blake2s_final(&pool, pool_key);
-	pool_ready = 1;
 }
 
+/* the hash of what was added so far becomes the key, once: a later call must not replace it */
+static void pool_key_init(void)
+{
+	cyg_scheduler_lock();
+	if (!pool_ready) {
+		blake2s_final(&pool, pool_key);
+		pool_ready = 1;
+	}
+	cyg_scheduler_unlock();
+}
+
+/* One round, about 0.65 s of boot time. */
+void crypto_entropy_boot(void)
+{
+	if (pool_ready) return;
+	pool_sample(1);
+	pool_key_init();
+}
+
+/* Blocks for about 5 s: call from a worker thread, never from httpd. */
+void crypto_entropy_collect(void)
+{
+	if (pool_full) return;
+	pool_sample(ENTROPY_ROUNDS);
+	pool_key_init();
+	pool_full = 1;
+}
+
+/* the full collection is done */
 int crypto_entropy_ready(void)
 {
-	return pool_ready;
+	return pool_full;
 }
 
 long x_getrandom(void *b, size_t n)

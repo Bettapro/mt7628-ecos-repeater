@@ -46,6 +46,8 @@ static int save_fail;
 volatile int cfg_user_unsaved;	/* as cfg/cfg_prof.c: set by a save that fails, cleared by one that works */
 static int saves;
 static int CFG_save_user(void) { saves++; cfg_user_unsaved = save_fail != 0; return save_fail ? -1 : 0; }
+static int seeds; /* wg_seed_for_save (wg/wg_ecos.c), tested by tools/seed_save_test.c */
+static void wg_seed_for_save(void) { seeds++; }
 static int restart_pending;
 int group_restart_pending(void) { return restart_pending; }
 void group_health(int *offline, int *no_controller) { *offline = 2; *no_controller = 1; }
@@ -449,6 +451,9 @@ int main(void) {
  ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(!cfg_user_unsaved);
  ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");commit_rc=0;CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(saves==0);
  ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");commit_rc=0;cfg_user_unsaved=1;CGI_admin_apply(&post);assert(!strcmp(output,"OK"));assert(saves==1);assert(!cfg_user_unsaved);
+ /* nothing changed: no save, so no new seed either; a written save takes one */
+ ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");commit_rc=0;seeds=0;CGI_admin_apply(&post);assert(!saves&&!seeds);
+ ADMIN("admin","new-pass-1","new-pass-1","");strcpy(cfg[CFG_SYS_ADMPASS],"");seeds=0;CGI_admin_apply(&post);assert(saves==1&&seeds==1);
  ADMIN("admin","new-pass-1","new-pass-1","");CGI_admin_apply(&get);assert(strstr(output,"POST required"));assert(sets==0);
  setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");uplink_up=0;CGI_wifi_state(&post);assert(strstr(output,"\"uplink_status\":\"disconnected\""));
  setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");uplink_up=2;CGI_wifi_state(&post);assert(strstr(output,"\"uplink_status\":\"authenticating\""));uplink_up=1;

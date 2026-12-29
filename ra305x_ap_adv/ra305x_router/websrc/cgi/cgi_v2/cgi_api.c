@@ -226,6 +226,7 @@ extern int wg_ecos_state(void);
 extern const char *wg_ecos_status(void);
 extern int wg_ecos_public_key(char b64[45]);
 extern long wg_ecos_handshake_age(void);
+extern void wg_seed_for_save(void);
 extern void wg_ecos_counters(unsigned long *rx, unsigned long *tx);
 extern int wg_b64_decode32(unsigned char out[32], const char *s);
 extern const char *CLI_boot_result(int n);
@@ -272,6 +273,7 @@ static void wifi_ui_save(void)
     /* as every POST: never in the middle of a group package being applied */
     group_cfg_lock();
     group_cfg_precommit();	/* a group controller: its new generation in this save */
+    wg_seed_for_save();
     if (CFG_save_user()) wifi_ui_error=-3;
     else wifi_ui_saved=1;
     group_cfg_unlock();
@@ -1004,6 +1006,7 @@ void CGI_wifi_apply(http_req *req)
     }
     if (routed || was_routed) {
         /* the LAN address and the WAN change only at boot: save and restart */
+        wg_seed_for_save();
         if (CFG_save_user()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
         WEB_printf(req,"OK");
         { extern void group_reboot(void); group_reboot(); }
@@ -7186,6 +7189,7 @@ static int cfg_commit_save(void)
         group_cfg_unlock();
         return 0;
     }
+    wg_seed_for_save();	/* only in a save that is written anyway */
     rc = CFG_save_user();
     cfg_save_failed = rc != 0;
     group_cfg_unlock();

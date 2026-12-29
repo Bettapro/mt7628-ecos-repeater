@@ -754,16 +754,34 @@ static int parse_cidr(const char *s, struct ip_set *set)
 	return 0;
 }
 
+/* a new seed value, in the form it has in the settings */
+static void seed_make(char val[48])
+{
+	uint8_t seed[32];
+	x_getrandom(seed, 32);
+	wg_b64_encode32(val, seed);
+	memset(seed, 0, sizeof seed);
+}
+
+/* a new seed inside the settings a page request is about to save: no flash write of its own,
+ * no event and no change of the settings revision. Until the full entropy collection the
+ * saved one stays */
+void wg_seed_for_save(void)
+{
+	char val[48];
+	if (!crypto_entropy_ready()) return;
+	seed_make(val);
+	CFG_set_no_event(CFG_SYS_RND_SEED, val);
+	memset(val, 0, sizeof val);
+}
+
 /* a new random seed saved with the settings (and with what else changed, such as a new key).
  * delayable: not while there are unsaved changes, which only an explicit save may write;
  * the renewal stays pending. A boot meanwhile still mixes timer jitter with the old seed. */
 static void seed_renew(int delayable)
 {
 	char val[48];
-	uint8_t seed[32];
-	x_getrandom(seed, 32);
-	wg_b64_encode32(val, seed);
-	memset(seed, 0, sizeof seed);
+	seed_make(val);
 	/* the group lock: a save in the middle of a group package or a page POST would
 	 * write their half-made changes */
 	group_cfg_lock();

@@ -34,6 +34,7 @@ GROUPS = (
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
     'lan_conflict',
+    'entropy', 'seed_save',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3740,6 +3741,42 @@ profile_keys = set(re.findall(r'CFG_STR_ENTRY_\(\s*(\w+)\s*\)', source_of('cfg/c
 profile_unknown = [n for n in re.findall(r'^\s*([^#=\s][^=\n]*)=', source_of('config/ap_router/outline/profile.txt'), re.M) if n not in profile_keys]
 assert not profile_unknown, f'profile.txt: lines that match no key: {profile_unknown}'
 # <<< fix-27-3
+
+# Wi-Fi keys and nonces come from the random pool, keyed before the networks start (crypto/sys_ecos.c, GenRandom)
+pool_src = source_of('crypto/sys_ecos.c')
+pool_src = pool_src[pool_src.index('/* ---------------------------------------------------------------- entropy'):]
+gen_rnd = c_function((repo / 'ra305x_drivers/Jedi_7628/embedded/common/cmm_wpa.c').read_bytes().decode('latin1'), 'VOID\tGenRandom(')
+assert gen_rnd.index('if (x_getrandom(random, 32) == 32)') < gen_rnd.index('PRF(')
+main_src = source_of('init/main.c')
+assert main_src.index('\tentropy_boot();') < main_src.index('    WLAN_start(1);') < main_src.index('\twg_ecos_start();')
+harness = (repo / 'tools/entropy_test.c').read_text()
+assert harness.count('/* ENTROPY_POOL */\n') == 1 and harness.count('/* GENRANDOM */\n') == 1
+with tempfile.TemporaryDirectory() as temp:
+    cfile, binary = Path(temp) / 'entropy.c', Path(temp) / 'entropy'
+    cfile.write_text(harness.replace('/* ENTROPY_POOL */\n', pool_src).replace('/* GENRANDOM */\n', gen_rnd), encoding='latin1')
+    run('entropy', ['gcc', '-std=gnu99', '-Wall', '-DENTROPY_HOST_TEST', f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/blake2s.c')], check=True)
+    run('entropy', [str(binary)], check=True)
+
+# the entropy seed is renewed inside a save that a page request makes anyway (wg_seed_for_save)
+seed_api = source_of('websrc/cgi/cgi_v2/cgi_api.c')
+seed_wg = source_of('wg/wg_ecos.c')
+seed_commit = c_function(seed_api, 'static int cfg_commit_save(void)')
+assert seed_commit.index('!cfg_user_unsaved') < seed_commit.index('wg_seed_for_save();') < seed_commit.index('CFG_save_user()')
+seed_worker = c_function(seed_api, 'static void wifi_ui_save(void)')
+assert seed_worker.index('group_cfg_lock();') < seed_worker.index('wg_seed_for_save();') < seed_worker.index('CFG_save_user()')
+assert seed_api.count('wg_seed_for_save();') == 3 and seed_api.count('CFG_save_user()') == 3, 'every page save takes a new seed'
+assert 'p->cid == CFG_SYS_RND_SEED' in c_function(source_of('cfg/cfg_prof.c'), 'unsigned int CFG_revision(void)'), 'a new seed is not a change of the settings'
+harness = (repo / 'tools/seed_save_test.c').read_text()
+parts = {'SEED_HELPERS': c_function(seed_wg, 'static void seed_make(char val[48])') + c_function(seed_wg, 'void wg_seed_for_save(void)'),
+         'COMMIT_SAVE': 'static int cfg_save_failed;\n' + seed_commit, 'WIFI_SAVE': seed_worker}
+for mark, body in parts.items():
+    assert harness.count(f'/* {mark} */\n') == 1
+    harness = harness.replace(f'/* {mark} */\n', body)
+with tempfile.TemporaryDirectory() as temp:
+    cfile, binary = Path(temp) / 'seed_save.c', Path(temp) / 'seed_save'
+    cfile.write_text(harness, encoding='latin1')
+    run('seed_save', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    run('seed_save', [str(binary)], check=True)
 
 assert reached == set(GROUPS), f'groups in GROUPS with no test: {sorted(set(GROUPS) - reached)}'
 if only is not None:

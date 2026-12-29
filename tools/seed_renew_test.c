@@ -11,8 +11,7 @@
 
 static int unsaved, sets, saves, locked;
 static volatile int seed_renew_pending;
-static long x_getrandom(void *b, size_t n) { memset(b, 7, n); return (long)n; }
-static void wg_b64_encode32(char *out, const uint8_t *in) { (void)in; strcpy(out, "seed"); }
+static void seed_make(char val[48]) { strcpy(val, "seed"); }
 static void group_cfg_lock(void) { assert(!locked); locked = 1; }
 static void group_cfg_unlock(void) { assert(locked); locked = 0; }
 static int CFG_unsaved_changes(void) { assert(locked); return unsaved; }

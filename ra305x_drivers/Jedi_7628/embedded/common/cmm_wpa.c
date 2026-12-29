@@ -2861,7 +2861,21 @@ VOID	GenRandom(
 	UCHAR	local[80], KeyCounter[32];
 	UCHAR	result[80];
 	ULONG	CurrentTime;
+	CYG_WORD32	cycles;
 	UCHAR	prefix[] = {'I', 'n', 'i', 't', ' ', 'C', 'o', 'u', 'n', 't', 'e', 'r'};
+	static BOOLEAN	fallback_said;
+	extern long x_getrandom(void *b, size_t n);	/* crypto/sys_ecos.c */
+
+	/* keys and nonces come from the firmware's generator; threads and DSRs may call it */
+	if (x_getrandom(random, 32) == 32)
+		return;
+
+	/* not keyed yet: MAC, uptime and cycle count only, which can be guessed */
+	if (!fallback_said)
+	{
+		fallback_said = TRUE;
+		diag_printf("wpa: random generator not ready, using a weak fallback\n");
+	}
 
 	/* Zero the related information*/
 	NdisZeroMemory(result, 80);
@@ -2873,6 +2887,11 @@ VOID	GenRandom(
 		/* copy the local MAC address*/
 		COPY_MAC_ADDR(local, macAddr);
 		curr =	MAC_ADDR_LEN;
+
+		/* concatenate the cycle count*/
+		HAL_CLOCK_READ(&cycles);
+		NdisMoveMemory(&local[curr],  &cycles,	sizeof(cycles));
+		curr +=	sizeof(cycles);
 
 		/* concatenate the current time*/
 		NdisGetSystemUpTime(&CurrentTime);

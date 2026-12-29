@@ -81,6 +81,8 @@ extern void Watchdog_start(void);
 extern void ra35xx_cpuload_init(void);
 extern void usb_fs_dm_init(void);
 extern void HELPERD_init(void);
+extern void crypto_entropy_add(const void *d, size_t n);
+extern void crypto_entropy_boot(void);
 
 
 /* !!!! IMPORTANT !!!!
@@ -114,6 +116,25 @@ static void wait_wifi_interfaces(void)
 		cyg_thread_delay(10);
 	}
 	diag_printf("boot: Wi-Fi interfaces %s after %d ticks\n", ready ? "ready" : "not found", waited);
+}
+#endif
+
+#if (MODULE_WIRELESSIF == 1)
+/* random generator: saved seed (empty if never saved), MAC, short timer jitter */
+static void entropy_boot(void)
+{
+	char seed[48];
+	unsigned char mac[6];
+	cyg_tick_count_t start = cyg_current_time();
+
+	seed[0] = 0;
+	CFG_get_strn(CFG_SYS_RND_SEED, seed, sizeof seed);
+	crypto_entropy_add(seed, strlen(seed));
+	memset(seed, 0, sizeof seed);
+	CFG_get_mac(0, (char *)mac);
+	crypto_entropy_add(mac, sizeof mac);
+	crypto_entropy_boot();
+	diag_printf("boot: random generator ready after %d ticks\n", (int)(cyg_current_time() - start));
 }
 #endif
 int main(void)
@@ -166,6 +187,7 @@ int main(void)
 #endif
 
 #if (MODULE_WIRELESSIF == 1)
+	entropy_boot();	/* the Wi-Fi group keys are made while the networks start */
     WLAN_start(1);
 #endif
 
