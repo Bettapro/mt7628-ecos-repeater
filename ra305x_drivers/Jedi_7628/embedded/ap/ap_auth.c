@@ -158,7 +158,7 @@ static VOID APPeerDeauthReqAction(
 
 
 		/* send wireless event - for deauthentication */
-		RTMPSendWirelessEvent(pAd, IW_DEAUTH_EVENT_FLAG, Addr2, 0, 0);  
+		RTMPSendWirelessEvent(pAd, IW_DEAUTH_EVENT_FLAG | LVWR_EVENT_BY_CLIENT, Addr2, 0, 0);
 		ApLogEvent(pAd, Addr2, EVENT_DISASSOCIATED);
 
 		if (pEntry->CMTimerRunning == TRUE)

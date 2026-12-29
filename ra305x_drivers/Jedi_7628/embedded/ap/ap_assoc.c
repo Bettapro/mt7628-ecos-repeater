@@ -1895,7 +1895,7 @@ VOID APPeerDisassocReqAction(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 	
 	
 		/* send wireless event - for disassociation */
-		RTMPSendWirelessEvent(pAd, IW_DISASSOC_EVENT_FLAG, Addr2, 0, 0);
+		RTMPSendWirelessEvent(pAd, IW_DISASSOC_EVENT_FLAG | LVWR_EVENT_BY_CLIENT, Addr2, 0, 0);
         ApLogEvent(pAd, Addr2, EVENT_DISASSOCIATED);
 
 		MacTableDeleteEntry(pAd, Elem->Wcid, Addr2);

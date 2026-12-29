@@ -2333,6 +2333,19 @@ apcli_host_test('apcli_profile', c_function(up_prof, 'INT RTMPGetKeyParameter(\n
     + cut_between(up_prof, '\t/* uplink profile settings', '\t/*ApCliDefaultKeyID*/', 'uplink profile') + '}\n' + up_table)
 assert 'rt28xx_apcli_auth_pending(sc) > 0 ? 2' in c_function(source_of('websrc/cgi/cgi_v2/cgi_api.c'), 'static int wifi_ui_uplink_connected(void)\n'), 'a wrong password reads as authenticating'
 
+# who closed: only the two "frame received from the client" points of the driver mark the event
+jedi = repo / 'ra305x_drivers/Jedi_7628/embedded'
+rtmp_def = (jedi / 'include/rtmp_def.h').read_text(encoding='latin-1')
+by_client = re.search(r'#define LVWR_EVENT_BY_CLIENT\s+(0x[0-9A-Fa-f]+)', rtmp_def).group(1)
+assert re.search(rf'#define CW_BY_CLIENT\s+{by_client}u\b', source_of('init/client_watch.c')), 'same marker in the driver and in client_watch'
+marked, unmarked = [], []
+for rel in ('ap/ap_auth.c', 'ap/ap_assoc.c', 'common/cmm_wpa.c'):
+    for flag, mark, who in re.findall(r'RTMPSendWirelessEvent\(pAd, IW_(DEAUTH|DISASSOC)_EVENT_FLAG( \| LVWR_EVENT_BY_CLIENT)?, ([\w>-]+),', (jedi / rel).read_text(encoding='latin-1')):
+        (marked if mark else unmarked).append((rel, flag, who))
+assert marked == [('ap/ap_auth.c', 'DEAUTH', 'Addr2'), ('ap/ap_assoc.c', 'DISASSOC', 'Addr2')], marked
+assert unmarked == [('ap/ap_auth.c', 'DEAUTH', 'pInfo->Addr'), ('ap/ap_assoc.c', 'DISASSOC', 'pStaAddr'), ('common/cmm_wpa.c', 'DEAUTH', 'pEntry->Addr')], unmarked
+print('PASS: client events tell who closed the connection')
+
 # 2. "Client left" also for a client that was removed and joined again between two rounds (driver flush after an uplink drop)
 health_src = source_of('init/health.c')
 hc = c_function(health_src, 'static void health_clients(void *dev)')
@@ -2347,7 +2360,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-health-brief-') as temp:
     ev_text_max = re.search(r'#define HEALTH_EVENT_TEXT_MAX	(\d+)', source_of('include/health.h')).group(1)
     ev_def = health_src[health_src.index('#define EV_MAX'):health_src.index('static int ev_next, ev_count;') + len('static int ev_next, ev_count;')]
     started = health_src[health_src.index('static int ev_started;'):health_src.index('/* i-th event from the newest')] + c_function(health_src, 'static void health_clock(void)')
-    cfile.write_text((repo / 'tools/health_brief_test.c').read_text().replace('/* IMPLEMENTATION */', ev_def + chr(10) + c_function(health_src, 'static int health_event_amend(')).replace('/* STARTED */', started))
+    cfile.write_text((repo / 'tools/health_brief_test.c').read_text().replace('/* IMPLEMENTATION */', ev_def + chr(10) + c_function(health_src, 'static int health_event_amend(')).replace('/* STARTED */', started).replace('/* BRIEF */', c_function(health_src, 'static void health_client_brief(')))
     run('health_brief', ['gcc', '-std=gnu99', '-Wall', f'-DHEALTH_EVENT_TEXT_MAX={ev_text_max}', str(cfile), '-o', str(binary)], check=True)
     run('health_brief', [str(binary)], check=True)
 with tempfile.TemporaryDirectory(prefix='tomada-cpuload-') as temp:
@@ -2406,7 +2419,7 @@ assert 'cyg_semaphore_post(&cw_sem)' in c_function(cw_src, 'void lvwr_client_eve
 assert 'char cw_stack[8192]' in cw_src and 'cyg_semaphore_timed_wait(&cw_sem, cyg_current_time() + cw_wait_ticks(cw_uptime()))' in cw_src, '8 KB stack; the wait ends at the next reconciliation'
 rtmp_def = (repo / 'ra305x_drivers/Jedi_7628/embedded/include/rtmp_def.h').read_bytes().decode('latin1')
 assert re.search(r'#define WIFI_UI_CLIENT_EVENTS\s+1', rtmp_def) and 'lvwr_client_event((unsigned int)(__Event_flag)' in rtmp_def, 'RTMPSendWirelessEvent hook in rtmp_def.h'
-assert rtmp_def.count('LVWR_CLIENT_EVENT(__Event_flag, __pAddr,') == 4 and 'RtmpOsSendWirelessEvent(__pAd, __Event_flag' in rtmp_def, 'the hook runs with and without SYSTEM_LOG_SUPPORT; the driver call stays'
+assert rtmp_def.count('LVWR_CLIENT_EVENT(__Event_flag, __pAddr,') == 4 and 'RtmpOsSendWirelessEvent(__pAd, (__Event_flag) & ~LVWR_EVENT_BY_CLIENT,' in rtmp_def, 'the hook runs with and without SYSTEM_LOG_SUPPORT; the driver call stays, without the marker'
 assert 'client_watch.o' in source_of('init/Makefile') and 'client_watch_start();' in source_of('init/main.c'), 'client_watch is built and started'
 assert 'void health_client_seen_briefly(' in health_src and 'void *health_wifi_dev(void)' in health_src, 'client_watch uses the seen-briefly rewrite and the Wi-Fi device of health.c'
 # events only from the driver; the list is read only to settle a join and to reconcile silently every 5 minutes

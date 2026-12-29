@@ -2207,6 +2207,10 @@ do{									\
 #define WIFI_UI_CLIENT_EVENTS	1
 #endif
 
+/* Added to the flag where the event comes from a frame of the client (without it the repeater
+   decided). Only for client_watch: the driver event tables take the flag as an index. */
+#define LVWR_EVENT_BY_CLIENT	0x00010000
+
 #if WIFI_UI_CLIENT_EVENTS
 extern void lvwr_client_event(unsigned int flag, const unsigned char *addr, int bss);
 #define LVWR_CLIENT_EVENT(__Event_flag, __pAddr, __BssIdx)		lvwr_client_event((unsigned int)(__Event_flag), (const unsigned char *)(__pAddr), (int)(__BssIdx))
@@ -2218,7 +2222,7 @@ extern void lvwr_client_event(unsigned int flag, const unsigned char *addr, int 
 /*
 	RTMPSendWirelessEvent --> RtmpOsSendWirelessEvent --> RtmpDrvSendWirelessEvent
 */
-#define RTMPSendWirelessEvent(__pAd, __Event_flag, __pAddr, _wdev_idx, __Rssi)		do {			LVWR_CLIENT_EVENT(__Event_flag, __pAddr, _wdev_idx);			RtmpOsSendWirelessEvent(__pAd, __Event_flag, __pAddr, _wdev_idx, __Rssi,									RtmpDrvSendWirelessEvent);		} while (0)
+#define RTMPSendWirelessEvent(__pAd, __Event_flag, __pAddr, _wdev_idx, __Rssi)		do {			LVWR_CLIENT_EVENT(__Event_flag, __pAddr, _wdev_idx);			RtmpOsSendWirelessEvent(__pAd, (__Event_flag) & ~LVWR_EVENT_BY_CLIENT, __pAddr, _wdev_idx, __Rssi,									RtmpDrvSendWirelessEvent);		} while (0)
 #else
 #define RTMPSendWirelessEvent(__pAd, __Event_flag, __pAddr, __BssIdx, __Rssi)		do {			LVWR_CLIENT_EVENT(__Event_flag, __pAddr, __BssIdx);		} while (0)
 #endif /* SYSTEM_LOG_SUPPORT */

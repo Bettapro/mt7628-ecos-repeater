@@ -53,7 +53,7 @@ static unsigned long uptime_s(void)
 /* ---------------- recent events ---------------- */
 
 #define EV_MAX	24
-#define EV_TEXT_MAX	HEALTH_EVENT_TEXT_MAX	/* 96: longest is "Client joined: " + 32-character name + MAC + " (-100 dBm)" = 76 */
+#define EV_TEXT_MAX	HEALTH_EVENT_TEXT_MAX	/* 112: longest is "Client seen briefly: " + 32-character name + MAC + " (network 8, 29 s, disassoc by repeater)" = 111 */
 static struct health_event {
 	unsigned long up;	/* uptime in seconds */
 	unsigned long when;	/* UTC time (0 if unknown) */
@@ -330,16 +330,22 @@ static void health_uplink(void *dev, unsigned long up)
 
 /* A client that joined in the previous round and is already gone: one "seen briefly" line instead
  * of "joined" followed by "left" (a device that shows up for 30 s every hour filled the list) */
-static void health_client_brief(const unsigned char *mac)
+static void health_client_brief(const unsigned char *mac, int network, unsigned long secs, const char *why)
 {
-	char name[33], key[18], text[EV_TEXT_MAX];
+	char name[33], key[18], tail[56], net[16], text[EV_TEXT_MAX];
 	unsigned int ip = 0;
-	int found;
+	int found, room;
 
 	name[0] = 0;
 	dhcp_snoop_lookup(mac, &ip, name, sizeof(name));
 	snprintf(key, sizeof(key), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-	snprintf(text, sizeof(text), "Client seen briefly: %s%s%s", name, name[0] ? " " : "", key);
+	net[0] = 0;
+	if (network)
+		snprintf(net, sizeof(net), "network %d, ", network);
+	snprintf(tail, sizeof(tail), " (%s%lu s%s%s)", net, secs, why ? ", " : "", why ? why : "");
+	/* a long name is cut so that the MAC and what follows it always fit */
+	room = (int)(sizeof(text) - sizeof("Client seen briefly: ") - 1 - strlen(key) - strlen(tail));
+	snprintf(text, sizeof(text), "Client seen briefly: %.*s%s%s%s", room, name, name[0] ? " " : "", key, tail);
 	cyg_scheduler_lock();
 	found = health_event_amend(ev_tab, ev_count, ev_next, "Client joined: ", key, text);
 	cyg_scheduler_unlock();
@@ -350,9 +356,9 @@ static void health_client_brief(const unsigned char *mac)
 }
 
 /* for init/client_watch.c: the same "seen briefly" rewrite, and the Wi-Fi device of the client list */
-void health_client_seen_briefly(const unsigned char *mac)
+void health_client_seen_briefly(const unsigned char *mac, int network, unsigned long secs, const char *why)
 {
-	health_client_brief(mac);
+	health_client_brief(mac, network, secs, why);
 }
 
 void *health_wifi_dev(void)

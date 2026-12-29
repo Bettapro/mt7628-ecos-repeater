@@ -2,7 +2,8 @@
  * within a round or two is rewritten to "seen briefly" instead of adding a "left" line. The event
  * table definitions and the function are cut from the source by tools/test_wifi_ui.py and pasted
  * at IMPLEMENTATION; EV_TEXT_MAX is passed with -D from the source. The event functions
- * ("Started" first) and health_clock are pasted at STARTED. */
+ * ("Started" first) and health_clock are pasted at STARTED, health_client_brief (the text of the
+ * "seen briefly" line) at BRIEF. */
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,8 +30,17 @@ static int sched_tz(void) { return 0; }
 static void cyg_scheduler_lock(void) {}
 static void cyg_scheduler_unlock(void) {}
 static int diag_printf(const char *fmt, ...) { (void)fmt; return 0; }
+static const char *lease_name = "";
+static int dhcp_snoop_lookup(const unsigned char *mac, unsigned int *ip, char *name, int len)
+{
+	(void)mac; (void)ip;
+	snprintf(name, len, "%s", lease_name);
+	return 1;
+}
 
 /* STARTED */
+
+/* BRIEF */
 
 static void started_reset(void)
 {
@@ -79,6 +89,44 @@ static void add(const char *text)
 		ev_count++;
 }
 
+/* the line written for a client that had a "joined" line, and the same without one */
+static void brief(const char *name, int network, unsigned long secs, const char *why, const char *want)
+{
+	static const unsigned char mac[6] = { 0x34, 0x17, 0x36, 0x34, 0x38, 0xaa };
+
+	lease_name = name;
+	started_reset();
+	health_event("Client joined: %s%s34:17:36:34:38:aa (-60 dBm)", name, name[0] ? " " : "");
+	health_client_brief(mac, network, secs, why);
+	assert(ev_count == 2 && !strcmp(oldest(1)->text, want));	/* "Started", then the rewritten line */
+	started_reset();
+	health_client_brief(mac, network, secs, why);
+	assert(ev_count == 2 && !strcmp(oldest(1)->text, want));
+}
+
+static void test_brief(void)
+{
+	const char *longest = "abcdefghijklmnopqrstuvwxyz012345";
+	char want[200];
+
+	brief("phone", 1, 18, "deauth by client", "Client seen briefly: phone 34:17:36:34:38:aa (network 1, 18 s, deauth by client)");
+	brief("phone", 1, 18, "deauth by repeater", "Client seen briefly: phone 34:17:36:34:38:aa (network 1, 18 s, deauth by repeater)");
+	brief("", 3, 7, "disassoc by client", "Client seen briefly: 34:17:36:34:38:aa (network 3, 7 s, disassoc by client)");
+	brief("", 3, 7, "disassoc by repeater", "Client seen briefly: 34:17:36:34:38:aa (network 3, 7 s, disassoc by repeater)");
+	brief("phone", 0, 29, "timeout", "Client seen briefly: phone 34:17:36:34:38:aa (29 s, timeout)");
+	/* the longest line holds a 32-character name whole */
+	snprintf(want, sizeof(want), "Client seen briefly: %s 34:17:36:34:38:aa (network 8, 34 s, disassoc by repeater)", longest);
+	assert(strlen(want) == HEALTH_EVENT_TEXT_MAX - 1);
+	brief(longest, 8, 34, "disassoc by repeater", want);
+	/* longer than that: the name is shortened, the MAC and the suffix stay whole */
+	snprintf(want, sizeof(want), "Client seen briefly: %.31s 34:17:36:34:38:aa (network 8, 100 s, disassoc by repeater)", longest);
+	assert(strlen(want) == HEALTH_EVENT_TEXT_MAX - 1);
+	brief(longest, 8, 100, "disassoc by repeater", want);
+	snprintf(want, sizeof(want), "Client seen briefly: %.24s 34:17:36:34:38:aa (network 8, 4294967295 s, disassoc by repeater)", longest);
+	assert(strlen(want) == HEALTH_EVENT_TEXT_MAX - 1);
+	brief(longest, 8, 4294967295UL, "disassoc by repeater", want);
+}
+
 int main(void)
 {
 	const char *key = "aa:bb:cc:dd:ee:ff";
@@ -106,6 +154,7 @@ int main(void)
 	}
 	puts("PASS: seen briefly amends the joined event");
 	test_started();
+	test_brief();
 	/* after a crash the "Started" event carries the registers and still fits */
 	ev_count = ev_next = ev_started = 0;
 	crashed = 1;

@@ -9,8 +9,10 @@
  *   and the MAC is in the client list, "Client joined" (with the signal) is reported. A station
  *   that associates and is thrown out within that time (wrong password) gives no client line;
  *   the "Wi-Fi handshake failed" line comes from init/wpa_fail.c;
- * - leave event of a reported client: "Client left" with the reason, or "Client seen briefly"
- *   when it had joined less than CW_BRIEF_S seconds before;
+ * - leave event of a reported client: "Client left" with the reason (timeout, or deauth/disassoc
+ *   by client or by repeater), or "Client seen briefly"
+ *   when it had joined less than CW_BRIEF_S seconds before (with the network, the seconds since
+ *   the association and the reason);
  * - handshake completed (keys set): not queued, only drops the waiting "handshake failed"
  *   report of that MAC (init/wpa_fail.c);
  * - refusal by the device access list: "Client refused", at most one per MAC every CW_REFUSE_HOLD ticks;
@@ -37,6 +39,7 @@
 #define CW_BURST	16
 #define CW_WINDOW_S	60
 #define CW_DROP_HOLD_S	60
+#define CW_BY_CLIENT	0x00010000u	/* LVWR_EVENT_BY_CLIENT of the driver (include/rtmp_def.h) */
 
 #ifdef CLIENT_WATCH_HOST_TEST
 static int cw_host_lock;
@@ -50,7 +53,8 @@ static int cw_host_lock;
 #endif
 
 extern void health_event(const char *fmt, ...);			/* init/health.c */
-extern void health_client_seen_briefly(const unsigned char *mac);	/* init/health.c */
+extern void health_client_seen_briefly(const unsigned char *mac, int network,
+	unsigned long secs, const char *why);			/* init/health.c */
 extern void *health_wifi_dev(void);				/* init/health.c */
 extern void wpa_fail_forget(const unsigned char *mac);		/* init/wpa_fail.c */
 
@@ -60,6 +64,7 @@ struct cw_evt {
 	unsigned char mac[6];
 	unsigned char kind;
 	unsigned char bss;	/* 0xFF = unknown */
+	unsigned char by_client;	/* a leave asked by a frame of the client */
 	unsigned int tick;
 };
 
@@ -106,8 +111,11 @@ static int cw_refuse_ok(const unsigned char *mac, unsigned int now)
 /* 1 if queued; 0 if filtered, repeated, limited or the ring is full (then counted) */
 static int cw_queue(unsigned int flag, const unsigned char *addr, int bss, unsigned int now)
 {
-	unsigned char kind, i;
+	unsigned char kind, i, by_client;
 	int queued = 0;
+
+	by_client = (flag & CW_BY_CLIENT) != 0;
+	flag &= ~CW_BY_CLIENT;
 
 	if (flag == 0x020D || flag == 0x020E) {	/* IW_SET_KEY_DONE_WPA1/WPA2_EVENT_FLAG */
 		if (addr)
@@ -143,6 +151,7 @@ static int cw_queue(unsigned int flag, const unsigned char *addr, int bss, unsig
 	memcpy(cw_ring[cw_head % CW_RING].mac, addr, 6);
 	cw_ring[cw_head % CW_RING].kind = kind;
 	cw_ring[cw_head % CW_RING].bss = (bss >= 0 && bss < 0xFF) ? (unsigned char)bss : 0xFF;
+	cw_ring[cw_head % CW_RING].by_client = by_client;
 	cw_ring[cw_head % CW_RING].tick = now;
 	cw_head++;
 	queued = 1;
@@ -170,7 +179,9 @@ static int cw_pop(struct cw_evt *e)
 struct cw_cli {
 	unsigned char mac[6];
 	unsigned char used;
+	unsigned char apidx;	/* the network is kept: at leave time the list no longer has the client */
 	unsigned long join_s;	/* uptime of the "joined" line (or of the association for a client already there) */
+	unsigned long assoc_s;	/* uptime of the association, for the duration in "seen briefly" */
 };
 struct cw_pend {
 	unsigned char mac[6];
@@ -189,11 +200,11 @@ static unsigned int cw_dropped_seen, cw_dropped_recon;
 static unsigned long cw_drop_s;
 static int cw_drop_used;
 
-static const char *cw_reason(unsigned char kind)
+static const char *cw_reason(unsigned char kind, unsigned char by_client)
 {
 	switch (kind) {
-	case CW_LEAVE_DISASSOC: return "disassoc";
-	case CW_LEAVE_DEAUTH: return "deauth";
+	case CW_LEAVE_DISASSOC: return by_client ? "disassoc by client" : "disassoc by repeater";
+	case CW_LEAVE_DEAUTH: return by_client ? "deauth by client" : "deauth by repeater";
 	case CW_LEAVE_AGEOUT: return "timeout";
 	}
 	return NULL;
@@ -225,7 +236,7 @@ static int cw_allow(unsigned long now_s)
 
 static void cw_line(const char *what, const unsigned char *mac, int rssi, const char *why, unsigned long now_s)
 {
-	char name[33], tail[24];
+	char name[33], tail[32];
 	unsigned int ip = 0;
 
 	if (!cw_allow(now_s))
@@ -253,7 +264,7 @@ static int cw_cache_find(const unsigned char *mac)
 	return -1;
 }
 
-static void cw_cache_add(const unsigned char *mac, unsigned long join_s)
+static void cw_cache_add(const unsigned char *mac, int apidx, unsigned long join_s, unsigned long assoc_s)
 {
 	int i;
 
@@ -261,7 +272,9 @@ static void cw_cache_add(const unsigned char *mac, unsigned long join_s)
 		if (!cw_cache[i].used) {
 			memcpy(cw_cache[i].mac, mac, 6);
 			cw_cache[i].used = 1;
+			cw_cache[i].apidx = (unsigned char)apidx;
 			cw_cache[i].join_s = join_s;
+			cw_cache[i].assoc_s = assoc_s;
 			return;
 		}
 }
@@ -326,9 +339,10 @@ static void cw_note(const struct cw_evt *e, unsigned long now_s)
 	if (j < 0)
 		return;
 	if (now_s - cw_cache[j].join_s < CW_BRIEF_S)
-		health_client_seen_briefly(e->mac);
+		health_client_seen_briefly(e->mac, cw_cache[j].apidx < 8 ? cw_cache[j].apidx + 1 : 0,
+			now_s - cw_cache[j].assoc_s, cw_reason(e->kind, e->by_client));
 	else
-		cw_line("left", e->mac, 0, cw_reason(e->kind), now_s);
+		cw_line("left", e->mac, 0, cw_reason(e->kind, e->by_client), now_s);
 	cw_cache[j].used = 0;
 }
 
@@ -386,7 +400,7 @@ static void cw_settle(unsigned long now_s)
 		if (j == n)
 			continue;	/* gone without a leave event: nothing to report */
 		cw_line("joined", cw_cur[j].mac, cw_cur[j].rssi, NULL, now_s);
-		cw_cache_add(cw_cur[j].mac, now_s);
+		cw_cache_add(cw_cur[j].mac, cw_cur[j].apidx, now_s, cw_pend_tab[i].at_s);
 	}
 }
 
@@ -416,7 +430,8 @@ static int cw_reconcile(unsigned long now_s)
 		/* a station that just joined may not have its event yet: leave the young ones */
 		if (cw_inited && cw_cur[i].connected < 3)
 			continue;
-		cw_cache_add(cw_cur[i].mac, now_s - cw_cur[i].connected);
+		cw_cache_add(cw_cur[i].mac, cw_cur[i].apidx, now_s - cw_cur[i].connected,
+			now_s - cw_cur[i].connected);
 		fixed++;
 	}
 	return fixed;

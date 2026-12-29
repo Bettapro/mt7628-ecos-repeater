@@ -16,6 +16,10 @@ static char ev[64][120];
 static int nev;
 static unsigned char brief_mac[6];
 static int nbrief;
+static int brief_net;
+static unsigned long brief_secs;
+static char brief_why[32];
+static const char *stub_name = "";
 static struct wifi_ui_client stub_cl[WIFI_UI_MAX_CLIENTS];
 static int stub_n;
 
@@ -28,7 +32,14 @@ void health_event(const char *fmt, ...)
 	va_end(ap);
 	nev++;
 }
-void health_client_seen_briefly(const unsigned char *mac) { memcpy(brief_mac, mac, 6); nbrief++; }
+void health_client_seen_briefly(const unsigned char *mac, int network, unsigned long secs, const char *why)
+{
+	memcpy(brief_mac, mac, 6);
+	brief_net = network;
+	brief_secs = secs;
+	snprintf(brief_why, sizeof(brief_why), "%s", why ? why : "");
+	nbrief++;
+}
 void *health_wifi_dev(void) { return (void *)1; }
 static unsigned char forgot_mac[6];
 static int nforgot;
@@ -41,8 +52,8 @@ int wifi_ui_get_clients(void *dev, struct wifi_ui_client *out, int max)
 }
 int dhcp_snoop_lookup(const unsigned char *mac, unsigned int *ip, char *name, int len)
 {
-	(void)mac; (void)ip; (void)len;
-	name[0] = 0;
+	(void)mac; (void)ip;
+	snprintf(name, len, "%s", stub_name);
 	return 1;
 }
 
@@ -53,6 +64,7 @@ int dhcp_snoop_lookup(const unsigned char *mac, unsigned int *ip, char *name, in
 #define F_DEAUTH	0x0202
 #define F_AGEOUT	0x0203
 #define F_REFUSE	0x0215
+#define F_CLIENT	0x00010000	/* LVWR_EVENT_BY_CLIENT: the client sent the frame */
 #define F_OTHER		0x0209	/* IW_MIC_ERROR_EVENT_FLAG */
 
 static unsigned char M(int n)
@@ -130,6 +142,15 @@ int main(void)
 	assert(ring_count() == 4);
 	while (cw_pop(&e))
 		;
+	/* who closed is kept apart from the kind; a repeated leave keeps the first one */
+	hook(F_DEAUTH | F_CLIENT, 3, 0, 0);
+	hook(F_DEAUTH | F_CLIENT, 3, 0, 0);
+	hook(F_DEAUTH, 3, 0, 0);
+	hook(F_DISASSOC, 4, 0, 0);
+	hook(F_DISASSOC | F_CLIENT, 4, 0, 0);
+	assert(ring_count() == 2);
+	assert(cw_pop(&e) && e.kind == CW_LEAVE_DEAUTH && e.by_client == 1);
+	assert(cw_pop(&e) && e.kind == CW_LEAVE_DISASSOC && e.by_client == 0);
 	/* bss: known value kept, bad value becomes 0xFF */
 	hook(F_REFUSE, 9, 2, 5000);
 	hook(F_JOIN, 9, -1, 5000);
@@ -201,12 +222,12 @@ int main(void)
 	hook(F_DEAUTH, 1, 0, 0);
 	set_list(1, ids + 1, 4000);
 	step(1110);
-	assert(nev == 1 && !strcmp(ev[0], "Client left: aa:aa:aa:aa:aa:01 (deauth)"));
+	assert(nev == 1 && !strcmp(ev[0], "Client left: aa:aa:aa:aa:aa:01 (deauth by repeater)"));
 	nev = 0;
 	hook(F_DISASSOC, 3, 0, 0);
 	set_list(0, ids, 0);
 	step(1120);
-	assert(nev == 1 && !strcmp(ev[0], "Client left: aa:aa:aa:aa:aa:03 (disassoc)"));
+	assert(nev == 1 && !strcmp(ev[0], "Client left: aa:aa:aa:aa:aa:03 (disassoc by repeater)"));
 	/* a leave of a MAC never reported: nothing */
 	nev = 0;
 	hook(F_DEAUTH, 77, 0, 0);
@@ -248,6 +269,46 @@ int main(void)
 	set_list(0, ids, 0);
 	step(2510);
 	assert(nev == 0 && nbrief == 1 && brief_mac[5] == 8);
+	assert(brief_net == 1 && brief_secs == 10 && !strcmp(brief_why, "deauth by repeater"));
+	/* each leave reason; the network is the one of the list while the client was there, not the
+	 * bss of the event; the duration starts at the association, not at the "joined" line */
+	{
+		static const unsigned int flag[5] = { F_DEAUTH, F_DISASSOC, F_AGEOUT,
+			F_DEAUTH | F_CLIENT, F_DISASSOC | F_CLIENT };
+		static const char *why[5] = { "deauth by repeater", "disassoc by repeater", "timeout",
+			"deauth by client", "disassoc by client" };
+		static const unsigned char apidx[5] = { 2, 1, 0xFF, 0, 7 };
+		static const int net[5] = { 3, 2, 0, 1, 8 };	/* 0: unknown */
+
+		for (k = 0; k < 5; k++) {
+			unsigned long t0 = 2520 + k * 14;
+
+			nbrief = 0;
+			ids[0] = 30 + k;
+			set_list(1, ids, 1);
+			stub_cl[0].apidx = apidx[k];
+			hook(F_JOIN, ids[0], 0, 0);
+			step(t0);
+			step(t0 + CW_SETTLE_S);
+			set_list(0, ids, 0);
+			hook(flag[k], ids[0], 0, 0);
+			step(t0 + 13);
+			assert(nbrief == 1 && brief_mac[5] == 30 + k);
+			assert(brief_net == net[k] && brief_secs == 13 && !strcmp(brief_why, why[k]));
+		}
+		/* a client already there at the reconciliation: duration from its association */
+		nbrief = 0;
+		ids[0] = 33;
+		set_list(1, ids, 7);
+		stub_cl[0].apidx = 1;
+		cw_need_recon = 1;
+		step(2590);
+		set_list(0, ids, 0);
+		hook(F_DEAUTH, 33, 0, 0);
+		step(2595);
+		assert(nbrief == 1 && brief_net == 2 && brief_secs == 12);
+		cw_next_recon_s = 1000000;
+	}
 	/* gone only after 30 s: a normal "left" */
 	nev = 0; nbrief = 0;
 	ids[0] = 9;
@@ -258,7 +319,38 @@ int main(void)
 	nev = 0;
 	hook(F_DEAUTH, 9, 0, 0);
 	step(2600 + CW_SETTLE_S + CW_BRIEF_S);
-	assert(nev == 1 && nbrief == 0 && !strcmp(ev[0], "Client left: aa:aa:aa:aa:aa:09 (deauth)"));
+	assert(nev == 1 && nbrief == 0 && !strcmp(ev[0], "Client left: aa:aa:aa:aa:aa:09 (deauth by repeater)"));
+
+	/* "left" with each reason and a 32-character name, the longest "left" line; a second
+	 * leave of the same client adds nothing: the first one counts */
+	{
+		static const unsigned int flag[5] = { F_DEAUTH, F_DISASSOC, F_AGEOUT,
+			F_DEAUTH | F_CLIENT, F_DISASSOC | F_CLIENT };
+		static const unsigned int second[5] = { F_DEAUTH | F_CLIENT, F_DEAUTH, F_DEAUTH,
+			F_DISASSOC, F_DEAUTH };
+		static const char *why[5] = { "deauth by repeater", "disassoc by repeater", "timeout",
+			"deauth by client", "disassoc by client" };
+		char want[200];
+
+		stub_name = "abcdefghijklmnopqrstuvwxyz012345";
+		for (k = 0; k < 5; k++) {
+			unsigned long t0 = 2640 + k * 10;	/* over 30 s before the leave */
+
+			ids[0] = 40 + k;
+			set_list(1, ids, 1);
+			hook(F_JOIN, ids[0], 0, 0);
+			step(t0 - 40);
+			step(t0 - 40 + CW_SETTLE_S);
+			set_list(0, ids, 0);
+			nev = 0; nbrief = 0;
+			hook(flag[k], ids[0], 0, 0);
+			hook(second[k], ids[0], 0, 0);
+			step(t0);
+			snprintf(want, sizeof(want), "Client left: %s aa:aa:aa:aa:aa:%02x (%s)", stub_name, ids[0], why[k]);
+			assert(nev == 1 && nbrief == 0 && !strcmp(ev[0], want));
+		}
+		stub_name = "";
+	}
 
 	/* left and joined again quickly: "left" at once, "joined" after the settle time */
 	nev = 0;
@@ -288,7 +380,7 @@ int main(void)
 	/* reconciliation: lost events are corrected without client lines, one summary line */
 	ids[0] = 20; ids[1] = 21;
 	set_list(2, ids, 4000);	/* 20 and 21 are listed, never reported joined (lost event) */
-	cw_cache_add((mac(m, 22), m), 100);	/* 22 is reported joined but is not listed (aged out without an event) */
+	cw_cache_add((mac(m, 22), m), 0, 100, 100);	/* 22 is reported joined but is not listed (aged out without an event) */
 	cw_next_recon_s = 3300;
 	step(3000);
 	assert(nev == 0 && cw_cache_find((mac(m, 20), m)) < 0);	/* not yet: the next reconciliation is later */
@@ -298,7 +390,7 @@ int main(void)
 	/* the poll is every 5 minutes, not before */
 	assert(cw_wait_ticks(cw_next_recon_s - 300) == 30000);
 	/* at most one summary per 5 minutes: an earlier reconciliation still corrects, silently */
-	cw_cache_add((mac(m, 23), m), 100);
+	cw_cache_add((mac(m, 23), m), 0, 100, 100);
 	cw_need_recon = 1;
 	step(cw_next_recon_s - 250);
 	assert(nev == 1 && cw_cache_find((mac(m, 23), m)) < 0);
