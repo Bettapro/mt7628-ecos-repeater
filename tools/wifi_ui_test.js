@@ -444,17 +444,20 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   }
   f = await fixture(base); f.els['restore-file'].files = [{name: 'x.txt', size: 100}];
   await f.els.restore.listeners.click(); assert.strictEqual(f.posts().length, 0); assert(f.els['backup-msg'].textContent.includes('admin password'));
+  /* backup without an admin password: the reason, nothing asked or saved */
+  f = await fixture(base); await f.els.backup.listeners.click();
+  assert(!f.calls.some(c => c.url.startsWith('/config_backup.html')) && f.els['backup-msg'].textContent.includes('Set an admin password first'), 'backup without password');
   /* backup: saved only when the closing line "#END <n>" arrived whole */
   for (const [text, saved] of [['#PROFILE\n#VER_2_1\nA=1\n#END 1\n', 1], ['#PROFILE\n#VER_2_1\nA=1\n', 0],
-    ['#PROFILE\n#VER_2_1\nA=1\n#END 1', 0], ['#PROFILE\n#VER_2_1\nA=1\n#EN', 0]]) {
-    const b = await fixture(base), blobs = [];
+    ['#PROFILE\n#VER_2_1\nA=1\n#END 1', 0], ['#PROFILE\n#VER_2_1\nA=1\n#EN', 0], ['ERROR: set an admin password before downloading the settings', -1]]) {
+    const b = await fixture(Object.assign({}, base, {admin_password_set: 1})), blobs = [];
     b.ctx.fetch = async () => ({async text() { return text; }});
     b.ctx.Blob = class { constructor(parts) { blobs.push(parts.join('')); } };
     b.ctx.URL = {createObjectURL: () => 'blob:x'};
     b.doc.createElement = tag => Object.assign(element(tag), {click() {}});
     await b.els.backup.listeners.click();
-    assert.deepStrictEqual(blobs, saved ? [text] : [], 'backup saved: ' + JSON.stringify(text));
-    assert(b.els['backup-msg'].textContent.includes(saved ? 'Settings downloaded' : 'incomplete: nothing was saved'), b.els['backup-msg'].textContent);
+    assert.deepStrictEqual(blobs, saved > 0 ? [text] : [], 'backup saved: ' + JSON.stringify(text));
+    assert(b.els['backup-msg'].textContent.includes(saved > 0 ? 'Settings downloaded' : saved ? 'set an admin password before downloading' : 'incomplete: nothing was saved'), b.els['backup-msg'].textContent);
   }
 
   /* Tabs: Status, Network, VPN, Group, Maintenance, System (no Wireless, no Security tab). #<tab>

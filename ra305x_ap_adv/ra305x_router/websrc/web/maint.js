@@ -284,6 +284,7 @@ $('logging-save').addEventListener('click', function () {
 });
 $('backup').addEventListener('click', function () {
   var out = $('backup-msg');
+  if (!state.admin_password_set) return msg(out, 'Set an admin password first (System → Access).', 'bad');
   return fetch('/config_backup.html?t=' + Date.now(), {cache: 'no-store', signal: AbortSignal.timeout(10000)}).then(function (r) { return r.text(); }).then(function (text) {
     if (!/^#PROFILE/.test(text)) throw new Error(text.replace(/^ERROR:\s*/, '') || 'Could not read the settings.');
     /* the closing line of CFG_backup_text: a cut answer does not have it */

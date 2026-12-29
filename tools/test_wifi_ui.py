@@ -176,9 +176,11 @@ implementation += ('\n#include <time_server.h>\nstatic void sys_actions(http_req
 for rules_begin in ('void CGI_fw_apply(http_req *req)\n{', 'static int pf_apply_line(', 'void CGI_port_fwd_apply(http_req *req)\n{'):
     rules_at = source.index(rules_begin)
     implementation += '\n' + source[rules_at:source.index('\n}\n', rules_at) + 3]
+backup_at = source.index('void CGI_config_backup(http_req *req)\n{')
+implementation += '\n' + source[backup_at:source.index('\n}\n', backup_at) + 3]
 state_start = source.index('static void device_state_interfaces(http_req *req)')
 implementation += '\n' + source[state_start:source.index('\n}\n', state_start) + 3]
-constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed', 'CFG_del', 'CFG_revision'})
+constants = sorted(set(re.findall(r'\bCFG_[A-Za-z0-9_]+', implementation)) - {'CFG_get_str', 'CFG_get_strn', 'CFG_set_str', 'CFG_commit', 'CFG_NO_EVENT', 'CFG_save_user', 'CFG_telnet_allowed', 'CFG_del', 'CFG_revision', 'CFG_backup_text'})
 defines = '#define CFG_NO_EVENT 999\n' + ''.join(f'#define {name} {i+1}\n' for i, name in enumerate(constants))
 harness = (repo / 'tools/wifi_ui_test.c').read_text()
 pool_parse = (repo / 'ra305x_ap_adv/ra305x_router/init/net_extra.c').read_bytes().decode('latin1').replace('\r\n', '\n')

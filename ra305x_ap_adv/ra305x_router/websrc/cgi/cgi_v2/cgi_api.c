@@ -9281,13 +9281,16 @@ void CGI_log_view(http_req *req)
 
 /* GET /config_backup.html: all settings as text (NAME=value lines), except
  * the WireGuard device key and the entropy seed, which never leave the
- * device. Contains the Wi-Fi, uplink and admin passwords. */
+ * device. Contains the Wi-Fi, uplink and admin passwords: refused without an
+ * admin password, when anyone could ask. */
 void CGI_config_backup(http_req *req)
 {
     extern int CFG_backup_text(char *buf, int size);
-    char *buf;
+    char *buf, cur[256];
     extern int httpd_write(http_req *req, char *buf, int len);
     int n;
+    cur[0] = 0; CFG_get_strn(CFG_SYS_ADMPASS, cur, sizeof cur);
+    if (!cur[0]) { WEB_printf(req,"ERROR: set an admin password before downloading the settings"); return; }
     buf = malloc(32768);
     if (!buf) { WEB_printf(req,"ERROR: insufficient memory"); return; }
     n = CFG_backup_text(buf, 32768);

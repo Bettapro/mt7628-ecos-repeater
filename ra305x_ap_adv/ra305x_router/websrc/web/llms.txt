@@ -241,7 +241,7 @@ GET /log.html returns the last console messages as text (a 32 KB ring, oldest fi
 On the main page: Maintenance tab, panes Restart and reset, Automatic restart, Settings (backup & restore).
 
 
-GET /config_backup.html returns every setting as text, one NAME=value per line, starting with "#PROFILE". It contains the Wi-Fi, uplink and admin passwords: keep it private. The WireGuard device key and the entropy seed are never included and never replaced, so a restored device keeps its own key (its server peer stays valid).
+GET /config_backup.html returns every setting as text, one NAME=value per line, starting with "#PROFILE". It contains the Wi-Fi, uplink and admin passwords: keep it private. Needs an admin password (else "ERROR: ..."). The WireGuard device key and the entropy seed are never included and never replaced, so a restored device keeps its own key (its server peer stays valid).
 POST /config_restore.html as multipart/form-data with the file in the field "config" (up to 32000 bytes, a file from config_backup) applies every setting in it, saves and restarts. Needs an admin password; the restored file may set a different one (use the restored credentials afterwards). Ask the owner before restoring: it replaces the current settings.
 
 ### Group of devices (shared settings)

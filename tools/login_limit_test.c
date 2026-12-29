@@ -49,6 +49,7 @@ static struct userinfo_t {
 
 static time_t clock_s = 1000;
 #define time(x)	(clock_s)
+#define cyg_current_time()	((unsigned long long)clock_s * 100)
 
 static int delayed, checked;
 static char logged[200];
@@ -172,6 +173,9 @@ static int ask(unsigned int ip, const char *credentials)
 static void clear(void)
 {
 	memset(auth_fail, 0, sizeof auth_fail);
+	memset(auth_seen, 0, sizeof auth_seen);
+	auth_level = auth_level_time = auth_seen_since = auth_gate_time = 0;
+	auth_trusted = auth_trusted_fails = auth_trusted_time = 0;
 	clock_s += 10000;
 	delayed = 0;
 }
@@ -187,7 +191,7 @@ static void test_refusal(void)
 	assert(ask(A, NULL) == HTTP_UNAUTHORIZED);	/* four mistakes: not refused */
 	assert(ask(A, WRONG) == HTTP_UNAUTHORIZED);
 	s = auth_fail_slot(A, 0);
-	assert(s >= 0 && auth_fail[s].fails == 5 && auth_fail[s].until == clock_s + 30);
+	assert(s >= 0 && auth_fail[s].fails == 5 && auth_wait_left(s, clock_s) == 30);
 	assert(strstr(logged, "5 wrong passwords from 10.0.0.5, refused for 30 s"));
 	assert(ask(A, NULL) == HTTP_FORBIDDEN);
 	assert(ask(A + 1, NULL) == HTTP_UNAUTHORIZED);	/* per address */
@@ -196,7 +200,7 @@ static void test_refusal(void)
 	for (i = 0; i < 7; i++) {
 		clock_s++;
 		assert(ask(A, WRONG) == HTTP_FORBIDDEN);
-		assert(auth_fail[s].until == clock_s + waits[i]);
+		assert(auth_wait_left(s, clock_s) == waits[i]);
 	}
 
 	/* one password check a second while refused */
@@ -211,9 +215,9 @@ static void test_refusal(void)
 	/* the right password during a refusal gets in and resets the count */
 	clock_s++;
 	assert(ask(A, RIGHT) == 0);
-	assert(auth_fail[s].fails == 0 && auth_fail[s].until == 0);
+	assert(auth_fail_slot(A, 0) < 0);
 	assert(ask(A, NULL) == HTTP_UNAUTHORIZED);
-	assert(ask(A, WRONG) == HTTP_UNAUTHORIZED && auth_fail[s].fails == 1);
+	assert(ask(A, WRONG) == HTTP_UNAUTHORIZED && auth_fail[auth_fail_slot(A, 0)].fails == 1);
 
 	/* a refusal that ran out does not reset the count */
 	clear();
@@ -222,7 +226,7 @@ static void test_refusal(void)
 	clock_s += 30;
 	assert(ask(A, NULL) == HTTP_UNAUTHORIZED);
 	assert(ask(A, WRONG) == HTTP_UNAUTHORIZED);
-	assert(auth_fail[auth_fail_slot(A, 0)].until == clock_s + 60);
+	assert(auth_wait_left(auth_fail_slot(A, 0), clock_s) == 60);
 }
 
 static void test_table_full(void)
@@ -231,27 +235,243 @@ static void test_table_full(void)
 	int i;
 
 	clear();
-	for (ip = 1; ip <= AUTH_FAIL_SLOTS; ip++, clock_s++)
+	for (ip = 1; ip <= AUTH_FAIL_SLOTS; clock_s += ip++ == 1)	/* the first one is the oldest */
 		for (i = 0; i < 5; i++)
 			assert(ask(ip, WRONG) == HTTP_UNAUTHORIZED);
-	clock_s -= AUTH_FAIL_SLOTS - 1;		/* all 32 refusals still running */
+	/* all 32 refusals still running */
 	for (ip = 1; ip <= AUTH_FAIL_SLOTS; ip++)
 		assert(ask(ip, NULL) == HTTP_FORBIDDEN);
 
-	/* an address not in the table: delayed when wrong, always let in when right,
-	 * and no running refusal makes room for it */
-	assert(delayed == 0);
-	assert(ask(A, WRONG) == HTTP_FORBIDDEN && delayed == 200);
-	assert(ask(A, NULL) == HTTP_UNAUTHORIZED);
-	assert(ask(A, RIGHT) == 0 && delayed == 200);
-	assert(auth_fail_slot(A, 0) < 0);
+	/* an address not in the table: the thread is never stopped, the right password gets
+	 * in, and no running refusal makes room for it */
+	assert(ask(A + 100, WRONG) == HTTP_UNAUTHORIZED);
+	assert(ask(A + 100, NULL) == HTTP_UNAUTHORIZED);
+	assert(ask(A + 100, RIGHT) == 0 && delayed == 0);
+	assert(auth_fail_slot(A + 100, 0) < 0);
 	for (ip = 1; ip <= AUTH_FAIL_SLOTS; ip++)
 		assert(auth_fail_slot(ip, 0) >= 0);
 
 	/* two refusals run out: the oldest one is taken */
-	clock_s = auth_fail[auth_fail_slot(2, 0)].until;
+	clock_s = auth_fail[auth_fail_slot(2, 0)].last + 30;
+	assert(ask(A + 100, WRONG) == HTTP_UNAUTHORIZED);
+	assert(auth_fail_slot(A + 100, 0) >= 0 && auth_fail_slot(1, 0) < 0 && auth_fail_slot(2, 0) >= 0);
+}
+
+/* the mistakes of one address never reset the count of another */
+static void test_two_addresses(void)
+{
+	unsigned int ip;
+	int i;
+
+	clear();
+	for (i = 0; i < 4; i++)
+		assert(ask(A, WRONG) == HTTP_UNAUTHORIZED);
+	assert(ask(A + 1, WRONG) == HTTP_UNAUTHORIZED);
 	assert(ask(A, WRONG) == HTTP_UNAUTHORIZED);
-	assert(auth_fail_slot(A, 0) >= 0 && auth_fail_slot(1, 0) < 0 && auth_fail_slot(2, 0) >= 0);
+	assert(ask(A, NULL) == HTTP_FORBIDDEN && ask(A + 1, NULL) == HTTP_UNAUTHORIZED);
+	for (i = 0; i < 4; i++)
+		ask(A + 1, WRONG);
+	assert(ask(A + 1, NULL) == HTTP_FORBIDDEN);
+
+	/* a login frees its own slot only */
+	clock_s += 30;
+	assert(ask(A, RIGHT) == 0);
+	assert(auth_fail_slot(A, 0) < 0 && auth_fail[auth_fail_slot(A + 1, 0)].fails == 5);
+
+	/* full table without refusals but one: the oldest mistake goes, never the refused one */
+	clear();
+	for (i = 0; i < 5; i++)
+		ask(A, WRONG);
+	for (ip = 1; ip < AUTH_FAIL_SLOTS; ip++) {
+		ask(ip, WRONG);
+		if (ip % 8 == 0)
+			clock_s++;
+	}
+	ask(1, WRONG);		/* 1 is now more recent than 2 */
+	ask(100, WRONG);
+	assert(auth_fail_slot(A, 0) >= 0 && auth_fail_slot(100, 0) >= 0);
+	assert(auth_fail_slot(1, 0) >= 0 && auth_fail_slot(2, 0) < 0);
+}
+
+#define ADMIN	(A + 200)
+
+static void test_global_limit(void)
+{
+	unsigned int ip;
+	int i, n;
+
+	clear();
+	for (i = 0; i < 5; i++)
+		ask(A, WRONG);
+	for (ip = 1; ip <= AUTH_BURST; ip++)
+		assert(ask(300 + ip, WRONG) == HTTP_UNAUTHORIZED);
+	assert(auth_level == AUTH_BURST);
+
+	/* an address blocked before: one check every AUTH_GATE seconds for all of them */
+	checked = 0;
+	clock_s++;
+	assert(ask(A, WRONG) == HTTP_FORBIDDEN && checked == 1);
+	for (i = 0; i < AUTH_GATE - 1; i++) {
+		clock_s++;
+		assert(ask(A, RIGHT) == HTTP_FORBIDDEN);
+	}
+	assert(checked == 1 && delayed == 0);
+
+	/* who has not been blocked gets in at once, four mistakes included */
+	assert(ask(ADMIN, RIGHT) == 0);
+	for (i = 0; i < 4; i++)
+		assert(ask(ADMIN, WRONG) == HTTP_UNAUTHORIZED);
+	assert(ask(ADMIN, RIGHT) == 0);
+	assert(auth_trusted == ADMIN && auth_seen[A % sizeof auth_seen] == 6);
+
+	clock_s++;
+	assert(ask(A, RIGHT) == 0);
+
+	/* the limit runs out */
+	clear();
+	for (i = 0; i < 5; i++)
+		ask(A, WRONG);
+	for (ip = 1; ip <= AUTH_BURST; ip++)
+		ask(300 + ip, WRONG);
+	clock_s += AUTH_BURST * AUTH_LEAK;
+	checked = 0;
+	assert(ask(A, NULL) == HTTP_UNAUTHORIZED);
+	assert(ask(A, WRONG) == HTTP_UNAUTHORIZED && ask(A + 1, WRONG) == HTTP_UNAUTHORIZED);
+	assert(checked == 2 && auth_level == 2);
+
+	/* a day of guessing from a whole subnet, four a second: the checks are bounded, and
+	 * the administrator still gets in */
+	clear();
+	checked = 0;
+	for (n = 0; n < 4 * 86400; n++) {
+		ask(0x0a000100u + n % 254, WRONG);
+		if (n % 4 == 3)
+			clock_s++;
+		if (n % 40000 == 39999) {
+			i = checked;
+			assert(ask(0x0a000100u + 254, RIGHT) == 0);
+			checked = i;
+		}
+	}
+	assert(checked > 17000 && checked <= 86400 / AUTH_GATE + 254 * 5 * 25 + AUTH_BURST);
+	printf("guesses checked in a day from 254 addresses: %d\n", checked);
+}
+
+#define TWIN	(ADMIN + 1024)	/* same count in auth_seen */
+
+static void saturate(void)
+{
+	unsigned int ip;
+
+	for (ip = 1; ip <= AUTH_BURST; ip++)
+		ask(300 + ip, WRONG);
+}
+
+/* the address of the last login is not held by the limit over all addresses */
+static void test_trusted_address(void)
+{
+	unsigned int ip;
+	int i, n, admin = 0;
+
+	/* no address before the first login */
+	clear();
+	for (i = 0; i < 5; i++)
+		ask(TWIN, WRONG);
+	saturate();
+	clock_s++;
+	assert(ask(TWIN, WRONG) == HTTP_FORBIDDEN);
+	assert(ask(ADMIN, RIGHT) == HTTP_FORBIDDEN && auth_trusted == 0);
+
+	/* two hours of attack from 254 addresses and from the twin, four a second each,
+	 * while the administrator works */
+	clear();
+	assert(ask(ADMIN, RIGHT) == 0);
+	checked = 0;
+	for (n = 0; n < 4 * 7000; n++) {
+		ask(0x0a000100u + n % 254, WRONG);
+		i = checked;
+		ask(TWIN, WRONG);
+		admin += checked - i;		/* checks of the twin */
+		if (n % 4 == 3)
+			clock_s++;
+		if (n % 40 == 0) {
+			i = checked;
+			assert(ask(ADMIN, RIGHT) == 0 && ask(ADMIN, RIGHT) == 0);
+			checked = i;
+		}
+	}
+	assert(admin > 0 && admin <= 7200 / AUTH_GATE + 2 * AUTH_BURST);
+	for (i = 0; i < 4; i++)
+		assert(ask(ADMIN, WRONG) == HTTP_UNAUTHORIZED);
+	assert(ask(ADMIN, RIGHT) == 0);
+
+	/* mistakes from elsewhere, the twin included, do not move it */
+	assert(auth_trusted == ADMIN);
+	clear();
+	assert(ask(ADMIN, RIGHT) == 0);
+	for (i = 0; i < 5; i++) {
+		ask(A, WRONG);
+		ask(TWIN, WRONG);
+	}
+	saturate();
+	clock_s++;
+	assert(ask(A, WRONG) == HTTP_FORBIDDEN);
+	/* a login does not give the twin its count back */
+	assert(ask(ADMIN, RIGHT) == 0);
+	assert(ask(TWIN, RIGHT) == HTTP_FORBIDDEN && auth_trusted == ADMIN);
+	assert(ask(ADMIN, RIGHT) == 0);
+	/* a new login moves it */
+	clock_s += AUTH_GATE;
+	assert(ask(A, RIGHT) == 0 && auth_trusted == A);
+
+	/* a day of guessing from that address itself, four a second: no more than from any
+	 * other, with the address in the table or with no room for it */
+	for (n = 0; n < 2; n++) {
+		clear();
+		assert(ask(ADMIN, RIGHT) == 0);
+		if (n)
+			for (ip = 1; ip <= AUTH_FAIL_SLOTS; ip++)
+				for (i = 0; i < 5; i++)
+					ask(ip, WRONG);
+		checked = 0;
+		for (i = 0; i < 4 * 86400; i++) {
+			ask(ADMIN, WRONG);
+			if (i % 4 == 3)
+				clock_s++;
+			if (n && i % 40 == 39)		/* the other refusals never run out */
+				for (ip = 0; ip < AUTH_FAIL_SLOTS; ip++)
+					auth_fail[ip].last = clock_s;
+		}
+		assert((auth_fail_slot(ADMIN, 0) < 0) == n);
+		assert(checked > 17000 && checked <= 86400 / AUTH_GATE + 5);
+		printf("guesses checked in a day from the address of the last login: %d\n", checked);
+		assert(n || delayed == 0);
+		/* its owner is let in within AUTH_GATE seconds */
+		clock_s += AUTH_GATE;
+		assert(ask(ADMIN, RIGHT) == 0);
+	}
+}
+
+/* the count of seconds starts over */
+static void test_wrap(void)
+{
+	unsigned int ip;
+	int i;
+
+	clear();
+	clock_s = 0xfffffff0u;
+	for (i = 0; i < 5; i++)
+		ask(A, WRONG);
+	for (ip = 1; ip <= AUTH_BURST; ip++)
+		ask(300 + ip, WRONG);
+	clock_s += 20;
+	assert(ask(A, NULL) == HTTP_FORBIDDEN);
+	assert(auth_wait_left(auth_fail_slot(A, 0), auth_now()) == 10);
+	clock_s += 10;
+	assert(ask(A, NULL) == HTTP_UNAUTHORIZED);
+	clock_s += AUTH_BURST * AUTH_LEAK;
+	assert(ask(A, WRONG) == HTTP_UNAUTHORIZED && auth_level == 1);
+	clock_s = 1000;
 }
 
 static void test_no_password(void)
@@ -441,7 +661,7 @@ static void test_bearer(void)
 	assert(GET(wrong) == HTTP_UNAUTHORIZED && GET(wrong) == HTTP_UNAUTHORIZED && auth_fail[s].fails == 5);
 	/* refused: the right token too, and nothing extends or resets the refusal */
 	assert(GET(token) == HTTP_FORBIDDEN && GET(wrong) == HTTP_FORBIDDEN);
-	assert(auth_fail[s].fails == 5 && auth_fail[s].until == clock_s + 30);
+	assert(auth_fail[s].fails == 5 && auth_wait_left(s, clock_s) == 30);
 	assert(ask(A, RIGHT) == 0);
 	assert(GET(token) == 0);
 
@@ -456,14 +676,14 @@ static void test_bearer(void)
 	assert(!strcmp(apply("status", NULL), "{\"max\":3,\"tokens\":[]}"));
 	strcpy(stored, good);
 
-	/* full table: a wrong token is slowed down */
+	/* full table of refusals: a token is checked as usual */
 	clear();
 	for (i = 1; i <= AUTH_FAIL_SLOTS; i++)
 		for (s = 0; s < 5; s++)
-			ask(i, WRONG);
+			ask(300 + i, WRONG);
 	delayed = 0;
-	assert(GET(wrong) == HTTP_FORBIDDEN && delayed == 200);
-	assert(GET(token) == 0 && delayed == 200);
+	assert(GET(wrong) == HTTP_UNAUTHORIZED);
+	assert(GET(token) == 0 && delayed == 0);
 
 	/* no admin password: as without a token */
 	clear();
@@ -476,11 +696,15 @@ int main(void)
 {
 	test_refusal();
 	test_table_full();
+	test_two_addresses();
+	test_global_limit();
+	test_trusted_address();
+	test_wrap();
 	test_no_password();
 	test_bad_header();
 	test_token_apply();
 	test_bearer();
-	puts("PASS: HTTP login limiter (refusal and doubling, one check a second, full table)");
+	puts("PASS: HTTP login limiter (refusal and doubling, one check a second, full table, two addresses, limit over all addresses, address of the last login, clock wrap)");
 	puts("PASS: read-only tokens (three with a name, create and revoke, two URLs with GET, malformed value)");
 	return 0;
 }

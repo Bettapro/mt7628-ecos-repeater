@@ -91,48 +91,131 @@ void user_config(int lan_updated, int wan_updated)
  * are refused without checking the password for 30 s, then twice as long with each new
  * mistake up to 15 minutes; a successful login resets the count. */
 #define AUTH_FAIL_SLOTS	32
-/* tried: last second a refused address had its password checked (at most once a second) */
-static struct { unsigned int ip; int fails; time_t until; time_t tried; } auth_fail[AUTH_FAIL_SLOTS];
-/* set by auth_check: every slot holds an active refusal and this address has none */
-static int auth_table_full;
+/* last: time of the last mistake; tried: last second a refused address had its password
+ * checked (at most once a second). Times are seconds of uptime, only ever subtracted */
+static struct { unsigned int ip; int fails; unsigned int last; unsigned int tried; } auth_fail[AUTH_FAIL_SLOTS];
+
+/* Limit over all addresses, for guessing from more of them than the table holds. After
+ * AUTH_BURST close mistakes (one is forgotten every AUTH_LEAK s), an address with 5 or
+ * more wrong passwords this hour is checked only if AUTH_GATE s have passed since the last
+ * such check: about 17000 checks a day, plus 5 an hour for each count in auth_seen.
+ * The address of the last login is not held by it, so that others cannot shut the owner
+ * out. After 5 wrong passwords of its own it is checked once every AUTH_GATE s: taking
+ * that address gives about 17000 checks a day more, not the 86400 of a refused one */
+#define AUTH_BURST	20
+#define AUTH_LEAK	30
+#define AUTH_GATE	5
+#define AUTH_SEEN_TIME	3600
+/* wrong passwords this hour, by the last 10 bits of the address */
+static unsigned char auth_seen[1024];
+static unsigned int auth_seen_since, auth_level, auth_level_time, auth_gate_time;
+/* address of the last login (0: none since boot), its mistakes since, its last check */
+static unsigned int auth_trusted, auth_trusted_fails, auth_trusted_time;
 /* set by auth_check: this address is in an active refusal */
 static int auth_refused;
 
-/* slot of ip; with create a new one, never taking the slot of an address that is still
- * refused (else rotating through more addresses than slots would undo every refusal):
- * -1 when every slot holds an active refusal */
+/* seconds since boot: the clock can be set, this one cannot */
+static unsigned int auth_now(void)
+{
+	return cyg_current_time() / 100;
+}
+
+/* how long the address of a slot is still refused */
+static unsigned int auth_wait_left(int i, unsigned int now)
+{
+	unsigned int wait, past = now - auth_fail[i].last;
+
+	if (auth_fail[i].fails < 5)
+		return 0;
+	wait = 30 << (auth_fail[i].fails - 5 < 5 ? auth_fail[i].fails - 5 : 5);
+	if (wait > 900)
+		wait = 900;
+	return past < wait ? wait - past : 0;
+}
+
+/* forget what is old enough */
+static void auth_age(unsigned int now)
+{
+	unsigned int n = (now - auth_level_time) / AUTH_LEAK;
+
+	if (n >= auth_level) {
+		auth_level = 0;
+		auth_level_time = now;
+	} else {
+		auth_level -= n;
+		auth_level_time += n * AUTH_LEAK;
+	}
+	if (now - auth_seen_since >= AUTH_SEEN_TIME) {
+		memset(auth_seen, 0, sizeof auth_seen);
+		auth_seen_since = now;
+	}
+}
+
+/* may the password of this request be looked at? */
+static int auth_gate(unsigned int ip, unsigned int now)
+{
+	unsigned int *last = &auth_gate_time;
+
+	auth_age(now);
+	if (ip == auth_trusted) {
+		if (auth_trusted_fails < 5)
+			return 1;
+		last = &auth_trusted_time;
+	} else if (auth_level < AUTH_BURST || auth_seen[ip % sizeof auth_seen] < 5)
+		return 1;
+	if (now - *last < AUTH_GATE)
+		return 0;
+	*last = now;
+	return 1;
+}
+
+/* slot of ip; with create a new one: an empty one, else the one with the oldest mistake,
+ * never that of an address still refused (else rotating through more addresses than slots
+ * would undo every refusal): -1 when every slot holds an active refusal */
 static int auth_fail_slot(unsigned int ip, int create)
 {
 	int i, old = -1;
-	time_t now;
+	unsigned int now;
 	for (i = 0; i < AUTH_FAIL_SLOTS; i++)
 		if (auth_fail[i].ip == ip)
 			return i;
 	if (!create)
 		return -1;
-	now = time(0);
-	for (i = 0; i < AUTH_FAIL_SLOTS; i++)
-		if (auth_fail[i].until <= now && (old < 0 || auth_fail[i].until < auth_fail[old].until))
+	now = auth_now();
+	for (i = 0; i < AUTH_FAIL_SLOTS; i++) {
+		if (!auth_fail[i].ip) {
 			old = i;
+			break;
+		}
+		if (!auth_wait_left(i, now) && (old < 0 || now - auth_fail[i].last > now - auth_fail[old].last))
+			old = i;
+	}
 	if (old < 0)
 		return -1;
+	memset(&auth_fail[old], 0, sizeof auth_fail[old]);
 	auth_fail[old].ip = ip;
-	auth_fail[old].fails = 0;
-	auth_fail[old].until = 0;
 	return old;
 }
 
 static void auth_failed(unsigned int ip)
 {
-	int i = auth_fail_slot(ip, 1), wait;
+	unsigned int now = auth_now();
+	int i, wait;
+
+	auth_age(now);
+	if (auth_level < AUTH_BURST)
+		auth_level++;
+	if (auth_seen[ip % sizeof auth_seen] < 255)
+		auth_seen[ip % sizeof auth_seen]++;
+	if (ip == auth_trusted && auth_trusted_fails < 5)
+		auth_trusted_fails++;	/* kept here: the table may have no room for it */
+	i = auth_fail_slot(ip, 1);
 	if (i < 0)
-		return;		/* table full of refusals: auth_check already refuses new addresses */
+		return;		/* table full of refusals: only the limit over all addresses */
+	auth_fail[i].last = now;
 	if (++auth_fail[i].fails < 5)
 		return;
-	wait = 30 << (auth_fail[i].fails - 5 < 5 ? auth_fail[i].fails - 5 : 5);
-	if (wait > 900)
-		wait = 900;
-	auth_fail[i].until = time(0) + wait;
+	wait = auth_wait_left(i, now);
 	ip = htonl(ip);		/* req->ip is in host order */
 	diag_printf("[HTTPD]: %d wrong passwords from %s, refused for %d s\n", auth_fail[i].fails,
 		inet_ntoa(*(struct in_addr *)&ip), wait);
@@ -248,9 +331,9 @@ int auth_check( http_req *req)
 		 * keep sending an old password and must not lock the owner out), at most once a
 		 * second per address and without blocking the HTTP thread; a wrong one extends
 		 * the refusal */
-		int s = auth_fail_slot(req->ip, 0), k;
-		time_t now = time(0);
-		auth_refused = s >= 0 && auth_fail[s].until > now;
+		int s = auth_fail_slot(req->ip, 0);
+		unsigned int now = auth_now();
+		auth_refused = s >= 0 && auth_wait_left(s, now);
 		if (auth_refused && (req->authorization == (char*) 0 ||
 				strncmp(req->authorization, "Basic ", 6) != 0))
 			return HTTP_FORBIDDEN;
@@ -259,15 +342,9 @@ int auth_check( http_req *req)
 				return HTTP_FORBIDDEN;
 			auth_fail[s].tried = now;
 		}
-		/* every slot holds an active refusal (guessing from many addresses): an address
-		 * not in the table is still checked, so the right password always gets in, but a
-		 * wrong one gets 403 instead of a new login prompt */
-		auth_table_full = 0;
-		if (s < 0) {
-			for (k = 0; k < AUTH_FAIL_SLOTS && auth_fail[k].until > now; k++)
-				;
-			auth_table_full = k == AUTH_FAIL_SLOTS;
-		}
+		if (req->authorization && (strncmp(req->authorization, "Basic ", 6) == 0 ||
+				strncmp(req->authorization, "Bearer ", 7) == 0) && !auth_gate(req->ip, now))
+			return HTTP_FORBIDDEN;
 	}
 	
 	
@@ -277,10 +354,6 @@ int auth_check( http_req *req)
 		if (!api_token_valid(req->authorization + 7)) {
 			SysLog(LOG_AUTH|SYS_LOG_NOTICE|LOGM_HTTPD, STR_authentication_failed " (%s)", NSTR(addr));
 			auth_failed(req->ip);
-			if (auth_table_full) {
-				cyg_thread_delay(200);
-				return HTTP_FORBIDDEN;
-			}
 			return HTTP_UNAUTHORIZED;
 		}
 		if (req->method != METHOD_GET ||
@@ -331,11 +404,6 @@ int auth_check( http_req *req)
 		SysLog(LOG_AUTH|SYS_LOG_NOTICE|LOGM_HTTPD, STR_authentication_failed " (%s)", NSTR(addr));
 #endif
 		auth_failed(req->ip);
-		if (auth_table_full) {
-			/* no per-address count is possible: slow every wrong guess down instead */
-			cyg_thread_delay(200);
-			return HTTP_FORBIDDEN;
-		}
 		if (auth_refused)
 			return HTTP_FORBIDDEN;	/* still refused: one check a second keeps guessing slow */
 		goto send_auth;
@@ -391,10 +459,10 @@ int auth_check( http_req *req)
 	
 	{
 		int s = auth_fail_slot(req->ip, 0);
-		if (s >= 0) {
-			auth_fail[s].fails = 0;
-			auth_fail[s].until = 0;	/* right password during a refusal: let in */
-		}
+		if (s >= 0)
+			memset(&auth_fail[s], 0, sizeof auth_fail[s]);	/* right password during a refusal: let in */
+		auth_trusted = req->ip;
+		auth_trusted_fails = 0;
 	}
 	userinfo[i].admin_addr = req->ip;
 	userinfo[i].logout_time = time(0)+idletime;

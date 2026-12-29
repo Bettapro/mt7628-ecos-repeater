@@ -256,6 +256,9 @@ void pf_reload(void) { applies++; }
 void sched_led_apply(void) { applies++; }
 void btn_reload(void) { applies++; }
 /* POOL_PARSE */
+static int backup_reads;
+static int CFG_backup_text(char *buf, int size) { backup_reads++; return snprintf(buf, size, "#PROFILE\nsecret\n"); }
+static int httpd_write(http_req *req, char *buf, int len) { (void)req; strncat(output, buf, len); return len; }
 /* IMPLEMENTATION */
 static int wifi_ui_restart(void) { return 0; }
 static int uplink_up=1;
@@ -1117,6 +1120,11 @@ int main(void) {
   assert(!strcmp(output, "{\"net\":1,\"hidden\":0,\"password\":\"a\\\"b\\\\c\\u003cd \xc3\xa8\",\"ssid\":\"\\\"q\\\\ \xe2\x98\x95\"}"));
   /* and no other answer of the page holds a network key */
   SECRETS(); CGI_wifi_state(&post); assert(!strstr(output, "net-key-"));
+  /* the backup holds every password: not without an admin password */
+  SECRETS(); backup_reads = 0; CGI_config_backup(&get); assert(backup_reads == 1 && !strcmp(output, "#PROFILE\nsecret\n"));
+  SECRETS(); cfg[CFG_SYS_ADMPASS][0] = 0; backup_reads = 0; CGI_config_backup(&get);
+  assert(!backup_reads && !strcmp(output, "ERROR: set an admin password before downloading the settings"));
+  puts("PASS: settings backup refused without an admin password");
   puts("PASS: password of one network (POST only, admin password required, index 1-7, no other secret, JSON escapes, no log)");
 #undef SECRETS
  }
