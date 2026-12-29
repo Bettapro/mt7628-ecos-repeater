@@ -33,7 +33,7 @@ GROUPS = (
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
-    'lan_conflict', 'nat_age', 'dhcp_lease',
+    'lan_conflict', 'nat_age', 'dhcp_lease', 'uplink_rejoin',
     'entropy', 'seed_save',
 )
 MAX_JOBS = 8
@@ -3092,6 +3092,17 @@ assert 'nat_speedup_done = 0;' in c_function(nat_src, 'void ip_natexpire()'), 'o
 assert 'nat->nat_unreplied = (nat->nat_p == IPPROTO_UDP);' in nat_src
 assert 'if(!nat->nat_unreplied)' in c_function(source_of('ipfilter/ip_fastnat.c'), 'void nat_check_fcache(nat_t *nat, tcphdr_t *tcp)')
 print('PASS: short DHCP lease without DNS, unanswered UDP sessions, one NAT table scan per period')
+
+# Clients of bridged networks joined before the uplink (init/uplink_rejoin.h): when they join again
+with tempfile.TemporaryDirectory() as temp:
+    binary = Path(temp) / 'uplink_rejoin_test'
+    run('uplink_rejoin', ['gcc', '-std=gnu99', '-Wall', '-DUPLINK_REJOIN_HOST_TEST', f'-I{router}/init', '-o', str(binary), str(repo / 'tools/uplink_rejoin_test.c')], check=True)
+    run('uplink_rejoin', [str(binary)], check=True)
+rejoin = c_function(source_of('init/lan_start.c'), 'void lan_rejoin_poll(void)')
+assert 'urj_due(&st, lan_uplink_connected(), now_s)' in rejoin and 'net_extra_bridge_base()' in rejoin
+assert rejoin.index('wifi_ui_is_busy()') < rejoin.index('st.phase = URJ_DONE;') < rejoin.index('wlan_drv_set(ifn, cmd)')
+assert 'lan_rejoin_poll();' in c_function(source_of('init/btn_func.c'), 'static void btn_thread(cyg_addrword_t arg)')
+print('PASS: clients of bridged networks join again once the uplink is up')
 
 # switches: each overridable, defaults = release behaviour (F1 on, diagnostics off, injector off)
 txd_h = drv_src('include/os/lvwr_txd_diag.h')

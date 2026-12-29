@@ -239,6 +239,9 @@ static void btn_board_init(void)
 /* Wi-Fi worker of the page busy (websrc/cgi/cgi_v2/cgi_api.c) */
 extern int wifi_ui_is_busy(void);
 
+/* init/lan_start.c */
+extern void lan_rejoin_poll(void);
+
 /* the settings changed (page): read again before the next sample */
 void btn_reload(void)
 {
@@ -342,7 +345,7 @@ static void btn_thread(cyg_addrword_t arg)
 	struct btn_entry e[BTN_ENTRIES];
 	struct btn_state st[BTN_ENTRIES], rst;
 	char v[CFG_STR_MAX_SZ + 1], what[16];	/* CFG_get_str copies without a limit */
-	int i, ev, act, paused = 1, polls = 0;
+	int i, ev, act, paused = 1, polls = 0, secs = 0;
 
 	(void)arg;
 	for (i = 0; i < BTN_ENTRIES; i++)
@@ -350,6 +353,11 @@ static void btn_thread(cyg_addrword_t arg)
 	memset(&rst, 0, sizeof rst);
 	for (;;) {
 		cyg_thread_delay(BTN_POLL_MS / 10);
+		/* this thread already sends driver commands: the uplink check shares it */
+		if (++secs >= 1000 / BTN_POLL_MS) {
+			secs = 0;
+			lan_rejoin_poll();
+		}
 		if (btn_testing) {
 			paused = 1;
 			continue;

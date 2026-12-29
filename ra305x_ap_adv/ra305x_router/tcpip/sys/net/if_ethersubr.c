@@ -594,6 +594,7 @@ fw_bridged_check(struct ifnet *ifp, struct mbuf **mp)
  * Packets are neither modified nor held.
  */
 #include <wifi_clients.h>
+#include <lvwr_snoop_ip.h>
 #define DHCP_SNOOP_MAX	64
 /* name source, in order of reliability: a source does not replace a better one */
 #define SNOOP_NAME_NETBIOS	1
@@ -602,6 +603,7 @@ fw_bridged_check(struct ifnet *ifp, struct mbuf **mp)
 static struct dhcp_snoop_entry {
 	unsigned char mac[6];
 	unsigned char name_src;	/* SNOOP_NAME_*, 0 if no name */
+	unsigned char requested;	/* ip only asked for in a DHCP request, not seen in use */
 	unsigned int ip;		/* network order, 0 if unknown */
 	char name[33];
 	unsigned int seen;	/* snoop_clock at the last update: the least recent is replaced */
@@ -659,14 +661,15 @@ snoop_set_name(struct dhcp_snoop_entry *e, const unsigned char *name, int nlen, 
 }
 
 static void
-dhcp_snoop_store(const unsigned char *mac, int create, unsigned int ip, int set_ip, const unsigned char *name, int nlen)
+dhcp_snoop_store(const unsigned char *mac, int create, unsigned int ip, int set_ip, int requested,
+	const unsigned char *name, int nlen)
 {
 	struct dhcp_snoop_entry *e = snoop_entry(mac, create);
 
 	if (e == NULL)
 		return;
 	if (set_ip)
-		e->ip = ip;
+		lvwr_snoop_ip_set(&e->ip, &e->requested, ip, requested);
 	snoop_set_name(e, name, nlen, SNOOP_NAME_DHCP);
 }
 
@@ -718,17 +721,17 @@ dhcp_snoop(int create, struct mbuf *m, int off0, int n)
 	}
 	switch (type) {
 	case 5:		/* ACK: address confirmed by the server */
-		dhcp_snoop_store(b + 28, create, yiaddr, yiaddr != 0, name, nlen);
+		dhcp_snoop_store(b + 28, create, yiaddr, yiaddr != 0, 0, name, nlen);
 		break;
 	case 3:		/* REQUEST: name and address in use or requested */
-		dhcp_snoop_store(b + 28, create, ciaddr ? ciaddr : req, (ciaddr | req) != 0, name, nlen);
+		dhcp_snoop_store(b + 28, create, ciaddr ? ciaddr : req, (ciaddr | req) != 0, !ciaddr, name, nlen);
 		break;
 	case 1:		/* DISCOVER: name only */
 	case 8:		/* INFORM */
-		dhcp_snoop_store(b + 28, create, ciaddr, ciaddr != 0, name, nlen);
+		dhcp_snoop_store(b + 28, create, ciaddr, ciaddr != 0, 0, name, nlen);
 		break;
 	case 7:		/* RELEASE: the address is no longer in use */
-		dhcp_snoop_store(b + 28, 0, 0, 1, NULL, 0);
+		dhcp_snoop_store(b + 28, 0, 0, 1, 0, NULL, 0);
 		break;
 	}
 }
@@ -814,6 +817,7 @@ mdns_snoop(const unsigned char *mac, const unsigned char *src_ip, struct mbuf *m
 		if (type == 1 && cls == 1 && rdlen == 4 && ttl != 0 && local && label[0] && !bcmp(b + off, src_ip, 4)) {
 			struct dhcp_snoop_entry *e = snoop_entry(mac, 1);
 			bcopy(src_ip, &e->ip, 4);
+			e->requested = 0;
 			snoop_set_name(e, (const unsigned char *)label, strlen(label), SNOOP_NAME_MDNS);
 			return;
 		}
@@ -851,6 +855,7 @@ nbns_snoop(const unsigned char *mac, const unsigned char *src_ip, struct mbuf *m
 	if (len > 0) {
 		struct dhcp_snoop_entry *e = snoop_entry(mac, 1);
 		bcopy(src_ip, &e->ip, 4);
+		e->requested = 0;
 		snoop_set_name(e, name, len, SNOOP_NAME_NETBIOS);
 	}
 }
@@ -945,6 +950,7 @@ arp_snoop(struct ifnet *ifp, struct ether_header *eh, struct mbuf *m)
 	cyg_scheduler_lock();
 	e = snoop_entry(a + 8, 1);
 	bcopy(a + 14, &e->ip, 4);
+	e->requested = 0;
 	cyg_scheduler_unlock();
 }
 
@@ -968,6 +974,24 @@ dhcp_snoop_lookup(const unsigned char *mac, unsigned int *ip, char *name, int na
 	}
 	cyg_scheduler_unlock();
 	return found;
+}
+
+/* address seen in use for a MAC (network order): one only asked for is left out. 0 if none */
+unsigned int
+dhcp_snoop_confirmed(const unsigned char *mac)
+{
+	unsigned int ip = 0;
+	int i;
+
+	cyg_scheduler_lock();
+	for (i = 0; i < DHCP_SNOOP_MAX; i++) {
+		if (!bcmp(dhcp_snoop_tab[i].mac, mac, 6)) {
+			ip = lvwr_snoop_ip_confirmed(dhcp_snoop_tab[i].ip, dhcp_snoop_tab[i].requested);
+			break;
+		}
+	}
+	cyg_scheduler_unlock();
+	return ip;
 }
 
 void
@@ -1319,20 +1343,6 @@ if(!strcmp(ifp->if_name,"mon"))
 #endif /* RALINK_LLTD_SUPPORT */
 
 #ifdef RALINK_1X_SUPPORT
-	case ETHERTYPE_PREAUTH:
-		if(ralink_1x_enable == 1)
-		{
-			schednetisr(NETISR_1X);
-			diag_printf("ether_type=0x%4x\n",ether_type);
-			inq = &dot1xintrq;
-			break;
-		}
-		else
-		{
-			m_freem(m);
-			return;
-		}
-		
 	case ETHERTYPE_EAPOL:
 		if(ralink_1x_enable == 1)
 		{
@@ -1346,6 +1356,11 @@ if(!strcmp(ifp->if_name,"mon"))
 			m_freem(m);
 			return;
 		}
+		/* a bridged frame carries the first interface here: the daemon needs raN */
+		m->m_pkthdr.rcvif = ifp;
+		schednetisr(NETISR_1X);
+		inq = &dot1xintrq;
+		break;
 #endif /* RALINK_1X_SUPPORT */
 
 #ifdef RALINK_ATE_SUPPORT

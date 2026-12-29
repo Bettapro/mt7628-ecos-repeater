@@ -29,6 +29,7 @@
 #include <net_extra.h>
 #include <wifi_acl.h>
 #include <wifi_clients.h>
+#include "uplink_rejoin.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,6 +148,8 @@ int lan_rescue_active(void)
 
 /* for the bridge (tcpip/sys/net/bridge.c, bdg_own_echo) */
 extern void *health_wifi_dev(void);
+/* 1 while the page applies the Wi-Fi settings (websrc/cgi/cgi_v2/cgi_api.c) */
+extern int wifi_ui_is_busy(void);
 
 /* 1 with the Wi-Fi uplink connected */
 int lan_uplink_connected(void)
@@ -750,6 +753,59 @@ int wlan_drv_set(const char *ifn, const char *cmd)
 		}
 	}
 	return -1;
+}
+
+/* 1 if an address was seen in use for the client: DHCP, ARP, mDNS or NetBIOS
+ * (tcpip/sys/net/if_ethersubr.c), otherwise the device's ARP table. A DHCP request with no
+ * answer does not count: clients ask for their old address before the uplink is there */
+static int lan_client_has_address(const unsigned char *mac)
+{
+	extern unsigned int dhcp_snoop_confirmed(const unsigned char *mac);
+	unsigned int arp_ip = 0;
+	char m[6];
+
+	if (urj_has_address(ntohl(dhcp_snoop_confirmed(mac))))
+		return 1;
+	memcpy(m, mac, 6);
+	netarp_get_one_by_mac(&arp_ip, m);
+	return urj_has_address(ntohl(arp_ip));
+}
+
+/* Called every second by the button thread (init/btn_func.c): at the first uplink connection
+ * after boot, the clients of the bridged networks still without an address join again */
+void lan_rejoin_poll(void)
+{
+	static struct urj_state st;
+	struct wifi_ui_client *c;
+	unsigned long now_s = (unsigned long)(cyg_current_time() / 100);
+	char ifn[8], cmd[40];
+	int i, n, count = 0;
+
+	/* the first seconds are left to the start of the Wi-Fi driver */
+	if (st.phase == URJ_DONE || now_s < 10 || !urj_due(&st, lan_uplink_connected(), now_s))
+		return;
+	/* the page is applying the Wi-Fi settings: asked again the next second */
+	if (wifi_ui_is_busy())
+		return;
+	c = malloc(sizeof(*c) * WIFI_UI_MAX_CLIENTS);
+	if (!c)
+		return;
+	st.phase = URJ_DONE;
+	/* in router modes the clients have the device's own DHCP */
+	n = net_extra_bridge_base() ? wifi_ui_get_clients(health_wifi_dev(), c, WIFI_UI_MAX_CLIENTS) : 0;
+	for (i = 0; i < n; i++) {
+		if (!urj_pick(!net_extra_routed(c[i].apidx + 1, 0, 0), c[i].connected, now_s - st.up_s, 0) ||
+		    lan_client_has_address(c[i].mac))
+			continue;
+		snprintf(ifn, sizeof(ifn), "ra%d", c[i].apidx);
+		snprintf(cmd, sizeof(cmd), "DisConnectSta=%02x:%02x:%02x:%02x:%02x:%02x",
+			c[i].mac[0], c[i].mac[1], c[i].mac[2], c[i].mac[3], c[i].mac[4], c[i].mac[5]);
+		if (!wlan_drv_set(ifn, cmd))
+			count++;
+	}
+	free(c);
+	if (count)
+		diag_printf("Wi-Fi uplink connected: %d clients without an address disconnected to join again\n", count);
 }
 
 /*
