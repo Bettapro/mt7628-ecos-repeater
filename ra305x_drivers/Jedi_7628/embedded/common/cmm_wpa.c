@@ -948,7 +948,9 @@ VOID WPAStart4WayHS(
 	/* Randomly generate ANonce, once for each handshake. With the port open (new pairwise key)
 	 * every message 1 starts one: only its own counter is accepted */
 	repeat = lvwr_wpa_hs_msg1(&lvwr_hs[pEntry->wcid],
-				(pEntry->ReTryCounter != PEER_MSG1_RETRY_TIMER_CTR) && (pEntry->WpaState == AS_PTKSTART) &&
+				((pEntry->ReTryCounter != PEER_MSG1_RETRY_TIMER_CTR) ||
+				 (pEntry->EnqueueEapolStartTimerRunning == LVWR_EAPOL_START_AGAIN)) &&
+				(pEntry->WpaState == AS_PTKSTART) &&
 				(pAd->MacTab.tr_entry[pEntry->wcid].PortSecured != WPA_802_1X_PORT_SECURED));
 	if (!repeat)
 		GenRandom(pAd, (UCHAR *)pBssid, pEntry->ANonce);
@@ -2240,12 +2242,25 @@ VOID EnqueueStartForPSKExec(
 {
 	MAC_TABLE_ENTRY     *pEntry = (PMAC_TABLE_ENTRY) FunctionContext;
 
-	if ((pEntry) && IS_ENTRY_CLIENT(pEntry) && (pEntry->WpaState < AS_PTKSTART))
+	/* message 1 again after a repeated association: same handshake, no retry consumed, and the
+	 * retry timer restarts from here with the interval it had */
+	if ((pEntry) && IS_ENTRY_CLIENT(pEntry) && (pEntry->WpaState == AS_PTKSTART) &&
+		(pEntry->EnqueueEapolStartTimerRunning == LVWR_EAPOL_START_AGAIN))
+	{
+		PRTMP_ADAPTER pAd = (PRTMP_ADAPTER)pEntry->pAd;
+
+		if (pAd->MacTab.tr_entry[pEntry->wcid].PortSecured != WPA_802_1X_PORT_SECURED)
+			WPAStart4WayHS(pAd, pEntry,
+				(pEntry->ReTryCounter >= PEER_MSG1_RETRY_TIMER_CTR + 3) ?
+				PEER_MSG3_RETRY_EXEC_INTV : PEER_MSG1_RETRY_EXEC_INTV);
+	}
+	else if ((pEntry) && IS_ENTRY_CLIENT(pEntry) && (pEntry->WpaState < AS_PTKSTART))
 	{
 		PRTMP_ADAPTER pAd = (PRTMP_ADAPTER)pEntry->pAd;
 
 		switch (pEntry->EnqueueEapolStartTimerRunning)
 		{
+			case LVWR_EAPOL_START_AGAIN:	/* the handshake was restarted meanwhile */
 			case EAPOL_START_PSK:
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Enqueue EAPoL-Start-PSK for sta(%02x:%02x:%02x:%02x:%02x:%02x) \n", PRINT_MAC(pEntry->Addr)));
 

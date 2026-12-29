@@ -359,7 +359,8 @@ static VOID APPeerAuthReqAtIdleAction(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 	pEntry = MacTableLookup(pAd, auth_info.addr2);
 	if (pEntry && IS_ENTRY_CLIENT(pEntry))
 	{
-	
+		/* the client starts over: its next association request is a new one */
+		lvwr_assoc_dup_forget(&pEntry->AssocDup);
 		if (!RTMPEqualMemory(auth_info.addr1, pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.bssid, MAC_ADDR_LEN))
 		{					
 			MacTableDeleteEntry(pAd, pEntry->wcid, pEntry->Addr);
@@ -562,6 +563,7 @@ static VOID APPeerAuthConfirmAction(
 			}
 
 			ASSERT(pEntry->Aid == Elem->Wcid);
+			lvwr_assoc_dup_forget(&pEntry->AssocDup);
 
 #ifdef DOT11_N_SUPPORT
 			BASessionTearDownALL(pAd, pEntry->wcid);

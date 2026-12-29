@@ -33,7 +33,7 @@ GROUPS = (
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
-    'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'uplink_rejoin',
+    'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'assoc_dup', 'uplink_rejoin',
     'entropy', 'seed_save', 'dot1x',
 )
 MAX_JOBS = 8
@@ -3136,6 +3136,67 @@ with tempfile.TemporaryDirectory(prefix='tomada-wpa-hs-') as temp:
                    '-I', str(repo / 'ra305x_drivers/Jedi_7628/embedded/include'),
                    '-o', str(binary), str(repo / 'tools/wpa_hs_test.c')], check=True)
     run('wpa_hs', [str(binary)], check=True)
+
+# repeated (re)association requests (include/os/lvwr_assoc_dup.h)
+with tempfile.TemporaryDirectory(prefix='tomada-assoc-dup-') as temp:
+    binary = Path(temp) / 'assoc_dup_test'
+    run('assoc_dup', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-fsanitize=address,undefined',
+                      '-I', str(repo / 'ra305x_drivers/Jedi_7628/embedded/include'),
+                      '-o', str(binary), str(repo / 'tools/assoc_dup_test.c')], check=True)
+    run('assoc_dup', [str(binary)], check=True)
+dup_assoc = drv_src('ap/ap_assoc.c')
+# the function has braces in the first column: cut at the next one
+dup_req = cut_between(dup_assoc, 'VOID ap_cmm_peer_assoc_req_action(', '\nVOID APPeerAssocReqAction(RTMP_ADAPTER', 'association request')
+# the decision comes before every change of state, and a copy leaves without any
+dup_at = dup_req.index('lvwr_assoc_dup_check(')
+for change in ('pEntry->GTKState = ', 'AsicRemovePairwiseKeyEntry(', 'tr_entry->ps_state = ',
+               'pEntry->RateLen = ', 'RTMPSetSupportMCS(', 'APBuildAssociation(', 'MiniportMMRequest('):
+    assert dup_at < dup_req.index(change), change
+assert 'if (Verdict == LVWR_ASSOC_DUP)\n\t\tgoto LabelOK;' in dup_req
+# the driver guards that the host test sets by hand, compared without the layout
+def squeezed(text):
+    return ' '.join(text.split())
+
+dup_joined = squeezed(c_function(dup_assoc, 'static int lvwr_assoc_joined('))
+for guard in ('if (!IS_ENTRY_CLIENT(pEntry) || (pEntry->Sst != SST_ASSOC) || (ie_list->RSNIE_Len == 0)) return 0;',
+              'if ((pEntry->AuthMode != Ndis802_11AuthModeWPAPSK) && (pEntry->AuthMode != Ndis802_11AuthModeWPA2PSK)) return 0;',
+              'if (wdev->IEEE8021X) return 0;',
+              'if (pEntry->bWscCapable || ie_list->bWscCapable) return 0;',
+              'return MAC_ADDR_EQUAL(pHdr->Addr1, wdev->bssid); }'):
+    assert guard in dup_joined, guard
+assert ('lvwr_assoc_joined(pEntry, wdev, pHdr, ie_list), '
+        '(tr_entry->PortSecured != WPA_802_1X_PORT_SECURED) && '
+        '(pEntry->WpaState >= AS_INITPSK) && '
+        '(pEntry->WpaState <= AS_PTKSTART));') in squeezed(dup_req), 'waiting for message 2'
+# a repeated response leaves the WPS state of the full request
+assert 'if (Verdict == LVWR_ASSOC_FULL) { /* since sta has been left' in squeezed(dup_req)
+assert 'if((Verdict == LVWR_ASSOC_FULL) && pEntry->Aid != 0 &&' in dup_req
+assert dup_req.index('lvwr_assoc_msg1_again(pEntry, Verdict);\n\t\tgoto LabelOK;') \
+    < dup_req.index('lvwr_assoc_dup_full(') < dup_req.index('IAPP_L2_Update_Frame_Send(')
+# every Authentication forgets the request; a reused entry is zeroed with the whole structure
+dup_auth = drv_src('ap/ap_auth.c')
+for name in ('static VOID APPeerAuthReqAtIdleAction(', 'static VOID APPeerAuthConfirmAction('):
+    assert 'lvwr_assoc_dup_forget(&pEntry->AssocDup);' in c_function(dup_auth, name), name
+dup_reset = c_function(drv_src('mgmt/mgmt_entrytb.c'), 'static INT mac_entry_reset(')
+assert 'NdisZeroMemory(pEntry, sizeof(MAC_TABLE_ENTRY));' in dup_reset
+# message 1 after a repeated response: same handshake, the retry counter is not touched
+dup_wpa = drv_src('common/cmm_wpa.c')
+dup_exec = c_function(dup_wpa, 'VOID EnqueueStartForPSKExec(')
+assert 'ReTryCounter++' not in dup_exec and 'ReTryCounter =' not in dup_exec
+assert ('if ((pEntry) && IS_ENTRY_CLIENT(pEntry) && (pEntry->WpaState == AS_PTKSTART) && '
+        '(pEntry->EnqueueEapolStartTimerRunning == LVWR_EAPOL_START_AGAIN)) { '
+        'PRTMP_ADAPTER pAd = (PRTMP_ADAPTER)pEntry->pAd; '
+        'if (pAd->MacTab.tr_entry[pEntry->wcid].PortSecured != WPA_802_1X_PORT_SECURED) '
+        'WPAStart4WayHS(pAd, pEntry, (pEntry->ReTryCounter >= PEER_MSG1_RETRY_TIMER_CTR + 3) ? '
+        'PEER_MSG3_RETRY_EXEC_INTV : PEER_MSG1_RETRY_EXEC_INTV); } '
+        'else if ((pEntry) && IS_ENTRY_CLIENT(pEntry) && (pEntry->WpaState < AS_PTKSTART))') in squeezed(dup_exec), 'message 1 again'
+# the handshake restarted meanwhile: the pending repetition starts it
+assert re.search(r'case LVWR_EAPOL_START_AGAIN:[^\n]*\n\s*case EAPOL_START_PSK:', dup_exec)
+assert '(pEntry->EnqueueEapolStartTimerRunning == LVWR_EAPOL_START_AGAIN)) &&' in c_function(dup_wpa, 'VOID WPAStart4WayHS(')
+dup_values = re.findall(r'#define EAPOL_START_\w+\s+(\d+)', drv_src('include/wpa_cmm.h'))
+dup_again = re.search(r'#define LVWR_EAPOL_START_AGAIN\s+(\d+)', drv_src('include/os/lvwr_assoc_dup.h')).group(1)
+assert dup_values and dup_again not in dup_values
+print('PASS: repeated association requests do not restart a running handshake')
 
 # switches: each overridable, defaults = release behaviour (F1 on, diagnostics off, injector off)
 txd_h = drv_src('include/os/lvwr_txd_diag.h')

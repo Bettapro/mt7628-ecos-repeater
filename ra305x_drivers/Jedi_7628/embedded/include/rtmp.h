@@ -84,6 +84,7 @@ typedef struct _RTMP_CHIP_CAP RTMP_CHIP_CAP;
 #include "os/lvwr_rept_retry.h"
 #endif
 #include "os/lvwr_swq.h"
+#include "os/lvwr_assoc_dup.h"
 
 
 #ifdef CONFIG_ANDES_SUPPORT
@@ -2453,6 +2454,7 @@ typedef struct _MAC_TABLE_ENTRY {
 	/* WPA/WPA2 4-way database */
 	UCHAR EnqueueEapolStartTimerRunning;	/* Enqueue EAPoL-Start for triggering EAP SM */
 	RALINK_TIMER_STRUCT EnqueueStartForPSKTimer;	/* A timer which enqueue EAPoL-Start for triggering PSK SM */
+	struct lvwr_assoc_dup AssocDup;	/* (re)association request accepted from this client */
 
 
 	/* record which entry revoke MIC Failure , if it leaves the BSS itself, AP won't update aMICFailTime MIB */

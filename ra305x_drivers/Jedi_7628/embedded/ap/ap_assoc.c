@@ -934,6 +934,43 @@ BOOLEAN PeerAssocReqCmmSanity(
 }
 
 
+/* a repeated request can only be told apart for a client of a pre-shared key network */
+static int lvwr_assoc_joined(MAC_TABLE_ENTRY *pEntry, struct wifi_dev *wdev,
+	PHEADER_802_11 pHdr, IE_LISTS *ie_list)
+{
+	if (!IS_ENTRY_CLIENT(pEntry) || (pEntry->Sst != SST_ASSOC) || (ie_list->RSNIE_Len == 0))
+		return 0;
+
+	if ((pEntry->AuthMode != Ndis802_11AuthModeWPAPSK) &&
+		(pEntry->AuthMode != Ndis802_11AuthModeWPA2PSK))
+		return 0;
+
+#ifdef DOT1X_SUPPORT
+	if (wdev->IEEE8021X)
+		return 0;
+#endif /* DOT1X_SUPPORT */
+#ifdef WSC_AP_SUPPORT
+	if (pEntry->bWscCapable || ie_list->bWscCapable)
+		return 0;
+#endif /* WSC_AP_SUPPORT */
+
+	return MAC_ADDR_EQUAL(pHdr->Addr1, wdev->bssid);
+}
+
+
+/* message 1 sent before the last response may have been ignored: repeat it shortly after. The
+ * expiry of this timer is not one of the retries, which end with a deauthentication */
+static VOID lvwr_assoc_msg1_again(MAC_TABLE_ENTRY *pEntry, int verdict)
+{
+	if (!lvwr_assoc_msg1_arm(verdict, pEntry->WpaState == AS_PTKSTART,
+			pEntry->EnqueueEapolStartTimerRunning == LVWR_EAPOL_START_AGAIN))
+		return;
+
+	pEntry->EnqueueEapolStartTimerRunning = LVWR_EAPOL_START_AGAIN;
+	RTMPModTimer(&pEntry->EnqueueStartForPSKTimer, LVWR_ASSOC_MSG1_DELAY);
+}
+
+
 VOID ap_cmm_peer_assoc_req_action(
     IN PRTMP_ADAPTER pAd,
     IN MLME_QUEUE_ELEM *Elem,
@@ -956,6 +993,10 @@ VOID ap_cmm_peer_assoc_req_action(
 	UCHAR i;
 	MAC_TABLE_ENTRY *pEntry;
 	STA_TR_ENTRY *tr_entry;
+	PHEADER_802_11 pHdr;
+	ULONG Now;
+	USHORT SeqCtl;
+	int Verdict;
 #ifdef DBG
 	UCHAR *sAssoc = isReassoc ? (PUCHAR)"ReASSOC" : (PUCHAR)"ASSOC";
 #endif /* DBG */
@@ -1028,9 +1069,23 @@ VOID ap_cmm_peer_assoc_req_action(
 		}
 	}
     
+	/* before any change of state: a repeated request must not restart a running handshake */
+	pHdr = (PHEADER_802_11)Elem->Msg;
+	SeqCtl = (pHdr->Sequence << 4) | pHdr->Frag;
+	NdisGetSystemUpTime(&Now);
+	Verdict = lvwr_assoc_dup_check(&pEntry->AssocDup, Now, OS_HZ, pHdr->FC.Retry, SeqCtl,
+				pHdr->FC.SubType, Elem->Msg + LENGTH_802_11, Elem->MsgLen - LENGTH_802_11,
+				lvwr_assoc_joined(pEntry, wdev, pHdr, ie_list),
+				(tr_entry->PortSecured != WPA_802_1X_PORT_SECURED) &&
+				(pEntry->WpaState >= AS_INITPSK) &&
+				(pEntry->WpaState <= AS_PTKSTART));
+	if (Verdict == LVWR_ASSOC_DUP)
+		goto LabelOK;
+	if (Verdict == LVWR_ASSOC_FULL)
+		lvwr_assoc_dup_forget(&pEntry->AssocDup);
     
 	/* clear the previous Pairwise key table */
-    if(pEntry->Aid != 0 &&
+    if((Verdict == LVWR_ASSOC_FULL) && pEntry->Aid != 0 &&
 	(pEntry->WepStatus >= Ndis802_11TKIPEnable 
 #ifdef DOT1X_SUPPORT
 	|| wdev->IEEE8021X
@@ -1061,40 +1116,46 @@ VOID ap_cmm_peer_assoc_req_action(
     }
 
 #ifdef MT_PS
-	tr_entry->ps_state = APPS_RETRIEVE_IDLE;
-	tr_entry->ps_drop_cnt = 0;
-	tr_entry->ps_retr_fail_cnt = 0;
-	tr_entry->ps_to_cnt = 0;
-	tr_entry->ps_cr_since = 0;
-	tr_entry->ps_stuck_since = 0;
+	if (Verdict == LVWR_ASSOC_FULL)
+	{
+		tr_entry->ps_state = APPS_RETRIEVE_IDLE;
+		tr_entry->ps_drop_cnt = 0;
+		tr_entry->ps_retr_fail_cnt = 0;
+		tr_entry->ps_to_cnt = 0;
+		tr_entry->ps_cr_since = 0;
+		tr_entry->ps_stuck_since = 0;
+	}
 #endif /* MT_PS */
 
 #ifdef WSC_AP_SUPPORT
-    /* since sta has been left, ap should receive EapolStart and EapRspId again. */
-	pEntry->Receive_EapolStart_EapRspId = 0;
-	pEntry->bWscCapable = ie_list->bWscCapable;
-#ifdef WSC_V2_SUPPORT
-	if ((wsc_ctrl->WscV2Info.bEnableWpsV2) &&
-		(wsc_ctrl->WscV2Info.bWpsEnable == FALSE))
-		;
-	else
-#endif /* WSC_V2_SUPPORT */
+	if (Verdict == LVWR_ASSOC_FULL)
 	{
-	    if (pEntry->func_tb_idx < pAd->ApCfg.BssidNum)
-	    {
-	        if (MAC_ADDR_EQUAL(pEntry->Addr, wsc_ctrl->EntryAddr))
-	        {
-	            BOOLEAN Cancelled;
-	            RTMPZeroMemory(wsc_ctrl->EntryAddr, MAC_ADDR_LEN);
-	            RTMPCancelTimer(&wsc_ctrl->EapolTimer, &Cancelled);
-	            wsc_ctrl->EapolTimerRunning = FALSE;
-	        }
-	    }
+	    /* since sta has been left, ap should receive EapolStart and EapRspId again. */
+		pEntry->Receive_EapolStart_EapRspId = 0;
+		pEntry->bWscCapable = ie_list->bWscCapable;
+#ifdef WSC_V2_SUPPORT
+		if ((wsc_ctrl->WscV2Info.bEnableWpsV2) &&
+			(wsc_ctrl->WscV2Info.bWpsEnable == FALSE))
+			;
+		else
+#endif /* WSC_V2_SUPPORT */
+		{
+		    if (pEntry->func_tb_idx < pAd->ApCfg.BssidNum)
+		    {
+		        if (MAC_ADDR_EQUAL(pEntry->Addr, wsc_ctrl->EntryAddr))
+		        {
+		            BOOLEAN Cancelled;
+		            RTMPZeroMemory(wsc_ctrl->EntryAddr, MAC_ADDR_LEN);
+		            RTMPCancelTimer(&wsc_ctrl->EapolTimer, &Cancelled);
+		            wsc_ctrl->EapolTimerRunning = FALSE;
+		        }
+		    }
 			
-	    if ((ie_list->RSNIE_Len == 0) &&
-		 (wdev->AuthMode >= Ndis802_11AuthModeWPA) &&
-		 (wsc_ctrl->WscConfMode != WSC_DISABLE))
-	        pEntry->bWscCapable = TRUE;
+		    if ((ie_list->RSNIE_Len == 0) &&
+			 (wdev->AuthMode >= Ndis802_11AuthModeWPA) &&
+			 (wsc_ctrl->WscConfMode != WSC_DISABLE))
+		        pEntry->bWscCapable = TRUE;
+		}
 	}
 #endif /* WSC_AP_SUPPORT */
 
@@ -1131,21 +1192,35 @@ VOID ap_cmm_peer_assoc_req_action(
 		Assign RateLen here or we will select wrong rate table in
 		APBuildAssociation() when 11N compile option is disabled.
 	*/
-	pEntry->RateLen = ie_list->SupportedRatesLen;
+	if (Verdict != LVWR_ASSOC_FULL)
+	{
+		/* the entry is already set up from this very request: only rebuild the response */
+		StatusCode = MLME_SUCCESS;
+		Aid = pEntry->Aid;
+#ifdef DOT11_N_SUPPORT
+		/* as in update_associated_mac_entry() */
+		if (pAd->CommonCfg.HT_DisallowTKIP && IS_INVALID_HT_SECURITY(pEntry->WepStatus))
+			ie_list->ht_cap_len = 0;
+#endif /* DOT11_N_SUPPORT */
+	}
+	else
+	{
+		pEntry->RateLen = ie_list->SupportedRatesLen;
 
 
-	RTMPSetSupportMCS(pAd,
-					OPMODE_AP,
-					pEntry,
-					ie_list->SupportedRates,
-					ie_list->SupportedRatesLen,
-					NULL,
-					0,
-					&ie_list->HTCapability,
-					ie_list->ht_cap_len);
+		RTMPSetSupportMCS(pAd,
+						OPMODE_AP,
+						pEntry,
+						ie_list->SupportedRates,
+						ie_list->SupportedRatesLen,
+						NULL,
+						0,
+						&ie_list->HTCapability,
+						ie_list->ht_cap_len);
 
-	/* 2. qualify this STA's auth_asoc status in the MAC table, decide StatusCode */
-	StatusCode = APBuildAssociation(pAd, pEntry, ie_list, MaxSupportedRate, &Aid);
+		/* 2. qualify this STA's auth_asoc status in the MAC table, decide StatusCode */
+		StatusCode = APBuildAssociation(pAd, pEntry, ie_list, MaxSupportedRate, &Aid);
+	}
 
 
 
@@ -1570,10 +1645,22 @@ VOID ap_cmm_peer_assoc_req_action(
 	MiniportMMRequest(pAd, 0, pOutBuffer, FrameLen);
 	MlmeFreeMemory(pAd, (PVOID) pOutBuffer);
 
+	if (Verdict != LVWR_ASSOC_FULL)
+	{
+		if (Verdict == LVWR_ASSOC_AGAIN)
+			lvwr_assoc_dup_again(&pEntry->AssocDup, Now, SeqCtl);
+		else
+			lvwr_assoc_dup_resent(&pEntry->AssocDup, Now);
+		lvwr_assoc_msg1_again(pEntry, Verdict);
+		goto LabelOK;
+	}
 
 	/* set up BA session */
 	if (StatusCode == MLME_SUCCESS)
 	{
+		lvwr_assoc_dup_full(&pEntry->AssocDup, Now, SeqCtl, pHdr->FC.SubType,
+				Elem->Msg + LENGTH_802_11, Elem->MsgLen - LENGTH_802_11);
+
 		pEntry->PsMode = PWR_ACTIVE;
 		// TODO: shiang-usw, we need to rmove upper setting and migrate to tr_entry->PsMode
 		pAd->MacTab.tr_entry[pEntry->wcid].PsMode = PWR_ACTIVE;
