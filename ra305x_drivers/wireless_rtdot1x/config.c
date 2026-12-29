@@ -33,6 +33,23 @@
 //    into upper nibble and 2nd ascii byte of pair into lower nibble.
 //
 
+/* the key from the driver is not terminated when it fills its field */
+static int
+dot1x_set_secret(struct hostapd_radius_server *serv, const u8 *key, size_t len)
+{
+	if (len > sizeof(((RADIUS_SRV_INFO *) 0)->radius_key))
+		len = sizeof(((RADIUS_SRV_INFO *) 0)->radius_key);
+	free(serv->shared_secret);
+	serv->shared_secret_len = 0;
+	serv->shared_secret = (u8 *) malloc(len + 1);
+	if (serv->shared_secret == NULL)
+		return -1;
+	memcpy(serv->shared_secret, key, len);
+	serv->shared_secret[len] = 0;
+	serv->shared_secret_len = len;
+	return 0;
+}
+
 static int
 Config_read_radius_addr(struct hostapd_radius_server **server,
                 int *num_server, unsigned int addr, int def_port,
@@ -161,10 +178,9 @@ BOOLEAN Query_config_from_driver(int ioctl_sock, char *prefix_name, struct rtapd
 				if (pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key_len > 0)
 				{
 					radius_key_count++;
-					conf->mbss_auth_server[i]->shared_secret = (u8 *)strdup((const char *)pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key);            
-	    	        conf->mbss_auth_server[i]->shared_secret_len = pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key_len;
-					DBGPRINT(RT_DEBUG_TRACE,"(no.%d) Radius key: '%s', key_len: %d for %s%d \n", 
-						conf->mbss_num_auth_servers[i], conf->mbss_auth_server[i]->shared_secret, conf->mbss_auth_server[i]->shared_secret_len, prefix_name, i);	
+					if (dot1x_set_secret(conf->mbss_auth_server[i], pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key,
+						pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key_len))
+						radius_key_count--;
 				}
 				else
 					DBGPRINT(RT_DEBUG_ERROR, "(no.%d) Radius key is invalid for %s%d\n", conf->mbss_num_auth_servers[i], prefix_name, i);
@@ -201,10 +217,9 @@ BOOLEAN Query_config_from_driver(int ioctl_sock, char *prefix_name, struct rtapd
 				if (pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key_len > 0)
 				{
 					radius_key_count++;
-					conf->auth_server->shared_secret = (u8 *)strdup((const char *)pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key);            
-		        	conf->auth_server->shared_secret_len = pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key_len;
-					DBGPRINT(RT_DEBUG_TRACE,"(no.%d) Radius key: '%s', key_len: %d \n", conf->num_auth_servers, 
-					conf->auth_server->shared_secret, conf->auth_server->shared_secret_len);	
+					if (dot1x_set_secret(conf->auth_server, pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key,
+						pDot1xCmmConf->Dot1xBssInfo[i].radius_srv_info[idx].radius_key_len))
+						radius_key_count--;
 				} 
 				else
 					DBGPRINT(RT_DEBUG_ERROR, "(no.%d) Radius key is invalid\n", conf->num_auth_servers);
@@ -303,15 +318,19 @@ BOOLEAN Query_config_from_driver(int ioctl_sock, char *prefix_name, struct rtapd
 		/* NAS Identifier */
 		if (pDot1xCmmConf->Dot1xBssInfo[i].nasId_len > 0)
 		{
-			memcpy(conf->nasId[i], pDot1xCmmConf->Dot1xBssInfo[i].nasId, pDot1xCmmConf->Dot1xBssInfo[i].nasId_len);
-			conf->nasId_len[i] = pDot1xCmmConf->Dot1xBssInfo[i].nasId_len;		
+			int nas_len = pDot1xCmmConf->Dot1xBssInfo[i].nasId_len;
+
+			if (nas_len > sizeof(conf->nasId[i]))
+				nas_len = sizeof(conf->nasId[i]);
+			memcpy(conf->nasId[i], pDot1xCmmConf->Dot1xBssInfo[i].nasId, nas_len);
+			conf->nasId_len[i] = nas_len;
 		}
-		DBGPRINT(RT_DEBUG_TRACE, "NAS-Identifier: %s and len=%d for %s%d \n", 
-									conf->nasId[i], conf->nasId_len[i], prefix_name, i);
+		DBGPRINT(RT_DEBUG_TRACE, "NAS-Identifier: len=%d for %s%d \n", 
+									conf->nasId_len[i], prefix_name, i);
 		
 
 		// EAPifname
-		if (pDot1xCmmConf->EAPifname_len[i] > 0)
+		if (pDot1xCmmConf->EAPifname_len[i] > 0 && pDot1xCmmConf->EAPifname_len[i] < IFNAMSIZ)
 		{
 			memset(conf->eap_if_name[num_eap_if], 0, IFNAMSIZ);	
 			memcpy(conf->eap_if_name[num_eap_if], pDot1xCmmConf->EAPifname[i], pDot1xCmmConf->EAPifname_len[i]);	 
@@ -321,7 +340,7 @@ BOOLEAN Query_config_from_driver(int ioctl_sock, char *prefix_name, struct rtapd
 		}
 
 		// PreAuthifname
-		if (pDot1xCmmConf->PreAuthifname_len[i] > 0)
+		if (pDot1xCmmConf->PreAuthifname_len[i] > 0 && pDot1xCmmConf->PreAuthifname_len[i] < IFNAMSIZ)
 		{
 			memset(conf->preauth_if_name[num_preauth_if], 0, IFNAMSIZ);	
 			memcpy(conf->preauth_if_name[num_preauth_if], pDot1xCmmConf->PreAuthifname[i], pDot1xCmmConf->PreAuthifname_len[i]);	 

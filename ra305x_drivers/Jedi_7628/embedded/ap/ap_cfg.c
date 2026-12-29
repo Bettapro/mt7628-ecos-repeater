@@ -6784,7 +6784,16 @@ VOID RTMPIoctlAddWPAKey(
 				INT	k_offset = 0;
 
 
-				NdisMoveMemory(pAd->ApCfg.MBSSID[apidx].PMK, pKey->KeyMaterial + k_offset, 32);
+				/* WPA2: a key for each client, so that another login does not replace it */
+				if (pEntry->AuthMode == Ndis802_11AuthModeWPA2)
+				{
+					NdisMoveMemory(pEntry->PMK, pKey->KeyMaterial + k_offset, 32);
+					pEntry->PmkValid = TRUE;
+					/* newer than a cached key of an earlier login */
+					pEntry->PMKID_CacheIdx = ENTRY_NOT_FOUND;
+				}
+				else
+					NdisMoveMemory(pAd->ApCfg.MBSSID[apidx].PMK, pKey->KeyMaterial + k_offset, 32);
 	        MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("RTMPIoctlAddWPAKey-IF(ra%d) : Add PMK=(hidden, len=%d)\n", apidx, LEN_PMK));
 			}
 		}
@@ -11253,14 +11262,13 @@ INT	ApCfg_Set_AuthMode_Proc(
 		wdev->AuthMode = Ndis802_11AuthModeWPA2PSK;
 	else if ((strcmp(arg, "WPAPSKWPA2PSK") == 0) || (strcmp(arg, "wpapskwpa2psk") == 0))
 		wdev->AuthMode = Ndis802_11AuthModeWPA1PSKWPA2PSK;
-#ifdef DOT1X_SUPPORT
+	/* parsed also without DOT1X_SUPPORT: a saved Enterprise mode must never fall back to open */
 	else if ((strcmp(arg, "WPA") == 0) || (strcmp(arg, "wpa") == 0))
 		wdev->AuthMode = Ndis802_11AuthModeWPA;
 	else if ((strcmp(arg, "WPA2") == 0) || (strcmp(arg, "wpa2") == 0))
 		wdev->AuthMode = Ndis802_11AuthModeWPA2;
 	else if ((strcmp(arg, "WPA1WPA2") == 0) || (strcmp(arg, "wpa1wpa2") == 0))
 		wdev->AuthMode = Ndis802_11AuthModeWPA1WPA2;
-#endif /* DOT1X_SUPPORT */
 	else
 		wdev->AuthMode = Ndis802_11AuthModeOpen;
 

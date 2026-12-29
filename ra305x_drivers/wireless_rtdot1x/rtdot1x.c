@@ -50,6 +50,7 @@
 #include "sta_info.h"
 #include "radius_client.h"
 #include "dot1xconfig.h"
+#include "lvwr_dot1x.h"
 
 //#define RT2860AP_SYSTEM_PATH   "/etc/Wireless/RT2860AP/RT2860AP.dat"
 
@@ -68,8 +69,6 @@ extern int rt28xx_ap_ioctl(
 	int			cmd, 
 	caddr_t		pData);
 
-unsigned char* Ecos_MemPool_Alloc (unsigned long Length,int Type);
-
 struct hapd_interfaces {
 	int count;
 	rtapd **rtapd;
@@ -80,7 +79,7 @@ u32    RTDebugLevel = RT_DEBUG_ERROR;
 
 #ifdef __ECOS
 static Boolean Dot_Running=FALSE;
-u32    DOT1X_RTDebugLevel = RT_DEBUG_TRACE;
+u32    DOT1X_RTDebugLevel = RT_DEBUG_ERROR;
 #define STACK_SIZE 8192*2
 //(CYGNUM_HAL_STACK_SIZE_MINIMUM)
 
@@ -94,53 +93,34 @@ cyg_handle_t dot1x_thread;
 cyg_thread dot1x_thread_struct;
 
 struct hapd_interfaces interfaces;
+
+/* one bit per raN: networks with 802.1X security, and among them those with a RADIUS
+   server while the daemon is serving (0 otherwise). Frames of other origin are dropped. */
+static unsigned char	dot1x_ent_mask;
+unsigned char	dot1x_bss_mask;
 #endif
+#ifdef __ECOS
 /*
-	========================================================================
-	
-	Routine Description:
-		Compare two memory block
-
-	Arguments:
-		Adapter						Pointer to our adapter
-
-	Return Value:
-		0:			memory is equal
-		1:			pSrc1 memory is larger
-		2:			pSrc2 memory is larger
-
-	Note:
-		
-	========================================================================
+	Network thread. Every access to the daemon state belongs to the daemon
+	thread, so the frames stay in dot1xintrq until Dot1x_poll() takes them.
+	Frames are dropped here while nobody serves them.
 */
- void dot1xintr()
- {
-            //diag_printf("dot1xintr\n");
-            register struct mbuf *m;
-            struct ifnet *ifp;
-            int s;
-            unsigned char *packet;
-            int len;
-        
-            while (dot1xintrq.ifq_head) {
-                s = splimp();
-                IF_DEQUEUE(&dot1xintrq, m);
-                splx(s);
-                if (m == 0 || (m->m_flags & M_PKTHDR) == 0)
-                    panic("dot1xintr");
-        
-                packet = m->m_data-14;//br may change something like ATE
-                len = m->m_len+14;
-        	DBGPRINT(RT_DEBUG_WARN, "%s :Receive  SA  (%02x:%02x:%02x:%02x:%02x:%02x)\n",__FUNCTION__,MAC2STR(packet));//PRINTF SA
-		DBGPRINT(RT_DEBUG_WARN, "%s :Receive  DA (%02x:%02x:%02x:%02x:%02x:%02x)\n",__FUNCTION__,MAC2STR(packet+6));//PRINTF DA
-                //hex_dump("dot1xintr  ===",packet,len);
-        
-                ifp = m->m_pkthdr.rcvif;
-                Dot1xNetReceive(ifp, packet, len);
-        
-                m_freem(m);
-            }
- }
+static void dot1xintr(void)
+{
+	struct mbuf *m;
+	int s;
+
+	while (!dot1x_bss_mask || lvwr_1x_queue_over(dot1xintrq.ifq_len))
+	{
+		s = splimp();
+		IF_DEQUEUE(&dot1xintrq, m);
+		splx(s);
+		if (m == NULL)
+			break;
+		m_freem(m);
+	}
+}
+#endif
 #ifdef LINUX
 u16	RTMPCompareMemory(void *pSrc1,void *pSrc2, u16 Length)
 {
@@ -164,28 +144,6 @@ u16	RTMPCompareMemory(void *pSrc1,void *pSrc2, u16 Length)
 }
 #endif //LINUX
 
-#ifdef __ECOS
-u16	DOT1X_RTMPCompareMemory(void *pSrc1,void *pSrc2, u16 Length)
-{
-	char *pMem1;
-	char *pMem2;
-	u16	Index = 0;
-
-	pMem1 = (char*) pSrc1;
-	pMem2 = (char*) pSrc2;
-
-	for (Index = 0; Index < Length; Index++)
-	{
-		if (pMem1[Index] > pMem2[Index])
-			return (1);
-		else if (pMem1[Index] < pMem2[Index])
-			return (2);
-	}
-
-	// Equal
-	return (0);
-}
-#endif
 int RT_ioctl(
 		int 			sid, 
 		int 			param, 
@@ -270,353 +228,79 @@ void dot1x_set_IdleTimeoutAction(
 
 }
 
-static void Handle_reload_config(
-	rtapd 	*rtapd)
+#ifdef __ECOS
+/* one Ethernet frame received on raN, on the daemon thread */
+static void Dot1x_handle_frame(rtapd *rtapd, u8 apidx, u8 *buf, int len)
 {
-	struct rtapd_config *newconf;	
-	int i;
+	priv_rec *rec = (priv_rec*)buf;
+	u8 *sa = rec->saddr, *pos = rec->xframe;
+	size_t left = len - LVWR_1X_ETH_HLEN;
+	u16 ethertype = (rec->ethtype[0] << 8) | rec->ethtype[1];
 
-	DBGPRINT(RT_DEBUG_TRACE, "Reloading configuration\n");
+	/* WPA2 pre-authentication is not supported */
+	if (ethertype != ETH_P_PAE)
+		return;
+	if (apidx >= rtapd->conf->SsidNum ||
+		memcmp(rec->daddr, rtapd->own_addr[apidx], ETH_ALEN) != 0)
+		return;
 
-	/* create new config */					
-	newconf = Config_read(rtapd->ioctl_sock, rtapd->prefix_wlan_name);
-	if (newconf == NULL)
-    {
-		DBGPRINT(RT_DEBUG_ERROR, "Failed to read new configuration file - continuing with old.\n");
+	if (lvwr_1x_is_command(pos, left))
+	{
+		struct sta_info *s;
+
+		if (pos[5] != DOT1X_DISCONNECT_ENTRY)
+			return;
+		s = rtapd->sta_hash[STA_HASH(sa)];
+		while (s != NULL && memcmp(s->addr, sa, 6) != 0)
+			s = s->hnext;
+		if (s)
+		{
+			DBGPRINT(RT_DEBUG_TRACE,"This station(%02x:%02x:%02x:%02x:%02x:%02x) is removed.\n", MAC2STR(sa));
+			Ap_free_sta(rtapd, s);
+		}
 		return;
 	}
 
-	/* TODO: update dynamic data based on changed configuration
-	 * items (e.g., open/close sockets, remove stations added to
-	 * deny list, etc.) */
-	Radius_client_flush(rtapd);
-	Config_free(rtapd->conf);
-	rtapd->conf = newconf;
-    Apd_free_stas(rtapd);
-
-	/* when reStartAP, no need to reallocate sock
-    for (i = 0; i < rtapd->conf->SsidNum; i++)
-    {
-        if (rtapd->sock[i] >= 0)
-            close(rtapd->sock[i]);
-            
-	    rtapd->sock[i] = socket(PF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
-	    if (rtapd->sock[i] < 0)
-        {
-		    perror("socket[PF_PACKET,SOCK_RAW]");
-		    return;
-	    }
-    }*/
-
-#if MULTIPLE_RADIUS
-	for (i = 0; i < MAX_MBSSID_NUM; i++)
-		rtapd->radius->mbss_auth_serv_sock[i] = -1;
-#else
-	rtapd->radius->auth_serv_sock = -1;
-#endif
-
-    if (Radius_client_init(rtapd))
-    {
-	    DBGPRINT(RT_DEBUG_ERROR,"RADIUS client initialization failed.\n");
-	    return;
-    }
-#if MULTIPLE_RADIUS
-	for (i = 0; i < rtapd->conf->SsidNum; i++)
-		DBGPRINT(RT_DEBUG_TRACE, "auth_serv_sock[%d] = %d\n", i, rtapd->radius->mbss_auth_serv_sock[i]);
-#else
-    DBGPRINT(RT_DEBUG_TRACE,"rtapd->radius->auth_serv_sock = %d\n",rtapd->radius->auth_serv_sock);
-#endif
-	
+	/* Process the general EAP packet */
+	ieee802_1x_receive(rtapd, sa, &apidx, pos, left, ethertype, -1);
 }
 
-static void Handle_read(int sock, void *eloop_ctx, void *sock_ctx)
-{              
-	rtapd *rtapd = eloop_ctx;
-	int len;
-	unsigned char buf[3000];
-	u8 *sa, *da, *pos, *pos_vlan, apidx=0, isVlanTag=0;
-	u16 ethertype,i;
-        priv_rec *rec;
-        size_t left;
-	u8 	RalinkIe[9] = {221, 7, 0x00, 0x0c, 0x43, 0x00, 0x00, 0x00, 0x00}; 
+/* daemon thread, between two waits of the event loop */
+void Dot1x_poll(void)
+{
+	struct mbuf *m;
+	struct ifnet *ifp;
+	unsigned char *buf;
+	int s, n, len;
 
-		
-	len = recv(sock, buf, sizeof(buf), 0);
-	if (len < 0)
-    {
-		perror("recv");
-        Handle_term(15,eloop_ctx,sock_ctx);
-        return;
-	}
-
-	rec = (priv_rec*)buf;
-    left = len -sizeof(*rec)+1;
-	if (left <= 0)
-	{
-		DBGPRINT(RT_DEBUG_ERROR," too short recv\n");
+	if (!dot1x_bss_mask)
 		return;
-	}
-	
-    	sa = rec->saddr;
-	da = rec->daddr;
-	ethertype = rec->ethtype[0] << 8;
-	ethertype |= rec->ethtype[1];
-			
-#ifdef ETH_P_VLAN
-	if(ethertype == ETH_P_VLAN)
-    {
-    	pos_vlan = rec->xframe;
 
-        if(left >= 4)
-        {
-			ethertype = *(pos_vlan+2) << 8;
-			ethertype |= *(pos_vlan+3);
-		}
-			
-		if((ethertype == ETH_P_PRE_AUTH) || (ethertype == ETH_P_PAE))
-		{
-			isVlanTag = 1;
-			DBGPRINT(RT_DEBUG_TRACE,"Recv vlan tag for 802.1x. (%02x %02x)\n", *(pos_vlan), *(pos_vlan+1));		
-		}
-    }
-#endif
-	
-	if ((ethertype == ETH_P_PRE_AUTH) || (ethertype == ETH_P_PAE))	
-    {
-        // search this packet is coming from which interface
-		for (i = 0; i < rtapd->conf->SsidNum; i++)
-		{		    
-			if (memcmp(da, rtapd->own_addr[i], 6) == 0)
-		    {
-		        apidx = i;		        
-		        break;
-		    }
-		}
-		
-		if(i >= rtapd->conf->SsidNum)
-		{
-	        DBGPRINT(RT_DEBUG_WARN, "Receive unexpected DA (%02x:%02x:%02x:%02x:%02x:%02x)\n",
-										MAC2STR(da));
-		    return;
-		}
-
-		if (ethertype == ETH_P_PRE_AUTH)
-		{
-			DBGPRINT(RT_DEBUG_TRACE, "Receive WPA2 pre-auth packet for %s%d\n", rtapd->prefix_wlan_name, apidx);
-		}
-		else
-		{
-			DBGPRINT(RT_DEBUG_TRACE, "Receive EAP packet for %s%d\n", rtapd->prefix_wlan_name, apidx);
-		}
-    }
-	else
+	/* a bounded batch, so that a flood does not starve the timers */
+	for (n = 0; n < LVWR_1X_QUEUE_MAX; n++)
 	{
-		DBGPRINT(RT_DEBUG_ERROR, "Receive unexpected ethertype 0x%04X!!!\n", ethertype);
-		return;
-	}
-
-    pos = rec->xframe;
-    
-    //strip 4 bytes for valn tag
-    if(isVlanTag)
-    {
-    	pos += 4;
-    	left -= 4;
-	}
-    
-	/* Check if this is a internal command or not */
-	if (left == sizeof(RalinkIe) && 
-#ifdef LINUX
-		RTMPCompareMemory(pos, RalinkIe, 5) == 0
-#endif //LINUX
-#ifdef __ECOS
-		DOT1X_RTMPCompareMemory(pos, RalinkIe, 5) == 0
-#endif
-	)
-	{
-		u8	icmd = *(pos + 5);
-	
-		switch(icmd)
-		{
-			case DOT1X_DISCONNECT_ENTRY:
-			{
-				struct sta_info *s;
-
-				s = rtapd->sta_hash[STA_HASH(sa)];
-				while (s != NULL && memcmp(s->addr, sa, 6) != 0)
-				s = s->hnext;
-
-				DBGPRINT(RT_DEBUG_TRACE, "Receive discard-notification form wireless driver.\n");
-				if (s)
-				{
-					DBGPRINT(RT_DEBUG_TRACE,"This station(%02x:%02x:%02x:%02x:%02x:%02x) is removed.\n", MAC2STR(sa));
-					Ap_free_sta(rtapd, s);						
-				}
-				else
-				{
-					DBGPRINT(RT_DEBUG_INFO, "This station(%02x:%02x:%02x:%02x:%02x:%02x) doesn't exist.\n", MAC2STR(sa));
-				}
-			}
+		s = splimp();
+		IF_DEQUEUE(&dot1xintrq, m);
+		splx(s);
+		if (m == NULL)
 			break;
 
-			case DOT1X_RELOAD_CONFIG:
-				Handle_reload_config(rtapd);
-			break;
-
-			default:
-				DBGPRINT(RT_DEBUG_ERROR, "Unknown internal command(%d)!!!\n", icmd);
-			break;
+		ifp = (m->m_flags & M_PKTHDR) ? m->m_pkthdr.rcvif : NULL;
+		len = ifp ? m->m_pkthdr.len : -1;
+		if (ifp && len >= 0 && len <= LVWR_1X_BODY_MAX &&
+			lvwr_1x_frame_wanted(dot1x_bss_mask, ifp->if_name, ifp->if_unit) &&
+			(buf = malloc(LVWR_1X_ETH_HLEN + len)) != NULL)
+		{
+			/* the Ethernet header precedes the data of the first mbuf */
+			memcpy(buf, mtod(m, unsigned char *) - LVWR_1X_ETH_HLEN, LVWR_1X_ETH_HLEN);
+			m_copydata(m, 0, len, (caddr_t)(buf + LVWR_1X_ETH_HLEN));
+			Dot1x_handle_frame(interfaces.rtapd[0], ifp->if_unit, buf, LVWR_1X_ETH_HLEN + len);
+			free(buf);
 		}
-	}
-	else
-	{
-		/* Process the general EAP packet */
-    	ieee802_1x_receive(rtapd, sa, &apidx, pos, left, ethertype, sock);
+		m_freem(m);
 	}
 }
-
-
-
-void Ecos_Handle_read(int sock, void *eloop_ctx, void *sock_ctx, unsigned char *buf, int len)
-{              
-	DBGPRINT(RT_DEBUG_TRACE," ===>Ecos_Handle_read\n");
-	rtapd *rtapd = eloop_ctx;
-	u8 *sa, *da, *pos, *pos_vlan, apidx=0, isVlanTag=0;
-	u16 ethertype,i;
-    priv_rec *rec;
-    size_t left;
-	u8 	RalinkIe[9] = {221, 7, 0x00, 0x0c, 0x43, 0x00, 0x00, 0x00, 0x00}; 
-
-
-	rec = (priv_rec*)buf;
-    left = len -sizeof(*rec)+1;
-	if (left <= 0)
-	{
-		DBGPRINT(RT_DEBUG_ERROR," too short recv\n");
-		DBGPRINT(RT_DEBUG_TRACE," <===Ecos_Handle_read\n");
-		return;
-	}
-	
-    	sa = rec->saddr;
-	da = rec->daddr;
-	ethertype = rec->ethtype[0] << 8;
-	ethertype |= rec->ethtype[1];
-			
-#ifdef ETH_P_VLAN
-	if(ethertype == ETH_P_VLAN)
-    {
-    	pos_vlan = rec->xframe;
-
-        if(left >= 4)
-        {
-			ethertype = *(pos_vlan+2) << 8;
-			ethertype |= *(pos_vlan+3);
-		}
-			
-		if((ethertype == ETH_P_PRE_AUTH) || (ethertype == ETH_P_PAE))
-		{
-			isVlanTag = 1;
-			DBGPRINT(RT_DEBUG_TRACE,"Recv vlan tag for 802.1x. (%02x %02x)\n", *(pos_vlan), *(pos_vlan+1));		
-		}
-    }
 #endif
-	
-	if ((ethertype == ETH_P_PRE_AUTH) || (ethertype == ETH_P_PAE))	
-    {
-        // search this packet is coming from which interface
-		for (i = 0; i < rtapd->conf->SsidNum; i++)
-		{		    
-			if (memcmp(da, rtapd->own_addr[i], 6) == 0)
-		    {
-		        apidx = i;		        
-		        break;
-		    }
-		}
-		
-		if(i >= rtapd->conf->SsidNum)
-		{
-	        DBGPRINT(RT_DEBUG_WARN, "Receive unexpected DA (%02x:%02x:%02x:%02x:%02x:%02x)\n",
-										MAC2STR(da));
-				DBGPRINT(RT_DEBUG_TRACE," <===Ecos_Handle_read\n");
-		    return;
-		}
-
-		if (ethertype == ETH_P_PRE_AUTH)
-		{
-			DBGPRINT(RT_DEBUG_TRACE, "Receive WPA2 pre-auth packet for %s%d\n", rtapd->prefix_wlan_name, apidx);
-		}
-		else
-		{
-			DBGPRINT(RT_DEBUG_TRACE, "Receive EAP packet for %s%d\n", rtapd->prefix_wlan_name, apidx);
-		}
-    }
-	else
-	{
-		DBGPRINT(RT_DEBUG_ERROR, "Receive unexpected ethertype 0x%04X!!!\n", ethertype);
-			DBGPRINT(RT_DEBUG_TRACE," <===Ecos_Handle_read\n");
-		return;
-	}
-
-    pos = rec->xframe;
-    
-    //strip 4 bytes for valn tag
-    if(isVlanTag)
-    {
-    	pos += 4;
-    	left -= 4;
-	}
-    
-	/* Check if this is a internal command or not */
-	if (left == sizeof(RalinkIe) && 
-#ifdef LINUX
-		RTMPCompareMemory(pos, RalinkIe, 5) == 0
-#endif //LINUX
-#ifdef __ECOS
-		DOT1X_RTMPCompareMemory(pos, RalinkIe, 5) == 0
-#endif
-	)
-	{
-		u8	icmd = *(pos + 5);
-	
-		switch(icmd)
-		{
-			case DOT1X_DISCONNECT_ENTRY:
-			{
-				struct sta_info *s;
-
-				s = rtapd->sta_hash[STA_HASH(sa)];
-				while (s != NULL && memcmp(s->addr, sa, 6) != 0)
-				s = s->hnext;
-
-				DBGPRINT(RT_DEBUG_TRACE, "Receive discard-notification form wireless driver.\n");
-				if (s)
-				{
-					DBGPRINT(RT_DEBUG_TRACE,"This station(%02x:%02x:%02x:%02x:%02x:%02x) is removed.\n", MAC2STR(sa));
-					Ap_free_sta(rtapd, s);						
-				}
-				else
-				{
-					DBGPRINT(RT_DEBUG_INFO, "This station(%02x:%02x:%02x:%02x:%02x:%02x) doesn't exist.\n", MAC2STR(sa));
-				}
-			}
-			break;
-
-			case DOT1X_RELOAD_CONFIG:
-				Handle_reload_config(rtapd);
-			break;
-
-			default:
-				DBGPRINT(RT_DEBUG_ERROR, "Unknown internal command(%d)!!!\n", icmd);
-			break;
-		}
-	}
-	else
-	{
-		/* Process the general EAP packet */
-    	ieee802_1x_receive(rtapd, sa, &apidx, pos, left, ethertype, sock);
-	}
-			DBGPRINT(RT_DEBUG_TRACE," <===Ecos_Handle_read\n");
-}
 
 
 int Apd_init_sockets(rtapd *rtapd)
@@ -704,7 +388,7 @@ static void Apd_cleanup(rtapd *rtapd)
 			close(rtapd->wlan_sock[i]);
 		if (rtapd->eth_sock[i] >= 0)
 			close(rtapd->eth_sock[i]);	
-		if (rtapd->radius->mbss_auth_serv_sock[i] >=0)
+		if (rtapd->radius && rtapd->radius->mbss_auth_serv_sock[i] >=0)
 			close(rtapd->radius->mbss_auth_serv_sock[i] );
 	}	
 	if (rtapd->ioctl_sock >= 0)
@@ -896,7 +580,7 @@ static void Cyg_DOT1X(cyg_addrword_t param)
         if (interfaces.rtapd == NULL)
         {
             DBGPRINT(RT_DEBUG_ERROR,"malloc failed\n");
-            exit(1);    
+            cyg_thread_exit();
         }
         eloop_init(&interfaces);
         interfaces.rtapd[0] = Apd_init(prefix_name);
@@ -906,8 +590,20 @@ static void Cyg_DOT1X(cyg_addrword_t param)
         if (Apd_setup_interface(interfaces.rtapd[0]))
                 goto out;
 
+        if (!eloop_terminated())
+        {
+                rtapd *apd = interfaces.rtapd[0];
+                unsigned char mask = 0;
+
+                for (i = 0; i < apd->conf->SsidNum; i++)
+                        if (apd->conf->mbss_auth_server[i] && apd->radius->mbss_auth_serv_sock[i] >= 0)
+                                mask |= 1 << i;
+                dot1x_bss_mask = mask & dot1x_ent_mask;
+        }
+
         eloop_run();
 
+        dot1x_bss_mask = 0;
         Apd_free_stas(interfaces.rtapd[0]);
         ret=0;
         
@@ -924,6 +620,7 @@ out:
         free(interfaces.rtapd);
         interfaces.rtapd = NULL;
         eloop_destroy();
+        dot1xintr();
         DBGPRINT(RT_DEBUG_ERROR,"DOT1X_exit\n");
         cyg_thread_exit();
         return 0;
@@ -964,6 +661,28 @@ static Boolean dot1x_thread_reap(Boolean force)
 	return TRUE;
 }
 
+/*
+	A killed daemon did not run its cleanup: its sockets are closed and its
+	state is abandoned (it may be inconsistent), so that it can start again.
+*/
+static void dot1x_forget_killed(void)
+{
+	rtapd *apd = interfaces.rtapd[0];
+	int i;
+
+	if (apd != NULL)
+	{
+		if (apd->radius != NULL)
+			for (i = 0; i < MAX_MBSSID_NUM; i++)
+				if (apd->radius->mbss_auth_serv_sock[i] >= 0)
+					close(apd->radius->mbss_auth_serv_sock[i]);
+		if (apd->ioctl_sock > 0)
+			close(apd->ioctl_sock);
+	}
+	interfaces.rtapd = NULL;
+	interfaces.count = 0;
+}
+
 int DOT1X_Start(void)
 {
 	NDIS_802_11_AUTHENTICATION_MODE     AuthMode = Ndis802_11AuthModeMax;
@@ -981,6 +700,11 @@ int DOT1X_Start(void)
 		DBGPRINT(RT_DEBUG_ERROR,"DOT1X_Start already run\n");
 		return;
         }
+
+	/* registered also when the daemon is not needed: its queue gets emptied */
+	dot1xintrq.ifq_maxlen = LVWR_1X_QUEUE_MAX;
+	register_netisr(NETISR_1X,dot1xintr);
+	dot1x_ent_mask = 0;
 
 	CFG_get_str(CFG_WLN_BssidNum, str);
     	value = strtol(str, &pEnd, 10);
@@ -1034,11 +758,12 @@ int DOT1X_Start(void)
 		|| IEEE8021X == 1)
 		{
 			need_trigger = TRUE;
+			if (i < MAX_MBSSID_NUM)
+				dot1x_ent_mask |= 1 << i;
 		}
 
 	}
 	close(ioctl_sock);
-	register_netisr(NETISR_1X,dot1xintr);
 	if(need_trigger == TRUE)
 	{
 		/* a daemon that exited by itself (init failure) is reaped here */
@@ -1077,13 +802,16 @@ int DOT1X_Stop(void)
 	int i;
 
 	DBGPRINT(RT_DEBUG_ERROR,"DOT1X_Stop\n");
+	dot1x_bss_mask = 0;
 	if(interfaces.rtapd != NULL)
 	{
                 eloop_terminate();
                 cyg_thread_delay(300);
-                /* killed if still running after 3 s, as before; the stack
-                   is freed only once the thread is gone */
-                dot1x_thread_reap(TRUE);
+                /* killed if still running after 3 s; the stack is freed only
+                   once the thread is gone */
+                if (dot1x_thread_reap(TRUE) && interfaces.rtapd != NULL)
+                        dot1x_forget_killed();
+                dot1xintr();
 	}
 	else
 	{
@@ -1092,115 +820,6 @@ int DOT1X_Stop(void)
 		dot1x_thread_reap(FALSE);
 	}
 }
-
-void dot1x_hex_dump(char *str, unsigned char *pSrcBufVA, unsigned int SrcBufLen)
-{
-	unsigned char *pt;
-	int x;
-	pt = pSrcBufVA;
-	diag_printf("%s: %p, len = %d\n",str,  pSrcBufVA, SrcBufLen);
-	for (x=0; x<SrcBufLen; x++)
-		{
-		if (x % 16 == 0) 
-			diag_printf("0x%04x : ", x);
-		diag_printf("%02x ", ((unsigned char)pt[x]));
-		if (x%16 == 15) diag_printf("\n");
-		}
-	diag_printf("\n");
-}
-
-
-void EcosSendToEth(char* iface, char* buf, size_t len)
-{
-	cyg_netdevtab_entry_t *t;
-	struct eth_drv_sc *sc;
-	struct ifnet *ifp;
-	int found = 0;
-	 struct mbuf *m = NULL;
-		
-	for (t = &__NETDEVTAB__[0]; t != &__NETDEVTAB_END__; t++) 
-	{
-		sc = (struct eth_drv_sc *)t->device_instance;
-		if (strcmp(sc->dev_name, iface) == 0) {
-			found =1;
-			break;
-	        }
-	}
-
-	if ( found == 1 )
-	{
-		//ret=rt28xx_ap_ioctl(sc, param, (caddr_t)&wrq);
-		diag_printf("find %s\n",iface);
-		ifp = &sc->sc_arpcom.ac_if;
-		m=Ecos_MemPool_Alloc(24,MemPool_TYPE_CLUSTER);
-		//ether_output_frame(ifp, m);
-		if(m == NULL)
-		{
-			diag_printf("m == NULL %s\n",iface);
-		}
-		else
-		{
-			m->m_pkthdr.rcvif = ifp;
-			m->m_data = buf;
-			m->m_pkthdr.len = len;
-			m->m_len = m->m_pkthdr.len;
-
-			if (IF_QFULL(&ifp->if_snd)) {
-		                // Let the interface try a dequeue anyway, in case the
-		                // interface has "got better" from whatever made the queue
-		                // fill up - being unplugged for example.
-		                if ((ifp->if_flags & IFF_OACTIVE) == 0)
-		                    (*ifp->if_start)(ifp);
-				IF_DROP(&ifp->if_snd);
-				//senderr(ENOBUFS);
-			}
-			ifp->if_obytes += m->m_pkthdr.len;
-			IF_ENQUEUE(&ifp->if_snd, m);
-
-			if (m->m_flags & M_MCAST)
-				ifp->if_omcasts++;
-			if ((ifp->if_flags & IFF_OACTIVE) == 0)
-				(*ifp->if_start)(ifp);
-			//m_freem(m);
-		}
-	}
-	else
-	{
-		diag_printf("not find %s\n",iface);
-	}
-
-}
-
-unsigned char* Ecos_MemPool_Alloc (
-	unsigned long Length,
-	int Type)
-{
-    struct mbuf *pMBuf = NULL;
-
-	switch (Type)
-	{        
-                case MemPool_TYPE_Header:
-                        MGETHDR(pMBuf, M_DONTWAIT, MT_DATA);
-                        break;
-		case MemPool_TYPE_CLUSTER:
-			MGETHDR(pMBuf, M_DONTWAIT, MT_DATA);
-			if (pMBuf== NULL)
-				return NULL;
-			MCLGET(pMBuf, M_DONTWAIT);
-			if ((pMBuf->m_flags & M_EXT) == 0)
-                        {
-				m_freem(pMBuf);
-                                return NULL;
-                        }
-                        break;
-                default:
-                        DBGPRINT(RT_DEBUG_ERROR, ("%s: Unknown Type %d\n", __FUNCTION__, Type));
-                        break;
-	}
-    
-    return pMBuf;
-}
-
 
 void Dot1x_Reboot(void)
 {

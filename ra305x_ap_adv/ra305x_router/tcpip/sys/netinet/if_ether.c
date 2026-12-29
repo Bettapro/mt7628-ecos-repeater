@@ -135,7 +135,6 @@ extern void packetio_recv_handler(struct ifnet *ifp, unsigned char *inpkt, int l
 
 #ifdef RALINK_1X_SUPPORT
 struct	ifqueue dot1xintrq = {0, 0, 0, 50};
-void Dot1xNetReceive(struct ifnet *ifp, unsigned char *inpkt, int len);
 #endif /* #ifdef RALINK_1X_SUPPORT */
 
 #ifdef RALINK_ATE_SUPPORT

@@ -722,6 +722,10 @@ VOID rx_eapol_frm_handle(
 			((pEntry->AuthMode == Ndis802_11AuthModeWPA2) && (pEntry->PMKID_CacheIdx == ENTRY_NOT_FOUND)) ||
 			pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.IEEE8021X == TRUE))
 		{
+			/* not authenticated yet: only what is for the AP goes up, the rest would reach the LAN */
+			to_daemon = NdisEqualMemory(pRxBlk->pHeader->Addr3,
+						pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.bssid, MAC_ADDR_LEN) ? TRUE : FALSE;
+
 #ifdef WSC_AP_SUPPORT
 			/* report EAP packets to MLME to check this packet is WPS packet or not */
 			if ((pAd->ApCfg.MBSSID[pEntry->func_tb_idx].WscControl.WscConfMode != WSC_DISABLE) &&
@@ -735,7 +739,6 @@ VOID rx_eapol_frm_handle(
 #endif /* WSC_AP_SUPPORT */
 
 
-			to_daemon = TRUE;
 			to_mlme = FALSE;
 		}
 		else

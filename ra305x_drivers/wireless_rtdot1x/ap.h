@@ -62,7 +62,7 @@ struct sta_info {
 	int						SockNum;
 };
 
-#define MAX_STA_COUNT           1024
+#define MAX_STA_COUNT           32
 
 /* Maximum number of AIDs to use for STAs; must be 2007 or lower
  * (8802.11 limitation) */

@@ -114,7 +114,8 @@ void Radius_msg_finish(struct radius_msg *msg, u8 *secret, size_t secret_len)
 		memset(auth, 0, MD5_MAC_LEN);
 		attr = Radius_msg_add_attr(msg, RADIUS_ATTR_MESSAGE_AUTHENTICATOR, auth, MD5_MAC_LEN);
 		msg->hdr->length = htons(msg->buf_used);
-		Dot1xhmac_md5(secret, secret_len, msg->buf, msg->buf_used, (u8 *) (attr + 1));
+		if (attr)
+			Dot1xhmac_md5(secret, secret_len, msg->buf, msg->buf_used, (u8 *) (attr + 1));
 	}
 	else
 		msg->hdr->length = htons(msg->buf_used);
@@ -327,51 +328,49 @@ u8 *Radius_msg_get_eap(struct radius_msg *msg, size_t *eap_len)
 	return eap;
 }
 
+/* Reply to sent_msg: 0 if it is authentic. The Response Authenticator is always
+ * checked, the Message-Authenticator when present; a reply carrying EAP must have it. */
 int Radius_msg_verify(struct radius_msg *msg, u8 *secret, size_t secret_len, struct radius_msg *sent_msg)
 {
 	u8 auth[MD5_MAC_LEN], orig[MD5_MAC_LEN];
 	u8 orig_authenticator[16];
 	struct radius_attr_hdr *attr = NULL;
-	int i;
+	int i, eap = 0;
 	MD5_CTX context;
 	u8 hash[MD5_MAC_LEN];
 
-	if (sent_msg == NULL)
+	if (sent_msg == NULL || secret == NULL)
 	{
-		DBGPRINT(RT_DEBUG_ERROR,"No matching Access-Request message found\n");
+		DBGPRINT(RT_DEBUG_WARN,"No matching Access-Request message found\n");
+		return 1;
+	}
+
+	if (msg->hdr->code != RADIUS_CODE_ACCESS_ACCEPT &&
+		msg->hdr->code != RADIUS_CODE_ACCESS_REJECT &&
+		msg->hdr->code != RADIUS_CODE_ACCESS_CHALLENGE)
+	{
+		DBGPRINT(RT_DEBUG_WARN,"Unknown RADIUS message code\n");
 		return 1;
 	}
 
 	for (i = 0; i < msg->attr_used; i++)
 	{
+		if (msg->attrs[i]->type == RADIUS_ATTR_EAP_MESSAGE)
+			eap = 1;
 		if (msg->attrs[i]->type == RADIUS_ATTR_MESSAGE_AUTHENTICATOR)
 		{
-			if (attr != 0)
+			if (attr != NULL || msg->attrs[i]->length != sizeof(*attr) + MD5_MAC_LEN)
 			{
-				DBGPRINT(RT_DEBUG_ERROR,"Multiple Message-Authenticator attributes in RADIUS message\n");
+				DBGPRINT(RT_DEBUG_WARN,"Invalid Message-Authenticator attribute in RADIUS message\n");
 				return 1;
 			}
 			attr = msg->attrs[i];
 		}
 	}
 
-	if (attr == NULL)
+	if (attr == NULL && eap)
 	{
-		DBGPRINT(RT_DEBUG_ERROR,"No Message-Authenticator attribute found\n");
-		return 1;
-	}
-
-	memcpy(orig, attr + 1, MD5_MAC_LEN);
-	memset(attr + 1, 0, MD5_MAC_LEN);
-	memcpy(orig_authenticator, msg->hdr->authenticator, sizeof(orig_authenticator));
-	memcpy(msg->hdr->authenticator, sent_msg->hdr->authenticator, sizeof(msg->hdr->authenticator));
-	Dot1xhmac_md5(secret, secret_len, msg->buf, msg->buf_used, auth);
-	memcpy(attr + 1, orig, MD5_MAC_LEN);
-	memcpy(msg->hdr->authenticator, orig_authenticator, sizeof(orig_authenticator));
-
-	if (memcmp(orig, auth, MD5_MAC_LEN) != 0)
-	{
-		DBGPRINT(RT_DEBUG_ERROR,"Invalid Message-Authenticator!\n");
+		DBGPRINT(RT_DEBUG_WARN,"No Message-Authenticator attribute found\n");
 		return 1;
 	}
 
@@ -384,11 +383,27 @@ int Radius_msg_verify(struct radius_msg *msg, u8 *secret, size_t secret_len, str
 	Dot1xMD5Final(hash, &context);
 	if (memcmp(hash, msg->hdr->authenticator, MD5_MAC_LEN) != 0)
 	{
-		DBGPRINT(RT_DEBUG_ERROR,"Response Authenticator invalid!\n");
+		DBGPRINT(RT_DEBUG_WARN,"Response Authenticator invalid!\n");
+		return 1;
+	}
+
+	if (attr == NULL)
+		return 0;
+
+	memcpy(orig, attr + 1, MD5_MAC_LEN);
+	memset(attr + 1, 0, MD5_MAC_LEN);
+	memcpy(orig_authenticator, msg->hdr->authenticator, sizeof(orig_authenticator));
+	memcpy(msg->hdr->authenticator, sent_msg->hdr->authenticator, sizeof(msg->hdr->authenticator));
+	Dot1xhmac_md5(secret, secret_len, msg->buf, msg->buf_used, auth);
+	memcpy(attr + 1, orig, MD5_MAC_LEN);
+	memcpy(msg->hdr->authenticator, orig_authenticator, sizeof(orig_authenticator));
+
+	if (memcmp(orig, auth, MD5_MAC_LEN) != 0)
+	{
+		DBGPRINT(RT_DEBUG_WARN,"Invalid Message-Authenticator!\n");
 		return 1;
 	}
 	return 0;
-
 }
 
 int Radius_msg_verify_acct(struct radius_msg *msg, u8 *secret,
@@ -495,11 +510,9 @@ static u8 *Radius_msg_get_ms_attr(struct radius_msg *msg, u8 ms_type, size_t *al
 		while (left >= sizeof(*ms))
 		{
 			ms = (struct radius_attr_vendor_microsoft *) pos;
-			if (ms->vendor_length > left)
-			{
-				left = 0;
-				continue;
-			}
+			/* a length below the header would never advance */
+			if (ms->vendor_length < sizeof(*ms) || ms->vendor_length > left)
+				break;
 			if (ms->vendor_type != ms_type)
 			{
 				pos += ms->vendor_length;
@@ -570,7 +583,7 @@ static u8 * decrypt_ms_key(u8 *key, size_t len, struct radius_msg *sent_msg,
 		left -= MD5_MAC_LEN;
 	}
 
-	if (plain[0] > plen - 1)
+	if (plain[0] == 0 || plain[0] > plen - 1)
 	{
 		DBGPRINT(RT_DEBUG_ERROR,"Failed to decrypt MPPE key\n");
 		free(plain);
@@ -613,7 +626,6 @@ Radius_msg_get_ms_keys(struct radius_msg *msg, struct radius_msg *sent_msg,
 		keys->send = decrypt_ms_key(key, keylen, sent_msg, secret, secret_len, &keys->send_len);
 		free(key);
 	}
-    DBGPRINT(RT_DEBUG_INFO," secret_len = %d, secret= %s\n",secret_len,secret);
 	key = Radius_msg_get_ms_attr(msg, RADIUS_VENDOR_ATTR_MS_MPPE_RECV_KEY, &keylen);
 	if (key)
 	{

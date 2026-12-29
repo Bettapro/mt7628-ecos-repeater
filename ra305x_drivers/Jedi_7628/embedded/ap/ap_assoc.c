@@ -129,6 +129,14 @@ static USHORT update_associated_mac_entry(
 		pEntry->PrivacyFilter = Ndis802_11PrivFilter8021xWEP;
 		pEntry->WpaState = AS_AUTHENTICATION;
 	}
+#else
+	else if ((pEntry->AuthMode == Ndis802_11AuthModeWPA) ||
+			(pEntry->AuthMode == Ndis802_11AuthModeWPA2) ||
+			(pEntry->AuthMode == Ndis802_11AuthModeWPA1WPA2))
+	{
+		/* no authenticator in this build: the Enterprise client stays blocked in both directions */
+		pEntry->PrivacyFilter = Ndis802_11PrivFilter8021xWEP;
+	}
 #endif /* DOT1X_SUPPORT */
     
 
@@ -500,6 +508,14 @@ static USHORT APBuildAssociation(
 				{
 					pEntry->PrivacyFilter = Ndis802_11PrivFilter8021xWEP;
 					pEntry->WpaState = AS_AUTHENTICATION;
+				}
+#else
+				else if ((pEntry->AuthMode == Ndis802_11AuthModeWPA) ||
+					(pEntry->AuthMode == Ndis802_11AuthModeWPA2) ||
+					(pEntry->AuthMode == Ndis802_11AuthModeWPA1WPA2))
+				{
+					/* no authenticator in this build: the Enterprise client stays blocked in both directions */
+					pEntry->PrivacyFilter = Ndis802_11PrivFilter8021xWEP;
 				}
 #endif /* DOT1X_SUPPORT */					
 			}

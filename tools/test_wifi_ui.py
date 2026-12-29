@@ -34,7 +34,7 @@ GROUPS = (
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
     'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'uplink_rejoin',
-    'entropy', 'seed_save',
+    'entropy', 'seed_save', 'dot1x',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3837,6 +3837,48 @@ with tempfile.TemporaryDirectory() as temp:
     cfile.write_text(harness, encoding='latin1')
     run('seed_save', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
     run('seed_save', [str(binary)], check=True)
+
+# 802.1X/RADIUS left out of the build: one switch, sources kept, Enterprise modes never open
+assert '\n# CONFIG_80211X_DAEMON is not set\n' in (router / '.config').read_text(encoding='latin-1')
+config_mk = (repo / 'ra305x_drivers/Jedi_7628/embedded/os/ecos/config.mk').read_text(encoding='latin-1')
+assert config_mk.count('-DDOT1X_SUPPORT') == 1
+assert "ifeq ($(shell grep -s '^CONFIG_80211X_DAEMON=y' $(TOPDIR)/.config),CONFIG_80211X_DAEMON=y)\nWFLAGS += -DDOT1X_SUPPORT\nendif" in config_mk
+auth_proc = drv_src('ap/ap_cfg.c').split('INT	ApCfg_Set_AuthMode_Proc(', 1)[1].split('return TRUE;', 1)[0]
+assert 'DOT1X_SUPPORT */' not in auth_proc and '#ifdef DOT1X_SUPPORT' not in auth_proc
+assert 'Ndis802_11AuthModeWPA2;' in auth_proc
+assert drv_src('ap/ap_assoc.c').count('no authenticator in this build') == 2
+print('PASS: 802.1X left out of the build, Enterprise modes stay closed')
+
+# 802.1X daemon (ra305x_drivers/wireless_rtdot1x): tested also when the build leaves it out
+dot1x = repo / 'ra305x_drivers/wireless_rtdot1x'
+with tempfile.TemporaryDirectory(prefix='tomada-dot1x-') as temp:
+    binary = Path(temp) / 'dot1x_test'
+    run('dot1x', ['gcc', '-std=gnu99', '-Wall', '-fsanitize=address,undefined', '-D_HOST_TEST', f'-I{dot1x}', '-o', str(binary), str(repo / 'tools/dot1x_test.c')], check=True)
+    run('dot1x', [str(binary)], check=True)
+dot1x_src = {p.name: p.read_text(encoding='latin-1') for p in dot1x.glob('*.c')}
+# no secret, key or packet in the log
+assert 'Radius key:' not in dot1x_src['config.c']
+assert 'secret= %s' not in dot1x_src['radius.c']
+assert 'PMK = ' not in dot1x_src['ieee802_1x.c'] and 'PMK[16]' not in dot1x_src['ieee802_1x.c']
+assert 'r_dump' not in dot1x_src['radius_client.c']
+assert 'DOT1X_RTDebugLevel = RT_DEBUG_ERROR;' in dot1x_src['rtdot1x.c']
+print('PASS: 802.1X daemon (frames, RADIUS replies, pending requests, client table)')
+
+# 802.1X driver and stack side: compiled only with CONFIG_80211X_DAEMON, checked on the sources
+def lvwr_src(rel):
+    return (repo / rel).read_text(encoding='latin-1')
+drv_rel = 'ra305x_drivers/Jedi_7628/embedded/'
+wpa = lvwr_src(drv_rel + 'common/cmm_wpa.c')
+assert 'if (!pEntry->PmkValid)\n\t\t\t\treturn;\n\t\t\tpmk_ptr = pEntry->PMK;' in wpa, 'WPA2 Enterprise: message 2 with the key of the client'
+assert 'RTMPAddPMKIDCache(pAd, pEntry->func_tb_idx, pEntry->Addr, digest, pEntry->PMK);' in wpa
+assert 'NdisMoveMemory(pEntry->PMK, pKey->KeyMaterial + k_offset, 32);' in lvwr_src(drv_rel + 'ap/ap_cfg.c')
+assert 'to_daemon = NdisEqualMemory(pRxBlk->pHeader->Addr3,' in lvwr_src(drv_rel + 'tx_rx/wdev_rx.c'), 'unauthenticated EAPOL for others stays off the LAN'
+prof = lvwr_src(drv_rel + 'common/cmm_profile.c')
+assert '#else\n\t\t\t\t\trtmp_block_1x_networks(pAd, tmpbuf, pBuffer);' in prof, '802.1X over open or WEP blocked without authenticator'
+ether = lvwr_src('ra305x_ap_adv/ra305x_router/tcpip/sys/net/if_ethersubr.c')
+assert '(dot1x_bss_mask >> ifp->if_unit) & 1' in ether and 'm->m_pkthdr.rcvif = ifp;\n\t\tschednetisr(NETISR_1X);' in ether
+assert 'ether_type=0x%4x' not in ether and 'ralink_1x_enable' not in ether
+print('PASS: 802.1X driver side (key per client, EAPOL delivery, block without authenticator)')
 
 assert reached == set(GROUPS), f'groups in GROUPS with no test: {sorted(set(GROUPS) - reached)}'
 if only is not None:

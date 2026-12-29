@@ -1550,6 +1550,33 @@ static void rtmp_read_radius_parms_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *tmp
 		}
 	}
 }
+#else
+/*
+	No authenticator in this build. A network saved with 802.1X over an open or WEP mode is
+	announced as WPA2 Enterprise, which no client passes, instead of open or static WEP.
+*/
+static void rtmp_block_1x_networks(RTMP_ADAPTER *pAd, RTMP_STRING *tmpbuf, RTMP_STRING *buffer)
+{
+	RTMP_STRING *macptr;
+	struct wifi_dev *wdev;
+	INT i;
+
+	if (!RTMPGetKeyParameter("IEEE8021X", tmpbuf, 32, buffer, TRUE))
+		return;
+
+	for (i = 0, macptr = rstrtok(tmpbuf,";"); (macptr && i < pAd->ApCfg.BssidNum); macptr = rstrtok(NULL,";"), i++)
+	{
+		wdev = &pAd->ApCfg.MBSSID[i].wdev;
+		if ((simple_strtol(macptr, 0, 10) == 0) || (wdev->AuthMode >= Ndis802_11AuthModeWPA))
+			continue;
+
+		wdev->AuthMode = Ndis802_11AuthModeWPA2;
+		wdev->WepStatus = Ndis802_11AESEnable;
+		wdev->GroupKeyWepStatus = Ndis802_11AESEnable;
+		wdev->DefaultKeyId = 1;
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("ra%d: 802.1X not built in, network blocked\n", i));
+	}
+}
 #endif /* DOT1X_SUPPORT */
 
 static int rtmp_parse_wpapsk_buffer_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *buffer, INT BSSIdx)
@@ -3237,6 +3264,8 @@ NDIS_STATUS	RTMPSetProfileParameters(
 
 #ifdef DOT1X_SUPPORT
 					rtmp_read_radius_parms_from_file(pAd, tmpbuf, pBuffer);
+#else
+					rtmp_block_1x_networks(pAd, tmpbuf, pBuffer);
 #endif /* DOT1X_SUPPORT */
 
 #ifdef IDS_SUPPORT

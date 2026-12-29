@@ -989,7 +989,12 @@ VOID WPAStart4WayHS(
 		pEapolFrame->KeyDesc.KeyData[5] = 0x04;
 
 		NdisMoveMemory(&pEapolFrame->KeyDesc.KeyData[6], &pMbss->PMKIDCache.BSSIDInfo[pEntry->PMKID_CacheIdx].PMKID, LEN_PMKID);
+#ifdef DOT1X_SUPPORT
+		NdisMoveMemory(pEntry->PMK, &pMbss->PMKIDCache.BSSIDInfo[pEntry->PMKID_CacheIdx].PMK, PMK_LEN);
+		pEntry->PmkValid = TRUE;
+#else
 		NdisMoveMemory(&pMbss->PMK, &pMbss->PMKIDCache.BSSIDInfo[pEntry->PMKID_CacheIdx].PMK, PMK_LEN);
+#endif /* DOT1X_SUPPORT */
 
 		pEapolFrame->KeyDesc.KeyData[1] = 0x14;/* 4+LEN_PMKID*/
 		INC_UINT16_TO_ARRARY(pEapolFrame->KeyDesc.KeyDataLen, 6 + LEN_PMKID);
@@ -1228,6 +1233,15 @@ VOID PeerPairMsg2Action(
 		wdev = &pAd->ApCfg.MBSSID[apidx].wdev;
 		pBssid = wdev->bssid;
 		pmk_ptr = pAd->ApCfg.MBSSID[apidx].PMK;
+#ifdef DOT1X_SUPPORT
+		/* WPA2 Enterprise: the key of this client, never the one of the network */
+		if (pEntry->AuthMode == Ndis802_11AuthModeWPA2)
+		{
+			if (!pEntry->PmkValid)
+				return;
+			pmk_ptr = pEntry->PMK;
+		}
+#endif /* DOT1X_SUPPORT */
 		gtk_ptr = pAd->ApCfg.MBSSID[apidx].GTK;
 		group_cipher = wdev->GroupKeyWepStatus;
 		default_key = wdev->DefaultKeyId;
@@ -1849,8 +1863,8 @@ VOID PeerPairMsg4Action(
 				NdisMoveMemory(&PMK_key[0], "PMK Name", 8);
 				NdisMoveMemory(&PMK_key[8], pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.bssid, MAC_ADDR_LEN);
 				NdisMoveMemory(&PMK_key[14], pEntry->Addr, MAC_ADDR_LEN);
-				RT_HMAC_SHA1(pAd->ApCfg.MBSSID[pEntry->func_tb_idx].PMK, PMK_LEN, PMK_key, 20, digest, SHA1_DIGEST_SIZE);
-				RTMPAddPMKIDCache(pAd, pEntry->func_tb_idx, pEntry->Addr, digest, pAd->ApCfg.MBSSID[pEntry->func_tb_idx].PMK);
+				RT_HMAC_SHA1(pEntry->PMK, PMK_LEN, PMK_key, 20, digest, SHA1_DIGEST_SIZE);
+				RTMPAddPMKIDCache(pAd, pEntry->func_tb_idx, pEntry->Addr, digest, pEntry->PMK);
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Calc PMKID=(hidden, len=%d)\n", LEN_PMKID));
         	}
 #endif /* DOT1X_SUPPORT */

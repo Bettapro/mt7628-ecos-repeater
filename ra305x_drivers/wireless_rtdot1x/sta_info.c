@@ -20,6 +20,26 @@
 #include "eloop.h"
 #include "ieee802_1x.h"
 #include "radius.h"
+#include "eapol_sm.h"
+
+/* frees one entry of a full table: the oldest not authorized, else the oldest.
+   An entry can be left behind when the notice of a disconnection is lost. */
+static void Ap_evict_sta(rtapd *apd)
+{
+	struct sta_info *s, *victim = NULL, *oldest = NULL;
+
+	/* new entries are put at the head of the list */
+	for (s = apd->sta_list; s != NULL; s = s->next)
+	{
+		oldest = s;
+		if (s->eapol_sm == NULL || s->eapol_sm->portStatus != Authorized)
+			victim = s;
+	}
+	if (victim == NULL)
+		victim = oldest;
+	if (victim != NULL)
+		Ap_free_sta(apd, victim);
+}
 
 struct sta_info* Ap_get_sta(rtapd *apd, u8 *sa, u8 *apidx, u16 ethertype, int sock)
 {
@@ -32,11 +52,7 @@ struct sta_info* Ap_get_sta(rtapd *apd, u8 *sa, u8 *apidx, u16 ethertype, int so
 	if (s == NULL)
 	{
 		if (apd->num_sta >= MAX_STA_COUNT)
-		{
-			/* FIX: might try to remove some old STAs first? */
-			DBGPRINT(RT_DEBUG_ERROR,"No more room for new STAs (%d/%d)\n", apd->num_sta, MAX_STA_COUNT);
-			return NULL;
-		}
+			Ap_evict_sta(apd);
 
 		s = (struct sta_info *) malloc(sizeof(struct sta_info));
 		if (s == NULL)
@@ -156,6 +172,8 @@ void Ap_free_sta(rtapd *apd, struct sta_info *sta)
 
 	apd->num_sta--;
 
+	/* a pending session timer would use the freed entry */
+	Ap_sta_no_session_timeout(apd, sta);
 	ieee802_1x_free_station(sta);
 
 	if (sta->last_assoc_req)
@@ -180,7 +198,7 @@ void Apd_free_stas(rtapd *apd)
 	{
 		prev = sta;
 		sta = sta->next;
-		DBGPRINT(RT_DEBUG_ERROR,"Removing station " MACSTR "\n", MAC2STR(prev->addr));
+		DBGPRINT(RT_DEBUG_TRACE,"Removing station " MACSTR "\n", MAC2STR(prev->addr));
 		Ap_free_sta(apd, prev);
 	}
 }
@@ -214,7 +232,6 @@ void Ap_handle_session_timer(void *eloop_ctx, void *timeout_ctx)
 				 RT_OID_802_DOT1X_RADIUS_DATA))
 	{
 		DBGPRINT(RT_DEBUG_ERROR," ioctl \n");
-		return;
 	}
 	free(buf);
 

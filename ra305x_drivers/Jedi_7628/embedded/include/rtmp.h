@@ -2474,6 +2474,11 @@ typedef struct _MAC_TABLE_ENTRY {
 	CIPHER_KEY PairwiseKey;
 	INT PMKID_CacheIdx;
 	UCHAR PMKID[LEN_PMKID];
+#ifdef DOT1X_SUPPORT
+	/* WPA2 Enterprise: PMK of this client, from the daemon or from the PMKID cache */
+	UCHAR PMK[32];
+	BOOLEAN PmkValid;
+#endif /* DOT1X_SUPPORT */
 	UCHAR NegotiatedAKM[LEN_OUI_SUITE];	/* It indicate the negotiated AKM suite */
 
 	UCHAR bssid[MAC_ADDR_LEN];

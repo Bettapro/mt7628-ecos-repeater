@@ -202,9 +202,6 @@ void ieee802_1x_receive(rtapd *apd, u8 *sa, u8 *apidx, u8 *buf, size_t len, u16 
 u16	RTMPCompareMemory(void *pSrc1,void *pSrc2, u16 Length);
 #endif //LINUX
 
-#ifdef __ECOS
-u16	DOT1X_RTMPCompareMemory(void *pSrc1,void *pSrc2, u16 Length);
-#endif //__ECOS
 
 
 void Handle_term(int sig, void *eloop_ctx, void *signal_ctx);
@@ -245,7 +242,6 @@ struct iwreq
 #define AF_PACKET AF_INET
 typedef struct eth_drv_sc	*PNET_DEV;
 
-void EcosSendToEth(char* iface, char* buf, size_t len);
 int DOT1X_Start(void);
 int DOT1X_Stop(void);
 void Dot1x_Update(int cmd);

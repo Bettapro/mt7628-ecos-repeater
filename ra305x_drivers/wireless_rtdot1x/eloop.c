@@ -15,8 +15,6 @@
 
 #include "eloop.h"
 
-bool ralink_1x_enable = 1;
-
 #define	timercmp(tvp, uvp, cmp)						\
 	(((tvp)->tv_sec == (uvp)->tv_sec) ?				\
 	    ((tvp)->tv_usec cmp (uvp)->tv_usec) :			\
@@ -39,9 +37,6 @@ bool ralink_1x_enable = 1;
 			(vvp)->tv_usec += 1000000;			\
 		}							\
 	} while (0)
-
-#define ETH_ALEN	6		/* Octets in one ethernet addr	 */
-#define ETH_HLEN	14		/* Total octets in header.	 */
 
 struct eloop_sock {
 	int sock;
@@ -250,6 +245,12 @@ void eloop_run(void)
                         tv.tv_sec = 1;
                         tv.tv_usec = 0;
                 }              
+		/* frames queued by the network thread wait at most 100 ms */
+		if (tv.tv_sec > 0 || tv.tv_usec > 100000)
+		{
+			tv.tv_sec = 0;
+			tv.tv_usec = 100000;
+		}
 
 		FD_ZERO(&rfds);
 		for (i = 0; i < eloop.reader_count; i++)
@@ -265,6 +266,8 @@ void eloop_run(void)
                         eloop.is_start=0;
 			return ;
 		}
+
+		Dot1x_poll();
 
 		/* check if some registered timeouts have occurred */
 		if (eloop.timeout)
@@ -329,37 +332,4 @@ int eloop_terminated(void)
 {
 	return eloop.terminate;
 }
-
-void Dot1xNetReceive(struct ifnet *ifp, unsigned char *inpkt, int len)
-{
-	int i=0;
-	unsigned char* tmp_buf=NULL;
-	diag_printf("===>Dot1xNetReceive len=%d\n",len);
-	/* 
-	 * Check packet len 
-	 */
-	if (len < (ETH_HLEN /* sizeof(struct racfghdr) */)) 
-	{
-		diag_printf("Dot1xNetReceive packet len is too short failed!!\n");
-		return;
-	}
-	if(!eloop.is_start)
-	{
-		diag_printf("Dot1xNetReceive (!eloop.is_start)\n");
-		return;
-        }
-
-	tmp_buf=malloc(len);
-	if(tmp_buf)
-	{
-	memcpy(tmp_buf,inpkt,len);
-	Ecos_Handle_read(eloop.readers[i].sock,eloop.readers[i].eloop_data, eloop.readers[i].user_data, tmp_buf,len);
-	free(tmp_buf);
-	}
-	else
-		diag_printf("Dot1xNetReceive malloc tmp_buf fail\n");
-
-}
-
-
 

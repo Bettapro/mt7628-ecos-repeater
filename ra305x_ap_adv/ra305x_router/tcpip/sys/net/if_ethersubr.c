@@ -122,7 +122,7 @@ extern u_char	aarp_org_code[3];
 	extern bool ralink_ate_enable;
 #endif // RALINK_ATE_SUPPORT //
 #ifdef RALINK_1X_SUPPORT
-	extern bool ralink_1x_enable;
+	extern unsigned char dot1x_bss_mask;
 #endif // RALINK_1X_SUPPORT //
 
 /* netgraph node hooks for ng_ether(4) */
@@ -1344,14 +1344,10 @@ if(!strcmp(ifp->if_name,"mon"))
 
 #ifdef RALINK_1X_SUPPORT
 	case ETHERTYPE_EAPOL:
-		if(ralink_1x_enable == 1)
-		{
-			schednetisr(NETISR_1X);			
-			diag_printf("ether_type=0x%4x\n",ether_type);
-			inq = &dot1xintrq;
-			break;
-		}
-		else
+		/* only from a Wi-Fi network with a RADIUS server, and without messages:
+		 * LAN hosts can send these frames */
+		if (ifp->if_name[0] != 'r' || ifp->if_name[1] != 'a' || ifp->if_name[2] ||
+		    ifp->if_unit >= 8 || !((dot1x_bss_mask >> ifp->if_unit) & 1))
 		{
 			m_freem(m);
 			return;

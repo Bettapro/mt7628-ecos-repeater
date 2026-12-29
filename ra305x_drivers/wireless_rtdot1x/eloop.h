@@ -39,6 +39,9 @@ int eloop_register_signal(int sock,
  * event handlers. */
 void eloop_run(void);
 
+/* Frames received from the Wi-Fi clients, handled inside the loop (rtdot1x.c) */
+void Dot1x_poll(void);
+
 /* Terminate event loop even if there are registered events. */
 void eloop_terminate(void);
 void eloop_reload(void);

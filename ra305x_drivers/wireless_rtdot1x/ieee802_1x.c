@@ -26,6 +26,7 @@
 #include "md5.h"
 #include "eloop.h"
 #include "sta_info.h"
+#include "lvwr_dot1x.h"
 
 static void ieee802_1x_send(rtapd *rtapd, struct sta_info *sta, u8 type, u8 *data, size_t datalen)
 {
@@ -48,42 +49,22 @@ static void ieee802_1x_send(rtapd *rtapd, struct sta_info *sta, u8 type, u8 *dat
 	memcpy(hdr3->dAddr, sta->addr, ETH_ALEN);
 	memcpy(hdr3->sAddr, rtapd->own_addr[sta->ApIdx], ETH_ALEN);
 
-	if (sta->ethertype == ETH_P_PRE_AUTH)
-		(hdr3->eth_type) = htons(ETH_P_PRE_AUTH);
-	else
-		(hdr3->eth_type) = htons(ETH_P_PAE);
+	(hdr3->eth_type) = htons(ETH_P_PAE);
 
 	pos = (u8 *) (hdr3 + 1);
 	xhdr = (struct ieee802_1x_hdr *) pos;
-	if (sta->ethertype == ETH_P_PRE_AUTH)
-		xhdr->version = EAPOL_VERSION_2;
-	else
-		xhdr->version = EAPOL_VERSION;
+	xhdr->version = EAPOL_VERSION;
 	xhdr->type = type;
 	xhdr->length = htons(datalen);
 
 	if (datalen > 0 && data != NULL)
 		memcpy(pos + LENGTH_8021X_HDR, data, datalen);
 
-	//If (ethertype==ETH_P_PRE_AUTH), this means the packet is to or from ehternet socket(WPA2, pre-auth)
-	if (sta->ethertype == ETH_P_PRE_AUTH)
-	{
-		//if (send(sta->SockNum/*rtapd->eth_sock*/, buf, len, 0) < 0)
-			//perror("send[WPA2 pre-auth]");
-			EcosSendToEth(CONFIG_DEFAULT_LAN_NAME,buf, len);
-			EcosSendToEth(CONFIG_DEFAULT_WAN_NAME,buf, len);
-	}
-	else
-	{
-
-        if (RT_ioctl(rtapd->ioctl_sock, 
-					 RT_PRIV_IOCTL, buf, len, 
-					 rtapd->prefix_wlan_name, sta->ApIdx, 
-					 RT_OID_802_DOT1X_RADIUS_DATA))
-
-        DBGPRINT(RT_DEBUG_ERROR,"ioctl failed for ieee802_1x_send(len=%d)\n", len);
-
-	}
+	if (RT_ioctl(rtapd->ioctl_sock, 
+				 RT_PRIV_IOCTL, buf, len, 
+				 rtapd->prefix_wlan_name, sta->ApIdx, 
+				 RT_OID_802_DOT1X_RADIUS_DATA))
+		DBGPRINT(RT_DEBUG_ERROR,"ioctl failed for ieee802_1x_send(len=%d)\n", len);
 
 	free(buf);
 }
@@ -285,33 +266,16 @@ void ieee802_1x_tx_key(rtapd *rtapd, struct sta_info *sta, u8 id)
 	memcpy(WepKey.KeyMaterial, rtapd->conf->IEEE8021X_ikey[sta->ApIdx], rtapd->conf->individual_wep_key_len[sta->ApIdx]);
 	memcpy(WepKey.addr, sta->addr, 6);
 
-	// WPA2(pre-auth)
-	if (sta->ethertype== ETH_P_PRE_AUTH)
+	if (RT_ioctl(rtapd->ioctl_sock, 
+				 RT_PRIV_IOCTL, 
+				 (char *)&WepKey, 
+				 sizeof(NDIS_802_11_KEY), 
+				 rtapd->prefix_wlan_name, 
+				 sta->ApIdx, 
+				 RT_OID_802_DOT1X_WPA_KEY))
 	{
-		if (RT_ioctl(rtapd->ioctl_sock, 
-					 RT_PRIV_IOCTL, 
-					 (char *)&WepKey, 
-					 sizeof(NDIS_802_11_KEY), 
-					 rtapd->prefix_wlan_name, 0, 
-					 RT_OID_802_DOT1X_PMKID_CACHE))
-		{
-			DBGPRINT(RT_DEBUG_ERROR, "ieee802_1x_tx_key:RT_OID_802_DOT1X_PMKID_CACHE\n");
-			return;
-		}
-	}
-	else
-	{
-		if (RT_ioctl(rtapd->ioctl_sock, 
-					 RT_PRIV_IOCTL, 
-					 (char *)&WepKey, 
-					 sizeof(NDIS_802_11_KEY), 
-					 rtapd->prefix_wlan_name, 
-					 sta->ApIdx, 
-					 RT_OID_802_DOT1X_WPA_KEY))
-		{
-			DBGPRINT(RT_DEBUG_ERROR,"ieee802_1x_tx_key:RT_OID_802_DOT1X_WPA_KEY\n");
-			return;
-		}
+		DBGPRINT(RT_DEBUG_ERROR,"ieee802_1x_tx_key:RT_OID_802_DOT1X_WPA_KEY\n");
+		return;
 	}
        
     // Generate random unicast key and send to STA
@@ -324,33 +288,16 @@ void ieee802_1x_tx_key(rtapd *rtapd, struct sta_info *sta, u8 id)
 	memcpy(WepKey.KeyMaterial, individual_wep_key, rtapd->conf->individual_wep_key_len[sta->ApIdx]);
 	memcpy(WepKey.addr, sta->addr, 6);
 
-	// WPA2(pre-auth)
-	if (sta->ethertype == ETH_P_PRE_AUTH)
+	if (RT_ioctl(rtapd->ioctl_sock, 
+				 RT_PRIV_IOCTL, 
+				 (char *)&WepKey, 
+				 sizeof(NDIS_802_11_KEY), 
+				 rtapd->prefix_wlan_name, 
+				 sta->ApIdx, 
+				 RT_OID_802_DOT1X_WPA_KEY))
 	{
-		if (RT_ioctl(rtapd->ioctl_sock, 
-					 RT_PRIV_IOCTL, 
-					 (char *)&WepKey, 
-					 sizeof(NDIS_802_11_KEY), 
-					 rtapd->prefix_wlan_name, 0, 
-					 RT_OID_802_DOT1X_PMKID_CACHE))
-		{
-			DBGPRINT(RT_DEBUG_ERROR,"ieee802_1x_tx_key:RT_OID_802_DOT1X_PMKID_CACHE\n");
-			return;
-		}
-	}
-	else
-	{
-		if (RT_ioctl(rtapd->ioctl_sock, 
-					 RT_PRIV_IOCTL, 
-					 (char *)&WepKey, 
-					 sizeof(NDIS_802_11_KEY), 
-					 rtapd->prefix_wlan_name, 
-					 sta->ApIdx, 
-					 RT_OID_802_DOT1X_WPA_KEY))
-		{
-			DBGPRINT(RT_DEBUG_ERROR,"ieee802_1x_tx_key:RT_OID_802_DOT1X_WPA_KEY\n");
-			return;
-		}
+		DBGPRINT(RT_DEBUG_ERROR,"ieee802_1x_tx_key:RT_OID_802_DOT1X_WPA_KEY\n");
+		return;
 	}
 }
 
@@ -359,6 +306,9 @@ static void ieee802_1x_encapsulate_radius(rtapd *rtapd, struct sta_info *sta, u8
 	struct radius_msg *msg;
 	u8 buf[128];
 	int	res;
+	u32 nas_ip;
+	struct sockaddr_in local;
+	socklen_t local_len = sizeof(local);
 
 	sta->radius_identifier = Radius_client_get_id(rtapd);
 	msg = Radius_msg_new(RADIUS_CODE_ACCESS_REQUEST, sta->radius_identifier);
@@ -370,13 +320,19 @@ static void ieee802_1x_encapsulate_radius(rtapd *rtapd, struct sta_info *sta, u8
 
 	Radius_msg_make_authenticator(msg, (u8 *) sta, sizeof(sta));
 
+	/* NAS-IP-Address: the address this request leaves from */
+	nas_ip = rtapd->conf->own_ip_addr.s_addr;
+	if (getsockname(rtapd->radius->mbss_auth_serv_sock[sta->ApIdx], (struct sockaddr *) &local, &local_len) == 0
+		&& local.sin_addr.s_addr != 0)
+		nas_ip = local.sin_addr.s_addr;
+
 	if (sta->identity && !Radius_msg_add_attr(msg, RADIUS_ATTR_USER_NAME, sta->identity, sta->identity_len))
 	{
 		DBGPRINT(RT_DEBUG_ERROR,"Could not add User-Name\n");
 		goto fail;
 	}
 	   // apd->conf->own_ip_addr is filled according to configuration file
-	if (!Radius_msg_add_attr(msg, RADIUS_ATTR_NAS_IP_ADDRESS, (u8 *) &rtapd->conf->own_ip_addr, 4))
+	if (!Radius_msg_add_attr(msg, RADIUS_ATTR_NAS_IP_ADDRESS, (u8 *) &nas_ip, 4))
 	{
 		DBGPRINT(RT_DEBUG_ERROR,"Could not add NAS-IP-Address\n");
 		goto fail;
@@ -483,6 +439,10 @@ static void handle_eap_response(struct sta_info *sta, struct eap_hdr *eap, u8 *d
 		return;
 	}
 
+	/* an identity that does not fit the User-Name attribute cannot be forwarded */
+	if (data[0] == EAP_TYPE_IDENTITY && len - 1 > RADIUS_MAX_ATTR_LEN)
+		return;
+
 	if (sta->last_eap_supp != NULL)
 		free(sta->last_eap_supp);
 	       sta->last_eap_supp_len = sizeof(*eap) + len;
@@ -505,27 +465,6 @@ static void handle_eap_response(struct sta_info *sta, struct eap_hdr *eap, u8 *d
 	 * supports EAP Response-Identity, so this can be hardcoded */
 	if (type == EAP_TYPE_IDENTITY)
 	{
-		char *buf, *pos;
-		int i;
-
-		buf = malloc(4 * len + 1);
-		if (buf)
-		{
-			pos = buf;
-			for (i = 0; i < len; i++)
-			{
-				if (data[i] >= 32 && data[i] < 127)
-					*pos++ = data[i];
-				else
-				{
-					snprintf(pos, 5, "{%02x}", data[i]);
-					pos += 4;
-				}
-			}
-			*pos = '\0';
-			free(buf);
-		}
-
 		sta->eapol_sm->auth_pae.rxInitialRsp = TRUE;
 
 		/* Save station identity for future RADIUS packets */
@@ -554,7 +493,7 @@ static void handle_eap(struct sta_info *sta, u8 *buf, size_t len)
 
 	if (len < sizeof(*eap))
 	{
-		DBGPRINT(RT_DEBUG_ERROR," too short EAP packet\n");
+		DBGPRINT(RT_DEBUG_WARN," too short EAP packet\n");
 		return;
 	}
 
@@ -565,12 +504,12 @@ static void handle_eap(struct sta_info *sta, u8 *buf, size_t len)
 			  eap->code, eap->identifier, eap_len,sta->ApIdx);
 	if (eap_len < sizeof(*eap))
 	{
-		DBGPRINT(RT_DEBUG_ERROR,"Invalid EAP length\n");
+		DBGPRINT(RT_DEBUG_WARN,"Invalid EAP length\n");
 		return;
 	}
 	else if (eap_len > len)
 	{
-		DBGPRINT(RT_DEBUG_ERROR,"Too short frame to contain this EAP packet\n");
+		DBGPRINT(RT_DEBUG_WARN,"Too short frame to contain this EAP packet\n");
 		return;
 	}
 	else if (eap_len < len)
@@ -612,34 +551,26 @@ void ieee802_1x_receive(
 {
 	struct sta_info *sta;
 	struct ieee802_1x_hdr *hdr;
-	char SNAP_802_1H[] = {0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00};
 	u16 datalen;
+	int off;
 
 	DBGPRINT(RT_DEBUG_TRACE,"IEEE802_1X_RECEIVE : from Supplicant\n");
-	
+
+	/* validated before anything is allocated for the sender */
+	off = lvwr_1x_eapol_offset(buf, len);
+	if (off < 0 || ethertype != ETH_P_PAE)
+	{
+		DBGPRINT(RT_DEBUG_WARN,"Invalid IEEE 802.1X packet\n");
+		return;
+	}
+	buf += off;
+	hdr = (struct ieee802_1x_hdr *) buf;
+	datalen = ntohs(hdr->length);
+
 	sta = Ap_get_sta(rtapd, sa, apidx, ethertype, SockNum);
 	if (!sta)
 	{
 		return;
-	}
-#ifdef LINUX
-	if (RTMPCompareMemory(buf, SNAP_802_1H, 6) == 0)
-#endif //LINUX//
-#ifdef __ECOS
-	if (DOT1X_RTMPCompareMemory(buf, SNAP_802_1H, 6) == 0)
-#endif
-		buf += LENGTH_802_1_H;
-	hdr = (struct ieee802_1x_hdr *) buf;
-	datalen = ntohs(hdr->length);
-	
-	if (len - sizeof(*hdr) < datalen)
-	{
-		DBGPRINT(RT_DEBUG_ERROR,"Frame too short for this IEEE 802.1X packet\n");
-		return;
-	}
-
-	if (len - sizeof(*hdr) > datalen)
-	{
 	}
 
 	if (!sta->eapol_sm)
@@ -647,20 +578,6 @@ void ieee802_1x_receive(
 		sta->eapol_sm = eapol_sm_alloc(rtapd, sta);
 		if (!sta->eapol_sm)
 			return;
-	}
-
-	/* Check protocol type */
-	if ((ethertype != ETH_P_PAE) && (ethertype != ETH_P_PRE_AUTH))
-	{
-		DBGPRINT(RT_DEBUG_ERROR, "Unsupported Protocol Type (%d)\n", ethertype);
-		return;
-	}
-
-	/* Check EAPoL Protocol Version */
-	if ((hdr->version != EAPOL_VERSION) && (hdr->version != EAPOL_VERSION_2))
-	{
-		DBGPRINT(RT_DEBUG_ERROR, "Unsupported EAPoL Protocol Version (%d)\n", hdr->version);
-		return;
 	}
 
 	switch (hdr->type)
@@ -760,7 +677,8 @@ static void ieee802_1x_decapsulate_radius(struct sta_info *sta)
 		return;
 	}
 
-	if (len < sizeof(*hdr))
+	/* the server is told Framed-MTU 1400: a longer packet does not fit a frame */
+	if (len < sizeof(*hdr) || len > LVWR_1X_EAP_MAX)
 	{
 		free(eap);
 		return;
@@ -803,51 +721,26 @@ static void ieee802_1x_get_keys(rtapd *rtapd, struct sta_info *sta,
 			MS-MPPE-Send-Key attribute.
 		*/
 	
-		DBGPRINT(RT_DEBUG_ERROR, "IEEE802_1x_Get_Keys, PMK_len = %d\n",keys->recv_len );
-		DBGPRINT(RT_DEBUG_ERROR, "PMK = %x %x %x %x %x %x %x ...%x \n",\
-			keys->recv[0],keys->recv[1],keys->recv[2],keys->recv[3],\
-			keys->recv[4],keys->recv[5],keys->recv[6],keys->recv[15]);
-		DBGPRINT(RT_DEBUG_ERROR, "PMK[16] = %x %x %x %x %x %x %x %x \n",\
-			keys->recv[16],keys->recv[17],keys->recv[18],keys->recv[19],\
-			keys->recv[20],keys->recv[21],keys->recv[22],keys->recv[23]);
-
 		WepKey.KeyLength = keys->recv_len;
 		memcpy(WepKey.KeyMaterial, keys->recv, (keys->recv_len== 32?32:1));
 		memcpy(WepKey.addr, sta->addr, 6);
 
-		// WPA2(pre-auth)
-		if (sta->ethertype == ETH_P_PRE_AUTH)
+		if (keys->recv_len == 32 && keys->send_len == 32&&keys->send)
 		{
-			if (RT_ioctl(rtapd->ioctl_sock, 
-						 RT_PRIV_IOCTL, 
-						 (char *)&WepKey, 
-						 sizeof(NDIS_802_11_KEY), 
-						 rtapd->prefix_wlan_name, 0, 
-						 RT_OID_802_DOT1X_PMKID_CACHE))
-			{
-				DBGPRINT(RT_DEBUG_ERROR,"ieee802_1x_get_keys:RT_OID_802_DOT1X_PMKID_CACHE\n");
-				//return;
-			}
+			WepKey.KeyLength += keys->send_len;
+			memcpy(&WepKey.KeyMaterial[32], keys->send, 32);
 		}
-		else
+		
+		if (RT_ioctl(rtapd->ioctl_sock, 
+					 RT_PRIV_IOCTL, 
+					 (char *)&WepKey, 
+					 sizeof(NDIS_802_11_KEY), 
+					 rtapd->prefix_wlan_name, 
+					 sta->ApIdx, 
+					 RT_OID_802_DOT1X_WPA_KEY))
 		{
-			if (keys->recv_len == 32 && keys->send_len == 32&&keys->send)
-			{
-				WepKey.KeyLength += keys->send_len;
-				memcpy(&WepKey.KeyMaterial[32], keys->send, 32);
-			}
-			
-			if (RT_ioctl(rtapd->ioctl_sock, 
-						 RT_PRIV_IOCTL, 
-						 (char *)&WepKey, 
-						 sizeof(NDIS_802_11_KEY), 
-						 rtapd->prefix_wlan_name, 
-						 sta->ApIdx, 
-						 RT_OID_802_DOT1X_WPA_KEY))
-			{
-				DBGPRINT(RT_DEBUG_ERROR,"ieee802_1x_get_keys:RT_OID_802_DOT1X_WPA_KEY\n");
-				//return;
-			}
+			DBGPRINT(RT_DEBUG_ERROR,"ieee802_1x_get_keys:RT_OID_802_DOT1X_WPA_KEY\n");
+			//return;
 		}
 
 	
@@ -889,30 +782,11 @@ ieee802_1x_receive_auth(rtapd *rtapd, struct radius_msg *msg, struct radius_msg 
 
 	DBGPRINT(RT_DEBUG_TRACE,"Receive IEEE802_1X Response Packet From Radius Server. \n");
 
+	/* code, Response Authenticator and Message-Authenticator of msg were
+	   verified by the RADIUS client */
 	sta = Ap_get_sta_radius_identifier(rtapd, msg->hdr->identifier);
-	if (sta == NULL)
+	if (sta == NULL || sta->eapol_sm == NULL)
 	{
-		return RADIUS_RX_UNKNOWN;
-	}
-
-	/* RFC 2869, Ch. 5.13: valid Message-Authenticator attribute MUST be
-	 * present when packet contains an EAP-Message attribute */
-	if (msg->hdr->code == RADIUS_CODE_ACCESS_REJECT && Radius_msg_get_attr(msg,
-		RADIUS_ATTR_MESSAGE_AUTHENTICATOR, NULL, 0) < 0 &&
-		Radius_msg_get_attr(msg, RADIUS_ATTR_EAP_MESSAGE, NULL, 0) < 0)
-	{
-	}
-	else if (Radius_msg_verify(msg, shared_secret, shared_secret_len, req))
-	{
-		DBGPRINT(RT_DEBUG_ERROR,"Incoming RADIUS packet did not have correct Message-Authenticator - dropped\n");
-		return RADIUS_RX_UNKNOWN;
-	}
-
-	if (msg->hdr->code != RADIUS_CODE_ACCESS_ACCEPT &&
-		msg->hdr->code != RADIUS_CODE_ACCESS_REJECT &&
-		msg->hdr->code != RADIUS_CODE_ACCESS_CHALLENGE)
-	{
-		DBGPRINT(RT_DEBUG_WARN,"Unknown RADIUS message code\n");
 		return RADIUS_RX_UNKNOWN;
 	}
 

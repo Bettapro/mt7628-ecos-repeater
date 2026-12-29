@@ -5,7 +5,9 @@
 #include <string.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#ifdef __ECOS
 #include <cyg/kernel/kapi.h>
+#endif
 
 
 #ifndef __ECOS
@@ -230,6 +232,8 @@ static void Radius_client_list_add(rtapd *rtapd, struct radius_msg *msg,
 
 	if (!rtapd->radius->msgs)
 	{		
+		/* one timer chain only: a reply can empty the list with the timer pending */
+		eloop_cancel_timeout(Radius_client_timer, rtapd, NULL);
 		eloop_register_timeout(RADIUS_CLIENT_FIRST_WAIT, 0, Radius_client_timer, rtapd, NULL);
 	}
 
@@ -262,6 +266,13 @@ int Radius_client_send(rtapd *rtapd, struct radius_msg *msg, RadiusType msg_type
 	int s, res = 0;
 
 #if MULTIPLE_RADIUS
+	if (ApIdx >= MAX_MBSSID_NUM || !rtapd->conf->mbss_auth_server[ApIdx]
+		|| rtapd->radius->mbss_auth_serv_sock[ApIdx] < 0)
+	{
+		Radius_msg_free(msg);
+		free(msg);
+		return -1;
+	}
 	shared_secret = rtapd->conf->mbss_auth_server[ApIdx]->shared_secret;
 	shared_secret_len = rtapd->conf->mbss_auth_server[ApIdx]->shared_secret_len;
 	s = rtapd->radius->mbss_auth_serv_sock[ApIdx];
@@ -288,7 +299,7 @@ static void Radius_client_receive(int sock, void *eloop_ctx, void *sock_ctx)
 {
 	rtapd *rtapd = eloop_ctx;
 	RadiusType msg_type = (RadiusType) sock_ctx;
-	int len, i,len_80211hdr=24;
+	int len, i;
 	unsigned char buf[3000]={0};
 	struct radius_msg *msg;
 	struct radius_rx_handler *handlers;
@@ -308,15 +319,6 @@ static void Radius_client_receive(int sock, void *eloop_ctx, void *sock_ctx)
 	{
 		DBGPRINT(RT_DEBUG_ERROR,"Possibly too long UDP frame for our buffer - dropping it\n");
 		return;
-	}
-
-	if ((buf[0]!=0xff) && (RT_DEBUG_INFO <= DOT1X_RTDebugLevel))
-	{
-		int i;
-                diag_printf("  r_dump %d bytes:",len);
-		for (i = 0; i < len_80211hdr; i++)
-                        diag_printf(" %02x", buf[i]);
-                diag_printf("\n");
 	}
 
 	msg = Radius_msg_parse(buf, len);
@@ -342,7 +344,9 @@ static void Radius_client_receive(int sock, void *eloop_ctx, void *sock_ctx)
 		req = req->next;
 	}
 
-	if (req == NULL)
+	/* a reply that does not verify leaves the request pending */
+	if (req == NULL ||
+		Radius_msg_verify(msg, req->shared_secret, req->shared_secret_len, req->msg))
 	{
 		goto fail;
 	}
@@ -384,7 +388,7 @@ static void Radius_client_receive(int sock, void *eloop_ctx, void *sock_ctx)
 
 u8 Radius_client_get_id(rtapd *rtapd)
 {
-	struct radius_msg_list *entry, *prev, *remove;
+	struct radius_msg_list *entry, *prev, *next;
 	u8 id = rtapd->radius->next_radius_identifier++;
 
 	/* remove entries with matching id from retransmit list to avoid
@@ -393,20 +397,18 @@ u8 Radius_client_get_id(rtapd *rtapd)
 	prev = NULL;
 	while (entry)
 	{
+		next = entry->next;
 		if (entry->msg->hdr->identifier == id)
 		{
 			if (prev)
-				prev->next = entry->next;
+				prev->next = next;
 			else
-				rtapd->radius->msgs = entry->next;
-			remove = entry;
+				rtapd->radius->msgs = next;
+			Radius_client_msg_free(entry);
+			rtapd->radius->num_msgs--;
 		} else
-			remove = NULL;
-		prev = entry;
-		entry = entry->next;
-
-		if (remove)
-			Radius_client_msg_free(remove);
+			prev = entry;
+		entry = next;
 	}
 
 	return id;
@@ -484,14 +486,18 @@ Radius_change_server(rtapd *rtapd, struct hostapd_radius_server *nserv,
 	serv.sin_addr.s_addr = nserv->addr.s_addr;
 	serv.sin_port = htons(nserv->port);
 
-	while(connect(sock, (struct sockaddr *) &serv, sizeof(serv)) < 0 && retry < 30)
+	/* retried for about 5 minutes (no route yet), given up as soon as the daemon is stopped */
+	while(!eloop_terminated() && connect(sock, (struct sockaddr *) &serv, sizeof(serv)) < 0 && retry < 30)
 	{
-		cyg_thread_delay(1000);
+		int i;
+
+		for (i = 0; i < 10 && !eloop_terminated(); i++)
+			cyg_thread_delay(100);
 		retry++;
 		//DBGPRINT(RT_DEBUG_TRACE, "Connect to Radius Server(%s) fail retry(%d)\n", inet_ntoa(nserv->addr),retry);
 	}
 
-	if(retry >= 30)
+	if(retry >= 30 || eloop_terminated())
 	{
 		perror("connect[radius]");
 		return -1;
@@ -559,7 +565,11 @@ static int Radius_client_init_auth(rtapd *rtapd, int apidx)
 
 
 	if (Radius_change_server(rtapd, rtapd->conf->mbss_auth_server[apidx], NULL, rtapd->radius->mbss_auth_serv_sock[apidx], 1))
+	{
+		close(rtapd->radius->mbss_auth_serv_sock[apidx]);
+		rtapd->radius->mbss_auth_serv_sock[apidx] = -1;
 		return -1;
+	}
 
 	if (eloop_register_read_sock(rtapd->radius->mbss_auth_serv_sock[apidx], Radius_client_receive, rtapd, (void *) RADIUS_AUTH))
 	{
