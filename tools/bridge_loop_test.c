@@ -85,6 +85,8 @@ int lan_uplink_connected(void) { return connected; }
 static unsigned char rept[6]; static int rept_on;
 int lan_repeater_mac(const unsigned char *mac) { return rept_on && !memcmp(mac, rept, 6); }
 unsigned long long cyg_current_time(void) { return 0; }
+struct ifnet *net_extra_port_ra;
+int CFG_get(int id, void *val) { (void)id; (void)val; return -1; }
 void cyg_scheduler_lock(void) {}
 void cyg_scheduler_unlock(void) {}
 static int ifpromisc(struct ifnet *i, int on) { (void)i; (void)on; return 0; }

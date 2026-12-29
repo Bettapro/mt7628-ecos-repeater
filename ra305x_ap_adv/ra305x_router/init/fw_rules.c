@@ -276,6 +276,9 @@ int fw_rule_active(const struct fw_rule *r, int minute, int weekday, int time_kn
 		return 1;
 	if (!time_known)
 		return 0;
+	/* after midnight the window still belongs to the day it started on */
+	if (r->from > r->to && minute < r->to)
+		weekday = weekday == 1 ? 7 : weekday - 1;
 	if (r->days && !(r->days & (1 << (weekday - 1))))
 		return 0;
 	if (r->from < 0)

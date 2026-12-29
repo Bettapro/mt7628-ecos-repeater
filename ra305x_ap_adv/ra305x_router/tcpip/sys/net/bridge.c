@@ -968,6 +968,8 @@ int fw_one_pass = 0;
  * The token bucket is in lvwr_ratelimit.h, shared with the Wi-Fi networks in NAT mode
  * (if_ethersubr.c). Here: towards the client when the bridge forwards a unicast frame to a raN
  * interface (destination address), from the client when the frame came from raN (source address).
+ * When the device routes for a bridged raN, its frames to and from the device are counted too:
+ * to the client here (frames from ether_output), from it in ether_demux (lvwr_rl_nat_drop).
  */
 extern unsigned long long cyg_current_time(void);
 extern void cyg_scheduler_lock(void);
@@ -975,11 +977,30 @@ extern void cyg_scheduler_unlock(void);
 #define LVWR_RL_LOCK()		cyg_scheduler_lock()
 #define LVWR_RL_UNLOCK()	cyg_scheduler_unlock()
 #include <lvwr_ratelimit.h>
+#include <cfg_def.h>
+#include <cfg_id.h>
+extern struct ifnet *net_extra_port_ra;	/* if_ethersubr.c */
+
+static int rl_router;			/* router modes: the device routes for the LAN bridge */
+
+/* the device routes for this bridged interface: router modes, or the Wi-Fi network that
+ * shares a routed network with the Ethernet port */
+static int
+rl_routed(struct ifnet *ifp)
+{
+	return rl_router || ifp == net_extra_port_ra;
+}
 
 /* limits in Mbps (0 = off); the counters start again */
 void
 bdg_ratelimit_set(u_int down_mbps, u_int up_mbps)
 {
+	int opmode = 0, apcli = 0;
+
+	CFG_get(CFG_SYS_OPMODE, &opmode);
+	CFG_get(CFG_WLN_ApCliEnable, &apcli);
+	/* opmode 2 without a Wi-Fi uplink is a node of the upstream network, as opmode 3 */
+	rl_router = opmode == 1 || (opmode == 2 && apcli);
 	lvwr_rl_set(down_mbps, up_mbps);
 }
 
@@ -1006,6 +1027,9 @@ bdg_ratelimit_drop(struct ifnet *src, struct ifnet *dst, struct ether_header *eh
 
 	if (!(lvwr_rl_rate[0] | lvwr_rl_rate[1]))	/* no limit set (the default): nothing to do */
 		return 0;
+	/* from ether_output (src == NULL): a node of the upstream network does not limit its own frames */
+	if (src == NULL && !rl_routed(dst))
+		return 0;
 	if (rl_is_wifi(dst)) {
 		dir = 0;
 		mac = eh->ether_dhost;
@@ -1018,8 +1042,9 @@ bdg_ratelimit_drop(struct ifnet *src, struct ifnet *dst, struct ether_header *eh
 }
 
 /*
- * Wi-Fi network in NAT mode (not in the bridge), called from if_ethersubr.c for the frames
- * the bridge does not see, fast path NAT included: dir 0 = towards the client (mac = destination
+ * Called from if_ethersubr.c for the frames bdg_forward does not count: Wi-Fi networks in NAT
+ * mode (not in the bridge), fast path NAT included, and the unicast frames for the device from
+ * a bridged network it routes for: dir 0 = towards the client (mac = destination
  * address, ether_output_frame), 1 = from it (mac = source address, ether_input). len without the
  * Ethernet header, as in bdg_forward. 1 = drop the frame; the caller frees it.
  */
@@ -1028,7 +1053,7 @@ lvwr_rl_nat_drop(struct ifnet *ifp, const u_char *mac, int dir, int len)
 {
 	if (!lvwr_rl_rate[dir])			/* limit off (the default): one test */
 		return 0;
-	return lvwr_rl_nat(ifp->if_name, do_bridge && BDG_USED(ifp), mac, dir, len,
+	return lvwr_rl_nat(ifp->if_name, do_bridge && BDG_USED(ifp) && !rl_routed(ifp), mac, dir, len,
 	    (u_long)cyg_current_time());
 }
 
@@ -1085,7 +1110,7 @@ bdg_forward(struct mbuf *m0, struct ether_header *const eh, struct ifnet *dst)
 	panic("bdg_forward: bad dst");
 
     /* speed limit per Wi-Fi client: unicast frames between interfaces only */
-    if (once && src != NULL && bdg_ratelimit_drop(src, dst, &save_eh, m0->m_pkthdr.len)) {
+    if (once && bdg_ratelimit_drop(src, dst, &save_eh, m0->m_pkthdr.len)) {
 	if (shared)
 	    return m0 ;	/* the caller still owns the packet */
 	m_freem(m0);

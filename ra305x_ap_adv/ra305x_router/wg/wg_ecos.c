@@ -35,6 +35,7 @@ extern int CFG_get_str(int id, char *val);
 extern int CFG_set_str(int id, char *val);
 extern int CFG_commit(int id);
 extern int CFG_save_user(void);
+extern int CFG_unsaved_changes(void);
 extern long x_getrandom(void *b, size_t n);     /* crypto entropy pool */
 extern cyg_bool_t netif_alias_cfg(const char *intf, struct ip_set *setp);
 extern void CFG_get_mac(int id, char *dp);
@@ -267,7 +268,7 @@ static int sntp_sync(int feed_wd)
 }
 
 static void boot_reap(void);
-static void seed_renew(void);
+static void seed_renew(int delayable);
 
 /* the saved seed is renewed once the device has been up for an hour (SEED_RENEW_AFTER s),
  * not at every boot: in a restart loop every boot used to write the settings to flash */
@@ -286,7 +287,7 @@ unsigned long wg_ecos_unix_time(int sync)
 	boot_reap();
 	if (sync && seed_renew_pending && uptime() >= SEED_RENEW_AFTER) {
 		seed_renew_pending = 0;
-		seed_renew();
+		seed_renew(1);
 	}
 	if (sync && (!clock_base_unix || clock_server || uptime() - last_sync >= 6 * 3600)) {
 		int was = clock_base_unix != 0 && !clock_server;
@@ -753,8 +754,10 @@ static int parse_cidr(const char *s, struct ip_set *set)
 	return 0;
 }
 
-/* a new random seed saved with the settings (and with what else changed, such as a new key) */
-static void seed_renew(void)
+/* a new random seed saved with the settings (and with what else changed, such as a new key).
+ * delayable: not while there are unsaved changes, which only an explicit save may write;
+ * the renewal stays pending. A boot meanwhile still mixes timer jitter with the old seed. */
+static void seed_renew(int delayable)
 {
 	char val[48];
 	uint8_t seed[32];
@@ -764,9 +767,13 @@ static void seed_renew(void)
 	/* the group lock: a save in the middle of a group package or a page POST would
 	 * write their half-made changes */
 	group_cfg_lock();
-	CFG_set_str(CFG_SYS_RND_SEED, val);
-	CFG_commit(CFG_NO_EVENT);
-	if (CFG_save_user()) diag_printf("wg: saving key/seed failed\n");
+	if (delayable && CFG_unsaved_changes()) {
+		seed_renew_pending = 1;
+	} else {
+		CFG_set_str(CFG_SYS_RND_SEED, val);
+		CFG_commit(CFG_NO_EVENT);
+		if (CFG_save_user()) diag_printf("wg: saving key/seed failed\n");
+	}
 	group_cfg_unlock();
 }
 
@@ -829,7 +836,7 @@ static void boot(void)
 	/* renew the seed so the next boot does not start from the same state: now when the
 	 * new key is written anyway, else after an hour of uptime with the tunnel in use */
 	if (enabled_seed_dirty)
-		seed_renew();
+		seed_renew(0);	/* the new key has to reach the flash */
 	else if (enabled)
 		seed_renew_pending = 1;
 	else {

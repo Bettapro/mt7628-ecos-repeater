@@ -51,6 +51,9 @@ static void watchdog_tmr_func(void) {}
 static struct { int flags, block_num; unsigned short block[64]; } FlshParm;
 static int flsh_init(void) { return 0; }
 
+/* what another thread does while the save allocates its copy or writes the flash */
+static void (*during_malloc)(void), (*during_program)(void);
+
 /* ---- fake NOR flash with one fault ---- */
 enum { F_NONE, F_ERROR, F_CUT, F_SILENT };
 static const char *mode_name[] = { "none", "error", "power cut", "silent" };
@@ -101,6 +104,8 @@ int cyg_flash_program(cyg_flashaddr_t addr, const void *source, unsigned int len
 	assert(len && ((addr >= TF_CFG_FIRST && addr + len <= TF_CFG_END) ||
 		       (addr >= TF_CFGBAK_FIRST && addr + len <= TF_CFGBAK_END)));
 	faulty = fault_now(addr, 0);
+	if (during_program)
+		during_program();
 	if (faulty)
 		n = fault_variant == 0 ? 0 : fault_variant == 1 ? 1 : fault_variant == 2 ? len / 2 : len - 1;
 	for (i = 0; i < n; i++)
@@ -117,9 +122,13 @@ int cyg_flash_read(cyg_flashaddr_t addr, void *dest, unsigned int len, cyg_flash
 
 /* The blocks of the save (snapshot, sector buffer) are tracked: a power cut leaves them allocated. */
 static void *live[4];
+static int snapshots;
 static void *test_malloc(size_t n)
 {
 	int i;
+	snapshots++;
+	if (during_malloc)
+		during_malloc();
 	for (i = 0; i < 4; i++)
 		if (!live[i])
 			return live[i] = malloc(n);
@@ -649,6 +658,57 @@ static void check_full_with_leases(void)
 	assert(boot() != -1 && count(10, 0) == 0);
 }
 
+/* drop the first key: the part of the list to save gets shorter */
+static void list_shrinks(void)
+{
+	char *first = (char *)cfg_data + 3 * 4;
+	int size = 2 * 4 + VAL;
+
+	memmove(first, first + size, cfg_list.len - 3 * 4 - size + 4);
+	cfg_list.len -= size;
+	cfg_list.num--;
+}
+static void list_shrinks_once(void) { during_malloc = NULL; list_shrinks(); }
+static void change_once(void) { during_program = NULL; cfg_update_cnt++; cfg_state_cnt++; }
+static void reload_once(void) { during_program = NULL; cfg_update_cnt = cfg_state_cnt = 0; }
+
+static void check_concurrent(void)
+{
+	int len;
+
+	/* changes made while the record is written stay pending */
+	factory();
+	set_values(1);
+	cfg_state_cnt = 2;
+	during_program = change_once;
+	assert(CFG_save_user() == 0);
+	assert(cfg_update_cnt == 1 && cfg_state_cnt == 1);
+	assert(CFG_save_user() == 0 && !cfg_update_cnt && !cfg_state_cnt);
+
+	/* counters zeroed by a reload meanwhile do not go negative */
+	set_values(2);
+	during_program = reload_once;
+	assert(CFG_save_user() == 0 && !cfg_update_cnt && !cfg_state_cnt);
+
+	/* the list changes while allocating: the copy is taken again */
+	factory();
+	set_values(1);
+	len = cfg_list.len;
+	during_malloc = list_shrinks_once;
+	assert(CFG_save_user() == 0 && !cfg_update_cnt);
+	boot();
+	assert(cfg_list.len == len - (2 * 4 + VAL));
+
+	/* it keeps changing: three attempts, nothing written, still pending */
+	factory();
+	set_values(1);
+	during_malloc = list_shrinks;
+	snapshots = 0;
+	ops = 0;
+	assert(CFG_save_user() != 0 && snapshots == 3 && ops == 0 && cfg_update_cnt);
+	during_malloc = NULL;
+}
+
 int main(void)
 {
 	static struct state start, after;
@@ -661,6 +721,7 @@ int main(void)
 
 	check_record();
 	check_full_with_leases();
+	check_concurrent();
 	check_no_chksum();
 	check_not_blank();
 

@@ -59,7 +59,7 @@ static int state = -1;
 static void set_status(int s, const char *m) { state = s; (void)m; }
 static void boot_reap(void) {}
 static void wd_alive(int w) { (void)w; }
-static void seed_renew(void) {}
+static void seed_renew(int delayable) { (void)delayable; }
 static volatile int seed_renew_pending;
 static void CFG_get_strn(int id, char *v, int len) { (void)id; (void)len; v[0] = 0; }
 static int dns_resolve(const char *host, uint8_t ip[4]) { (void)host; memset(ip, 1, 4); return 0; }

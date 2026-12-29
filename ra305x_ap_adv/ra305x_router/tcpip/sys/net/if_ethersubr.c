@@ -1268,9 +1268,10 @@ if(!strcmp(ifp->if_name,"mon"))
 
 
 #ifdef BRIDGE
-		/* LV-WR01M: speed limit per client of a Wi-Fi network in NAT mode (not in the
-		 * bridge), from the client; before the fast path NAT, which consumes the frame */
-		if (!(do_bridge && BDG_USED(ifp)) &&
+		/* LV-WR01M: speed limit per Wi-Fi client, from the client: networks in NAT mode (not
+		 * in the bridge) and unicast frames for the device from a bridged one (broadcasts are
+		 * exempt there, as in the bridge); before the fast path NAT, which consumes the frame */
+		if ((!(eh->ether_dhost[0] & 1) || !(do_bridge && BDG_USED(ifp))) &&
 		    lvwr_rl_nat_drop(ifp, eh->ether_shost, 1, m->m_pkthdr.len)) {
 			m_freem(m);
 			return;

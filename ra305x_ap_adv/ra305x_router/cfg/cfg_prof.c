@@ -248,12 +248,20 @@ static unsigned int cfg_last_cid;      /* last user key changed: for the CFG_com
 
 static void cfg_count_update(unsigned int cid)
 {
+    CFG_LOCK();     /* CFG_save reads and subtracts the counters under this lock */
     if (cfg_is_state_key(cid))
         cfg_state_cnt++;
     else {
         cfg_update_cnt++;
         cfg_last_cid = cid;
     }
+    CFG_UNLOCK();
+}
+
+/* user changes in RAM that no save has written yet */
+int CFG_unsaved_changes(void)
+{
+    return cfg_update_cnt;
 }
 
 // FUNCTION
@@ -2305,24 +2313,32 @@ int CFG_save(int id)
     char *snap = NULL;
     int erase;
     int dropped = 0;
+    int tries;
+    int saved_update = 0, saved_state = 0;
 
     if (!flsh_config_is_open() || cfg_save_owner != cyg_thread_self()) return -1;
 
     /* Snapshot of the saved part of the list, taken as one step: a CFG_set of another thread
      * can move the list at any time, so the checksum, the write and the verify all use this
      * copy, and the scheduler stays unlocked during the flash operations. */
-    CFG_LOCK();
-    p=cfg_find((char*)cfg_list.head, cfg_list.len, CFG_ID_CHKSUM );  // this is the first read-only variable
-    len = p ? (int)((unsigned int)p - (unsigned int)cfg_list.head) : 0;
-    if (p)
-    {
+    for (tries = 0; tries < 3; tries++) {
+        CFG_LOCK();
+        p=cfg_find((char*)cfg_list.head, cfg_list.len, CFG_ID_CHKSUM );  // this is the first read-only variable
+        len = p ? (int)((unsigned int)p - (unsigned int)cfg_list.head) : 0;
         CFG_UNLOCK();
+        if (!p)
+            break;
         snap = malloc(len + sizeof(*p) + 4);
+        if (!snap)
+            break;
         CFG_LOCK();
         p=cfg_find((char*)cfg_list.head, cfg_list.len, CFG_ID_CHKSUM );
-        if (snap && p && (int)((unsigned int)p - (unsigned int)cfg_list.head) == len)
+        if (p && (int)((unsigned int)p - (unsigned int)cfg_list.head) == len)
         {
             memcpy(snap, cfg_list.head, len + sizeof(*p) + 4);
+            /* the changes this record holds: later ones stay pending */
+            saved_update = cfg_update_cnt;
+            saved_state = cfg_state_cnt;
             /* too large for the window: the settings of the user come before the saved
              * leases, which stay in RAM and are only left out of the record */
             if (len > (int)(flsh_cfg_sz-12))
@@ -2331,15 +2347,14 @@ int CFG_save(int id)
             *(unsigned int*)(p+1) = chksum ;
             p=(cfgobj*)(snap + len);
             *(unsigned int*)(p+1) = chksum ;
+            CFG_UNLOCK();
+            break;
         }
-        else if (snap)
-        {
-            /* the list changed while allocating: the next save writes it */
-            free(snap);
-            snap = NULL;
-        }
+        CFG_UNLOCK();
+        /* the list changed while allocating */
+        free(snap);
+        snap = NULL;
     }
-    CFG_UNLOCK();
 
     if (!p)
     {
@@ -2350,6 +2365,11 @@ int CFG_save(int id)
     if (len > (flsh_cfg_sz-12) )
     {
         diag_printf("CFG_LEN > %d\n", flsh_cfg_sz);
+        goto err;
+    }
+    if (tries == 3)
+    {
+        diag_printf("CFG_save: the settings kept changing, not saved\n");
         goto err;
     }
     if (!snap)
@@ -2481,10 +2501,16 @@ err:
         cfg_flash.offset=writing_started ? 0 : old_offset;
         cfg_flash.len=writing_started ? flsh_cfg_sz : old_len;
     }
-    /* reset the cfg update count only when the record was written: after a refused or failed
-     * save the changes are still pending for the next save (the one before a restart) */
-    if (!rc)
-        cfg_update_cnt = cfg_state_cnt = 0;
+    /* count the changes as saved only when the record was written: after a refused or failed
+     * save they are still pending for the next save (the one before a restart). Only those
+     * in the record: others may have arrived during the write (a reload in between has
+     * already zeroed the counters) */
+    if (!rc) {
+        CFG_LOCK();
+        cfg_update_cnt = cfg_update_cnt > saved_update ? cfg_update_cnt - saved_update : 0;
+        cfg_state_cnt = cfg_state_cnt > saved_state ? cfg_state_cnt - saved_state : 0;
+        CFG_UNLOCK();
+    }
 
     return rc;
 }

@@ -50,11 +50,17 @@ static inline int telnet_drain_input(void *ctx, int (*avail)(void *),
 /* idle time after which a client that has not logged in is closed (100 ticks/s) */
 #define TELNET_LOGIN_IDLE_TICKS	(60 * 100)
 
-/* 1 when a connected client that has not logged in has been silent too long */
-static inline int telnet_login_idle(int logged_in, unsigned long long now,
-				    unsigned long long last_rx)
+/* time from the connection within which the login must succeed, whatever is received */
+#define TELNET_LOGIN_MAX_TICKS	(120 * 100)
+
+/* 1 when a connected client that has not logged in has been silent too long or has
+ * not logged in in time; safe on counter wrap */
+static inline int telnet_login_expired(int logged_in, unsigned long long now,
+				       unsigned long long last_rx,
+				       unsigned long long accepted)
 {
-	return !logged_in && now - last_rx >= TELNET_LOGIN_IDLE_TICKS;
+	return !logged_in && (now - last_rx >= TELNET_LOGIN_IDLE_TICKS
+			      || now - accepted >= TELNET_LOGIN_MAX_TICKS);
 }
 
 /* how often an open session checks that telnet is still allowed (reads the settings) */

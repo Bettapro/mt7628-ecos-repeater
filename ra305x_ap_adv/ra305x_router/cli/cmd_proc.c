@@ -277,6 +277,8 @@ static int telnet_login_len;
 static struct telnet_iac telnet_iac;
 /* last byte received from the client, for the idle timeout before login */
 static cyg_tick_count_t telnet_last_rx;
+/* when the client was accepted, for the login deadline */
+static cyg_tick_count_t telnet_accepted;
 /* last check that the open session is still allowed */
 static unsigned long long telnet_last_check;
 
@@ -372,11 +374,12 @@ static void get_cmd(char *buf, char *promt)
         }
 
 #ifdef MODULE_TELNET
-        /* drop a client that stopped reading, or a silent one that has not logged
-         * in (select wakes up every 2 s) */
+        /* drop a client that stopped reading, or one that has not logged in and is
+         * silent or out of time (select wakes up every 2 s) */
         if (fd_client >= 0
-            && (telnet_lost || telnet_login_idle(haveAuth == TELNET_PASS_AUTH,
-                                                 cyg_current_time(), telnet_last_rx)))
+            && (telnet_lost || telnet_login_expired(haveAuth == TELNET_PASS_AUTH,
+                                                    cyg_current_time(), telnet_last_rx,
+                                                    telnet_accepted)))
         {
             /* a command half typed by the client is not left to the serial port */
             if (haveAuth == TELNET_PASS_AUTH)
@@ -473,6 +476,7 @@ static void get_cmd(char *buf, char *promt)
             tn_cr = 0;
             telnet_login_len = 0;
             telnet_last_rx = cyg_current_time();
+            telnet_accepted = telnet_last_rx;
             select_timeout.tv_sec = 2;
             haveAuth = TELNET_WITHOUT_AUTH;
             FD_CLR(fd_telnet, &fd_rd);

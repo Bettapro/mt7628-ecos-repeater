@@ -1,8 +1,9 @@
 /*
  * LV-WR01M: speed limit per Wi-Fi client (SYS_RATE_DOWN / SYS_RATE_UP, page: Network > Wi-Fi clients).
  *
- * Token bucket per client MAC address, shared by the bridge (bridge.c: bdg_forward) and by the
- * Wi-Fi networks in NAT mode (if_ethersubr.c: ether_output_frame, ether_input before ip_fastpath).
+ * Token bucket per client MAC address, shared by the bridge (bridge.c: bdg_forward) and by what
+ * the bridge does not count: the Wi-Fi networks in NAT mode and the traffic the device routes
+ * for the bridged ones (if_ethersubr.c: ether_output_frame, ether_demux before ip_fastpath).
  * Towards the client (dir 0) the key is the destination address, from the client (dir 1) the
  * source address. Over the limit the frame is dropped and TCP slows down by itself. Burst: 100 ms
  * of traffic at the limit, at least 3 full frames. A rate of 0 turns that direction off. On the
@@ -134,8 +135,8 @@ lvwr_rl_account(const unsigned char *mac, int dir, int len, unsigned long now)
 }
 
 /*
- * Wi-Fi network in NAT mode: ifname is the interface, in_bridge non-zero if it belongs to the
- * bridge (then bdg_forward counts it: not here, or it would be counted twice). dir 0 = frame
+ * Frame not counted by bdg_forward: ifname is the interface, in_bridge non-zero if it belongs to
+ * a bridge the device does not route for (the limit is then only between bridge ports). dir 0 = frame
  * towards the client, 1 = from it. Limit off: one test, no lock. Returns 1 to drop the frame.
  */
 static inline int

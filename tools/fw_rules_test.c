@@ -124,6 +124,12 @@ int main(void)
 	parse_ok("1;n;any;net2;;;any;;;drop;22:00-06:00;", &r);
 	assert(fw_rule_active(&r, 23 * 60, 3, 1) && fw_rule_active(&r, 5 * 60, 3, 1));
 	assert(!fw_rule_active(&r, 12 * 60, 3, 1));
+	/* after midnight the day is the one the window started on */
+	parse_ok("1;s;any;net2;;;any;;;drop;22:00-07:00;12345", &r);
+	assert(fw_rule_active(&r, 23 * 60, 5, 1) && fw_rule_active(&r, 6 * 60, 6, 1));	/* Friday night */
+	assert(!fw_rule_active(&r, 23 * 60, 6, 1) && !fw_rule_active(&r, 6 * 60, 1, 1));	/* Sunday night */
+	parse_ok("1;u;any;net2;;;any;;;drop;22:00-07:00;7", &r);
+	assert(fw_rule_active(&r, 6 * 60, 1, 1) && !fw_rule_active(&r, 6 * 60, 7, 1));	/* Sunday -> Monday */
 	parse_ok("0;a;any;net2;;;any;;;drop;;", &r);
 	assert(!fw_rule_active(&r, 0, 1, 1));			/* switched off */
 	parse_ok("1;a;any;net2;;;any;;;drop;;", &r);

@@ -234,18 +234,41 @@ void config_wans(void)
 				in_addr_t ip = {0};
 				unsigned char *ucp = (unsigned char *)&(SYS_lan_ip);
 				char old[4 * sizeof "123"] = {0};
+				int mode = 0, tries;
 				extern void health_event(const char *fmt, ...);
+				extern int CFG_save_user(void);
+
+				/* the restart helps only with an address that the next boot takes
+				 * from the settings and that is outside the Internet side network:
+				 * anything else would write the flash and restart for ever */
+				CFG_get(CFG_LAN_IP_MODE, &mode);
+				CFG_get_str(CFG_LAN_IP, buf);
+				ip = SYS_lan_ip;
+				ucp = (unsigned char *)&ip;
+				tries = (mode && inet_addr(buf) == ip) ? 0 : 256;
+				for (; tries < 256; tries++) {
+					ucp[2] = (ucp[2] + _STEP) & 0xff;
+					if ((primary_wan_ip_set[i].ip & primary_wan_ip_set[i].netmask) !=
+							(ip & SYS_lan_mask))
+						break;
+				}
+				if (tries == 256) {
+					diag_printf("LAN: same network as the Internet side, no other address to take: Internet side left down\n");
+					primary_wan_ip_set[i].up = DISCONNECTED;
+					show_ip_set(&primary_wan_ip_set[i]);
+					continue;
+				}
 
 				strncpy(old, inet_ntoa(*(struct in_addr *)&SYS_lan_ip), sizeof(old) - 1);
-				ucp[2] = (ucp[2] + _STEP) & 0xff;
+				SYS_lan_ip = ip;
 				strncpy(buf, inet_ntoa(*(struct in_addr *)&SYS_lan_ip), sizeof(buf));
 				health_event("LAN address changed %s to %s: same network as the Internet side", old, buf);
 
 				WAN_DBG("DEBUG: Updateing new lan ip = %s\n", buf);
 				CFG_set_str(CFG_LAN_IP, buf);
-				CFG_commit(CFG_LAN_IP | CFG_COM_SAVE);
+				CFG_commit(CFG_LAN_IP);
 				CFG_set_str(CFG_LAN_GW, buf);
-				CFG_commit(CFG_LAN_GW | CFG_COM_SAVE);
+				CFG_commit(CFG_LAN_GW);
 #if 0
 				/* It seems that Ralink eCos will automatically update the dhcpd information */
 				CFG_get_str(CFG_LAN_DHCPD_START, buf);
@@ -262,8 +285,13 @@ void config_wans(void)
 				CFG_set_str(CFG_LAN_DHCPD_END, inet_ntoa(*(struct in_addr *)&ip));
 				WAN_DBG("DEBUG: lan dhcpd end = %s\n", inet_ntoa(*(struct in_addr *)&ip));
 #endif
-				/* Don't directly call sys_reboot(), give it time to do some cleanup */
-				mon_snd_cmd(MON_CMD_REBOOT);
+				/* without the new address in the flash a restart would find the
+				 * same conflict again. Don't directly call sys_reboot(), give it
+				 * time to do some cleanup */
+				if (CFG_save_user())
+					diag_printf("LAN: new address %s not saved, no restart\n", buf);
+				else
+					mon_snd_cmd(MON_CMD_REBOOT);
 #undef _STEP
 			}
 #endif /* AUTO_FIX_IP_CONFLICTS */

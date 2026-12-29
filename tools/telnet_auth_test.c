@@ -202,9 +202,19 @@ static void test_send_and_idle(void)
 	/* 60 s without input: only a client that has not logged in (the serial
 	 * line is not a client and has no limit) */
 	assert(TELNET_LOGIN_IDLE_TICKS == 6000);
-	assert(!telnet_login_idle(0, 1000 + 5999, 1000));
-	assert(telnet_login_idle(0, 1000 + 6000, 1000));
-	assert(!telnet_login_idle(1, 1000000, 1000));
+	assert(!telnet_login_expired(0, 1000 + 5999, 1000, 1000));
+	assert(telnet_login_expired(0, 1000 + 6000, 1000, 1000));
+	assert(!telnet_login_expired(1, 1000000, 1000, 1000));
+
+	/* 120 s from the connection, even for a client that keeps sending */
+	assert(TELNET_LOGIN_MAX_TICKS == 12000);
+	assert(!telnet_login_expired(0, 1000 + 11999, 1000 + 11000, 1000));
+	assert(telnet_login_expired(0, 1000 + 12000, 1000 + 11999, 1000));
+	assert(!telnet_login_expired(1, 1000 + 12000, 1000 + 11999, 1000));
+
+	/* counter wrap */
+	assert(!telnet_login_expired(0, 100, 50, ~0ULL - 50));
+	assert(telnet_login_expired(0, 11949, 11900, ~0ULL - 50));
 }
 
 static void test_allowed_check(void)
