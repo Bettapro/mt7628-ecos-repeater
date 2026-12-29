@@ -1147,6 +1147,10 @@ VOID PeerAddBAReqAction(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 	if (Elem->Wcid >= MAX_LEN_OF_MAC_TABLE)
 		return;
 	
+	/* too short to hold the request: there is no address to answer */
+	if (Elem->MsgLen < sizeof(FRAME_ADDBA_REQ))
+		return;
+	
 	pMacEntry = &pAd->MacTab.Content[Elem->Wcid];
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE,("BA - PeerAddBAReqAction----> \n"));
 	//ptemp = (PULONG)Elem->Msg;

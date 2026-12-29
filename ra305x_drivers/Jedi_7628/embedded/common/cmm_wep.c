@@ -158,7 +158,7 @@ VOID	RTMPInitWepEngine(
 	PUCHAR	seed = NULL;
 	UINT8	seed_len;
 		
-	os_alloc_mem(NULL, (UCHAR **)&seed, sizeof(UCHAR)*16);
+	os_alloc_mem(NULL, (UCHAR **)&seed, LVWR_WEP_SEED_LEN);
 	if (seed == NULL)
 	{
 		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s: seed Allocate memory fail!!!\n", __FUNCTION__));
@@ -166,10 +166,12 @@ VOID	RTMPInitWepEngine(
 	}
 	
 	/* WEP seed construction */
-	NdisZeroMemory(seed, 16);
-	NdisMoveMemory(seed, pIv, 3);
-	NdisMoveMemory(&seed[3], pKey, KeyLen);
-	seed_len = 3 + KeyLen;
+	/* a caller's key length never writes past the seed */
+	KeyLen = lvwr_wep_seed_key_len(KeyLen);
+	NdisZeroMemory(seed, LVWR_WEP_SEED_LEN);
+	NdisMoveMemory(seed, pIv, LVWR_WEP_SEED_IV);
+	NdisMoveMemory(&seed[LVWR_WEP_SEED_IV], pKey, KeyLen);
+	seed_len = LVWR_WEP_SEED_IV + KeyLen;
 
 	/* RC4 uses a pseudo-random number generator (PRNG) 
 	   to generate a key stream */
@@ -318,6 +320,13 @@ BOOLEAN	RTMPSoftDecryptWEP(
 		return FALSE;
 	}
 
+	/* any station can send such a frame: refused before the key and the body are used */
+	if (!lvwr_wep_rx_ok(*DataByteCnt, pKey->KeyLen))
+	{
+		os_free_mem(NULL, ARC4_CTX);
+		return FALSE;
+	}
+
 	/* Initialize WEP key stream */
 	RTMPInitWepEngine(pData, 
 					  pKey->Key, 					   
@@ -327,12 +336,6 @@ BOOLEAN	RTMPSoftDecryptWEP(
 	/* Skip the WEP IV header (4-bytes) */
 	ciphertext_ptr = pData + LEN_WEP_IV_HDR;
 	ciphertext_len = *DataByteCnt - LEN_WEP_IV_HDR;
-	
-	/*skip payload length is zero*/
-	if ((*DataByteCnt) <= LEN_WEP_IV_HDR) {
-		os_free_mem(NULL, ARC4_CTX);
-		return FALSE;
-	}
 
 	/* Decrypt the WEP MPDU. It shall include plaintext and ICV.
 	   The result output would overwrite the original WEP IV header position */

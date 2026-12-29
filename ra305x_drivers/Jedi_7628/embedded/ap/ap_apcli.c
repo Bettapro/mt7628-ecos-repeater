@@ -1509,6 +1509,10 @@ BOOLEAN ApCliPeerAssocRspSanity(
 	PEID_STRUCT   pEid;
 	ULONG         Length = 0;
 
+	/* capability and status */
+	if (MsgLen < LENGTH_802_11 + 4)
+		return FALSE;
+
 	*pNewExtChannelOffset = 0xff;
 	*pHtCapabilityLen = 0;
 	*pAddHtInfoLen = 0;
@@ -1526,6 +1530,10 @@ BOOLEAN ApCliPeerAssocRspSanity(
 
 	if (*pStatus != MLME_SUCCESS)
 		return TRUE;
+
+	/* AID, then the supported rates element */
+	if ((MsgLen < LENGTH_802_11 + 6) || !lvwr_ie_fits(&pFrame->Octet[6], (UCHAR *)pMsg + MsgLen))
+		return FALSE;
 
 	NdisMoveMemory(pAid, &pFrame->Octet[4], 2);
 	Length += 2;
@@ -1551,7 +1559,7 @@ BOOLEAN ApCliPeerAssocRspSanity(
 	pEid = (PEID_STRUCT) &pFrame->Octet[8 + (*pSupRateLen)];
 
 	/* get variable fields from payload and advance the pointer */
-	while ((Length + 2 + pEid->Len) <= MsgLen)
+	while (lvwr_ie_fits(pEid, (UCHAR *)pMsg + MsgLen))
 	{
 		switch (pEid->Eid)
 		{
@@ -1607,7 +1615,7 @@ BOOLEAN ApCliPeerAssocRspSanity(
 			/* case IE_CCX_V2: */
 			case IE_VENDOR_SPECIFIC:
 				/* handle WME PARAMTER ELEMENT */
-				if (NdisEqualMemory(pEid->Octet, WME_PARM_ELEM, 6) && (pEid->Len == 24))
+				if ((pEid->Len == 24) && NdisEqualMemory(pEid->Octet, WME_PARM_ELEM, 6))
 				{
 					PUCHAR ptr;
 					int i;

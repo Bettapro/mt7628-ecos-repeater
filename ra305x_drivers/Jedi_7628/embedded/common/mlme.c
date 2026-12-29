@@ -2676,13 +2676,13 @@ VOID BssEntrySet(
 #endif /* WSC_INCLUDED */
 
 		pEid = (PEID_STRUCT) pVIE;
-		while ((Length + 2 + (USHORT)pEid->Len) <= LengthVIE)    
+		while (lvwr_ie_fits(pEid, (UCHAR *)pVIE + LengthVIE))    
 		{
 #define WPS_AP		0x01
 			switch(pEid->Eid)
 			{
 				case IE_WPA:
-					if (NdisEqualMemory(pEid->Octet, WPS_OUI, 4)
+					if ((pEid->Len >= 4) && NdisEqualMemory(pEid->Octet, WPS_OUI, 4)
 						)
 					{
 #ifdef WSC_INCLUDED

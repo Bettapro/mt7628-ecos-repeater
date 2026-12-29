@@ -634,6 +634,10 @@ BOOLEAN PeerAssocReqCmmSanity(
 	HT_CAPABILITY_IE *pHtCapability = &ie_lists->HTCapability;
 
 
+	/* capability, listen interval and, to reassociate, the current AP */
+	if (MsgLen < LENGTH_802_11 + (isReassoc ? 10 : 4))
+		return FALSE;
+
 	pEntry = MacTableLookup(pAd, &Fr->Hdr.Addr2[0]);
 	if (pEntry == NULL)
 		return FALSE;
@@ -655,7 +659,7 @@ BOOLEAN PeerAssocReqCmmSanity(
 
 
     /* get variable fields from payload and advance the pointer */
-    while (((UCHAR *)eid_ptr + eid_ptr->Len + 1) < ((UCHAR *)Fr + MsgLen))
+    while (lvwr_ie_fits(eid_ptr, (UCHAR *)Fr + MsgLen))
     {
         switch(eid_ptr->Eid)
         {
@@ -772,7 +776,7 @@ BOOLEAN PeerAssocReqCmmSanity(
             case IE_WPA:    /* same as IE_VENDOR_SPECIFIC */
             case IE_WPA2:
 #ifdef CONFIG_HOTSPOT_R2
-				if (NdisEqualMemory(eid_ptr->Octet, HS2OUIBYTE, sizeof(HS2OUIBYTE)) && (eid_ptr->Len >= 5))
+				if ((eid_ptr->Len >= 5) && NdisEqualMemory(eid_ptr->Octet, HS2OUIBYTE, sizeof(HS2OUIBYTE)))
 				{
 					//UCHAR tmp2 = 0x12;
 					UCHAR *hs2_config = (UCHAR *)&eid_ptr->Octet[4];
@@ -793,7 +797,7 @@ BOOLEAN PeerAssocReqCmmSanity(
 				}
 #endif /* CONFIG_HOTSPOT_R2 */
 
-				if (NdisEqualMemory(eid_ptr->Octet, WPS_OUI, 4))
+				if ((eid_ptr->Len >= 4) && NdisEqualMemory(eid_ptr->Octet, WPS_OUI, 4))
 				{
 #ifdef WSC_AP_SUPPORT
 #ifdef WSC_V2_SUPPORT
@@ -806,7 +810,7 @@ BOOLEAN PeerAssocReqCmmSanity(
 				}
 
 				/* Handle Atheros and Broadcom draft 11n STAs */
-				if (NdisEqualMemory(eid_ptr->Octet, BROADCOM_OUI, 3))
+				if ((eid_ptr->Len >= 4) && NdisEqualMemory(eid_ptr->Octet, BROADCOM_OUI, 3))
 				{
 					switch (eid_ptr->Octet[3])
 					{
@@ -838,7 +842,7 @@ BOOLEAN PeerAssocReqCmmSanity(
 					}
 				}
 
-                if (NdisEqualMemory(eid_ptr->Octet, RALINK_OUI, 3) && (eid_ptr->Len == 7))
+                if ((eid_ptr->Len == 7) && NdisEqualMemory(eid_ptr->Octet, RALINK_OUI, 3))
                 {
 			if (eid_ptr->Octet[3] != 0)
 		       	ie_lists->RalinkIe = eid_ptr->Octet[3];
@@ -848,7 +852,7 @@ BOOLEAN PeerAssocReqCmmSanity(
                 }
                 
                 /* WMM_IE */
-                if (NdisEqualMemory(eid_ptr->Octet, WME_INFO_ELEM, 6) && (eid_ptr->Len == 7))
+                if ((eid_ptr->Len == 7) && NdisEqualMemory(eid_ptr->Octet, WME_INFO_ELEM, 6))
                 {
                     ie_lists->bWmmCapable = TRUE;
 
@@ -869,8 +873,8 @@ BOOLEAN PeerAssocReqCmmSanity(
                 
                 /* 	If this IE did not begins with 00:0x50:0xf2:0x01,  
                 	it would be proprietary. So we ignore it. */
-                if (!NdisEqualMemory(eid_ptr->Octet, WPA1_OUI, sizeof(WPA1_OUI))
-                    && !NdisEqualMemory(&eid_ptr->Octet[2], WPA2_OUI, sizeof(WPA2_OUI)))
+                if (!((eid_ptr->Len >= 4) && NdisEqualMemory(eid_ptr->Octet, WPA1_OUI, sizeof(WPA1_OUI)))
+                    && !((eid_ptr->Len >= 5) && NdisEqualMemory(&eid_ptr->Octet[2], WPA2_OUI, sizeof(WPA2_OUI))))
                 {
                     MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Not RSN IE, maybe WMM IE!!!\n"));
                     
@@ -1948,6 +1952,10 @@ BOOLEAN PeerDisassocReqSanity(
     OUT USHORT *Reason) 
 {
     PFRAME_802_11 Fr = (PFRAME_802_11)Msg;
+
+	/* reason code */
+	if (MsgLen < LENGTH_802_11 + 2)
+		return FALSE;
 
     COPY_MAC_ADDR(pAddr2, &Fr->Hdr.Addr2);
 	*SeqNum = Fr->Hdr.Sequence;

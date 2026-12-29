@@ -46,6 +46,10 @@ static BOOLEAN PeerDeauthReqSanity(
 {
     PFRAME_802_11 Fr = (PFRAME_802_11)Msg;
 
+	/* reason code */
+	if (MsgLen < LENGTH_802_11 + 2)
+		return FALSE;
+
     COPY_MAC_ADDR(pAddr2, &Fr->Hdr.Addr2);
 	*SeqNum = Fr->Hdr.Sequence;
     NdisMoveMemory(Reason, &Fr->Octet[0], 2);
@@ -215,6 +219,10 @@ static BOOLEAN APPeerAuthSanity(
 {
 	PFRAME_802_11 Fr = (PFRAME_802_11)Msg;
 
+	/* algorithm, sequence and status */
+	if (MsgLen < LENGTH_802_11 + 6)
+		return FALSE;
+
 	COPY_MAC_ADDR(auth_info->addr1,  &Fr->Hdr.Addr1);		/* BSSID */
 	COPY_MAC_ADDR(auth_info->addr2,  &Fr->Hdr.Addr2);		/* SA */
 	// TODO: shiang-usw, how about the endian issue here??
@@ -239,7 +247,12 @@ static BOOLEAN APPeerAuthSanity(
 			return TRUE;
 		else if (auth_info->auth_seq == 2 || auth_info->auth_seq == 3) 
 		{
-			NdisMoveMemory(auth_info->Chtxt, &Fr->Octet[8], CIPHER_TEXT_LEN);
+			/* a refusing response carries no challenge */
+			if (MsgLen >= LENGTH_802_11 + 8 + CIPHER_TEXT_LEN)
+				NdisMoveMemory(auth_info->Chtxt, &Fr->Octet[8], CIPHER_TEXT_LEN);
+			else if (auth_info->auth_seq == 3 || auth_info->auth_status == MLME_SUCCESS)
+				return FALSE;
+
 			return TRUE;
 		}
 		else

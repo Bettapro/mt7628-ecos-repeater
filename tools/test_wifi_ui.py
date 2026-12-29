@@ -30,7 +30,7 @@ GROUPS = (
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
-    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
+    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'frame_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
     'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'assoc_dup', 'uplink_rejoin',
@@ -2641,6 +2641,66 @@ with tempfile.TemporaryDirectory(prefix='tomada-wifi-bounds-') as temp:
     run('wifi_bounds', ['gcc', '-std=gnu99', '-g', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
                         '-fno-sanitize=alignment', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('wifi_bounds', [str(binary)], check=True)
+# management frames received before any key is proved (tools/frame_bounds_test.c)
+fb_sanity, fb_auth, fb_assoc, fb_apcli, fb_mlme = [driver_text(rel) for rel in
+    ('common/cmm_sanity.c', 'ap/ap_auth.c', 'ap/ap_assoc.c', 'ap/ap_apcli.c', 'common/mlme.c')]
+fb_wep, fb_ba = driver_text('common/cmm_wep.c'), driver_text('common/ba_action.c')
+fb_head = '\n'.join(driver_text(f'include/{rel}') for rel in ('rtmp_def.h', 'rtmp_comm.h', 'dot11i_wpa.h', 'dot11n_ht.h', 'mlme.h', 'oid.h'))
+def fb_define(name):
+    return re.search(rf'^#define[ \t]+{name}\b.*$', fb_head, re.M).group(0).split('/*')[0]
+def fb_type(rel, name):
+    text = driver_text(f'include/{rel}')
+    end = re.search(rf'\}}\s*(?:GNU_PACKED\s*)?{name}\b[^;]*;', text).end()
+    return text[text.rindex('typedef struct', 0, end):end]
+fb_constants = [fb_define(name) for name in (
+    'MAC_ADDR_LEN', 'LENGTH_802_11', 'TIMESTAMP_LEN', 'CIPHER_TEXT_LEN', 'MAX_LEN_OF_SSID', 'MAX_LEN_OF_SUPPORTED_RATES',
+    'MAX_VIE_LEN', 'MIN_LEN_OF_RSNIE', 'MAX_LEN_OF_RSNIE', 'SIZE_HT_CAP_IE', 'SIZE_ADD_HT_INFO_IE', 'CKIP_NEGOTIATION_LENGTH',
+    'BSS_INFRA', 'BSS_ADHOC', 'CAP_IS_ESS_ON', 'AUTH_MODE_OPEN', 'AUTH_MODE_KEY', 'MLME_SUCCESS', 'LEN_WEP_IV_HDR',
+    'LEN_ICV', 'LEN_WEP128', 'BAND_WIDTH_40', 'BW_40', 'MAX_LENGTH_OF_SUPPORT_RATES')]
+# every element ID the parsers name
+fb_constants += [fb_define(name) for name in sorted(set(re.findall(r'\bIE_[A-Z0-9_]+\b',
+    ''.join((fb_sanity, fb_assoc, fb_apcli))))) if re.search(rf'^#define[ \t]+{name}\b', fb_head, re.M)]
+fb_oui = {'CISCO_OUI': '0x00,0x40,0x96', 'WPA_OUI': '0x00,0x50,0xf2,0x01', 'RSN_OUI': '0x00,0x0f,0xac',
+          'WME_INFO_ELEM': '0x00,0x50,0xf2,0x02,0x00,0x01', 'WME_PARM_ELEM': '0x00,0x50,0xf2,0x02,0x01,0x01',
+          'RALINK_OUI': '0x00,0x0c,0x43', 'BROADCOM_OUI': '0x00,0x90,0x4c', 'WPS_OUI': '0x00,0x50,0xf2,0x04'}
+fb_constants += [f'static UCHAR {name}[] = {{{value}}};' for name, value in fb_oui.items()]
+fb_constants += [re.search(r'^typedef enum _NDIS_802_11_AUTHENTICATION_MODE \{.*?^\}[^\n]*', driver_text('include/oid.h'), re.M | re.S).group(0)]
+fb_parts = ['typedef struct { UINT LowPart, HighPart; } FB_U64;\ntypedef struct { FB_U64 u; } LARGE_INTEGER;']
+fb_parts += [fb_type(rel, name) for rel, name in (
+    ('wpa_cmm.h', 'CIPHER_KEY'), ('ap.h', 'AUTH_FRAME_INFO'), ('rtmp.h', 'PEER_PROBE_REQ_PARAM'),
+    ('dot11n_ht.h', 'OVERLAP_BSS_SCAN_IE'), ('mlme.h', 'CF_PARM'), ('mlme.h', 'QBSS_LOAD_PARM'),
+    ('mlme.h', 'QOS_CAPABILITY_PARM'), ('mlme.h', 'BCN_IE_LIST'))]
+fb_parts += [c_function(fb_wep, 'VOID\tRTMPInitWepEngine(')]
+fb_parts += [c_function(fb_wep, 'BOOLEAN\tRTMPSoftDecryptWEP(')]
+fb_parts += [c_function(fb_sanity, f'BOOLEAN {name}(') for name in (
+    'PeerDeauthSanity', 'PeerAuthSanity', 'PeerDisassocSanity', 'PeerProbeReqSanity', 'PeerBeaconAndProbeRspSanity',
+    'PeerBeaconAndProbeRspSanity2')]
+fb_parts += [c_function(fb_auth, f'static BOOLEAN {name}(') for name in ('PeerDeauthReqSanity', 'APPeerAuthSanity')]
+fb_parts += [c_function(fb_assoc, f'BOOLEAN {name}(') for name in ('PeerAssocReqCmmSanity', 'PeerDisassocReqSanity')]
+fb_parts += [c_function(fb_apcli, 'BOOLEAN ApCliPeerAssocRspSanity(')]
+fb_bss = c_function(fb_mlme, 'VOID BssEntrySet(')
+fb_bss = fb_bss[fb_bss.index('\t\tpEid = (PEID_STRUCT) pVIE;\n'):fb_bss.rindex('\n\t}\n}\n')]
+# the guards that sit in functions too large to build here
+fb_addba = c_function(fb_ba, 'VOID PeerAddBAReqAction(')
+assert fb_addba.index('if (Elem->MsgLen < sizeof(FRAME_ADDBA_REQ))\n\t\treturn;') < fb_addba.index('PeerAddBAReqActionSanity('), \
+    'a short ADDBA request is dropped before anything answers it'
+assert 'while (lvwr_ie_fits(pEid, (UCHAR *)pVIE + LengthVIE))' in fb_bss, 'BSS table elements'
+assert fb_sanity.count('while (lvwr_ie_fits(pEid, (UCHAR *)Msg + MsgLen))') == 3, 'all beacon parsers'
+assert not re.search(r'while \(\(Length \+ 2 \+ pEid->Len\) <= MsgLen\)', fb_sanity + fb_apcli), 'no length byte read unchecked'
+assert '#include "os/lvwr_frame_bounds.h"' in driver_text('include/rtmp.h')
+with tempfile.TemporaryDirectory(prefix='tomada-frame-bounds-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    source = (repo / 'tools/frame_bounds_test.c').read_text()
+    for mark, part in (('CONSTANTS', '\n'.join(fb_constants)), ('IMPLEMENTATION', '\n'.join(fb_parts)), ('BSS_ENTRY', fb_bss)):
+        assert source.count(f'/* {mark} */') == 1
+        source = source.replace(f'/* {mark} */', part)
+    cfile.write_bytes(source.encode('latin1'))
+    # no -Wall: the driver's own style
+    run('frame_bounds', ['gcc', '-std=gnu99', '-g', '-w', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
+                         '-fno-sanitize=alignment', '-fno-sanitize-recover=all', f'-I{repo / (mat_dir + "include/os")}',
+                         str(cfile), '-o', str(binary)], check=True)
+    run('frame_bounds', [str(binary)], check=True)
 # channel busy: HIF_MT reads MIB_MSDR16 once (primary); a failed reorder read leaves chan_busy at -1
 qload_text = driver_text('ap/ap_qload.c')
 assert qload_text.count('(pAd->chipCap.hif_type != HIF_MT))\n\t{\n\t\t/* in 20MHz') == 1, 'secondary busy read skipped on HIF_MT'

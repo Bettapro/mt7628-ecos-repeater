@@ -85,6 +85,7 @@ typedef struct _RTMP_CHIP_CAP RTMP_CHIP_CAP;
 #endif
 #include "os/lvwr_swq.h"
 #include "os/lvwr_assoc_dup.h"
+#include "os/lvwr_frame_bounds.h"
 
 
 #ifdef CONFIG_ANDES_SUPPORT

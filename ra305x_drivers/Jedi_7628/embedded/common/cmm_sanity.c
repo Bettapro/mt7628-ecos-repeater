@@ -380,7 +380,7 @@ BOOLEAN PeerBeaconAndProbeRspSanity_Old(
     pEid = (PEID_STRUCT) Ptr;
 
     /* get variable fields from payload and advance the pointer*/
-    while ((Length + 2 + pEid->Len) <= MsgLen)    
+    while (lvwr_ie_fits(pEid, (UCHAR *)Msg + MsgLen))    
     {
         
         /* Secure copy VIE to VarIE[MAX_VIE_LEN] didn't overflow.*/
@@ -843,6 +843,13 @@ BOOLEAN PeerBeaconAndProbeRspSanity(
 	UCHAR CtrlChannel = 0;
 	
 
+	/* timestamp, beacon interval and capability come before the elements */
+	if (MsgLen < LENGTH_802_11 + TIMESTAMP_LEN + 4)
+	{
+		*LengthVIE = 0;
+		return FALSE;
+	}
+
 	os_alloc_mem(NULL, &pPeerWscIe, 512);
 	Sanity = 0;		/* Add for 3 necessary EID field check*/
 
@@ -886,7 +893,7 @@ BOOLEAN PeerBeaconAndProbeRspSanity(
     pEid = (PEID_STRUCT) Ptr;
 
     /* get variable fields from payload and advance the pointer*/
-    while ((Length + 2 + pEid->Len) <= MsgLen)    
+    while (lvwr_ie_fits(pEid, (UCHAR *)Msg + MsgLen))    
     {
         
         /* Secure copy VIE to VarIE[MAX_VIE_LEN] didn't overflow.*/
@@ -1056,21 +1063,21 @@ BOOLEAN PeerBeaconAndProbeRspSanity(
 		/* case IE_WPA:*/
 		case IE_VENDOR_SPECIFIC:
 			/* Check the OUI version, filter out non-standard usage*/
-			if (NdisEqualMemory(pEid->Octet, RALINK_OUI, 3) && (pEid->Len == 7))
+			if ((pEid->Len == 7) && NdisEqualMemory(pEid->Octet, RALINK_OUI, 3))
 			{
 				if (pEid->Octet[3] != 0)
 					ie_list->RalinkIe = pEid->Octet[3];
 				else
 					ie_list->RalinkIe = 0xf0000000; /* Set to non-zero value (can't set bit0-2) to represent this is Ralink Chip. So at linkup, we will set ralinkchip flag.*/
 			}
-			else if (NdisEqualMemory(pEid->Octet, WPA_OUI, 4))
+			else if ((pEid->Len >= 4) && NdisEqualMemory(pEid->Octet, WPA_OUI, 4))
 			{
 				/* Copy to pVIE which will report to bssid list.*/
 				Ptr = (PUCHAR) pVIE;
 				NdisMoveMemory(Ptr + *LengthVIE, &pEid->Eid, pEid->Len + 2);
 				*LengthVIE += (pEid->Len + 2);
 			}
-			else if (NdisEqualMemory(pEid->Octet, WME_PARM_ELEM, 6) && (pEid->Len == 24))
+			else if ((pEid->Len == 24) && NdisEqualMemory(pEid->Octet, WME_PARM_ELEM, 6))
 			{
 				PUCHAR ptr;
 				int i;
@@ -1094,7 +1101,7 @@ BOOLEAN PeerBeaconAndProbeRspSanity(
 					ptr += 4; /* point to next AC*/
 				}
 			}
-			else if (NdisEqualMemory(pEid->Octet, WME_INFO_ELEM, 6) && (pEid->Len == 7))
+			else if ((pEid->Len == 7) && NdisEqualMemory(pEid->Octet, WME_INFO_ELEM, 6))
 			{
 				/* parsing EDCA parameters*/
 				ie_list->EdcaParm.bValid          = TRUE;
@@ -1129,7 +1136,7 @@ BOOLEAN PeerBeaconAndProbeRspSanity(
 				ie_list->EdcaParm.Cwmax[QID_AC_VO] = pAd->wmm_cw_max - 1;
 				ie_list->EdcaParm.Txop[QID_AC_VO]  = 48;   /* AC_VO: 48*32us ~= 1.5ms*/
 			}
-			else if (NdisEqualMemory(pEid->Octet, WPS_OUI, 4)
+			else if ((pEid->Len >= 4) && NdisEqualMemory(pEid->Octet, WPS_OUI, 4)
 			)
 			{
 				/*
@@ -1217,7 +1224,7 @@ BOOLEAN PeerBeaconAndProbeRspSanity(
 		/* WPA2 & 802.11i RSN*/
 		case IE_RSN:
 			/* There is no OUI for version anymore, check the group cipher OUI before copying*/
-			if (RTMPEqualMemory(pEid->Octet + 2, RSN_OUI, 3))
+			if ((pEid->Len >= 5) && RTMPEqualMemory(pEid->Octet + 2, RSN_OUI, 3))
 			{
 				/* Copy to pVIE which will report to microsoft bssid list.*/
 				Ptr = (PUCHAR) pVIE;
@@ -1362,7 +1369,7 @@ BOOLEAN PeerBeaconAndProbeRspSanity2(
 
 	RTMPZeroMemory(BssScan, sizeof(OVERLAP_BSS_SCAN_IE));
 	/* get variable fields from payload and advance the pointer*/
-	while ((Length + 2 + pEid->Len) <= MsgLen)	  
+	while (lvwr_ie_fits(pEid, (UCHAR *)Msg + MsgLen))	  
 	{	
 		switch(pEid->Eid)
 		{
@@ -1480,6 +1487,10 @@ BOOLEAN PeerDeauthSanity(
 {
     PFRAME_802_11 pFrame = (PFRAME_802_11)Msg;
 
+	/* reason code */
+	if (MsgLen < LENGTH_802_11 + 2)
+		return FALSE;
+
 	COPY_MAC_ADDR(pAddr1, pFrame->Hdr.Addr1);
     COPY_MAC_ADDR(pAddr2, pFrame->Hdr.Addr2);
 	COPY_MAC_ADDR(pAddr3, pFrame->Hdr.Addr3);
@@ -1511,6 +1522,10 @@ BOOLEAN PeerAuthSanity(
 {
     PFRAME_802_11 pFrame = (PFRAME_802_11)Msg;
 
+	/* algorithm, sequence and status */
+	if (MsgLen < LENGTH_802_11 + 6)
+		return FALSE;
+
     COPY_MAC_ADDR(pAddr,   pFrame->Hdr.Addr2);
     NdisMoveMemory(pAlg,    &pFrame->Octet[0], 2);
     NdisMoveMemory(pSeq,    &pFrame->Octet[2], 2);
@@ -1536,7 +1551,12 @@ BOOLEAN PeerAuthSanity(
         } 
         else if (*pSeq == 2 || *pSeq == 3) 
         {
-            NdisMoveMemory(pChlgText, &pFrame->Octet[8], CIPHER_TEXT_LEN);
+			/* a refusing response carries no challenge */
+			if (MsgLen >= LENGTH_802_11 + 8 + CIPHER_TEXT_LEN)
+				NdisMoveMemory(pChlgText, &pFrame->Octet[8], CIPHER_TEXT_LEN);
+			else if (*pSeq == 3 || *pStatus == MLME_SUCCESS)
+				return FALSE;
+
             return TRUE;
         } 
         else 
@@ -1638,6 +1658,10 @@ BOOLEAN PeerDisassocSanity(
     OUT USHORT *pReason) 
 {
     PFRAME_802_11 pFrame = (PFRAME_802_11)Msg;
+
+	/* reason code */
+	if (MsgLen < LENGTH_802_11 + 2)
+		return FALSE;
 
     COPY_MAC_ADDR(pAddr2, pFrame->Hdr.Addr2);
     NdisMoveMemory(pReason, &pFrame->Octet[0], 2);
@@ -2046,7 +2070,8 @@ BOOLEAN PeerProbeReqSanity(
 	NdisZeroMemory(ProbeReqParam, sizeof(*ProbeReqParam));
     COPY_MAC_ADDR(ProbeReqParam->Addr2, &Fr->Hdr.Addr2);
 
-    if (Fr->Octet[0] != IE_SSID || Fr->Octet[1] > MAX_LEN_OF_SSID) 
+    if (!lvwr_ie_fits(Fr->Octet, (UCHAR *)Fr + MsgLen) ||
+		Fr->Octet[0] != IE_SSID || Fr->Octet[1] > MAX_LEN_OF_SSID) 
     {
         MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s(): sanity fail - wrong SSID IE\n", __FUNCTION__));
         return FALSE;
@@ -2160,6 +2185,9 @@ BOOLEAN PeerProbeReqSanity(
             default:
                 break;
         }
+		/* the next element, if the frame holds all of it */
+		if (!lvwr_ie_fits(Ptr + total_ie_len, (UCHAR *)Fr + MsgLen))
+			break;
 		eid = Ptr[total_ie_len];
     	eid_len = Ptr[total_ie_len + 1];
 		eid_data = Ptr + total_ie_len + 2;
