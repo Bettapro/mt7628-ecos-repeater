@@ -1,10 +1,10 @@
 # Open items (backlog)
 
-Updated 29/12/2026: **5 open items** (BW095 to test, BW149 partly done, EW150, ES151 and BS152 to do). The backlog was closed with 3.6.29 by the owner's decision, and BW095 was reopened on 26/12/2026; BG146, IW148, EU153, BW154 and BN155, with only tests left, were closed on 29/12/2026 by the owner's decision; what was never verified is in [`NOTE.md`](../../NOTE.md), section "Not verified".
+Updated 29/12/2026: **14 open items** (BW095 to test, BW149 partly done, EW150, ES151, BS152 and BS156 to EW164 to do). The backlog was closed with 3.6.29 by the owner's decision, and BW095 was reopened on 26/12/2026; BG146, IW148, EU153, BW154 and BN155, with only tests left, were closed on 29/12/2026 by the owner's decision; what was never verified is in [`NOTE.md`](../../NOTE.md), section "Not verified".
 
 Item IDs: `<type><theme><number>`, e.g. `BW001`; the number is global, in order of first appearance. Type: B = bug; E = enhancement/new feature; V = verification (test or measurement on the device); I = investigation/idea to evaluate. Theme: W = Wi-Fi/driver/power save/radio; N = network/NAT/DHCP/DNS/firewall/rate limit; U = web page/UI; S = system/CLI/Telnet/boot/logs/memory; G = group management (multi-device). IDs are permanent and never reused.
 
-Last ID number used: 155. A new item takes the next number; numbers of closed items are never reused.
+Last ID number used: 164. A new item takes the next number; numbers of closed items are never reused.
 
 Kept current at every release: what is still open, so that whoever works on the firmware next starts from here. Remove an item when a release fixes it. An item that absorbed others names their IDs. Accepted limits are in `NOTE.md`, section "Accepted limits", or in the version notes.
 
@@ -14,6 +14,15 @@ Status: `to do` = work not done; `partly done` = part done, part open; `to test`
 |---|---|---|---|---|
 | [BW095](BW095.md) | Wi-Fi TX engine wedged at cold boot, sensitive to init timing (production unit, 3.6.31) | Wi-Fi | P1 | to test |
 | [BW149](BW149.md) | Remaining checks on received frames (refused frames, aggregated frames, short reads) | Wi-Fi | P2 | partly done |
+| [BS156](BS156.md) | Password attempt limit can be bypassed | System | P2 | to do |
+| [BS157](BS157.md) | Configuration backup readable without an admin password | System | P2 | to do |
 | [EW150](EW150.md) | Radio optimizations, one at a time | Wi-Fi | P3 | to do |
 | [ES151](ES151.md) | Remaining firmware slimming (after BW095) | System | P3 | to do |
 | [BS152](BS152.md) | Restart reason lost on the first start after a change of version | System | P3 | to do |
+| [ES158](ES158.md) | Image not checked for the board before install | System | P3 | to do |
+| [BG159](BG159.md) | Small defects of the group | Group | P3 | to do |
+| [BN160](BN160.md) | Ethernet port isolation with 7 NAT networks | Network | P3 | to do |
+| [BW161](BW161.md) | Undecrypted fragment in the middle of a frame | Wi-Fi | P3 | to do |
+| [EN162](EN162.md) | WireGuard: previous receive key at rekey | Network | P3 | to do |
+| [EU163](EU163.md) | Page: unsaved changes, screen readers, README screenshot | Page | P3 | to do |
+| [EW164](EW164.md) | MCU commands: wait result and call from the net thread | Wi-Fi | P3 | to do |

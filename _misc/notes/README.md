@@ -98,6 +98,7 @@ Not a version: [changes-from-sdk.md](changes-from-sdk.md), low-level changes not
 | [3.6.36](3.6.36.md) | 28/12/2026 | new versions found and downloaded from the web page |
 | [3.6.37](3.6.37.md) | 28/12/2026 | web pages stored once, about 100 KB less |
 | [3.6.38](3.6.38.md) | 28/12/2026 | no LAN DHCP server in repeater mode, safer Wi-Fi task queue |
+| [3.6.40](3.6.40.md) | 29/12/2026 | one Uplink and Wi-Fi card, saving without a restart, fixes |
 
 ## Sections not tied to a version
 

@@ -165,6 +165,10 @@ BG146, IW148, EU153, BW154 and BN155 were closed by the owner's decision with on
 - **BW154, mailbox of the Wi-Fi net task** (3.6.38): in RAM on production unit B, `mbox add failed` at 0 during 55 s of load. Not tried: heavier traffic through the repeater, a forced radio reset, several cold starts. To look at: `iwpriv ra0 show mboxinfo`.
 - **BN155, no LAN DHCP server in repeater mode** (3.6.38): tests on the PC only. To try on the test unit with `LAN_DHCPD_EN=1` saved before the image is loaded in RAM: no DHCPOFFER towards the main network, and a NAT network still served.
 
+### 3.6.40, not fully verified
+
+Tried in RAM on 29/12/2026: the owner reported that everything went well, with no result recorded for each check ([`3.6.40.md`](_misc/notes/3.6.40.md)). Not tried: router and gateway modes (LAN address conflict, speed limit on routed traffic), a change made while the settings are written to flash, the seed renewal after one hour, the Telnet login deadline, the image installed in flash.
+
 ### Wi-Fi: open causes
 
 **BW095, Wi-Fi TX engine wedged at cold boot, sensitive to init timing. Cause unknown; to observe.** **Reopened on 26/12/2026 after a case on a production unit: see [`_misc/backlog/BW095.md`](_misc/backlog/BW095.md).** Two symptoms, maybe different defects:
