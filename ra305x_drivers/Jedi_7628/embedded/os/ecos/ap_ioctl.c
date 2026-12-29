@@ -477,6 +477,17 @@ int wifi_ui_get_reorder(void *dev, struct wifi_ui_reorder *r)
 		r->chan_busy = (pAd->phy_ctrl.QloadChanUtil * 100 + 127) / 255;
 #endif /* AP_QLOAD_SUPPORT */
 	r->rx_fifo_full = pAd->Counters8023.RxNoBuffer;
+	{
+		int q;
+
+		for (q = 0; q < LVWR_SWQ_QUEUES; q++) {
+			r->tx_full[q] = lvwr_tx_stat.full[q];
+			r->tx_quota[q] = lvwr_tx_stat.quota[q];
+			r->tx_peak[q] = lvwr_tx_stat.peak[q];
+		}
+		r->tx_prio = lvwr_tx_stat.prio;
+		r->tx_ring_full = pAd->PrivateInfo.TxRingFullCnt;
+	}
 	r->entries = pAd->MacTab.Size;
 	r->uplink_ba = -1;
 #ifdef APCLI_SUPPORT

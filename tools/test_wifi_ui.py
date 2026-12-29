@@ -33,7 +33,7 @@ GROUPS = (
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
-    'lan_conflict', 'nat_age', 'dhcp_lease', 'uplink_rejoin',
+    'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'uplink_rejoin',
     'entropy', 'seed_save',
 )
 MAX_JOBS = 8
@@ -3076,6 +3076,28 @@ for fn, area in (('void RtmpAllocDescBuf(', 'DescMBuf'), ('void RTMP_AllocateFir
 ps_recovery = c_function(ps_mt_c, 'VOID MtPsRecovery(')
 assert re.findall(r'MtEnqTxSwqFromPsQueue\(\s*pAd\s*,\s*(\w+)\s*,', ps_recovery) == ['QID_AC_BE']
 print('PASS: 3.6.23 power save retrieve queue (counters, drain with rotation, timeout, per-client limit)')
+
+# shared software TX FIFO: accounting, per client quota, protocol frames as voice, drop counters
+with tempfile.TemporaryDirectory(prefix='tomada-lvwr-swq-') as temp:
+    binary = Path(temp) / 'lvwr_swq_test'
+    run('lvwr_swq', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-DLVWR_SWQ_HOST_TEST', f'-I{drv}/include', '-o', str(binary), str(repo / 'tools/lvwr_swq_test.c')], check=True)
+    run('lvwr_swq', [str(binary)], check=True)
+swq_c = drv_src('common/cmm_data.c')
+swq_pci = drv_src('common/cmm_data_pci.c')
+swq_data = drv_src('ap/ap_data.c')
+# every write and clear of a tx_swq[] slot is accounted
+assert swq_c.count('lvwr_swq_put(&pAd->lvwr_swq') == 2 and swq_c.count('lvwr_swq_take(&pAd->lvwr_swq') == 3
+assert swq_c.count('->swq[fifo_swq->deqIdx] = 0;') == 3 and swq_pci.count('lvwr_swq_put(&pAd->lvwr_swq') == 1
+assert 'NdisZeroMemory(&pAd->lvwr_swq, sizeof(pAd->lvwr_swq));' in swq_c
+assert swq_c.count('lvwr_swq_count_full(') == 1
+# the quota refusal takes the single drop_pkt release and skips the enqueue
+assert 'if (lvwr_swq_refused(pAd, pPacket, tr_entry, QueIdx) ||\n\t\t\trtmp_enq_req(pAd, pPacket, QueIdx, tr_entry, FALSE,NULL) == FALSE) {' in swq_data
+assert 'if (!(prio_frame && UserPriority == LVWR_SWQ_PRIO_UP))\n\t\tRTMP_BASetup(' in swq_data
+swq_type = swq_c[swq_c.index('lvwr_swq_promote('):]
+assert swq_type.index('up = LVWR_SWQ_PRIO_UP;') < swq_type.index('bACM[WMM_UP2AC_MAP[up]]')
+assert 'r->tx_ring_full = pAd->PrivateInfo.TxRingFullCnt;' in drv_src('os/ecos/ap_ioctl.c')
+assert 'health: tx queues BE/BK/VI/VO' in source_of('init/health.c')
+print('PASS: shared software TX FIFO accounting, per client quota and priority of protocol frames')
 
 # short DHCP lease without DNS, age of unanswered UDP sessions
 with tempfile.TemporaryDirectory(prefix='tomada-nat-age-') as temp:

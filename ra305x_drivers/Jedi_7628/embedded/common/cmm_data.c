@@ -2127,6 +2127,7 @@ INT rtmp_tx_swq_init(RTMP_ADAPTER *pAd)
 
 	RTMP_IRQ_LOCK(&pAd->irq_lock, IrqFlags);
 	NdisZeroMemory(pAd->tx_swq, sizeof(pAd->tx_swq));
+	NdisZeroMemory(&pAd->lvwr_swq, sizeof(pAd->lvwr_swq));
 	RTMP_IRQ_UNLOCK(&pAd->irq_lock, IrqFlags);
 
 	return TRUE;
@@ -2194,6 +2195,29 @@ INT rtmp_tx_swq_exit(RTMP_ADAPTER *pAd, UCHAR wcid)
 }
 
 
+/* counters of the software TX FIFOs since start, for "iwpriv ra0 show stat" and init/health.c */
+struct lvwr_tx_stat lvwr_tx_stat;
+
+/* TRUE: this data frame is over the share of its station in a crowded FIFO; the caller frees it */
+BOOLEAN lvwr_swq_refused(RTMP_ADAPTER *pAd, PNDIS_PACKET pkt, STA_TR_ENTRY *tr_entry, UCHAR qidx)
+{
+	int rept = 0;
+
+	if (RTMP_GET_PACKET_MGMT_PKT(pkt) || RTMP_GET_PACKET_EAPOL(pkt) ||
+		RTMP_GET_PACKET_DHCP(pkt) || RTMP_GET_PACKET_WAI(pkt))
+		return FALSE;
+#ifdef MAC_REPEATER_SUPPORT
+	if (IS_ENTRY_APCLI(tr_entry))
+		rept = pAd->MacTab.Content[tr_entry->wcid].bReptCli;
+#endif /* MAC_REPEATER_SUPPORT */
+	if (!lvwr_swq_over_quota(&pAd->lvwr_swq, qidx, tr_entry->wcid,
+			lvwr_swq_quota(IS_ENTRY_APCLI(tr_entry), rept), TX_SWQ_FIFO_LEN))
+		return FALSE;
+	lvwr_tx_stat.quota[qidx]++;
+	return TRUE;
+}
+
+
 INT rtmp_enq_req(RTMP_ADAPTER *pAd, PNDIS_PACKET pkt, UCHAR qidx, STA_TR_ENTRY *tr_entry, BOOLEAN FlgIsLocked,QUEUE_HEADER *pPktQueue)
 {
 	ULONG IrqFlags = 0;
@@ -2242,6 +2266,7 @@ INT rtmp_enq_req(RTMP_ADAPTER *pAd, PNDIS_PACKET pkt, UCHAR qidx, STA_TR_ENTRY *
 #endif /* DEBUG_ADAPTIVE_QUOTA */
 #endif /* MT_SDIO_ADAPTIVE_TC_RESOURCE_CTRL */
 		fifo_swq->swq[enq_idx] = tr_entry->wcid;
+		lvwr_swq_put(&pAd->lvwr_swq, &lvwr_tx_stat, qidx, tr_entry->wcid);
 		INC_RING_INDEX(fifo_swq->enqIdx, TX_SWQ_FIFO_LEN);
 			TR_ENQ_COUNT_INC(tr_entry);
 		enq_done = TRUE;
@@ -2266,6 +2291,7 @@ INT rtmp_enq_req(RTMP_ADAPTER *pAd, PNDIS_PACKET pkt, UCHAR qidx, STA_TR_ENTRY *
 			if ((fifo_swq->swq[enq_idx] == 0) && (tr_entry->enq_cap)) {
 				InsertTailQueueAc(pAd, tr_entry, &tr_entry->tx_queue[qidx],tmpPkt);
 				fifo_swq->swq[enq_idx] = tr_entry->wcid;
+				lvwr_swq_put(&pAd->lvwr_swq, &lvwr_tx_stat, qidx, tr_entry->wcid);
 				INC_RING_INDEX(fifo_swq->enqIdx, TX_SWQ_FIFO_LEN);
 				TR_ENQ_COUNT_INC(tr_entry);
 				enq_done = TRUE;
@@ -2287,6 +2313,10 @@ INT rtmp_enq_req(RTMP_ADAPTER *pAd, PNDIS_PACKET pkt, UCHAR qidx, STA_TR_ENTRY *
 		}
 	}
 enq_end:
+	/* every caller frees a refused frame, so this counts it once */
+	if (enq_done == FALSE && tr_entry->enq_cap)
+		lvwr_swq_count_full(&lvwr_tx_stat, qidx,
+			pkt && (RTMP_GET_PACKET_EAPOL(pkt) || RTMP_GET_PACKET_DHCP(pkt)));
 	if (FlgIsLocked == FALSE)
 		RTMP_IRQ_UNLOCK(&pAd->irq_lock, IrqFlags);
 
@@ -2421,6 +2451,7 @@ INT rtmp_deq_req(RTMP_ADAPTER *pAd, INT cnt, struct dequeue_info *info)
 							("!!!B/MCast entry and AP in PSM\n"));
 
 				fifo_swq->swq[fifo_swq->deqIdx] = 0;
+				lvwr_swq_take(&pAd->lvwr_swq, deq_qid, deq_wcid);
 				INC_RING_INDEX(fifo_swq->deqIdx, TX_SWQ_FIFO_LEN);
 				continue;
 			}
@@ -2436,6 +2467,7 @@ INT rtmp_deq_req(RTMP_ADAPTER *pAd, INT cnt, struct dequeue_info *info)
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_LOUD | DBG_FUNC_TXQ, ("!!!STA in PSM\n"));
 
 				fifo_swq->swq[fifo_swq->deqIdx] = 0;
+				lvwr_swq_take(&pAd->lvwr_swq, deq_qid, deq_wcid);
 				INC_RING_INDEX(fifo_swq->deqIdx, TX_SWQ_FIFO_LEN);
 				if (tr_entry->tx_queue[deq_qid].Number > 0)
 					TR_TOKEN_COUNT_INC(tr_entry, deq_qid);
@@ -2509,6 +2541,7 @@ INT rtmp_deq_report(RTMP_ADAPTER *pAd, struct dequeue_info *info)
 		do {
 			if (fifo_swq->swq[fifo_swq->deqIdx]  == info->cur_wcid) {
 				fifo_swq->swq[fifo_swq->deqIdx] = 0;
+				lvwr_swq_take(&pAd->lvwr_swq, qidx, info->cur_wcid);
 				INC_RING_INDEX(fifo_swq->deqIdx, TX_SWQ_FIFO_LEN);
 				tx_cnt--;
 			} else
@@ -3448,6 +3481,16 @@ MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s():failed for VLAN_ID(vla
 #ifdef VENDOR_FEATURE1_SUPPORT
 	RTMP_SET_PACKET_PROTOCOL(pPacket, TypeLen);
 #endif /* VENDOR_FEATURE1_SUPPORT */
+
+	/* unicast EAPOL, DHCP and ARP, and DHCP to the main router, go ahead of the bulk traffic (the
+	 * DHCP flag marks ARP too) */
+	if (up < LVWR_SWQ_PRIO_UP && tr_entry->EntryType != ENTRY_CAT_MCAST &&
+		lvwr_swq_promote(RTMP_GET_PACKET_EAPOL(pPacket) || RTMP_GET_PACKET_DHCP(pPacket),
+			lvwr_swq_group_addr(GET_OS_PKT_DATAPTR(pPacket)[0] & 1, IS_ENTRY_APCLI(tr_entry),
+				TypeLen == ETH_TYPE_IPv4 && RTMP_GET_PACKET_DHCP(pPacket)),
+			CLIENT_STATUS_TEST_FLAG(pMacEntry, fCLIENT_STATUS_WMM_CAPABLE) != 0,
+			tr_entry->PsMode == PWR_SAVE))
+		up = LVWR_SWQ_PRIO_UP;
 
 	/* have to check ACM bit. downgrade UP & QueIdx before passing ACM*/
 	/* NOTE: AP doesn't have to negotiate TSPEC. ACM is controlled purely via user setup, not protocol handshaking*/

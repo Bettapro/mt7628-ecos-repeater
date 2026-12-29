@@ -1126,6 +1126,7 @@ static VOID trPsTokenUpdate(RTMP_ADAPTER *pAd,UINT QueIdx,PNDIS_PACKET pPacket)
 			if ((fifo_swq->swq[enq_idx] == 0) && (tr_entry->enq_cap)) 
 			{
 				fifo_swq->swq[enq_idx] = tr_entry->wcid;
+				lvwr_swq_put(&pAd->lvwr_swq, &lvwr_tx_stat, QueIdx, tr_entry->wcid);
 				INC_RING_INDEX(fifo_swq->enqIdx, TX_SWQ_FIFO_LEN);
 				TR_TOKEN_COUNT_DEC(tr_entry, QueIdx);
 			}				

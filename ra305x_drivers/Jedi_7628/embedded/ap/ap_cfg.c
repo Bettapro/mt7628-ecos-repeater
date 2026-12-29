@@ -6358,6 +6358,15 @@ INT Show_Sat_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 		(ULONG)pAd->ApCfg.MBSSID[0].RxDropCount, lvwr_rx_drop_why[LVWR_RXDROP_DUP],
 		lvwr_rx_drop_why[LVWR_RXDROP_UNKNOWN], lvwr_rx_drop_why[LVWR_RXDROP_REFUSED],
 		lvwr_rx_drop_why[LVWR_RXDROP_SHORT]);
+	printk("tx queue full  BE/BK/VI/VO = %lu/%lu/%lu/%lu\n", lvwr_tx_stat.full[QID_AC_BE],
+		lvwr_tx_stat.full[QID_AC_BK], lvwr_tx_stat.full[QID_AC_VI], lvwr_tx_stat.full[QID_AC_VO]);
+	printk("tx over quota  BE/BK/VI/VO = %lu/%lu/%lu/%lu\n", lvwr_tx_stat.quota[QID_AC_BE],
+		lvwr_tx_stat.quota[QID_AC_BK], lvwr_tx_stat.quota[QID_AC_VI], lvwr_tx_stat.quota[QID_AC_VO]);
+	printk("tx queue peak  BE/BK/VI/VO = %u/%u/%u/%u of %u\n", lvwr_tx_stat.peak[QID_AC_BE],
+		lvwr_tx_stat.peak[QID_AC_BK], lvwr_tx_stat.peak[QID_AC_VI], lvwr_tx_stat.peak[QID_AC_VO],
+		TX_SWQ_FIFO_LEN);
+	printk("tx EAPOL/DHCP/ARP dropped = %lu, tx ring full = %u\n", lvwr_tx_stat.prio,
+		pAd->PrivateInfo.TxRingFullCnt);
 
 #ifdef DOT11_N_SUPPORT
 	printk("\n===Some 11n statistics variables: \n");

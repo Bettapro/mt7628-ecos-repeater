@@ -435,6 +435,13 @@ static void health_buf_log(unsigned int used, unsigned int total, unsigned int p
 	diag_printf("health: ra0 rx dropped detail: %lu duplicate, %lu unknown sender, %lu refused, %lu short, %lu other%s\n",
 		r->rx_dup, r->rx_unknown, r->rx_refused, r->rx_short,
 		r->rx_drops > known ? r->rx_drops - known : 0, busy);
+	/* the peaks are zero only before any frame has been queued */
+	if (r->tx_peak[0] || r->tx_peak[1] || r->tx_peak[2] || r->tx_peak[3] || r->tx_ring_full)
+		diag_printf("health: tx queues BE/BK/VI/VO: full %lu/%lu/%lu/%lu, over quota %lu/%lu/%lu/%lu, peak %u/%u/%u/%u; %lu EAPOL/DHCP/ARP dropped, tx ring full %lu\n",
+			r->tx_full[0], r->tx_full[1], r->tx_full[2], r->tx_full[3],
+			r->tx_quota[0], r->tx_quota[1], r->tx_quota[2], r->tx_quota[3],
+			r->tx_peak[0], r->tx_peak[1], r->tx_peak[2], r->tx_peak[3],
+			r->tx_prio, r->tx_ring_full);
 }
 
 /* Failed handshake events are rate-limited per device: one device retrying with a wrong

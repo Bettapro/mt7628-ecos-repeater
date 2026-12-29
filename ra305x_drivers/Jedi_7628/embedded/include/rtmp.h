@@ -83,6 +83,7 @@ typedef struct _RTMP_CHIP_CAP RTMP_CHIP_CAP;
 #ifdef MAC_REPEATER_SUPPORT
 #include "os/lvwr_rept_retry.h"
 #endif
+#include "os/lvwr_swq.h"
 
 
 #ifdef CONFIG_ANDES_SUPPORT
@@ -4009,6 +4010,7 @@ struct _RTMP_ADAPTER {
 	/* Maximum allowed tx software Queue length */
 	UINT TxSwQMaxLen;
 	struct tx_swq_fifo tx_swq[NUM_OF_TX_RING];
+	struct lvwr_swq_use lvwr_swq;	/* slots of tx_swq[] held by each station */
 
 #ifdef MT_PS
 	struct tx_swq_fifo apps_cr_q;
@@ -9400,6 +9402,8 @@ INT Set_DPD_SAVE_TEST_Proc(
 #define LVWR_RXDROP_SHORT	4
 #define LVWR_RXDROP_REASONS	5
 extern unsigned long lvwr_rx_drop_why[LVWR_RXDROP_REASONS];
+extern struct lvwr_tx_stat lvwr_tx_stat;	/* common/cmm_data.c */
+BOOLEAN lvwr_swq_refused(RTMP_ADAPTER *pAd, PNDIS_PACKET pkt, STA_TR_ENTRY *tr_entry, UCHAR qidx);
 
 #endif  /* __RTMP_H__ */
 

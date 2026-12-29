@@ -194,6 +194,7 @@ INT APSendPacket(RTMP_ADAPTER *pAd, PNDIS_PACKET pPacket)
 	enum pkt_tx_status drop_reason = 0;	
 	INT ret=0;
 	BOOLEAN ps_queued = FALSE;	/* LV-WR01M: already in tx_queue, in place of the oldest one */
+	BOOLEAN prio_frame = FALSE;	/* EAPOL, DHCP or ARP */
 	
 
 	RTMP_QueryPacketInfo(pPacket, &PacketInfo, &pSrcBufVA, &SrcBufLen);
@@ -222,6 +223,8 @@ INT APSendPacket(RTMP_ADAPTER *pAd, PNDIS_PACKET pPacket)
 		drop_reason = INVALID_ETH_TYPE;
 		goto drop_pkt;
 	}
+	/* read now: the packet may be gone once queued */
+	prio_frame = (RTMP_GET_PACKET_EAPOL(pPacket) || RTMP_GET_PACKET_DHCP(pPacket)) ? TRUE : FALSE;
 	/*add hook point when enqueue*/
 	RTMP_OS_TXRXHOOK_CALL(WLAN_TX_ENQUEUE,pPacket,QueIdx,pAd);
 
@@ -451,7 +454,8 @@ INT APSendPacket(RTMP_ADAPTER *pAd, PNDIS_PACKET pPacket)
 			
 		}else
 #endif /* IP_ASSEMBLY */
-		if (rtmp_enq_req(pAd, pPacket, QueIdx, tr_entry, FALSE,NULL) == FALSE) {
+		if (lvwr_swq_refused(pAd, pPacket, tr_entry, QueIdx) ||
+			rtmp_enq_req(pAd, pPacket, QueIdx, tr_entry, FALSE,NULL) == FALSE) {
 			drop_reason = DROP_TXQ_ENQ_FAIL;
 			goto drop_pkt;
 		}
@@ -493,7 +497,9 @@ INT APSendPacket(RTMP_ADAPTER *pAd, PNDIS_PACKET pPacket)
 	// TODO: shiang-usw, backup code here for ACM/WDS->LockTx related functions
 
 #ifdef DOT11_N_SUPPORT
-	RTMP_BASetup(pAd, tr_entry, UserPriority);
+	/* a lone protocol frame sent as voice does not deserve a block ack session */
+	if (!(prio_frame && UserPriority == LVWR_SWQ_PRIO_UP))
+		RTMP_BASetup(pAd, tr_entry, UserPriority);
 #endif /* DOT11_N_SUPPORT */
 #ifdef APCLI_CERT_SUPPORT
 	pAd->RalinkCounters.OneSecOsTxCount[QueIdx]++;

@@ -95,6 +95,12 @@ struct wifi_ui_reorder {
 	unsigned long rx_refused;	/* refused by the driver checks */
 	unsigned long rx_short;		/* shorter than their headers */
 	int chan_busy;				/* percent of time the channel was busy, -1 not measured */
+	/* frames to send discarded since start, per class BE, BK, VI, VO */
+	unsigned long tx_full[4];	/* software queue full */
+	unsigned long tx_quota[4];	/* station over its share of the queue */
+	unsigned int tx_peak[4];	/* most queue places in use */
+	unsigned long tx_prio;		/* EAPOL, DHCP and ARP among tx_full */
+	unsigned long tx_ring_full;	/* times the transmit ring of the radio had no room */
 };
 
 /* Driver: 1 and data in *r, 0 if not available. */
