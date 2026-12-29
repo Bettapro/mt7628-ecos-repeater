@@ -109,4 +109,5 @@ See "Release and git". `_misc/notes/<version>.md` and the row in `_misc/notes/RE
 - **Wi-Fi driver:** source in `ra305x_drivers/Jedi_7628/`, built with the firmware (not just a binary).
 - **NAT networks:** in repeater mode there is no DNS relay on the device. Clients get DNS from upstream and the isolation rules must leave it reachable (see `_misc/notes/3.6.16.md`).
 - **Wi-Fi driver commands:** `wlan_drv_set("raN", "Key=value")`. Access lists (`AccessPolicy`, `ACLAddEntry`, `ACLClearAll`) recheck connected clients on every change: turn the policy off while rebuilding a list (`wlan_apply_runtime`).
+- **802.1X/RADIUS and WPS:** in the source but not compiled (`CONFIG_80211X_DAEMON` in the router `.config`, `HAS_WSC`/`HAS_WSC_V2` in the driver `config.mk`). Do not turn them on without reading "Features in the source but not compiled" in `NOTE.md`: both have open points, those of WPS are security defects.
 - **Hardware, GPIO, LED, button, U-Boot and test in RAM details:** in `NOTE.md`; version history in `_misc/notes/` (index `_misc/notes/README.md`).

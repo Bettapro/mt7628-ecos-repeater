@@ -81,6 +81,18 @@ Steps in the container: install tools, unpack the tree in `/work`, UI tests (blo
 Output in `_misc/build/` (ignored by git), named with the short commit hash: `eCos_root_<hash7>.img` (uImage, gzip/LZMA with `zload` loader), `test_<hash7>.log`, `kernel_<hash7>.log`, `module_<hash7>.log`, and `xrouter_<hash7>.elf` (the symbol map, copied from `/work/ra305x_ap_adv/ra305x_router/xrouter`).
 Fixes compared to the workflow: `libstdc++5` downloaded over HTTPS (over HTTP the network blocked it), `tcl` and `nodejs` packages added. The tracked prebuilt `webpages/webcomp_sin` is deleted so it is rebuilt from source.
 
+### Features in the source but not compiled
+
+The code of these two features stays in the repository, but the normal build leaves it out: no page, command or saved setting can turn it on. Clean build after changing a switch.
+
+| Feature | Switch | Cost when compiled |
+|---|---|---|
+| **802.1X/RADIUS** (WPA2-Enterprise) | `CONFIG_80211X_DAEMON` in `ra305x_ap_adv/ra305x_router/.config` (`=y` to compile it; `DOT1X_SUPPORT` of the Wi-Fi driver follows it) | image +25 KB, code about +75 KB |
+| **WPS** | `HAS_WSC` and `HAS_WSC_V2` in `ra305x_drivers/Jedi_7628/embedded/os/ecos/config.mk` (`=y` to compile it) | image +59 KB, code about +195 KB, heap about 11 KB per network |
+
+- **802.1X/RADIUS:** the daemon (`ra305x_drivers/wireless_rtdot1x/`) and the driver side (one PMK per client, EAPOL frames of bridged networks) were corrected; a host test (`tools/dot1x_test.c`) runs at every build, and the firmware builds with the switch on. It was never tried with a real RADIUS server. Before use: a test in RAM with a real server, then the page and its CGI. With the feature left out, a network saved in Enterprise mode does not become an open network.
+- **WPS:** it compiles, but it must not be turned on as it is: predictable random numbers, parsers without length checks, WPS always advertised on every network as an unconfigured AP, no action on the button (GPIO45). If it is ever needed: push button only (never the PIN), a 2-minute window, one network. The QR code of the page covers phones and tablets, which no longer offer WPS.
+
 ## Booting from RAM via U-Boot (without touching the flash)
 
 Important finding: **this U-Boot, with `bootm` from RAM, does not copy the image to the load address 0x80500000**: it jumps to whatever is already in RAM and hangs (this also happens with the original firmware).
