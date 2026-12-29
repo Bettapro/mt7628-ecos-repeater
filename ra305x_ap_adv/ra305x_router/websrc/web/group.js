@@ -20,6 +20,7 @@ var CMD_LABEL = {identify: 'Identify', sync: 'Sync', restart: 'Restart'};
 /* the group passphrase: 12-63 printable ASCII characters (the device checks the same) */
 var KEY_OK = /^[\x20-\x7e]{12,63}$/;
 var timer = null, fastTimer = null, data = null, shareNets = [], acceptNets = [];
+var pending = null, readError = '';	/* the state request in flight; the read error on screen */
 
 function netBoxes(box, prefix, list) {
   for (var n = 1; n <= 7; n++) {
@@ -337,7 +338,7 @@ function sendCommand(p, cmd) {
 /* Restart all (controller): one member at a time, the next only once the one before has restarted and
  * is in sync again; this device last. It stops at the first failure; Cancel acts between two devices. */
 function readState() {
-  return ui.getJSON('/group_state.html').then(function (d) {
+  return getState().then(function (d) {
     if (d.error) return null;
     fill(d, false);
     return d;
@@ -495,12 +496,14 @@ function joinText(d) {
 }
 /* 2 s while the key is made or the group searched for, else the 10 s of tab() */
 function fastPoll(on) {
-  if (on && !fastTimer) fastTimer = setInterval(function () { if (!document.hidden && ui.visible()) load(false); }, 2000);
+  if (on && !fastTimer) fastTimer = setInterval(function () { if (!document.hidden && ui.visible()) poll(); }, 2000);
   if (!on && fastTimer) { clearInterval(fastTimer); fastTimer = null; }
 }
 
 function fill(d, form) {
   data = d;
+  if (readError && $('grp-msg').textContent === readError) msg($('grp-msg'), '');
+  readError = '';
   if (form) {
     $('grp-role').value = d.role;
     $('grp-restart-when').value = String(d.restart_when || 0);
@@ -537,16 +540,30 @@ function fill(d, form) {
   $('grp-restart-all').hidden = d.role !== 'controller' || !others(d).some(function (p) { return p.role === 'member'; });
   renderCards(d);
 }
-function load(form) {
-  return ui.getJSON('/group_state.html').then(function (d) { if (d.error) throw new Error(d.error); fill(d, form); })
-    .then(null, function (e) { msg($('grp-msg'), 'Could not read the group state' + (e && e.message ? ': ' + e.message : '.'), 'bad'); });
+/* one state request at a time (the device's server is small): a caller that needs an answer newer
+ * than the request in flight waits for it, then asks again */
+function getState() {
+  if (pending) return pending.then(getState, getState);
+  pending = ui.getJSON('/group_state.html');
+  pending.then(done, done);
+  return pending;
 }
+function done() { pending = null; }
+function load(form) {
+  return getState().then(function (d) { if (d.error) throw new Error(d.error); fill(d, form); })
+    .then(null, function (e) {
+      readError = 'Could not read the group state' + (e && e.message ? ': ' + e.message : '.');
+      msg($('grp-msg'), readError, 'bad');
+    });
+}
+/* the timers: a request in flight stands for this one */
+function poll() { if (!pending) load(false); }
 function tab() {
   clearInterval(timer);
   timer = null;
   if (!ui.visible()) { fastPoll(false); return; }
   load(!data);
-  timer = setInterval(function () { if (!document.hidden && ui.visible()) load(false); }, 10000);
+  timer = setInterval(function () { if (!document.hidden && ui.visible()) poll(); }, 10000);
 }
 
 /* both Save buttons send the whole choice: role, passphrase if typed, and SET on a controller

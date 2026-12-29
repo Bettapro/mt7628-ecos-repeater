@@ -647,6 +647,9 @@ extern void fw_reload_lock(void);
 extern void fw_reload_unlock(void);
 extern void flush_fcache(void);
 extern void pf_nat_sync(void);
+extern void fr_lstate_flush(void);
+extern void wlan_apply_runtime(void);
+extern void sched_net_apply(void);
 
 /* The LAN address is part of the isolation rules and of the DNS choice; in bridge-based
  * setups it is a DHCP lease that arrives after both were made: make them again. */
@@ -655,7 +658,7 @@ void net_extra_lan_changed(void)
 	char names[NET_EXTRA_MAX][8];
 	int s, val = 1;
 	if (!wifi_ready || !net_extra_ifnames(names, NET_EXTRA_MAX)) return;
-	diag_printf("net: LAN address or DNS changed, reloading isolation rules\n");
+	diag_printf("net: network settings or LAN address changed, reloading isolation rules\n");
 	fw_reload_lock();	/* fw_rules.c: one firewall reload at a time */
 	/* as fw_rules_reload: no packet passes while the rule list is empty, and the
 	 * connections in the NAT fast path go back through the filter */
@@ -671,6 +674,8 @@ void net_extra_lan_changed(void)
 		FW_init();
 		s = splimp();
 		flush_fcache();
+		/* an entry checked while the rules were half loaded is checked again (ip_state.c) */
+		fr_lstate_flush();
 		splx(s);
 	}
 	fw_reload_unlock();
@@ -680,6 +685,15 @@ void net_extra_lan_changed(void)
 }
 
 void net_extra_fw_flushed(void) { fw_applied = 0; }
+
+void live_apply(unsigned groups)
+{
+	/* Wi-Fi first; the rules and DNS also for the networks a schedule brought up */
+	if (groups & LIVE_WIFI) wlan_apply_runtime();
+	if (groups & LIVE_SCHED) sched_net_apply();
+	/* the new rules also reach the open connections (FW_flush, flush_fcache) */
+	if (groups & LIVE_NET) net_extra_lan_changed();
+}
 
 /* comma list membership, e.g. has("lan,wg", "wg") */
 static int has(const char *list, const char *item)

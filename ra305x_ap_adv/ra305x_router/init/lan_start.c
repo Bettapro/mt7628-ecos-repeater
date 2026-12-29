@@ -809,6 +809,9 @@ static void wlan_apply_runtime_locked(void)
 	unsigned char (*macs)[6];
 	int n, count, rssi, ndev = 0, i, nmac, policy = 0;
 	unsigned int down, up, nets;
+	/* static: the caller's mutex keeps one run at a time, and thread stacks are small */
+	static char hidden_list[CFG_STR_MAX_SZ + 1], isolate_list[CFG_STR_MAX_SZ + 1];
+	const char *hp = hidden_list, *ip = isolate_list;
 
 	v[0] = 0;
 	CFG_get_str(CFG_WLN_BssidNum, v);
@@ -827,7 +830,17 @@ static void wlan_apply_runtime_locked(void)
 	rnet[0] = 0;
 	CFG_get_str(CFG_SYS_RSSI_NET, rnet);
 	rlog[0] = 0;
+	/* "0;0;..." one item per network, the first = network 1; a missing one is 0 */
+	hidden_list[0] = isolate_list[0] = 0;
+	CFG_get_str(CFG_WLN_HideSSID, hidden_list);
+	CFG_get_str(CFG_WLN_NoForwarding, isolate_list);
 	for (n = 0; n < count; n++) {
+		int hide = hp && atoi(hp), isolate = ip && atoi(ip);
+
+		if (hp && (hp = strchr(hp, ';')))
+			hp++;
+		if (ip && (ip = strchr(ip, ';')))
+			ip++;
 		snprintf(ifn, sizeof(ifn), "ra%d", n);
 		rssi = rssi_net_get(rnet, v, n + 1);
 		snprintf(rlog + strlen(rlog), sizeof(rlog) - strlen(rlog), "%s%d", n ? ";" : "", rssi);
@@ -839,22 +852,21 @@ static void wlan_apply_runtime_locked(void)
 			wlan_drv_set(ifn, "AccessPolicy=0");
 			wlan_drv_set(ifn, "ACLClearAll=1");
 		}
+		/* clients of the network isolated from each other */
+		wlan_drv_set(ifn, isolate ? "NoForwarding=1" : "NoForwarding=0");
 		if (n == 0) {
 			/* network 1 switched off: ra0 must stay up for the Wi-Fi uplink (apcli0),
 			 * so it becomes a hidden network with an empty "allow" list: nobody can
 			 * join, connected clients are dropped. The beacon is rebuilt at every
 			 * interval, so the hidden name applies at once. Networks 2-7 are taken
 			 * down instead (sched_net_apply). */
-			char h[CFG_STR_MAX_SZ + 1];
 			if (wlan_net_off(1)) {
 				wlan_drv_set(ifn, "HideSSID=1");
 				wlan_drv_set(ifn, "AccessPolicy=1");
 				continue;
 			}
-			h[0] = 0;
-			CFG_get_str(CFG_WLN_HideSSID, h);	/* "0;0;..." first = network 1 */
-			wlan_drv_set(ifn, h[0] == '1' ? "HideSSID=1" : "HideSSID=0");
 		}
+		wlan_drv_set(ifn, hide ? "HideSSID=1" : "HideSSID=0");
 		/* the devices that apply to this network: policy 1 "allow" with the allowed ones (even
 		 * none: then nobody joins) on a network open only to them, else policy 2 "deny" with
 		 * the blocked ones, off (0) when none is blocked */

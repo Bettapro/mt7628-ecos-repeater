@@ -164,10 +164,11 @@
 
 <!-- ============================== Network ============================== -->
 <div class="tab" id="tab-network" role="tabpanel" aria-labelledby="t-network">
-<!-- Uplink and Wi-Fi networks: one form, one save (setup_apply) at the end of the networks -->
+<!-- Uplink and Wi-Fi networks: one form, one card, one save (setup_apply) at the end -->
 <form id="setup-form" novalidate>
-<details class="pane" aria-labelledby="h-internet" id="internet"><summary><h2 id="h-internet">Uplink</h2></summary>
-<p class="lead">Where this device gets its Internet from. The uplink and the Wi-Fi networks are saved together: <strong>Save &amp; restart</strong> is at the end of the next card.</p>
+<details class="pane" aria-labelledby="h-networks" id="networks"><summary><h2 id="h-networks">Uplink and Wi-Fi networks</h2></summary>
+<h3>Uplink</h3>
+<p class="lead">Where this device gets its Internet from.</p>
 <label class="radio"><input type="radio" name="UPLINK" value="cable"><span><strong>Ethernet cable</strong><small>The cable goes to your router or modem; this device takes an address there by DHCP.</small></span></label>
 <label class="radio"><input type="radio" name="UPLINK" value="wifi"><span><strong>Wi-Fi</strong><small>Connects to an existing 2.4 GHz network. All networks of this device then use its channel.</small></span></label>
 <p id="mode-line" class="mode-line">Mode: –</p>
@@ -197,32 +198,19 @@
 <small id="ethernet-hint">“Part of network 1” needs network 1 as NAT and no bridged network; networks 2–7 must be NAT. A device on the cable then gets that network's addresses.</small>
 </details>
 </div>
-</details>
-<details class="pane" aria-labelledby="h-networks" id="networks"><summary><h2 id="h-networks">Wi-Fi networks</h2></summary>
+<h3>Wi-Fi networks</h3>
 <p class="banner" id="grp-m-networks" hidden></p>
-<button type="button" class="mini secondary grp-edit" id="grp-e-networks" aria-describedby="grp-m-networks" hidden>Edit anyway</button>
+<button type="button" class="mini secondary grp-edit" id="grp-e-networks" aria-describedby="grp-m-networks" hidden>Edit networks anyway</button>
+<p class="banner" id="grp-m-rssi" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-rssi" aria-describedby="grp-m-rssi" hidden>Edit minimum signal anyway</button>
 <p class="lead">The networks this device offers. <strong>Bridge</strong>: clients get their addresses from the main router. <strong>NAT</strong>: its own address range behind this device, with the access you allow. Up to 7 networks share the radio.</p>
 <label for="net-count">Active networks</label>
 <select id="net-count" class="short"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select>
 <div id="net-list"></div>
-<div class="row actions"><button type="submit" id="apply">Save &amp; restart</button></div>
-<small>Saves the uplink settings above and the Wi-Fi networks, then restarts (about one minute). Keep a way back: a NAT network's address, the rescue address (<span class="rescue-now">192.168.11.1</span>), or WireGuard.</small>
+<small>Keep a way back: a NAT network's address, the rescue address (<span class="rescue-now">192.168.11.1</span>), or WireGuard.</small>
+<div class="row actions"><button type="submit" id="apply" disabled>Save &amp; restart</button></div>
 <p id="setup-msg" class="msg" role="status" aria-live="polite"></p>
 <small>Filter traffic between the NAT networks: <a href="#firewall">Traffic rules</a> below.</small>
-<h3>Speed limit per client</h3>
-<p class="banner" id="grp-m-clients" hidden></p>
-<button type="button" class="mini secondary grp-edit" id="grp-e-clients" aria-describedby="grp-m-clients" hidden>Edit anyway</button>
-<fieldset class="lock" id="grp-f-clients">
-<div class="grid2">
-<div><label for="cl-down">Download ↓ (Mbps)</label>
-<input id="cl-down" aria-describedby="cl-limit-hint" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
-<div><label for="cl-up">Upload ↑ (Mbps)</label>
-<input id="cl-up" aria-describedby="cl-limit-hint" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
-</div>
-<small id="cl-limit-hint">0 = no limit. Each client has its own limit, so one big download no longer slows everyone down. Keep it well above video calls (1–4 Mbps). Applied at once, without a restart.</small>
-<div class="row actions"><button type="button" id="climits-save">Save speed limit</button></div>
-<p id="climits-msg" class="msg" role="status" aria-live="polite"></p>
-</fieldset>
 </details>
 </form>
 
@@ -272,7 +260,7 @@
 <small>The channel is also saved with the uplink settings; with a Wi-Fi uplink the main router decides it.</small>
 <p id="radio-msg" class="msg" role="status" aria-live="polite"></p>
 <h3 id="h-chan">Channel occupancy</h3>
-<p class="hint">Networks nearby on each 2.4 GHz channel, from a scan (also the one in the Uplink card).</p>
+<p class="hint">Networks nearby on each 2.4 GHz channel, from a scan (also the one of Scan for networks in the uplink settings).</p>
 <div class="row"><button type="button" id="chan-scan" class="secondary">Scan</button></div>
 <small>Scanning pauses the traffic for a few seconds.</small>
 <div id="chan-chart" class="chan-chart" aria-hidden="true" hidden></div>
@@ -361,6 +349,20 @@
 </div>
 </div>
 <p id="dv-msg" class="msg" role="status" aria-live="polite"></p>
+</fieldset>
+<h3>Speed limit per client</h3>
+<p class="banner" id="grp-m-clients" hidden></p>
+<button type="button" class="mini secondary grp-edit" id="grp-e-clients" aria-describedby="grp-m-clients" hidden>Edit anyway</button>
+<fieldset class="lock" id="grp-f-clients">
+<div class="grid2">
+<div><label for="cl-down">Download ↓ (Mbps)</label>
+<input id="cl-down" aria-describedby="cl-limit-hint" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
+<div><label for="cl-up">Upload ↑ (Mbps)</label>
+<input id="cl-up" aria-describedby="cl-limit-hint" type="number" min="0" max="200" step="1" inputmode="numeric"></div>
+</div>
+<small id="cl-limit-hint">0 = no limit. The limit is the same for every client and cannot be set for a single device; each client has it on its own, so one big download no longer slows everyone down. Keep it well above video calls (1–4 Mbps). Applied at once, without a restart.</small>
+<div class="row actions"><button type="button" id="climits-save">Save speed limit</button></div>
+<p id="climits-msg" class="msg" role="status" aria-live="polite"></p>
 </fieldset>
 </details>
 
@@ -592,7 +594,7 @@
 <option value="1">At the next scheduled restart</option>
 <option value="2">By hand</option>
 </select>
-<small id="grp-restart-hint">Wi-Fi network changes are active after a restart. Only a new name, password or security of a network that is on and has no schedule can wait. Any other change (networks added or removed, switched on or off, schedules, addresses, routing, this device’s Wi-Fi uplink) restarts it at once, also while a change is waiting; so does switching networks on or off on this page. Do not defer on a device that others use as their uplink: they follow the change at once and stay disconnected until this device restarts.</small>
+<small id="grp-restart-hint">Schedules, hidden name, client isolation, Internet access and reachable networks are applied without a restart; a member with older firmware restarts for them. Networks are also switched on or off without a restart. Other Wi-Fi network changes need a restart. Only a new name, password or security of a network that is on and has no schedule can wait for it, if nothing else changes with it. Any other change (networks added or removed, addresses, DNS, routing, this device’s Wi-Fi uplink) restarts it at once. While a change is waiting, a new schedule or switching a network on or off restarts it at once too. Do not defer on a device that others use as their uplink: they follow the change at once and stay disconnected until this device restarts.</small>
 <p id="grp-restart-noat" class="msg warn" hidden>No daily restart is set (Maintenance &gt; Automatic restart): the changes wait until this device is restarted by hand.</p>
 </div>
 <div class="row actions" id="grp-share-actions" hidden><button type="button" id="grp-share-save">Save</button></div>

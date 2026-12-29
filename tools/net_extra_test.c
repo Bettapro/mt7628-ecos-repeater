@@ -127,7 +127,13 @@ static int reloads;
 static int CFG_get(int id, int *val) { *val = atoi(cfg[id]); return 0; }
 static void fw_reload_lock(void) {}
 static void fw_reload_unlock(void) {}
-static void FW_flush(void) {}
+static char applied[16];	/* what live_apply ran, in order */
+static void note(char c) { size_t n = strlen(applied); if (n + 1 < sizeof applied) applied[n] = c; }
+static int rechecks;
+static void FW_flush(void) { note('n'); }
+static void fr_lstate_flush(void) { assert(spl); rechecks++; }
+static void wlan_apply_runtime(void) { note('w'); }
+static void sched_net_apply(void) { note('s'); }
 static void load(void);
 static void FW_init(void) { reloads++; load(); }
 static void flush_fcache(void) {}
@@ -970,6 +976,27 @@ static void lan_dns(void)
 	puts("PASS: DNS of the running DHCP pools follows the LAN address: rescue, lease, new network, lease lost, WAN");
 }
 
+/* settings saved without a restart: only the changed groups, in order; the rules and the DNS again */
+static void live_groups(void)
+{
+	int before;
+
+	memset(cfg, 0, sizeof cfg);
+	strcpy(cfg[CFG_SYS_OPMODE], "3");
+	strcpy(cfg[CFG_WLN_BssidNum], "2");
+	strcpy(cfg[CFG_SYS_NET2_IP], "10.0.2.1/24");
+	wifi_ready = 1;
+	applied[0] = 0; live_apply(0); assert(!applied[0]);
+	memset(applied, 0, sizeof applied); live_apply(LIVE_WIFI); assert(!strcmp(applied, "w"));
+	memset(applied, 0, sizeof applied); live_apply(LIVE_SCHED); assert(!strcmp(applied, "s"));
+	before = reloads; rechecks = 0;
+	memset(applied, 0, sizeof applied); live_apply(LIVE_NET); assert(!strcmp(applied, "n") && reloads == before + 1);
+	/* with the firewall on the light state entries are checked again after the reload */
+	strcpy(cfg[CFG_FW_EN], "1"); rechecks = 0; live_apply(LIVE_NET); assert(rechecks == 1 && !spl);
+	memset(applied, 0, sizeof applied); live_apply(LIVE_NET | LIVE_SCHED | LIVE_WIFI); assert(!strcmp(applied, "wsn"));
+	puts("PASS: settings applied without a restart: Wi-Fi, schedules, rules and DNS, in this order");
+}
+
 int main(void)
 {
 	unsigned long ip, mask;
@@ -1385,5 +1412,6 @@ int main(void)
 	puts("PASS: routed networks, address parsing and isolation rules (reach list, Internet, device access, via WireGuard, network 1 in bridge setups)");
 	policy_drop();
 	tunnel_prefixes();
+	live_groups();
 	return 0;
 }

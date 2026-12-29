@@ -1625,6 +1625,18 @@ static unsigned waits(struct store *c, struct store *m, const char *key, const c
 	return !(r.changed & GROUP_C_NOWAIT);
 }
 
+/* the groups applied at once after one change, which must need no restart */
+static unsigned live(struct store *c, struct store *m, const char *key, const char *val)
+{
+	static char blob[GROUP_BLOB_MAX];
+	struct group_apply_result r;
+
+	st_put(c, key, val);
+	apply(m, blob, build(c, "wifi:1,2,3", blob), &r);
+	assert(!(r.changed & (GROUP_C_WIFI | GROUP_C_NOWAIT)));
+	return (r.changed & GROUP_C_LIVE) >> GROUP_C_LIVE_SHIFT;
+}
+
 /* controller and member with the same three networks, all on, no schedule */
 static void in_step(struct store *c, struct store *m)
 {
@@ -1654,11 +1666,9 @@ static void test_restart_wait(void)
 	in_step(&c, &m);
 	assert(!waits(&c, &m, "SYS_NET3_IP", "10.0.33.1/24"));
 	in_step(&c, &m);
-	assert(!waits(&c, &m, "SYS_NET3_SCHED", "08:00-20:00"));
+	assert(live(&c, &m, "SYS_NET3_SCHED", "08:00-20:00") == LIVE_SCHED);
 	/* a scheduled network comes up by itself: not with the old password */
 	assert(!waits(&c, &m, "WLN_WPAPSK3", "newpassword"));
-	in_step(&c, &m);
-	assert(!waits(&c, &m, "WLN_HideSSID", "0;1;0;0"));
 	/* a network that is off with a new password, then switched on */
 	in_step(&c, &m);
 	assert(waits(&c, &m, "WLN_WPAPSK1", "another-password"));
@@ -1669,6 +1679,50 @@ static void test_restart_wait(void)
 	st_put(&c, "WLN_WPAPSK3", "newest-password");
 	assert(!waits(&c, &m, "SYS_NET_OFF", ""));
 	printf("restart wait ok\n");
+}
+
+static void test_live_fields(void)
+{
+	static struct store c, m;
+	static char blob[GROUP_BLOB_MAX];
+	static const struct { const char *key, *val; unsigned live; } f[] = {
+		{ "SYS_NET3_SCHED", "08:00-20:00", LIVE_SCHED },
+		{ "SYS_NET3_INTERNET", "0", LIVE_NET },
+		{ "SYS_NET3_REACH", "device,lan", LIVE_NET },
+		{ "WLN_HideSSID", "0;1;1;0", LIVE_WIFI },
+		{ "WLN_NoForwarding", "1;0;0;0;0;0;0", LIVE_WIFI | LIVE_NET },
+	};
+	struct group_apply_result r;
+	unsigned i;
+
+	for (i = 0; i < sizeof f / sizeof f[0]; i++) {
+		in_step(&c, &m);
+		st_put(&c, f[i].key, f[i].val);
+		m.writes = 0;
+		apply(&m, blob, build(&c, "wifi:1,2,3", blob), &r);
+		assert(r.changed == f[i].live << GROUP_C_LIVE_SHIFT && m.writes == 1);
+		/* the same package again: nothing to apply, nothing written */
+		m.writes = 0;
+		apply(&m, blob, build(&c, "wifi:1,2,3", blob), &r);
+		assert(!r.changed && !m.writes);
+	}
+	in_step(&c, &m);
+	assert(!waits(&c, &m, "SYS_NET3_VIA", "wg"));
+	/* the clients keep the old DNS server until they renew: restart at once */
+	in_step(&c, &m);
+	assert(!waits(&c, &m, "SYS_NET3_DNS", "9.9.9.9"));
+	in_step(&c, &m);
+	assert(waits(&c, &m, "WLN_SSID3", "Visitors"));
+	/* a live change with one for the next boot: restart at once, nothing applied before */
+	for (i = 0; i < 2; i++) {
+		in_step(&c, &m);
+		st_put(&c, "SYS_NET3_INTERNET", "0");
+		st_put(&c, "WLN_HideSSID", "0;1;1;0");
+		st_put(&c, i ? "WLN_SSID3" : "SYS_NET3_VIA", i ? "Visitors" : "wg");
+		apply(&m, blob, build(&c, "wifi:1,2,3", blob), &r);
+		assert((r.changed & GROUP_C_WIFI) && (r.changed & GROUP_C_NOWAIT) && !(r.changed & GROUP_C_LIVE));
+	}
+	printf("live fields ok\n");
 }
 
 /* ---- Wi-Fi client lists of the group ---- */
@@ -2053,6 +2107,7 @@ int main(int argc, char **argv)
 	test_outside_manifest();
 	test_networks_on_off();
 	test_restart_wait();
+	test_live_fields();
 	test_messages();
 	test_v3_keys();
 	test_v3_announce();

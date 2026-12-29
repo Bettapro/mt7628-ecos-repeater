@@ -21,6 +21,9 @@
 #define GROUP_C_NETOFF		0x100	/* group_apply only: a network switched on or off (no restart) */
 #define GROUP_C_UPLINK		0x200	/* group_apply only: the uplink followed a shared network */
 #define GROUP_C_NOWAIT		0x400	/* group_apply only: a Wi-Fi change the member's restart cannot wait for */
+/* group_apply only: settings applied at once, the LIVE_* bits of net_extra.h shifted */
+#define GROUP_C_LIVE_SHIFT	11
+#define GROUP_C_LIVE		(7u << GROUP_C_LIVE_SHIFT)
 
 /* what a controller sends, or what a member accepts: categories and, for GROUP_C_WIFI,
  * networks (bit n-1 = network n) */

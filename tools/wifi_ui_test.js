@@ -291,6 +291,43 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f1.els['uplink-security'].value, was, sec);
   }
 
+  /* names the page cannot rebuild are listed but never filled in; leading spaces are kept */
+  {
+    const row = (name, last) => '6   ' + name.padEnd(65) + '02:00:00:00:00:' + last + '   ' + 'WPA2PSK/AES'.padEnd(23) + String(90 - last).padEnd(9) + '11b/g/n NONE   In';
+    const latin1 = '0x436166E9', long = '0x' + 'C3A9'.repeat(15) + '41';
+    const f3 = await fixture(fbase, {survey: [survey.split('\n')[0], row(latin1, 10), row(long, 11), row('  Lead', 12), row('0x4142', 13)].join('\n')});
+    await f3.els.scan.listeners.click.call(f3.els.scan);
+    const r3 = f3.els['scan-table'].tBodies[0].children, was = f3.els.uplink.value;
+    assert.deepStrictEqual(r3.map(r => r.children[0].textContent), [latin1 + ' (name not supported)', long + ' (name not supported)', '  Lead', '0x4142']); /* printable bytes: the name itself */
+    for (const i of [0, 1]) {
+      r3[i].listeners.click();
+      assert.strictEqual(f3.els.uplink.value, was);
+      assert(f3.els['scan-msg'].textContent.startsWith('Name not supported') && f3.els['scan-msg'].className.includes('bad'));
+    }
+    r3[2].listeners.click(); assert.strictEqual(f3.els.uplink.value, '  Lead');
+  }
+  console.log('PASS: scanned names that cannot be rebuilt are not filled in, leading spaces kept');
+
+  /* traceroute: Stop and a new run while a hop is in flight; the old run writes and sends nothing more */
+  {
+    const hops = [];
+    const f4 = await fixture(fbase, {reply: () => new Promise(resolve => hops.push(resolve))});
+    const click = () => f4.els['trace-run'].listeners.click.call(f4.els['trace-run']);
+    const tick = () => new Promise(r => setImmediate(r));
+    f4.els['diag-host'].value = 'old.example'; click(); await tick();
+    click();
+    f4.els['diag-host'].value = 'new.example'; click(); await tick();
+    assert.strictEqual(hops.length, 2);
+    hops[0]('OK\n10.0.0.1\n1 10.9.9.9 10 0'); await tick(); await tick();
+    assert(!f4.els['diag-out'].textContent.includes('10.9.9.9'), f4.els['diag-out'].textContent);
+    assert.strictEqual(hops.length, 2, 'no further request from the old run');
+    assert.strictEqual(f4.els['trace-run'].textContent, 'Stop');
+    hops[1]('OK\n10.0.0.2\n1 10.0.0.2 10 1'); await tick(); await tick();
+    assert(f4.els['diag-out'].textContent.includes('new.example') && f4.els['diag-out'].textContent.includes('Reached in 1 hop.'));
+    assert.strictEqual(f4.els['trace-run'].textContent, 'Traceroute');
+  }
+  console.log('PASS: a stopped traceroute does not mix with the next one');
+
   /* Wi-Fi uplink apply: new uplink needs its password; network 2 as bridge */
   rows[0].listeners.click();
   await submit(f); assert.strictEqual(f.posts().length, 0); assert(f.els['setup-msg'].textContent.includes('uplink password'));
@@ -444,7 +481,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     const order = [...page.matchAll(/<div class="tab" id="([^"]+)"|<h2 id="([^"]+)"/g)].reduce((o, m) => { if (m[1]) o.push([m[1]]); else o[o.length - 1].push(m[2]); return o; }, []);
     assert.deepStrictEqual(order, [
       ['tab-status', 'h-status', 'h-uplink', 'h-device', 'h-clients', 'h-events'],
-      ['tab-network', 'h-internet', 'h-networks', 'h-radio', 'h-address', 'h-devices', 'h-fwr-rules', 'h-pfwd', 'h-routes'],
+      ['tab-network', 'h-networks', 'h-radio', 'h-address', 'h-devices', 'h-fwr-rules', 'h-pfwd', 'h-routes'],
       ['tab-vpn', 'h-wg'], ['tab-group', 'h-grp-peers', 'h-grp-share', 'h-group'], ['tab-maint', 'h-system', 'h-reboot-at', 'h-backup', 'h-firmware', 'h-diag'], ['tab-system', 'h-admin', 'h-token', 'h-telnet', 'h-name', 'h-led', 'h-btn', 'h-startup']]);
     /* every card is a pane whose summary holds its h2; only Overview, the connection to the
      * main router and the devices of the group start open, and they close like the others */
@@ -454,12 +491,15 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     model.panes.forEach(p => assert(p.h2 && page.includes('<summary><h2 id="' + p.h2 + '"'), p.h2));
     /* Uplink and Wi-Fi networks: one form, one submit, at the end of the networks */
     const fa = page.indexOf('<form id="setup-form"'), form = page.slice(fa, page.indexOf('</form>', fa));
-    assert(form.includes('id="h-internet"') && form.includes('id="h-networks"') && form.includes('id="net-list"'));
+    assert(form.includes('id="h-networks"') && form.includes('<h3>Uplink</h3>') && form.includes('<h3>Wi-Fi networks</h3>') && !page.includes('h-internet') && form.indexOf('type="submit"') > form.indexOf('id="net-list"') && form.includes('id="net-list"'));
     assert.strictEqual(form.match(/type="submit"/g).length, 1); assert(form.indexOf('type="submit"') > form.indexOf('id="net-list"'));
     assert(!page.includes('form="setup-form"') && !page.includes('wifi-form') && !page.includes('apply-internet'));
-    /* minimum signal and speed limit per client in Wi-Fi networks; who may connect and the device list in one card, Devices */
+    /* minimum signal in the networks; who may connect, the device list and the speed limit per client in one card, Devices */
     const inPane = id => model.panes[model.where[id].pane].h2;
-    assert.strictEqual(inPane('net-list'), 'h-networks'); assert(!ids.includes('cl-rssi-list') && !ids.includes('rssi-save') && !ids.includes('h-rssi'), 'no list of menus in the radio card'); ['cl-down', 'cl-up', 'climits-save', 'climits-msg', 'grp-m-clients'].forEach(id => assert.strictEqual(inPane(id), 'h-networks', id));
+    assert.strictEqual(inPane('net-list'), 'h-networks'); assert(!ids.includes('cl-rssi-list') && !ids.includes('rssi-save') && !ids.includes('h-rssi'), 'no list of menus in the radio card'); ['cl-down', 'cl-up', 'climits-save', 'climits-msg', 'grp-m-clients', 'grp-e-clients'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
+    assert(!form.includes('cl-down') && page.indexOf('id="dv-table"') < page.indexOf('<h3>Speed limit per client</h3>'), 'the speed limit is below the device list, outside the networks form');
+    assert(/same for every client and cannot be set for a single device/.test(page));
+    assert.strictEqual(inPane('grp-m-rssi'), 'h-networks');
     ['acl-nets', 'acl-save', 'acl-msg', 'grp-m-devices'].forEach(id => assert.strictEqual(inPane(id), 'h-devices', id));
     assert(page.indexOf('id="acl-nets"') < page.indexOf('id="dv-table"'), 'who may connect above the table');
     assert(!ids.includes('h-clacc') && !ids.includes('clients'), 'one card for the devices');
@@ -482,16 +522,16 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   /* Panes: defaults without storage; remembered per h2 id; storage that fails is ignored */
   const pw1 = Object.assign({}, base, {admin_password_set: 1});
   f = await fixture(pw1);
-  assert(['h-internet', 'h-networks', 'h-radio', 'h-device', 'h-clients', 'h-admin', 'h-startup', 'h-wg'].every(h => !f.pane(h).open), 'all closed by default');
-  let st = storage({panes: JSON.stringify({'h-device': 0, 'h-radio': 1, 'h-internet': 0})});
+  assert(['h-networks', 'h-radio', 'h-device', 'h-devices', 'h-clients', 'h-admin', 'h-startup', 'h-wg'].every(h => !f.pane(h).open), 'all closed by default');
+  let st = storage({panes: JSON.stringify({'h-device': 0, 'h-radio': 1, 'h-address': 0})});
   f = await fixture(pw1, {storage: st});
-  assert(!f.pane('h-device').open && f.pane('h-radio').open && !f.pane('h-internet').open && !f.pane('h-clients').open && !f.pane('h-networks').open);
+  assert(!f.pane('h-device').open && f.pane('h-radio').open && !f.pane('h-address').open && !f.pane('h-clients').open && !f.pane('h-networks').open);
   f.toggle('h-networks'); f.toggle('h-radio');
-  assert.deepStrictEqual(JSON.parse(st.data.panes), {'h-device': 0, 'h-radio': 0, 'h-internet': 0, 'h-networks': 1});
+  assert.deepStrictEqual(JSON.parse(st.data.panes), {'h-device': 0, 'h-radio': 0, 'h-address': 0, 'h-networks': 1});
   f = await fixture(pw1, {storage: st});
   assert(f.pane('h-networks').open && !f.pane('h-radio').open, 'state kept across loads');
   f = await fixture(base, {storage: {getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); }}});
-  assert(!f.pane('h-internet').open && !f.pane('h-networks').open); f.toggle('h-networks'); assert(f.pane('h-networks').open, 'works without storage');
+  assert(!f.pane('h-devices').open && !f.pane('h-networks').open); f.toggle('h-networks'); assert(f.pane('h-networks').open, 'works without storage');
   /* a pane opened by the page (link) is not remembered */
   st = storage({panes: JSON.stringify({'h-startup': 0})});
   f = await fixture(pw1, {hash: '#startup', storage: st}); assert(f.pane('h-startup').open && JSON.parse(st.data.panes)['h-startup'] === 0);
@@ -501,19 +541,16 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   assert(f.pane('h-admin').open && f.pane('h-startup').open);
   f = await fixture(Object.assign({}, base, {admin_password_set: 1, startup: [{command: 'x', result: 'ok'}]}), {storage: st});
   assert(!f.pane('h-admin').open && !f.pane('h-startup').open);
-  /* a change in Internet opens the networks (they hold the Save button) */
-  f = await fixture(fbase); assert(!f.pane('h-networks').open);
-  f.pane('h-internet').listeners.change(); assert(f.pane('h-networks').open);
   /* a validation error opens the closed pane of the field and focuses it */
-  f = await fixture(fbase); f.pane('h-internet').open = false;
+  f = await fixture(fbase); f.pane('h-networks').open = false;
   f.radios.cable.checked = false; f.radios.wifi.checked = true; f.els['setup-form'].listeners.change(); f.els.uplink.value = '';
   await submit(f); assert.strictEqual(f.posts().length, 0);
-  assert(f.pane('h-internet').open && f.els.uplink.focused && f.els['setup-msg'].textContent.startsWith('Uplink:'));
+  assert(f.pane('h-networks').open && f.els.uplink.focused && f.els['setup-msg'].textContent.startsWith('Uplink:'));
   f = await fixture(fbase); f.pane('h-networks').open = false; f.els['net1-address'].value = 'x';
   await submit(f); assert(f.pane('h-networks').open && f.els['net1-address'].focused && f.els['setup-msg'].className.includes('bad'));
-  f = await fixture(fbase); f.pane('h-networks').open = false; f.els['cl-up'].value = '500';
-  await f.els['climits-save'].listeners.click(); assert(f.posts().length === 0 && f.pane('h-networks').open && f.els['cl-up'].focused);
-  /* the speed limit is inside the networks form: Enter saves the limit, not the networks */
+  f = await fixture(fbase); f.pane('h-devices').open = false; f.els['cl-up'].value = '500';
+  await f.els['climits-save'].listeners.click(); assert(f.posts().length === 0 && f.pane('h-devices').open && f.els['cl-up'].focused);
+  /* Enter in a field of the speed limit saves it */
   {
     let stopped = 0, clicked = 0;
     f.els['climits-save'].click = () => { clicked++; };
@@ -528,6 +565,15 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(f.pane('h-devices').open, open, JSON.stringify(saved));
     assert(!('h-clacc' in JSON.parse(st.data.panes)));
   }
+
+  /* the former Uplink card is part of the networks one: its saved state and link go there */
+  for (const [saved, open] of [[{'h-internet': 1}, true], [{'h-internet': 1, 'h-networks': 0}, true], [{'h-internet': 0, 'h-networks': 1}, true], [{'h-internet': 0}, false]]) {
+    const st = storage({panes: JSON.stringify(saved)});
+    f = await fixture(fbase, {storage: st});
+    assert.strictEqual(f.pane('h-networks').open, open, JSON.stringify(saved));
+    assert(!('h-internet' in JSON.parse(st.data.panes)));
+  }
+  f = await fixture(fbase, {hash: '#internet'}); assert(!f.els['tab-network'].hidden && f.pane('h-networks').open);
 
   /* Minimum signal: a menu in the editor of each network, saved with the networks (RSSI<n>); the speed-limit save
    * sends the list as read, so no network loses its value */
@@ -556,6 +602,126 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   p = f.posts()[0].options.body; assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['-70;0;-77;0;0;0;0', '10', '0']);
   f = await fixture(base); await f.els['climits-save'].listeners.click();
   p = f.posts()[0].options.body; assert.deepStrictEqual([p.get('RSSI'), p.get('DOWN'), p.get('UP')], ['0;0;0;0;0;0;0', '0', '0']);
+
+  /* One button for the whole card: it says whether saving restarts the device */
+  {
+    const vnets = fnets.map(x => Object.assign({}, x));
+    vnets[1] = {id: 2, enabled: 1, ssid: 'guest', security: 'wpa2', isolate: 0, hidden: 0, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan', dns: '9.9.9.9', schedule: ''};
+    const sbase = () => Object.assign({}, lbase, {networks: vnets.map(x => Object.assign({}, x))});
+    const NOW = 'Save (no restart)', REBOOT = 'Save & restart';
+    const button = fx => fx.els.apply, message = fx => fx.els['setup-msg'];
+    const change = fx => fx.els['setup-form'].listeners.change();
+    const typed = fx => fx.els['setup-form'].listeners.input();
+    const set = (fx, id, v) => { const el = fx.els[id]; if (typeof v === 'boolean') el.checked = v; else el.value = v; change(fx); };
+    const is = (fx, label, off, what) => assert.deepStrictEqual([button(fx).textContent, button(fx).disabled], [label, !!off], what);
+    f = await fixture(sbase());
+    is(f, REBOOT, true, 'nothing changed');
+    assert(!page.includes('saves this whole card') && !ids.includes('net1-rssi-apply') && !allCode.includes('rssiApply'), 'one button, no text under it');
+    /* every live field alone, then back to its value */
+    for (const [id, v, was, key, sent] of [['net1-rssi', '-85', '-70', 'RSSI1', '-85'], ['net2-sched', '08:00-22:00', '', 'SCHED2', '08:00-22:00'],
+      ['net2-hidden', true, false, 'HIDDEN2', '1'], ['net2-isolate', true, false, 'ISOLATE2', '1'], ['net2-inet', 'none', 'wan', 'INTERNET2', '0'],
+      ['net2-reach-device', true, false, 'REACH2', 'device']]) {
+      f = await fixture(sbase());
+      set(f, id, v); is(f, NOW, false, id);
+      set(f, id, was); is(f, REBOOT, true, id + ' back');
+      set(f, id, v); await submit(f);
+      const q = f.posts()[0].options.body;
+      assert.strictEqual(f.posts().length, 1, id);
+      assert.deepStrictEqual([f.posts()[0].url, q.get('LIVE'), q.get(key), q.get('SSID2')], ['/setup_apply.html', '1', sent, 'guest'], id);
+      assert.strictEqual(message(f).textContent, 'Saved, no restart needed.', id);
+      is(f, REBOOT, true, id + ' saved');
+      assert(f.loc.reloads === 0 && f.els[id][typeof v === 'boolean' ? 'checked' : 'value'] === v, id + ': the form is not filled again');
+    }
+    /* the new values are the saved ones: the speed-limit save and the next change start from them */
+    f = await fixture(sbase(), {confirms: []});
+    set(f, 'net1-rssi', '-85'); await submit(f);
+    await f.els['climits-save'].listeners.click();
+    assert.strictEqual(f.posts()[1].options.body.get('RSSI'), '-85;0;-77;0;0;0;0');
+    set(f, 'net1-rssi', '-70'); is(f, NOW, false, 'the former value is now a change');
+    set(f, 'net1-rssi', '-85'); is(f, REBOOT, true);
+    f = await fixture(sbase()); set(f, 'net2-hidden', true); await submit(f);
+    set(f, 'net2-hidden', false); is(f, NOW);
+    /* any other field restarts, alone or with a live one: asked first, no LIVE */
+    for (const [id, v] of [['net1-ssid', 'renamed'], ['net2-address', '10.0.9.1/24'], ['net2-pool', '10.0.2.10-10.0.2.20'], ['net1-dhcp', false], ['net2-inet', 'wg'], ['net-count', '3'], ['net2-dns', '1.1.1.1'], ['net2-dns', '']]) {
+      const asked = [];
+      f = await fixture(sbase(), {confirms: asked});
+      set(f, id, v); is(f, REBOOT, false, id);
+      set(f, 'net1-rssi', '-85'); is(f, REBOOT, false, id + ' with a live field');
+    }
+    const asked = [];
+    f = await fixture(sbase(), {confirms: asked, confirm: false});
+    set(f, 'net1-ssid', 'renamed'); set(f, 'net1-rssi', '-85'); await submit(f);
+    assert(asked.length === 1 && /restarts/.test(asked[0]) && f.posts().length === 0);
+    f = await fixture(sbase()); set(f, 'net1-ssid', 'renamed'); await submit(f);
+    assert(!f.posts()[0].options.body.has('LIVE'));
+    f = await fixture(sbase(), {confirms: asked}); set(f, 'net1-rssi', '-85'); const n0 = asked.length; await submit(f);
+    assert.strictEqual(asked.length, n0, 'no question for a live save');
+    /* open through network 2: asked only when the save can cut the page off */
+    const own = () => { const s = sbase(); s.networks[1].reach = 'device'; return s; };
+    for (const [id, v, host, q] of [['net2-reach-device', false, '10.0.2.1', 1], ['net2-sched', '08:00-22:00', '10.0.2.1', 1],
+      ['net2-hidden', true, '10.0.2.1', 0], ['net2-reach-device', false, '192.168.11.1', 0], ['net2-sched', '08:00-22:00', '', 0]]) {
+      for (const yes of [true, false]) {
+        const cq = [];
+        f = await fixture(own(), {hostname: host, confirms: cq, confirm: yes});
+        set(f, id, v); await submit(f);
+        assert.deepStrictEqual([cq.length, f.posts().length], [q, q && !yes ? 0 : 1], id + ' from ' + host);
+        if (q) assert(/open through network 2 and may stop answering/.test(cq[0]), cq[0]);
+        if (f.posts().length) assert.strictEqual(f.posts()[0].options.body.get('LIVE'), '1');
+      }
+    }
+    assert(!allCode.includes('Apply now'), 'no hint names a button that is not there');
+    /* number of networks back */
+    f = await fixture(sbase()); set(f, 'net-count', '1'); is(f, REBOOT); set(f, 'net-count', '2'); is(f, REBOOT, true);
+    /* a password typed, then erased */
+    f = await fixture(sbase());
+    f.els['net2-password'].value = 'x'; typed(f); is(f, REBOOT);
+    f.els['net2-password'].value = ''; typed(f); is(f, REBOOT, true);
+    /* the scan fills the uplink: it counts; its channel alone does not */
+    const rbase = () => Object.assign({}, wbase, {networks: vnets.map(x => Object.assign({}, x)), uplink: 'ALMEIDA', security: 'wpa2', channel: 1});
+    const pickScan = async (fx, name) => {
+      await fx.els.scan.listeners.click();
+      fx.els['scan-table'].tBodies[0].children.find(r => r.children[0].textContent === name).listeners.click();
+    };
+    f = await fixture(rbase(), {reply: (url) => url === '/wifi_scan.html' ? JSON.stringify({raw: survey}) : 'OK\n'});
+    is(f, REBOOT, true);
+    await pickScan(f, 'ALMEIDA'); is(f, REBOOT, true, 'the same uplink on another channel');
+    await pickScan(f, '#CLARO-WIFI'); is(f, REBOOT, false, 'another uplink');
+    /* the device asks for a restart after all: no restart by itself */
+    f = await fixture(sbase(), {reply: (url) => url === '/setup_apply.html' ? 'ERROR: restart needed' : 'OK\n'});
+    set(f, 'net2-hidden', true); await submit(f);
+    assert.strictEqual(f.posts().length, 1);
+    assert.strictEqual(message(f).textContent, 'These changes need a restart. Press Save & restart.');
+    is(f, REBOOT, false); assert(f.els['net2-hidden'].checked);
+    set(f, 'net1-rssi', '-85'); is(f, REBOOT, false, 'the refused change is still there');
+    await submit(f); assert(!f.posts()[1].options.body.has('LIVE'), 'Save & restart sends a normal save');
+    f = await fixture(sbase(), {reply: 'ERROR: restart needed'});
+    set(f, 'net2-hidden', true); await submit(f); set(f, 'net2-hidden', false); set(f, 'net1-rssi', '-85'); is(f, NOW, false, 'refused change undone');
+    /* another refusal and a network error keep the changes */
+    f = await fixture(sbase(), {reply: 'ERROR: RSSI1 must be 0 (off) or -90 to -60 dBm'});
+    set(f, 'net1-rssi', '-85'); await submit(f);
+    assert(/RSSI1/.test(message(f).textContent) && message(f).className.includes('bad') && f.els['net1-rssi'].attrs['aria-invalid'] === 'true');
+    is(f, NOW); assert.strictEqual(f.els['net1-rssi'].value, '-85');
+    f = await fixture(sbase(), {postFail: () => Object.assign(new Error('down'), {name: 'TypeError'})});
+    set(f, 'net1-rssi', '-85'); await submit(f);
+    assert(/may not be saved/.test(message(f).textContent) && !f.els['climits-save'].disabled); is(f, NOW);
+    /* one request at a time: a double click, Enter while it is sent, a field edited meanwhile */
+    f = await fixture(sbase());
+    set(f, 'net1-rssi', '-85');
+    const first = submit(f);
+    assert(button(f).disabled && f.els['climits-save'].disabled, 'in flight');
+    set(f, 'net2-hidden', true); assert(button(f).disabled, 'an edit does not enable it');
+    submit(f); await first;
+    assert.strictEqual(f.posts().length, 1); assert(!f.els['climits-save'].disabled);
+    is(f, NOW, false, 'the edit made meanwhile is still to be saved');
+    /* a group member: the locked fields go as they were and do not count */
+    f = await fixture(Object.assign(sbase(), {group_role: 'member', group_managed: 'wifi:1;clients', admin_password_set: 1}));
+    assert(f.els['net1-lock-ssid'].disabled); is(f, REBOOT, true, 'member, nothing changed');
+    set(f, 'net2-hidden', true); is(f, NOW); await submit(f);
+    assert.deepStrictEqual([f.posts()[0].options.body.get('SSID1'), f.posts()[0].options.body.get('LIVE')], [vnets[0].ssid, '1']);
+    /* a wrong field: nothing sent */
+    f = await fixture(sbase()); set(f, 'net2-sched', '8-22'); await submit(f);
+    assert.strictEqual(f.posts().length, 0); assert(/HH:MM/.test(message(f).textContent));
+  }
 
   /* Mode: from the uplink and the types of the active networks, the same words in Status and
    * under the Uplink choices (live) */
@@ -1053,6 +1219,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(!e['net2-inet'].children[0].hidden && !e['net2-reach'].hidden, 'the other NAT networks keep both');
     assert(!e['net1-wg-warn'].hidden && /main LAN cannot be limited/.test(e['net1-wg-warn'].textContent), e['net1-wg-warn'].textContent);
     assert(!e['net1-body'].hidden, 'network 1 opened, so the warning is seen');
+    assert.deepStrictEqual([e.apply.textContent, e.apply.disabled], ['Save & restart', false], 'the saved limits of the main LAN are cleared with a restart');
     await submit(f);
     assert.deepStrictEqual(['INTERNET1', 'VIA1', 'REACH1'].map(k => q().get(k)), ['1', 'wan', 'device'], e['setup-msg'].textContent);
     assert(/the main LAN cannot be limited/.test(conf[0]), conf[0]);
@@ -2870,7 +3037,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(f.posts().length === 1, 'telnet is not managed here: saved without asking');
     f = await fixture(Object.assign({}, base, {group_role: 'member', group_managed: 'time;clients;maint', admin_password_set: 1}));
     assert(['time', 'leds', 'buttons', 'clients', 'devices', 'restart', 'log', 'telnet'].every(k => !f.els['grp-m-' + k].hidden), 'member: time, LEDs, buttons, devices and maintenance banners');
-    assert(/devices \(names, fixed addresses, access\) and who may connect/.test(f.els['grp-m-devices'].textContent) && /minimum signal/.test(f.els['grp-m-clients'].textContent));
+    assert(/devices \(names, fixed addresses, access\) and who may connect/.test(f.els['grp-m-devices'].textContent) && /speed limits/.test(f.els['grp-m-clients'].textContent) && !/minimum signal/.test(f.els['grp-m-clients'].textContent) && /minimum signal/.test(f.els['grp-m-rssi'].textContent));
     assert(/restarts a few minutes after/.test(f.els['grp-m-restart'].textContent));
     let guardQ = '';
     f.ctx.window.confirm = q => { guardQ = q; return false; };
@@ -2885,8 +3052,8 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(['networks', 'firewall', 'clients', 'devices', 'time', 'leds', 'buttons', 'admin', 'restart', 'log', 'telnet'].every(k => f.els['grp-m-' + k].hidden), 'no banners outside a member');
     /* a member: what the group manages is locked until "Edit anyway" */
     {
-      const panes = ['networks', 'clients', 'devices', 'firewall', 'time', 'leds', 'buttons', 'admin', 'restart', 'log', 'telnet'];
-      const locked = g => panes.filter(k => k !== 'networks' && g.els['grp-f-' + k].disabled);
+      const panes = ['networks', 'rssi', 'clients', 'devices', 'firewall', 'time', 'leds', 'buttons', 'admin', 'restart', 'log', 'telnet'];
+      const locked = g => panes.filter(k => k !== 'networks' && k !== 'rssi' && g.els['grp-f-' + k].disabled);
       const net1Locks = ['guest', 'ssid', 'security', 'password', 'isolate'];
       const netLocks = g => {
         const one = net1Locks.filter(k => g.els['net1-lock-' + k].disabled).length;
@@ -2894,8 +3061,9 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
         return [1, 2, 3].filter(n => n === 1 ? one : g.els['net' + n + '-lock-top'].disabled && g.els['net' + n + '-lock-bottom'].disabled);
       };
       panes.forEach(k => {
-        assert(page.includes('id="grp-e-' + k + '" aria-describedby="grp-m-' + k + '" hidden>Edit anyway</button>'), k);
-        if (k !== 'networks') assert(page.includes('<fieldset class="lock" id="grp-f-' + k + '">'), k);
+        const label = {networks: 'Edit networks anyway', rssi: 'Edit minimum signal anyway'}[k] || 'Edit anyway';
+        assert(page.includes('id="grp-e-' + k + '" aria-describedby="grp-m-' + k + '" hidden>' + label + '</button>'), k);
+        if (k !== 'networks' && k !== 'rssi') assert(page.includes('<fieldset class="lock" id="grp-f-' + k + '">'), k);
       });
       /* actions that are not settings stay outside the locks */
       const inLock = id => [...page.matchAll(/<fieldset class="lock"[\s\S]*?<\/fieldset>/g)].some(m => m[0].includes('id="' + id + '"'));
@@ -2909,7 +3077,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
         live = Object.assign({}, live, managed === undefined ? {} : {group_managed: managed});
         await f.els['refresh-now'].listeners.click(); await tick(); await tick();
       };
-      assert.deepStrictEqual(locked(f), panes.slice(1));
+      assert.deepStrictEqual(locked(f), panes.slice(2));
       assert.deepStrictEqual(netLocks(f), [1, 3], 'only the shared networks');
       assert(f.els['net1-on'].disabled && !f.els['net2-on'].disabled && f.els['net2-rssi-lock'].disabled);
       assert(!f.els['net1-head'].disabled, 'the box still opens');
@@ -2919,9 +3087,10 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       ['net1-type', 'net1-address', 'net1-dhcp', 'net1-inet', 'net1-reach'].forEach(id => assert(f.els[id] && !inNet1(id), id));
       assert(/and the address settings of network 1 stay/.test(f.els['grp-m-networks'].textContent));
       assert(panes.every(k => !f.els['grp-e-' + k].hidden));
+      assert(!f.els['grp-m-rssi'].hidden);
       /* a new reading of the status keeps the locks */
       await reread();
-      assert.deepStrictEqual([locked(f), netLocks(f)], [panes.slice(1), [1, 3]]);
+      assert.deepStrictEqual([locked(f), netLocks(f)], [panes.slice(2), [1, 3]]);
       f.els['grp-e-devices'].listeners.click();
       assert(!f.els['grp-f-devices'].disabled && f.els['grp-e-devices'].hidden && !f.els['grp-m-devices'].hidden, 'unlocked, the banner stays');
       assert(f.els['dv-open'].focused && f.els['grp-f-clients'].disabled);
@@ -2929,7 +3098,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       assert.deepStrictEqual(netLocks(f), []); assert(!f.els['net1-on'].disabled && f.els['net1-head'].focused);
       assert([1, 2, 3].every(n => !f.els['net' + n + '-rssi-lock'].disabled) && f.els['grp-f-clients'].disabled, 'the minimum signal opens with the networks, the speed limit does not');
       f.els['grp-e-clients'].listeners.click();
-      assert(!f.els['net1-rssi-lock'].disabled && !f.els['grp-f-clients'].disabled);
+      assert(!f.els['net1-rssi-lock'].disabled && !f.els['grp-f-clients'].disabled && f.els['grp-e-rssi'].hidden);
       await reread();
       assert(!f.els['grp-f-devices'].disabled && netLocks(f).length === 0, 'unlocked for this visit');
       /* the save-time question stays */
@@ -2941,11 +3110,14 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       assert.deepStrictEqual([locked(f), netLocks(f)], [['clients', 'devices'], [2]]);
       assert(!f.els['net1-on'].disabled && f.els['net2-on'].disabled);
       assert(f.els['net1-rssi-lock'].disabled && !/address settings of network 1/.test(f.els['grp-m-networks'].textContent));
-      /* only the client settings: the button under the speed limit unlocks the minimum signal */
+      /* only the client settings: each note has its own button */
       await reread('clients');
       assert(f.els['net1-rssi-lock'].disabled && f.els['grp-e-networks'].hidden);
       f.els['grp-e-clients'].listeners.click();
-      assert(!f.els['net1-rssi-lock'].disabled);
+      assert(f.els['net1-rssi-lock'].disabled && !f.els['grp-f-clients'].disabled, 'the speed limit button leaves the minimum signal locked');
+      assert(!f.els['grp-e-rssi'].hidden);
+      f.els['grp-e-rssi'].listeners.click();
+      assert(!f.els['net1-rssi-lock'].disabled && f.els['net1-head'].focused && f.els['grp-e-rssi'].hidden);
       await reread('wifi:2;clients');
       /* out of the group, the controller: nothing locked */
       await reread('');
@@ -3279,8 +3451,27 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(/Could not read the group state: state too large/.test(f.els['grp-msg'].textContent) && !/undefined/.test(f.els['grp-state'].textContent), f.els['grp-msg'].textContent + ' / ' + f.els['grp-state'].textContent);
     f = await joinState({error: 'insufficient memory'});
     assert(/Could not read the group state: insufficient memory/.test(f.els['grp-msg'].textContent));
+    /* one state request at a time; the read error goes with the first good answer */
+    {
+      const asks = [], timers = [];
+      const good = {role: 'off', key: false, peers: [], state: 'off'};
+      const po = {hash: '#group', intervals: timers, json: {'/group_state.html': () => new Promise((resolve, reject) => asks.push({resolve, reject}))}};
+      const g = await fixture(Object.assign({}, base, {admin_password_set: 1}), po);
+      const tick = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); };
+      await tick();
+      const fire = () => timers.forEach(fn => fn());
+      assert.strictEqual(asks.length, 1);
+      fire(); fire(); await tick();
+      assert.strictEqual(asks.length, 1, 'no second request while one is in flight');
+      asks[0].reject(new Error('timeout')); await tick();
+      assert(/Could not read the group state: timeout/.test(g.els['grp-msg'].textContent));
+      fire(); await tick();
+      assert(asks.length === 2, 'asked again after a failure: ' + asks.length);
+      asks[1].resolve(good); await tick();
+      assert.strictEqual(g.els['grp-msg'].textContent, '', 'the error goes with the first good answer');
+    }
     /* asked again every 2 s while the key is made or the group searched for (setInterval is a stub here) */
-    assert(groupCode.includes("setInterval(function () { if (!document.hidden && ui.visible()) load(false); }, 2000)") && /d\.join === 'deriving' \|\| d\.join === 'searching'/.test(groupCode), 'fast polling while joining');
+    assert(groupCode.includes("setInterval(function () { if (!document.hidden && ui.visible()) poll(); }, 2000)") && /d\.join === 'deriving' \|\| d\.join === 'searching'/.test(groupCode), 'fast polling while joining');
     /* group.js is ES5 as the rest of the page's code: no async functions, arrow functions, template strings, let, const or globalThis */
     assert(!/\basync\b|\bawait\b|=>|`|\blet\b|\bconst\b|globalThis/.test(groupCode), 'group.js is ES5');
   }

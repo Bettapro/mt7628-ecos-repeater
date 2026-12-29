@@ -60,7 +60,13 @@ if ('h-clacc' in paneSaved) {
   delete paneSaved['h-clacc'];
   try { localStorage.setItem(PANE_KEY, JSON.stringify(paneSaved)); } catch (e) {}
 }
-var HASH_ALIAS = {clients: 'devices'};
+/* the same for the former "Uplink" card, now part of the networks one */
+if ('h-internet' in paneSaved) {
+  if (paneSaved['h-internet'] === 1 || paneSaved['h-networks'] === undefined) paneSaved['h-networks'] = paneSaved['h-internet'];
+  delete paneSaved['h-internet'];
+  try { localStorage.setItem(PANE_KEY, JSON.stringify(paneSaved)); } catch (e) {}
+}
+var HASH_ALIAS = {clients: 'devices', internet: 'networks'};
 function pane(id) { var h = $(id); return h && h.closest ? h.closest('details.pane') : null; }
 function tabOf(el) {
   var t = el && el.closest ? el.closest('.tab') : null;
@@ -1508,8 +1514,8 @@ function grpDescribe(s) {
   return out.length ? out.join(', ') : 'nothing';
 }
 /* "Edit anyway": the cards unlocked until the page is reloaded or the group manages something else */
-var GRP_PANES = ['networks', 'clients', 'devices', 'firewall', 'time', 'leds', 'buttons', 'admin', 'restart', 'log', 'telnet'];
-var GRP_FOCUS = {clients: 'cl-down', devices: 'dv-open', firewall: 'fwr-add', time: 'tz-offset', leds: 'led-mode', buttons: 'btn-rst',
+var GRP_PANES = ['networks', 'rssi', 'clients', 'devices', 'firewall', 'time', 'leds', 'buttons', 'admin', 'restart', 'log', 'telnet'];
+var GRP_FOCUS = {rssi: 'net1-head', clients: 'cl-down', devices: 'dv-open', firewall: 'fwr-add', time: 'tz-offset', leds: 'led-mode', buttons: 'btn-rst',
   admin: 'admin-user', restart: 'reboot-mode', log: 'log-server', telnet: 'telnet-mode'};
 var grpOpen = {}, grpOpenFor = '';
 /* networks: only the shared ones, and the minimum signal (a client limit) of each; their boxes are built by network.js */
@@ -1542,7 +1548,8 @@ function grpBanners() {
   var tail = ' A change made here is replaced at the next sync.';
   [['networks', g.wifi.length, 'From the group: ' + grpNets(g.wifi) + ' (name, security, password, client isolation, on/off; networks 2–7 also address, access, schedule and VLAN) come from the controller: change them there. The other networks' +
       (g.wifi.indexOf(1) >= 0 ? ' and the address settings of network 1' : '') + ' stay this device’s.' + tail],
-    ['clients', g.clients, 'From the group: the minimum signal and the speed limits come from the controller: change them there.' + tail],
+    ['rssi', g.clients, 'From the group: the minimum signal of each network (“Refuse clients weaker than”) comes from the controller: change it there.' + tail],
+    ['clients', g.clients, 'From the group: the speed limits come from the controller: change them there.' + tail],
     ['devices', g.clients, 'From the group: the devices (names, fixed addresses, access) and who may connect come from the controller: change them there.' + tail],
     ['firewall', g.fw, 'From the group: the traffic rules come from the controller: change them there.' + tail],
     ['time', g.time, 'From the group: the time zone comes from the controller (name and region stay this device’s).' + tail],
@@ -1552,14 +1559,14 @@ function grpBanners() {
     ['restart', g.maint, 'From the group: the daily restart and the restart without the main router come from the controller (this device restarts a few minutes after the time set there).' + tail],
     ['log', g.maint, 'From the group: the remote syslog server comes from the controller.' + tail],
     ['telnet', g.maint, 'From the group: Telnet on or off comes from the controller.' + tail]].forEach(function (b) {
-    var k = b[0], el = $('grp-m-' + k), on = !!(member && b[1]), lock = on && !grpOpen[k], fs = $('grp-f-' + k);
+    var k = b[0], el = $('grp-m-' + k), on = !!(member && b[1]), lock = on && !grpOpen[k] && !(k === 'rssi' && grpOpen.networks), fs = $('grp-f-' + k);
     el.hidden = !on;
     el.textContent = b[2];
     $('grp-e-' + k).hidden = !lock;
     if (fs) fs.disabled = lock;
   });
-  /* "Edit anyway" of the networks card unlocks its minimum signal menus too */
-  grpLockNets(member && !grpOpen.networks ? g.wifi : [], !!(member && g.clients && !grpOpen.clients && !grpOpen.networks));
+  /* "Edit anyway" of the networks unlocks their minimum signal menus too */
+  grpLockNets(member && !grpOpen.networks ? g.wifi : [], !!(member && g.clients && !grpOpen.rssi && !grpOpen.networks));
 }
 /* the category a save changes: by page, or by ACTION of /system_apply.html */
 var GRP_SAVES = {'/setup_apply.html': 'wifi', '/admin_apply.html': 'admin', '/fw_apply.html': 'fw'};

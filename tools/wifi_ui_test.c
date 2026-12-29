@@ -46,7 +46,8 @@ static int save_fail;
 volatile int cfg_user_unsaved;	/* as cfg/cfg_prof.c: set by a save that fails, cleared by one that works */
 static int saves;
 static int CFG_save_user(void) { saves++; cfg_user_unsaved = save_fail != 0; return save_fail ? -1 : 0; }
-int group_restart_pending(void) { return 0; }
+static int restart_pending;
+int group_restart_pending(void) { return restart_pending; }
 void group_health(int *offline, int *no_controller) { *offline = 2; *no_controller = 1; }
 static unsigned long up_ip, up_mask; static int cable_loop; static unsigned up_overlap;
 int net_extra_upstream(unsigned long *ip, unsigned long *mask) { *ip = up_ip; *mask = up_mask; return up_ip != 0; }
@@ -237,6 +238,9 @@ static int wifi_ui_requester(http_req *req, unsigned char mac[6]) { memcpy(mac, 
 static int applies, reloads, drv_n;
 static char drv_log[16][48];
 void wlan_apply_runtime(void) { applies++; }
+static int lives;
+static unsigned live_mask;
+void live_apply(unsigned groups) { lives++; live_mask = groups; }
 void DHCPD_reservations_reload(void) { reloads++; }
 int wlan_drv_set(const char *ifn, const char *cmd) { if (drv_n < 16) snprintf(drv_log[drv_n], sizeof drv_log[0], "%s %s", ifn, cmd); drv_n++; return 0; }
 /* traffic and forwarding rules: the host parts of init/fw_rules.c and init/port_fwd.c. Their keys
@@ -287,6 +291,101 @@ static void query_(const char *k, ...) {
 }
 #define query(...) query_(__VA_ARGS__, (const char *)0)
 static int starts(const char *prefix) { return !strncmp(output,prefix,strlen(prefix)); }
+/* LIVE=1 on setup_apply: the form of the page, network 1 the LAN and network 2 NAT */
+static void item(const char *k, const char *v) {
+ int i; for(i=0;i<32&&names[i]&&strcmp(names[i],k);i++); assert(i<32); names[i]=k; values[i]=v;
+}
+static void live_form(int wifi) {
+ static const char *f[]={"CHANNEL","6","COUNT","2",
+  "SSID1","home","SECURITY1","wpa2","PASSWORD1","home-pass-1","TYPE1","nat","ADDRESS1","192.168.50.1/24","HIDDEN1","0","RSSI1","0",
+  "SSID2","guest","SECURITY2","wpa2","PASSWORD2","guest-pass-1","TYPE2","nat","ADDRESS2","10.0.2.1/24","INTERNET2","1","REACH2","lan",
+  "ISOLATE2","0","HIDDEN2","0","SCHED2","","DNS2","","RSSI2","0","VIA2","wan","POOL2",""};
+ size_t j; int i;
+ for(i=0;i<32;i++){names[i]=NULL;values[i]=NULL;}
+ item("UPLINK",wifi?"wifi":"cable");
+ for(j=0;j<sizeof f/sizeof *f;j+=2)item(f[j],f[j+1]);
+ if(wifi){item("UPLINK_SSID","AP31");item("UPLINK_SECURITY","wpa2");item("UPLINK_PASSWORD","uplink-pass-1");item("ETHERNET","net1");item("UPLINK_MAT","0");}
+}
+static void live_reset(void) { output[0]=0;sets=saves=reboots=applies=lives=drv_n=0;live_mask=0;commit_rc=1;save_fail=0;cfg_user_unsaved=0;fail_at=-1; }
+/* the settings as a normal save of the form leaves them, then the same form with LIVE=1 */
+static void live_saved(int wifi) {
+ live_reset();setup("ap");live_form(wifi);CGI_setup_apply(&post);
+ assert(!strcmp(output,"OK")&&reboots==1&&saves==1&&!lives);
+ live_reset();live_form(wifi);item("LIVE","1");
+}
+static int live_changed(void) { int j,n=0; for(j=0;j<256;j++)n+=strcmp(cfg[j],cfg_before[j])!=0; return n; }
+static void live_ok(int wifi, const char *k, const char *v, int id, const char *want, unsigned mask) {
+ live_saved(wifi);item(k,v);memcpy(cfg_before,cfg,sizeof cfg);CGI_setup_apply(&post);
+ if(strcmp(output,"OK")||strcmp(cfg[id],want)||live_mask!=mask){fprintf(stderr,"live %s=%s: %s '%s' %u\n",k,v,output,cfg[id],live_mask);abort();}
+ assert(lives==1&&saves==1&&!reboots&&live_changed()==1);
+}
+static void live_refused(int wifi, const char *k, const char *v, const char *k2, const char *v2) {
+ live_saved(wifi);item(k,v);if(k2)item(k2,v2);memcpy(cfg_before,cfg,sizeof cfg);CGI_setup_apply(&post);
+ if(strcmp(output,"ERROR: restart needed")){fprintf(stderr,"live %s=%s: %s\n",k,v,output);abort();}
+ assert(!sets&&!saves&&!reboots&&!lives&&!applies&&!memcmp(cfg,cfg_before,sizeof cfg));
+}
+/* nothing to do: not a single write, so nothing for the flash */
+static void live_same(void) {
+ commit_rc=0;memcpy(cfg_before,cfg,sizeof cfg);CGI_setup_apply(&post);
+ if(strcmp(output,"OK")||sets){fprintf(stderr,"live same: %s, %d writes\n",output,sets);abort();}
+ assert(!saves&&!reboots&&!live_mask&&!memcmp(cfg,cfg_before,sizeof cfg));
+}
+static void live_tests(void) {
+ int w;
+ for(w=0;w<2;w++){
+  live_ok(w,"RSSI2","-70",CFG_SYS_RSSI_NET,"0;-70;0;0;0;0;0",LIVE_WIFI);
+  live_ok(w,"SCHED2","22:00-07:00",CFG_SYS_NET2_SCHED,"22:00-07:00",LIVE_SCHED);
+  live_ok(w,"HIDDEN1","1",CFG_WLN_HideSSID,"1;0;0;0;0;0;0",LIVE_WIFI);
+  live_ok(w,"HIDDEN2","1",CFG_WLN_HideSSID,"0;1;0;0;0;0;0",LIVE_WIFI);
+  live_ok(w,"ISOLATE2","1",CFG_WLN_NoForwarding,"0;1;0;0;0;0;0",LIVE_WIFI|LIVE_NET);
+  live_ok(w,"INTERNET2","0",CFG_SYS_NET2_INTERNET,"0",LIVE_NET);
+  live_ok(w,"REACH2","lan,device",CFG_SYS_NET2_REACH,"lan,device",LIVE_NET);
+  /* the clients keep the old DNS server until they renew: not without a restart */
+  live_refused(w,"DNS2","9.9.9.9",NULL,NULL);
+  live_refused(w,"SSID1","house",NULL,NULL);
+  live_refused(w,"SSID2","lodger",NULL,NULL);
+  live_refused(w,"PASSWORD2","guest-pass-2",NULL,NULL);
+  live_refused(w,"SECURITY2","open",NULL,NULL);
+  live_refused(w,"ADDRESS1","192.168.20.1/24",NULL,NULL);
+  live_refused(w,"ADDRESS2","10.0.3.1/24",NULL,NULL);
+  live_refused(w,"TYPE2","bridge",w?"ETHERNET":NULL,"internet");
+  live_refused(w,"COUNT","1",NULL,NULL);
+  live_refused(w,"VIA2","wg",NULL,NULL);
+  live_refused(w,"POOL2","10.0.2.20-10.0.2.60",NULL,NULL);
+  live_refused(w,"DHCP1","0",NULL,NULL);
+  /* the other uplink: the whole form changes */
+  live_saved(w);live_form(!w);item("LIVE","1");memcpy(cfg_before,cfg,sizeof cfg);CGI_setup_apply(&post);assert(!strcmp(output,"ERROR: restart needed")&&!sets&&!saves&&!lives&&!memcmp(cfg,cfg_before,sizeof cfg));
+  /* live and not: nothing at all is written */
+  live_refused(w,"HIDDEN2","1","SSID2","lodger");
+  live_refused(w,"SCHED2","22:00-07:00","POOL2","10.0.2.20-10.0.2.60");
+  live_saved(w);live_same();
+  /* saved lists shorter than the networks, empty items meaning the default, password left empty */
+  live_saved(w);strcpy(cfg[CFG_WLN_AuthMode],"WPA2PSK;WPA2PSK");strcpy(cfg[CFG_WLN_EncrypType],"AES;AES");strcpy(cfg[CFG_WLN_NoForwarding],"0");strcpy(cfg[CFG_WLN_HideSSID],"");
+  strcpy(cfg[CFG_SYS_NET1_INTERNET],"");strcpy(cfg[CFG_SYS_NET2_INTERNET],"");strcpy(cfg[CFG_SYS_NET1_VIA],"");strcpy(cfg[CFG_SYS_NET2_VIA],"");strcpy(cfg[CFG_SYS_NET1_REACH],"");
+  live_same();
+  live_saved(w);item("PASSWORD1","");item("PASSWORD2","");live_same();
+  /* an open network keeps a key of no use */
+  live_saved(w);item("SECURITY2","open");item("PASSWORD2","");strcpy(cfg[CFG_WLN_AuthMode],"WPA2PSK;OPEN");strcpy(cfg[CFG_WLN_EncrypType],"AES;NONE");live_same();
+ }
+ /* with a Wi-Fi uplink the channel is the uplink's: not a change, not written */
+ live_saved(1);item("CHANNEL","11");live_same();
+ live_refused(0,"CHANNEL","11",NULL,NULL);
+ live_refused(1,"UPLINK_PASSWORD","uplink-pass-2",NULL,NULL);
+ live_refused(1,"UPLINK_MAT","1",NULL,NULL);
+ live_refused(1,"ETHERNET","net2",NULL,NULL);
+ /* a failed write puts every value back; a failed save still applies what is now current */
+ UNDONE((live_saved(0),item("HIDDEN2","1"),item("SCHED2","22:00-07:00")), CGI_setup_apply(&post));
+ live_saved(0);item("HIDDEN2","1");save_fail=1;CGI_setup_apply(&post);assert(!strcmp(output,"ERROR: saving to flash failed")&&lives==1&&live_mask==LIVE_WIFI&&!reboots);
+ /* a restart waits for the group: a schedule could bring up a network with the old password */
+ restart_pending=1;
+ live_refused(0,"SCHED2","22:00-07:00",NULL,NULL);
+ live_refused(0,"SCHED2","22:00-07:00","HIDDEN2","1");
+ live_ok(0,"HIDDEN2","1",CFG_WLN_HideSSID,"0;1;0;0;0;0;0",LIVE_WIFI);
+ restart_pending=0;
+ /* without LIVE=1 as before: saved and restarted */
+ live_saved(0);item("LIVE","0");item("HIDDEN2","1");CGI_setup_apply(&post);assert(!strcmp(output,"OK")&&reboots==1&&saves==1&&!lives);
+ puts("PASS: setup saved without a restart (LIVE=1): live fields applied, any other refused with nothing written, same form no write");
+}
 static void rejected(void) { CGI_wifi_apply(&post);assert(!strncmp(output,"ERROR:",6));assert(sets==0); }
 int main(void) {
  int i;
@@ -1021,5 +1120,6 @@ int main(void) {
   puts("PASS: password of one network (POST only, admin password required, index 1-7, no other secret, JSON escapes, no log)");
 #undef SECRETS
  }
+ live_tests();
  return 0;
 }

@@ -78,6 +78,7 @@ int ioctl(int, unsigned long, ...);
 #include "blake2s.h"
 #include "sha2.h"
 #include <group.h>
+#include <net_extra.h>
 #include <wifi_acl.h>
 #include <restart_reason.h>
 
@@ -99,11 +100,12 @@ static const char *const grp_cat_names[] = { "wifi", "clients", "fw", "time", "a
 #define GRP_CATS	7
 
 /* per-network items of ';' lists, and the value of a missing item */
-static const struct { const char *name, *pad; } grp_lists[] = {
-	{ "WLN_AuthMode", "OPEN" },
-	{ "WLN_EncrypType", "NONE" },
-	{ "WLN_HideSSID", "0" },
-	{ "WLN_NoForwarding", "0" },
+/* live: the LIVE_* groups that apply a change at once, 0: at the next boot */
+static const struct { const char *name, *pad; unsigned live; } grp_lists[] = {
+	{ "WLN_AuthMode", "OPEN", 0 },
+	{ "WLN_EncrypType", "NONE", 0 },
+	{ "WLN_HideSSID", "0", LIVE_WIFI },
+	{ "WLN_NoForwarding", "0", LIVE_WIFI | LIVE_NET },
 };
 #define GRP_LISTS	4
 
@@ -534,6 +536,17 @@ int group_build(const struct group_set *g, group_get_fn get, char *out, int size
 
 /* the member's Wi-Fi uplink repeats shared network n (same name and password before the package): it
  * follows that network's new name, password and security */
+/* the LIVE_* group of a shared SYS_NETn_ key that needs no restart, 0: at the next boot */
+static unsigned grp_live_key(const char *name)
+{
+	if (strncmp(name, "SYS_NET", 7) || name[8] != '_')
+		return 0;
+	name += 9;
+	if (!strcmp(name, "SCHED"))
+		return LIVE_SCHED;
+	return !strcmp(name, "INTERNET") || !strcmp(name, "REACH") ? LIVE_NET : 0;
+}
+
 static int grp_uplink_follow(int n, char lists[GRP_LISTS][256], group_get_fn get, group_set_fn set)
 {
 	char name[32], val[260], cur[260];
@@ -686,10 +699,8 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 				continue;
 			if (grp_item_set(lists[li], sizeof lists[li], n - 1, val, grp_lists[li].pad))
 				return -1;
-			if (!strcmp(line, "WLN_AuthMode") || !strcmp(line, "WLN_EncrypType"))
+			if (!grp_lists[li].live)
 				renamed |= bit;
-			else
-				nowait = 1;
 			continue;
 		}
 		if (get(line, cur, sizeof cur) < 0)
@@ -698,6 +709,10 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 			continue;
 		if (set(line, val) < 0)
 			return -1;
+		if (cat == GROUP_C_WIFI && grp_live_key(line)) {
+			r->changed |= grp_live_key(line) << GROUP_C_LIVE_SHIFT;
+			continue;
+		}
 		r->changed |= cat;
 		if (cat != GROUP_C_WIFI)
 			continue;
@@ -726,7 +741,7 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 		if (strcmp(lists[i], orig[i])) {
 			if (set(grp_lists[i].name, lists[i]) < 0)
 				return -1;
-			r->changed |= GROUP_C_WIFI;
+			r->changed |= grp_lists[i].live ? grp_lists[i].live << GROUP_C_LIVE_SHIFT : GROUP_C_WIFI;
 		}
 	if (off_mask) {
 		char o[32], n_[32];
@@ -787,6 +802,11 @@ int group_apply(const char *blob, int len, const struct group_set *accept, group
 		char now_off[32], c[16], name[24], sched[16];
 		int count, n;
 
+		/* with a change for the next boot, the others wait for the same restart */
+		if (r->changed & GROUP_C_LIVE) {
+			r->changed &= ~GROUP_C_LIVE;
+			nowait = 1;
+		}
 		if (get("WLN_BssidNum", c, sizeof c) < 0) c[0] = 0;
 		count = c[0] ? atoi(c) : 1;
 		if (get("SYS_NET_OFF", now_off, sizeof now_off) < 0) now_off[0] = 0;
@@ -3496,6 +3516,8 @@ static void grp_restart_option(void)
 /* member: what the settings of an applied package need, once they are saved */
 static void grp_after_save(unsigned changed)
 {
+	unsigned live = (changed & GROUP_C_LIVE) >> GROUP_C_LIVE_SHIFT;
+
 	if (changed & GROUP_C_ADMIN) {
 		/* the web server keeps its own copy of the credentials (user_config) */
 		extern int HTTPD_reconf;
@@ -3504,6 +3526,7 @@ static void grp_after_save(unsigned changed)
 	if (changed & GROUP_C_CLIENTS) {
 		wlan_apply_runtime();
 		DHCPD_reservations_reload();	/* the fixed addresses are in the devices list */
+		live &= ~LIVE_WIFI;
 	}
 	if (changed & GROUP_C_FW) fw_rules_reload();
 	if (changed & GROUP_C_TIME) {
@@ -3513,11 +3536,20 @@ static void grp_after_save(unsigned changed)
 	if ((changed & GROUP_C_NETOFF) && !(changed & GROUP_C_WIFI)) {
 		wlan_apply_runtime();
 		sched_net_apply();
+		live &= ~(LIVE_WIFI | LIVE_SCHED);
 	}
 	if (changed & GROUP_C_WIFI)
 		grp_wifi_restart(changed);
 	else if (changed & GROUP_C_NETOFF)
 		group_restart_if_pending();
+	/* a new schedule could bring up a network whose new password waits for the restart */
+	if ((live & LIVE_SCHED) && g_restart_pending) {
+		group_restart_if_pending();
+		live &= ~LIVE_SCHED;
+	}
+	/* nothing to apply before a restart that cannot wait */
+	if (live && !(changed & (GROUP_C_UPLINK | GROUP_C_NOWAIT)))
+		live_apply(live);
 }
 
 /* member: the stored role and key still allow the package fetched with g_key; called with the
@@ -3695,7 +3727,7 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 	grp_after_save(r.changed);
 	if (!r.used.cats)
 		snprintf(g_last, sizeof g_last, "generation %lu: nothing accepted (paused)", gen);
-	else if (r.changed & GROUP_C_ALL)
+	else if (r.changed & (GROUP_C_ALL | GROUP_C_LIVE))
 		snprintf(g_last, sizeof g_last, "generation %lu applied (%s)%s%s", gen, v,
 			 r.changed & GROUP_C_UPLINK ? ", uplink follows" : "",
 			 !(r.changed & GROUP_C_WIFI) ? "" : g_reboot_at ? ", restarting" : ", restart pending");

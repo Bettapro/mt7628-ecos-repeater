@@ -25,7 +25,7 @@ import urllib.parse
 GROUPS = (
     'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'ramboot_busy', 'dhcp', 'wg', 'mdns',
     'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
-    'cmd_boot', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'port_fwd_nat', 'static_rt', 'group', 'cfg_restore',
+    'cmd_boot', 'seed_renew', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'port_fwd_nat', 'static_rt', 'group', 'cfg_restore',
     'cfg_state', 'cfg_list', 'cfg_names', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'time_server', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
@@ -33,6 +33,7 @@ GROUPS = (
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
+    'lan_conflict',
 )
 MAX_JOBS = 8
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -251,7 +252,7 @@ for m in modules:
     assert not re.search(r'\bTAB_MOD\b|\bmodOpen\b', parts[m]), f'{m}: the loader stays in the core'
 assert not (web / 'firewall.html').exists(), 'the traffic rules are a pane of the Network tab of the main page'
 # tabs and cards: no Security or Wireless tab; every card a collapsible pane titled by its h2;
-# Access first in System; Internet and Wi-Fi networks one form with a single submit
+# Access first in System; Uplink and Wi-Fi networks one card with a single submit
 assert re.findall(r'data-tab="([^"]+)"', page) == ['status', 'network', 'vpn', 'group', 'maintenance', 'system']
 assert page.count('<details class="pane"') == page.count('<summary><h2 id="h-')
 # the page reads new versions where the workflow publishes them, and names the images as the release does
@@ -266,7 +267,7 @@ tab_group = page[page.index('id="tab-group"'):page.index('id="tab-maint"')]
 assert re.findall(r'<h2 id="([^"]+)"', tab_group) == ['h-grp-peers', 'h-grp-share', 'h-group'], 'Group tab: devices, shared settings, role'
 form = page[page.index('<form id="setup-form"'):]
 form = form[:form.index('</form>')]
-assert 'id="h-internet"' in form and 'id="h-networks"' in form and form.count('type="submit"') == 1
+assert 'id="h-internet"' not in form and 'id="h-networks"' in form and '<h3>Uplink</h3>' in form and '<h3>Wi-Fi networks</h3>' in form and form.count('type="submit"') == 1
 assert 'form="setup-form"' not in page and 'wifi-form' not in page + js_all
 assert 'details.pane>summary' in parts['index.css'] and 'prefers-color-scheme:dark' in parts['index.css']
 # 3.6.22 UI (websrc/web/index.css): tab ring only for the keyboard, no empty message gap on desktop, tab bar rule
@@ -687,7 +688,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-telnet-auth-') as temp:
     printf_fn = cp[cp.index('void telnet_printf(char *message, int messagelen)\n{'):]
     printf_fn = printf_fn[:printf_fn.index('\n}\n')]
     assert 'telnet_write(message, messagelen);' in printf_fn and 'FD_' not in printf_fn and 'close(' not in printf_fn, 'telnet_printf leaves the close to get_cmd'
-    assert 'telnet_lost || telnet_login_idle(' in cp, 'get_cmd closes lost and idle clients'
+    assert 'telnet_lost || telnet_login_expired(' in cp, 'get_cmd closes lost and idle clients'
     assert 'ResponseOption[1] = telnet_option_reply(&telnet_iac, c);' in cp and 'if (ResponseOption[1])' in cp, 'telnet options answered by telnet_option_reply'
     ser_first = cp[cp.index('/* a serial byte is in c'):cp.index('fd_client = accept(')]
     assert 'if (FD_ISSET( ser0, &rd_res ))' in ser_first and 'FD_ZERO(&rd_res);' in ser_first and 'FD_SET(ser0, &rd_res);' in ser_first, 'a serial byte is not overwritten by the telnet client'
@@ -1411,6 +1412,9 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-member-') as temp:
                          f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
     run('group_member', [str(binary)], check=True)
 
+# the applied generation is stored before the save whatever changed (live, at boot, nothing)
+assert 'CFG_set_str(CFG_SYS_GROUP_GEN, g);\n\tif (grp_save())' in cmd_src, 'group: the generation is no longer saved with every package'
+
 # SYS_GROUP_RESTART: when a member restarts for Wi-Fi changes from the group (key 237, the member's own)
 restart_code = ''.join(c_function(cmd_src, sig) for sig in (
     'static int grp_restart_when(void)', 'static void grp_restart_soon(void)',
@@ -1809,13 +1813,35 @@ assert 'cfg_last_cid = cid;' in c_function(commit_prof, 'static void cfg_count_u
 wg_src = source_of('wg/wg_ecos.c')
 wg_time_src = source_of('wg/wg_time.h')
 assert 'ref == 0 || ref > secs' in wg_time_src and 'secs >= WG_NTP_TO_UNIX' in wg_time_src and '61505152' not in wg_src and 'if (secs < 3900000000UL) return -1;' not in wg_time_src
-renew = c_function(wg_src, 'static void seed_renew(void)\n{')
+renew = c_function(wg_src, 'static void seed_renew(int delayable)\n{')
 assert renew.index('group_cfg_lock();') < renew.index('CFG_set_str(CFG_SYS_RND_SEED, val);') < renew.index('CFG_save_user()') < renew.index('group_cfg_unlock();')
 assert 'CFG_get_strn(CFG_SYS_GROUP_ROLE, role, sizeof role);' in wg_src, 'a group node renews its seed too'
 rnd = c_function(source_of('crypto/sys_ecos.c'), 'long x_getrandom(void *b, size_t n)')
 assert rnd.index('cyg_scheduler_lock();') < rnd.index('pool_ctr++;') < rnd.index('cyg_scheduler_unlock();') and rnd.index('blake2s_final(&x, pool_key);') < rnd.index('cyg_scheduler_unlock();')
 assert 'renewed every boot' not in source_of('crypto/sys_ecos.c')
 print('PASS: 3.6.11 system: no config erase without a backup copy, cut backup refused, bounded seed copy, buttons held at load ignored and no button restart in the first 2 minutes, alarm watchdog with a full timeout table, LAN DHCP retries never lost, DHCP T1/T2 clamped, log store with interrupts off, SPI erase errors, program-back verified, NTP era 1, seed under the group lock and on group nodes, locked random pool')
+
+# the delayed seed renewal does not save unsaved changes; LAN address fix never asks for a save
+with tempfile.TemporaryDirectory() as temp:
+    cfile, binary = Path(temp) / 'seed_renew.c', Path(temp) / 'seed_renew'
+    harness = (repo / 'tools/seed_renew_test.c').read_text()
+    assert harness.count('/* SEED_RENEW */\n') == 1
+    cfile.write_text(harness.replace('/* SEED_RENEW */\n', renew.replace('\r\n', '\n')))
+    run('seed_renew', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
+    run('seed_renew', [str(binary)], check=True)
+assert 'seed_renew(1);' in wg_src and wg_src.count('seed_renew(0);') == 1, 'only the new key is saved at once'
+assert 'telnet_accepted = telnet_last_rx;' in source_of('cli/cmd_proc.c'), 'telnet login deadline counted from the accept'
+# LAN address in the same network as the Internet side: the real block of config_wans on the host
+wan_c = source_of('init/wan_start.c')
+with tempfile.TemporaryDirectory(prefix='tomada-lan-conflict-') as temp:
+    block = wan_c[wan_c.index('#define _STEP 7\n'):wan_c.index('#endif /* AUTO_FIX_IP_CONFLICTS */')]
+    (Path(temp) / 'lan_conflict.inc').write_text(block, encoding='latin1')
+    binary = Path(temp) / 'lan_conflict_test'
+    run('lan_conflict', ['gcc', '-std=gnu99', '-Wall', f'-I{temp}', '-o', str(binary), str(repo / 'tools/lan_conflict_test.c')], check=True)
+    run('lan_conflict', [str(binary)], check=True)
+assert 'CFG_COM_SAVE' not in wan_c, 'wan_start saves only through CFG_save_user'
+print('PASS: no automatic save of unsaved changes, telnet login deadline')
+print('PASS: LAN address conflict: restart only after the new address is saved and solves it')
 
 # 3.6.11: backup and restore up to 32000 bytes, CLI profile bound, accept help text, version
 api_b = source_of('websrc/cgi/cgi_v2/cgi_api.c')
@@ -1949,7 +1975,7 @@ assert fr_check_src.index('changed = ip_natin(ip, fin);') < fr_check_src.index('
 ne_rules = c_function(source_of('init/net_extra.c'), 'void net_extra_fw_rules(void (*set)(char *))\n{')
 assert ne_rules.index('pf_fw_load(set);') < ne_rules.index('fw_rules_load(set);') < ne_rules.index('block in quick'), 'the forwarded ports pass before the isolation'
 wan_fix = source_of('init/wan_start.c')
-assert wan_fix.index('strncpy(old, inet_ntoa') < wan_fix.index('ucp[2] = (ucp[2] + _STEP) & 0xff;') < wan_fix.index('health_event("LAN address changed %s to %s') < wan_fix.index('mon_snd_cmd(MON_CMD_REBOOT);'), 'the LAN address change leaves an event with both addresses'
+assert wan_fix.index('strncpy(old, inet_ntoa') < wan_fix.index('SYS_lan_ip = ip;') < wan_fix.index('health_event("LAN address changed %s to %s') < wan_fix.index('mon_snd_cmd(MON_CMD_REBOOT);'), 'the LAN address change leaves an event with both addresses'
 assert len('LAN address changed 192.168.100.100 to 192.168.100.100: same network as the Internet side') < 96, 'the event fits HEALTH_EVENT_TEXT_MAX'
 assert re.search(r'#define\s+SYS_INTERNEL_VER_STR\s+"3\.\d+\.\d+"', source_of('include/version.h')), 'version.h: a well-formed "3.N.N" version string (no edit needed at each release)'
 print('PASS: 3.6.13 group command copied under the lock, load without memory, 2 s idle deadline and backlog 4, peer default accept; dead code removed, lan_start and net_rt declarations, SPI program errors, port range from 1, version 3.6.15')
@@ -1984,8 +2010,8 @@ assert 'incomplete (1 when an installation started erasing' in llms_src and 'fir
 # a refused or failed save keeps the pending changes; factory reset always writes
 cfg_src = source_of('cfg/cfg_prof.c')
 save_fn = c_function(cfg_src, 'int CFG_save(int id)')
-assert re.search(r'\n    if \(!rc\)\n        cfg_update_cnt = cfg_state_cnt = 0;\n', save_fn) and save_fn.count('cfg_state_cnt') == 1, 'the counter is cleared only by a save that wrote'
-assert save_fn.index('if (rc) {') < save_fn.index('cfg_update_cnt = cfg_state_cnt = 0;') and save_fn.index('free(snap);') < save_fn.index('cfg_update_cnt = cfg_state_cnt = 0;')
+assert re.search(r'\n    if \(!rc\) \{\n        CFG_LOCK\(\);\n        cfg_update_cnt = cfg_update_cnt > saved_update \? cfg_update_cnt - saved_update : 0;\n        cfg_state_cnt = cfg_state_cnt > saved_state \? cfg_state_cnt - saved_state : 0;\n        CFG_UNLOCK\(\);\n    \}\n', save_fn) and save_fn.count('cfg_state_cnt =') == 1, 'only a save that wrote counts the changes as saved'
+assert save_fn.index('if (rc) {') < save_fn.index('cfg_update_cnt = cfg_update_cnt >') and save_fn.rindex('free(snap);') < save_fn.index('cfg_update_cnt = cfg_update_cnt >')
 assert 'cfg_count_update(cid);' in cfg_src and cfg_src.count('cfg_update_cnt++') == 1, 'set/del count through cfg_count_update'
 assert 'ramboot_fw_incomplete()' in before and before.index('cfg_keep_state_only()') < before.index('CFG_save(0)'), 'restart save: state only, not after an incomplete install'
 assert re.search(r'CFG_commit\(CFG_DELAY_EVENT\);\s*/\*[^*]*\*/\s*if \(CFG_save_user\(\)\)', source_of('init/httpd_config.c')), 'profile upload saves at once'
@@ -2904,14 +2930,24 @@ with tempfile.TemporaryDirectory(prefix='tomada-nat-rl-') as temp:
     run('nat_rl', [str(binary)], check=True)
 rl_eth = (repo / 'ra305x_ap_adv/ra305x_router/tcpip/sys/net/if_ethersubr.c').read_bytes().decode('latin1')
 rl_bdg = (repo / 'ra305x_ap_adv/ra305x_router/tcpip/sys/net/bridge.c').read_bytes().decode('latin1')
-# both hooks only for interfaces that are not in the bridge; down in ether_output_frame, up before ip_fastpath
+# down in ether_output_frame, up before ip_fastpath; up also for unicast frames from a routed bridged raN
 assert rl_eth.count('lvwr_rl_nat_drop(ifp,') == 2
-assert rl_eth.count('!(do_bridge && BDG_USED(ifp)) &&') >= 2
+assert '!(do_bridge && BDG_USED(ifp)) && m->m_len >= ETHER_HDR_LEN' in rl_eth
+assert '(!(eh->ether_dhost[0] & 1) || !(do_bridge && BDG_USED(ifp))) &&' in rl_eth
 rl_out = rl_eth[rl_eth.index('\nether_output_frame(ifp, m)'):]
 assert rl_out.index('bdg_forward(m, eh, ifp)') < rl_out.index('lvwr_rl_nat_drop(ifp, mtod(m, struct ether_header *)->ether_dhost, 0,') < rl_out.index('altq_etherclassify')
 assert rl_eth.index('lvwr_rl_nat_drop(ifp, eh->ether_shost, 1,') < rl_eth.index('(*ip_fastpath)(ifp, &m)')
 assert '#include <lvwr_ratelimit.h>' in rl_bdg and rl_bdg.count('lvwr_rl_account(') == 1 and re.search(r'^int\nlvwr_rl_nat_drop\(', rl_bdg, re.M)
 assert 'do_bridge && BDG_USED(ifp)' in rl_bdg[rl_bdg.index('lvwr_rl_nat_drop(struct'):]
+# speed limit for the bridged networks the device routes for: the real functions of bridge.c on the host
+assert 'if (once && bdg_ratelimit_drop(src, dst, &save_eh,' in rl_bdg
+with tempfile.TemporaryDirectory(prefix='tomada-routed-rl-') as temp:
+    block = rl_bdg[rl_bdg.index('#include <lvwr_ratelimit.h>\n'):rl_bdg.index('struct mbuf *\nbdg_forward(')]
+    (Path(temp) / 'rl_bridge.inc').write_text(''.join(l for l in block.splitlines(True) if not l.startswith('#include')), encoding='latin1')
+    binary = Path(temp) / 'routed_ratelimit_test'
+    run('nat_rl', ['gcc', '-std=gnu99', '-Wall', '-DLVWR_RL_HOST_TEST', f'-I{rl_inc}', f'-I{temp}', '-o', str(binary), str(repo / 'tools/routed_ratelimit_test.c')], check=True)
+    run('nat_rl', [str(binary)], check=True)
+
 # 3.6.23: power save retrieve queue (apps_cr_q): host test of the pure helpers, and the places that use them
 ps_data_path = drv_src('ap/ap_data.c')
 ps_replace = c_function(ps_data_path, 'BOOLEAN lvwr_ps_replace_oldest(RTMP_ADAPTER *pAd')

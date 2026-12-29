@@ -236,19 +236,20 @@ function rttText(ms) {
   return ms > 0 ? ms + ' ms' : '<10 ms';
 }
 /* Traceroute: one request per hop (ACTION=trace&TTL=n), each row shown as it arrives */
-var traceBusy = false;
+var traceBusy = false, traceRun = 0;	/* the run a late answer belongs to */
 $('trace-run').addEventListener('click', function () {
-  var out = $('diag-out'), host = $('diag-host').value.trim(), btn = this, ttl, dst = '', silent = 0;
+  var out = $('diag-out'), host = $('diag-host').value.trim(), btn = this, ttl, dst = '', silent = 0, run;
   if (traceBusy) { traceBusy = false; return; }	/* second click: stop */
   if (host && !/^[A-Za-z0-9.-]{1,63}$/.test(host)) { out.hidden = false; out.textContent = 'Use an IPv4 address or a host name.'; return; }
-  traceBusy = true; btn.textContent = 'Stop'; $('diag-run').disabled = true;
+  traceBusy = true; run = ++traceRun; btn.textContent = 'Stop'; $('diag-run').disabled = true;
   out.hidden = false; out.textContent = 'Traceroute to ' + (host || 'the main router') + '…';
   ttl = 1;
   function hop() {
-    if (!(ttl <= 30 && traceBusy)) return Promise.resolve();
+    if (!(ttl <= 30 && traceBusy && run === traceRun)) return Promise.resolve();
     var body = new URLSearchParams();
     body.set('ACTION', 'trace'); body.set('HOST', host); body.set('TTL', String(ttl));
     return post('/system_apply.html', body, 10000).then(function (text) {
+      if (run !== traceRun) return;
       if (!/^OK\n/.test(text)) throw new Error(text.replace(/^ERROR:\s*/, ''));
       var lines = text.split('\n'), f = (lines[2] || '').split(' ');
       if (ttl === 1) { dst = lines[1]; out.textContent = 'Traceroute to ' + (host || 'the main router') + (host && host !== dst ? ' (' + dst + ')' : '') + ', up to 30 hops'; }
@@ -258,9 +259,10 @@ $('trace-run').addEventListener('click', function () {
       if (silent >= 5) { out.textContent += '\nNo answer from 5 routers in a row: stopped (the destination or a router may ignore these requests).'; return; }
       ttl++;
       return hop();
-    }).then(null, function (err) { out.textContent += '\n' + (err.message || 'The request did not complete.'); });
+    }).then(null, function (err) { if (run === traceRun) out.textContent += '\n' + (err.message || 'The request did not complete.'); });
   }
   return hop().then(function () {
+    if (run !== traceRun) return;
     if (ttl > 30) out.textContent += '\nNot reached within 30 hops.';
     if (!traceBusy) out.textContent += '\nStopped.';
     traceBusy = false; btn.textContent = 'Traceroute'; $('diag-run').disabled = false;

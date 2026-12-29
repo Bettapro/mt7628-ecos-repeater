@@ -7877,7 +7877,72 @@ static void wifi_region_channels(int *first, int *last)
  * mode runs with network 1 as its LAN; otherwise opmode 3 bridges the
  * uplink with the bridged networks and the NAT networks (network 1
  * included) are routed out of the bridge (init/net_extra.c). Saves and
- * restarts. */
+ * restarts. With LIVE=1 it saves and applies at once, without a restart, only
+ * when every change can be applied that way (setup_live_diff); else
+ * "ERROR: restart needed" and nothing is written. */
+
+/* item n of the ';' lists a and b differs, a missing item counting as def */
+static int setup_list_differs(const char *a, const char *b, int count, const char *def)
+{
+    char x[NET_ITEM_SZ], y[NET_ITEM_SZ];
+    int n;
+
+    for (n = 0; n < count; n++) {
+        net_list_get(x, a, n);
+        net_list_get(y, b, n);
+        if (strcmp(x[0] ? x : def, y[0] ? y : def)) return 1;
+    }
+    return 0;
+}
+
+/* LIVE=1: what writing val into key id changes in the settings in use: 0 nothing (the key
+ * is then not written), LIVE_* the groups to apply at once, LIVE_RESTART a restart is needed */
+static unsigned setup_live_diff(int id, const char *val, int count, int wifi)
+{
+    char old[256];
+    const char *def = "";
+    unsigned group = LIVE_RESTART;
+    int n;
+
+    /* DHCPD_START/END: rewritten by init/wan_start.c, they change only with LAN_IP/MSK.
+     * With a Wi-Fi uplink the channel is the uplink's one */
+    if (id == CFG_LAN_DHCPD_START || id == CFG_LAN_DHCPD_END || (id == CFG_WLN_Channel && wifi)) return 0;
+    old[0] = 0;
+    CFG_get_str(id, old);
+    if (id == CFG_WLN_AuthMode) return setup_list_differs(old, val, count, "OPEN") ? LIVE_RESTART : 0;
+    if (id == CFG_WLN_EncrypType) return setup_list_differs(old, val, count, "NONE") ? LIVE_RESTART : 0;
+    /* isolation is in the driver and in the firewall rules */
+    if (id == CFG_WLN_NoForwarding) return setup_list_differs(old, val, count, "0") ? LIVE_WIFI | LIVE_NET : 0;
+    if (id == CFG_WLN_HideSSID) return setup_list_differs(old, val, count, "0") ? LIVE_WIFI : 0;
+    /* forced by every save: an item never saved is not a change */
+    if (!old[0] && (id == CFG_WLN_EN || id == CFG_WLN_AutoSSID || id == CFG_WLN_WirelessMode || id == CFG_WLN_HT_BW)) return 0;
+    if (id == CFG_SYS_RSSI_NET || id == CFG_SYS_RSSI_MIN) group = LIVE_WIFI;
+    if (id == CFG_SYS_NET1_INTERNET) { def = "1"; group = LIVE_NET; }
+    if (id == CFG_SYS_NET1_REACH) { def = "device"; group = LIVE_NET; }
+    if (id == CFG_SYS_NET1_VIA) def = "wan";
+    for (n = 0; n < NET_MAX - 1; n++) {
+        if (id == net_inet_ids[n]) { def = "1"; group = LIVE_NET; }
+        if (id == net_reach_ids[n]) group = LIVE_NET;
+        if (id == net_via_ids[n]) def = "wan";
+        if (id == net_sched_ids[n]) group = LIVE_SCHED;
+    }
+    return strcmp(old[0] ? old : def, val[0] ? val : def) ? group : 0;
+}
+
+/* 1 if the minimum signal of some network is not the saved one with the list rlist */
+static int setup_live_rssi(const char *rlist)
+{
+    char list[256], glob[256];
+    int n;
+
+    list[0] = glob[0] = 0;
+    CFG_get_str(CFG_SYS_RSSI_NET, list);
+    CFG_get_str(CFG_SYS_RSSI_MIN, glob);
+    for (n = 1; n <= NET_MAX; n++)
+        if (rssi_net_get(list, glob, n) != rssi_net_get(rlist, "", n)) return 1;
+    return 0;
+}
+
 void CGI_setup_apply(http_req *req)
 {
     extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
@@ -7894,10 +7959,13 @@ void CGI_setup_apply(http_req *req)
     int count, n, m, wifi, nat[NET_MAX], bridged = 0, ch, eth_net = 0;
     char eth_str[4];
     struct setup_old { int id; char old[256]; } *olds;
-    int nold = 0;
+    int nold = 0, live, dry;
+    unsigned changed = 0;
     if (req->method != METHOD_POST) { WEB_printf(req,"ERROR: POST required"); return; }
     if (cfg_page_stale(req)) return;
     if (wifi_ui_busy) { WEB_printf(req,"ERROR: configuration is busy"); return; }
+    v = WEB_query(req,"LIVE");
+    live = dry = v && !strcmp(v,"1");
     uplink = WEB_query(req,"UPLINK");
     if (!uplink || (strcmp(uplink,"cable") && strcmp(uplink,"wifi"))) { WEB_printf(req,"ERROR: UPLINK must be cable or wifi"); return; }
     wifi = !strcmp(uplink,"wifi");
@@ -8075,8 +8143,11 @@ void CGI_setup_apply(http_req *req)
     /* up to 98 items (Wi-Fi uplink, 7 routed networks with passwords, address ranges and DNS) */
     olds = calloc(104, sizeof(*olds));
     if (!olds) { WEB_printf(req,"ERROR: insufficient memory"); return; }
-#define SET(k,val) do { if (nold >= 104) goto fail; olds[nold].id = (k); olds[nold].old[0] = 0; CFG_get_str((k), olds[nold].old); nold++; \
+#define SET(k,val) do { if (live) { unsigned g_ = setup_live_diff((k), (val), count, wifi); if (dry) { changed |= g_; break; } if (!g_) break; } \
+                        if (nold >= 104) goto fail; olds[nold].id = (k); olds[nold].old[0] = 0; CFG_get_str((k), olds[nold].old); nold++; \
                         if (CFG_set_str((k),(char *)(val)) < 0) goto fail; } while (0)
+    /* with LIVE=1 this runs twice: first nothing is written, only the changes are collected */
+write_settings:
     if (!bridged) {
         SET(CFG_SYS_OPMODE, wifi ? "2" : "1");
         SET(CFG_LAN_IP_MODE, "1");
@@ -8100,13 +8171,14 @@ void CGI_setup_apply(http_req *req)
     /* bridged clients behind a Wi-Fi uplink: the driver's MAC repeater (one station per
      * client) or MAT (one MAC address for all, UPLINK_MAT=1) */
     if (wifi && mat) SET(CFG_SYS_UPLINK_MAT, !strcmp(mat, "1") ? "1" : "");
-    SET(CFG_WLN_MACRepeaterEn, wifi && bridged && !wifi_uplink_mat() ? "1" : "0");
+    /* the request's MAT, not yet saved in the first LIVE pass */
+    SET(CFG_WLN_MACRepeaterEn, wifi && bridged && !(mat ? !strcmp(mat, "1") : wifi_uplink_mat()) ? "1" : "0");
     if (wifi) {
         SET(CFG_WLN_ApCliSsid, upssid);
         SET(CFG_WLN_ApCliBssid, bssid);
         SET(CFG_WLN_ApCliAuthMode, !strcmp(upsec,"open") ? "OPEN" : !strcmp(upsec,"mixed") ? "WPAPSKWPA2PSK" : "WPA2PSK");
         SET(CFG_WLN_ApCliEncrypType, !strcmp(upsec,"open") ? "NONE" : !strcmp(upsec,"mixed") ? "TKIPAES" : "AES");
-        SET(CFG_WLN_ApCliWPAPSK, !strcmp(upsec,"open") ? "" : upkey);
+        if (!(live && !strcmp(upsec,"open"))) SET(CFG_WLN_ApCliWPAPSK, !strcmp(upsec,"open") ? "" : upkey);
     }
     SET(CFG_WLN_EN, "1");
     SET(CFG_WLN_AutoSSID, "1");
@@ -8140,7 +8212,8 @@ void CGI_setup_apply(http_req *req)
         net_list_get(item, hidden, n);
         net_list_set(tmp, hidden, n, hid[n] ? hid[n] : item[0] ? item : "0", "0"); strcpy(hidden, tmp);
         SET(net_ssid_ids[n], ssid[n]);
-        if (pw[n]) SET(net_key_ids[n], strcmp(sec[n],"open") ? pw[n] : "");
+        /* LIVE: the key left over on an open network has no effect */
+        if (pw[n] && !(live && !strcmp(sec[n],"open"))) SET(net_key_ids[n], strcmp(sec[n],"open") ? pw[n] : "");
         if (n) SET(net_ip_ids[n - 1], nat[n] ? addr[n] : "");
         if (n) SET(net_sched_ids[n - 1], sched[n] ? sched[n] : "");
         if (pool[n] && (!*pool[n] || nat[n])) SET(net_pool_ids[n], pool[n]);
@@ -8154,7 +8227,7 @@ void CGI_setup_apply(http_req *req)
         SET(n ? net_reach_ids[n - 1] : CFG_SYS_NET1_REACH, nat[n] && reach[n] && (n || bridged) ? reach[n] : (n ? "" : "device"));
         SET(n ? net_via_ids[n - 1] : CFG_SYS_NET1_VIA, nat[n] && via[n] ? via[n] : "wan");
     }
-    if (rssi_any) {
+    if (rssi_any && (!live || setup_live_rssi(rlist))) {
         SET(CFG_SYS_RSSI_NET, rlist);
         SET(CFG_SYS_RSSI_MIN, "");
     }
@@ -8167,7 +8240,21 @@ void CGI_setup_apply(http_req *req)
     SET(CFG_WLN_NoForwarding, nofw);
     SET(CFG_WLN_HideSSID, hidden);
 #undef SET
+    if (dry) {
+        extern int group_restart_pending(void);
+        /* a schedule could bring up a network whose new password waits for the restart */
+        if ((changed & LIVE_RESTART) || ((changed & LIVE_SCHED) && group_restart_pending())) { free(olds); WEB_printf(req,"ERROR: restart needed"); return; }
+        dry = 0;
+        goto write_settings;
+    }
     free(olds);
+    if (live) {
+        /* also after a failed save: the new values are already the current ones */
+        int failed = cfg_commit_save();
+        live_apply(changed);
+        WEB_printf(req, failed ? "ERROR: saving to flash failed" : "OK");
+        return;
+    }
     if (cfg_commit_save()) { WEB_printf(req,"ERROR: saving to flash failed"); return; }
     WEB_printf(req,"OK");
     { extern void group_reboot(void); group_reboot(); }

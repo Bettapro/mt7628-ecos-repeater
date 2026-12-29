@@ -25,6 +25,8 @@ static void fw_rules_reload(void) {}
 static void sched_led_apply(void) {}
 static void btn_reload(void) {}
 static void sched_net_apply(void) {}
+static unsigned applied;
+void live_apply(unsigned groups) { applied |= groups; }
 static void CFG_get_strn(int id, char *v, int size) { (void)id; snprintf(v, size, "%s", option); }
 
 /* IMPLEMENTATION */
@@ -93,6 +95,27 @@ int main(void)
 	grp_after_save(GROUP_C_NETOFF);
 	group_restart_if_pending();
 	assert(!g_reboot_at && !g_restart_pending);
+	/* settings that need no restart are applied at once */
+	for (i = LIVE_WIFI; i <= LIVE_NET; i <<= 1) {
+		reset("2");
+		applied = 0;
+		grp_after_save((unsigned)i << GROUP_C_LIVE_SHIFT);
+		assert(applied == (unsigned)i && !g_reboot_at && !g_restart_pending);
+	}
+	/* not before a restart that cannot wait */
+	reset("2");
+	applied = 0;
+	grp_after_save(GROUP_C_WIFI | GROUP_C_NOWAIT | (LIVE_NET << GROUP_C_LIVE_SHIFT));
+	assert(!applied && g_reboot_at);
+	/* a rename already waiting: isolation applies, a schedule needs the restart first */
+	reset("2");
+	grp_after_save(GROUP_C_WIFI);
+	applied = 0;
+	grp_after_save((LIVE_WIFI | LIVE_NET) << GROUP_C_LIVE_SHIFT);
+	assert(applied == (LIVE_WIFI | LIVE_NET) && !g_reboot_at);
+	applied = 0;
+	grp_after_save(LIVE_SCHED << GROUP_C_LIVE_SHIFT);
+	assert(!applied && g_reboot_at == clock_s + 5);
 	puts("PASS: group member restart choice (at once, scheduled, by hand, pending)");
 	return 0;
 }

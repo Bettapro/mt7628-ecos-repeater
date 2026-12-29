@@ -160,7 +160,7 @@ From 3.6.36 the same section can also look for a new version on GitHub and downl
 - Set a new admin password (Administration section).
 - On the Status tab check the "Connection to the main router" box: if the signal is "weak" or worse, move the repeater closer.
 - Choose the **Wi-Fi region**, for example Italy, and the **Time zone**, for example Rome with automatic summer time.
-- Configure the network to repeat in the Uplink card.
+- Configure the network to repeat in the "Uplink and Wi-Fi networks" card (Uplink section).
 - Factory defaults (button held for 5 seconds or more, then released): open network "Extender-<MAC>", no admin password, Telnet off, IP 192.168.11.1.
 
 ## Going back to the original firmware

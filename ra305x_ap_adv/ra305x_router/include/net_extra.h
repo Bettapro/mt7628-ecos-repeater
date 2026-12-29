@@ -21,6 +21,13 @@ int net_extra_wg_parse(const char *s, unsigned long *ip, unsigned long *mask);
 int net_extra_wg_net(unsigned long *ip, unsigned long *mask);
 int net_extra_bridge_base(void);
 void net_extra_lan_changed(void);
+/* Settings saved without a restart: apply the groups of them that changed. The caller has
+ * saved them; not to be called under splimp. */
+#define LIVE_WIFI 1	/* hidden name, client isolation, minimum signal */
+#define LIVE_SCHED 2	/* schedules of the networks 2-7 */
+#define LIVE_NET 4	/* Internet and reach of the routed networks, isolation rules */
+#define LIVE_RESTART 8	/* not for live_apply: a change that needs a restart */
+void live_apply(unsigned groups);
 void net_extra_dns_refresh(void);
 unsigned long net_extra_dns(void);
 unsigned long net_extra_dns2(void);
