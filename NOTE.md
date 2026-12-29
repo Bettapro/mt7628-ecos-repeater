@@ -155,6 +155,16 @@ Known and accepted, no work planned (others are in the version notes).
 
 The backlog was closed on 26/12/2026 by the owner's decision. What follows was **never verified**: it did not pass, it was not tried. The changes are in the firmware unless said otherwise. The item IDs are kept; the full text of the items is in the git history (last present in commit `55b4854`, `_misc/backlog/`). Parts left to the test in RAM of 3.6.29 are in [its notes](_misc/notes/3.6.29.md).
 
+### Closed on 29/12/2026, never verified in full
+
+BG146, IW148, EU153, BW154 and BN155 were closed by the owner's decision with only tests left: **not because they passed**. Full text of the items: commit `02c0000`, `_misc/backlog/`. BW095 stays open.
+
+- **BG146, extra rows with translated MACs in the group view** (filter in 3.6.33): never tried on a chain. To try: two repeaters in a chain with MAT "one MAC per client", one Wi-Fi and one wired client on the downstream one; in `/group_clients.html` and in "Whole group" the Wi-Fi client appears once, on the downstream node, and `node` follows it within about 10 s when it moves. Deduced from the code, not tried: the upstream node applies its access lists to the translated MAC, so "Allow only" there may refuse the clients of the downstream repeater.
+- **IW148, received frames with the cipher mismatch bit** (dropped since 3.6.35): normal WPA2 traffic is not affected (read on both production units). Not tried: a group key renewal, a client that leaves and comes back, an open network, MAT "one MAC per client" on purpose, some hours of use. If the traffic of a client stops: `iwpriv ra0 show stat`, line `RxCipherMismatch = N (dropped M)`.
+- **EU153, new versions from the web page** (3.6.36): publishing and reading the published version work. Not tried: Test in RAM of a downloaded image and the same version offered again as running in RAM; the page from a phone; the message with no Internet access.
+- **BW154, mailbox of the Wi-Fi net task** (3.6.38): in RAM on production unit B, `mbox add failed` at 0 during 55 s of load. Not tried: heavier traffic through the repeater, a forced radio reset, several cold starts. To look at: `iwpriv ra0 show mboxinfo`.
+- **BN155, no LAN DHCP server in repeater mode** (3.6.38): tests on the PC only. To try on the test unit with `LAN_DHCPD_EN=1` saved before the image is loaded in RAM: no DHCPOFFER towards the main network, and a NAT network still served.
+
 ### Wi-Fi: open causes
 
 **BW095, Wi-Fi TX engine wedged at cold boot, sensitive to init timing. Cause unknown; to observe.** **Reopened on 26/12/2026 after a case on a production unit: see [`_misc/backlog/BW095.md`](_misc/backlog/BW095.md).** Two symptoms, maybe different defects:
