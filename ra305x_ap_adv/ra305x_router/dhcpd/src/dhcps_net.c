@@ -21,6 +21,7 @@
 #include <net_extra.h>
 #include <cfg_def.h>
 #include <wifi_acl.h>
+#include "lvwr_dhcp_lease.h"
 
 extern int LIB_etherpacket_send(struct ifnet *ifp, struct mbuf *m, unsigned char *dst_hwaddr, char *data, int len);
 extern struct ifnet *ifunit(const char *name);
@@ -28,6 +29,7 @@ extern struct ifnet *ifunit(const char *name);
 #define NETS        7
 #define LEASES      64
 #define LEASE_SECS  3600
+#define LEASE_TIME(n)  ((n)->short_secs ? (n)->short_secs : LEASE_SECS)
 #define POOL_FIRST  100
 #define POOL_LAST   199
 
@@ -48,6 +50,7 @@ struct net {
 	struct ifnet *ifp2;
 	int sock2;
 	struct lease leases[LEASES];
+	unsigned long short_secs; /* lease time while the DNS to announce is unknown, 0: LEASE_SECS */
 	struct { unsigned long ip; long until; } bad[QUARANTINE];
 };
 
@@ -280,7 +283,7 @@ static void reply(struct net *n, const struct dhcpd *req, int type, unsigned lon
 {
 	struct udp_dhcp_packet p;
 	struct dhcpd *d = &p.data;
-	unsigned long lease = htonl(LEASE_SECS), dst;
+	unsigned long lease = htonl(LEASE_TIME(n)), dst;
 	unsigned char t = (unsigned char)type, *dst_mac;
 	memset(&p, 0, sizeof p);
 	d->op = BOOTREPLY;
@@ -357,7 +360,7 @@ static void handle(struct net *n, struct dhcpd *req, struct ifnet *out)
 			reply(n, req, DHCPNAK, 0, out);
 			break;
 		}
-		l->expires = now() + LEASE_SECS;
+		l->expires = now() + LEASE_TIME(n);
 		reply(n, req, DHCPACK, l->ip, out);
 		diag_printf("dhcps %s: %02x:%02x:%02x:%02x:%02x:%02x -> %s (ACK)\n", n->ifname, req->chaddr[0], req->chaddr[1],
 		            req->chaddr[2], req->chaddr[3], req->chaddr[4], req->chaddr[5], inet_ntoa(*(struct in_addr *)&l->ip));
@@ -404,6 +407,8 @@ static void server_thread(cyg_addrword_t arg)
 	struct timeval tv;
 	struct dhcpInfo info;
 	int i, k, fd, more = 0;
+	static struct lvwr_dns_gap dns_gap;
+	unsigned long short_secs;
 	(void)arg;
 	for (;;) {
 		/* One wait for all networks, without the lock: a request on any of
@@ -413,8 +418,12 @@ static void server_thread(cyg_addrword_t arg)
 			cyg_semaphore_timed_wait(&pkt_sem, cyg_current_time() + 100);
 		more = 0;
 		cyg_mutex_lock(&lock);
+		/* looked at on every pass, so that the loss of the DNS is dated when it happens */
+		short_secs = lvwr_dhcp_short_lease(&dns_gap, net_extra_dns() != 0, now());
 		for (i = 0; i < n_nets; i++) {
 			struct net *n = nets[i];
+			/* a network with a DNS of its own does not wait for the uplink one */
+			n->short_secs = n->dns ? 0 : short_secs;
 			if (!n->sock) {
 				n->sock = LIB_pktsocket_create(n->ifname, pkt_check);
 				diag_printf("dhcps %s: packet socket %s\n", n->ifname, n->sock ? "ready" : "FAILED");

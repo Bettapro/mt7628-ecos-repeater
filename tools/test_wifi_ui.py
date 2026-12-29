@@ -33,7 +33,7 @@ GROUPS = (
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
-    'lan_conflict',
+    'lan_conflict', 'dhcp_lease',
     'entropy', 'seed_save',
 )
 MAX_JOBS = 8
@@ -3076,6 +3076,16 @@ for fn, area in (('void RtmpAllocDescBuf(', 'DescMBuf'), ('void RTMP_AllocateFir
 ps_recovery = c_function(ps_mt_c, 'VOID MtPsRecovery(')
 assert re.findall(r'MtEnqTxSwqFromPsQueue\(\s*pAd\s*,\s*(\w+)\s*,', ps_recovery) == ['QID_AC_BE']
 print('PASS: 3.6.23 power save retrieve queue (counters, drain with rotation, timeout, per-client limit)')
+
+# short DHCP lease without DNS
+with tempfile.TemporaryDirectory(prefix='tomada-dhcp-lease-') as temp:
+    binary = Path(temp) / 'test'
+    run('dhcp_lease', ['gcc', '-std=gnu99', '-Wall', f'-I{router}/dhcpd/src', '-o', str(binary), str(repo / 'tools/dhcp_lease_test.c')], check=True)
+    run('dhcp_lease', [str(binary)], check=True)
+dhcps_src = source_of('dhcpd/src/dhcps_net.c')
+assert 'lease = htonl(LEASE_TIME(n))' in dhcps_src and 'l->expires = now() + LEASE_TIME(n);' in dhcps_src, 'the lease kept is the one sent'
+assert 'n->short_secs = n->dns ? 0 : short_secs;' in dhcps_src, 'networks with their own DNS keep full leases'
+print('PASS: short DHCP lease without DNS')
 
 # switches: each overridable, defaults = release behaviour (F1 on, diagnostics off, injector off)
 txd_h = drv_src('include/os/lvwr_txd_diag.h')
