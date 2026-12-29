@@ -100,6 +100,7 @@ Not a version: [changes-from-sdk.md](changes-from-sdk.md), low-level changes not
 | [3.6.38](3.6.38.md) | 28/12/2026 | no LAN DHCP server in repeater mode, safer Wi-Fi task queue |
 | [3.6.40](3.6.40.md) | 29/12/2026 | one Uplink and Wi-Fi card, saving without a restart, fixes |
 | [3.6.41](3.6.41.md) | 29/12/2026 | password attempt limit, settings backup |
+| [3.6.42](3.6.42.md) | 29/12/2026 | 3.6.42: unpredictable Wi-Fi keys, connection fixes, frame checks |
 
 ## Sections not tied to a version
 
