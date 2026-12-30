@@ -925,9 +925,10 @@ static unsigned long wg_dns(int n)
  * beyond the main router (the provider's modem) are not the Internet. */
 void net_extra_fw_rules(void (*set)(char *))
 {
-	char names[NET_EXTRA_MAX][8], reach[NET_EXTRA_MAX][64], val[64], buf[160];
-	unsigned long ip[NET_EXTRA_MAX], mask[NET_EXTRA_MAX], wg_ip = 0, wg_mask = 0;
-	int internet[NET_EXTRA_MAX], num[NET_EXTRA_MAX], via_wg[NET_EXTRA_MAX];
+	/* one entry more than the networks: the Ethernet port */
+	char names[NET_EXTRA_MAX + 1][8], reach[NET_EXTRA_MAX + 1][64], val[64], buf[160];
+	unsigned long ip[NET_EXTRA_MAX + 1], mask[NET_EXTRA_MAX + 1], wg_ip = 0, wg_mask = 0;
+	int internet[NET_EXTRA_MAX + 1], num[NET_EXTRA_MAX + 1], via_wg[NET_EXTRA_MAX + 1];
 	int i, j, count;
 	const unsigned long rescue = lan_rescue_planned_ip();
 	unsigned long dns, dns2, wan_ip = 0;
@@ -976,7 +977,7 @@ void net_extra_fw_rules(void (*set)(char *))
 	{
 		/* the Ethernet port in a routed network gets that network's rules */
 		int e = net_extra_eth_net();
-		for (i = 0; i < count && count < NET_EXTRA_MAX; i++)
+		for (i = 0; i < count; i++)
 			if (num[i] == e) {
 				strcpy(names[count], NET_EXTRA_ETH);
 				num[count] = num[i]; ip[count] = ip[i]; mask[count] = mask[i];

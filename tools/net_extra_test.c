@@ -143,9 +143,9 @@ static void DHCPS_net_set_dns(const char *ifname, unsigned long dns, unsigned lo
 #include "net_extra.c"
 #undef extern
 
-static char rules[128][160];
+static char rules[512][160];
 static int nrules;
-static void collect(char *r) { assert(nrules < 128); strcpy(rules[nrules++], r); }
+static void collect(char *r) { assert(nrules < 512); strcpy(rules[nrules++], r); }
 static int find(const char *r) { int i; for (i = 0; i < nrules; i++) if (!strcmp(rules[i], r)) return i; return -1; }
 
 /* what the rules do with a packet of ifn: 1 passed, 0 blocked (first match wins) */
@@ -441,7 +441,7 @@ static void nat_start_order(void)
 /* DNS servers of a NAT network (SYS_NETn_DNS): parsing, which of them the clients can use,
  * what DHCP hands out, and the exact rules: port 53 to those addresses and nothing else */
 #define DNS_RULE(ifn, a) "pass in quick on " ifn " proto tcp/udp from any to " a "/32 port = 53\n"
-static char base_rules[128][160];
+static char base_rules[512][160];
 static int nbase;
 static void rules_base(void)
 {
@@ -997,6 +997,32 @@ static void live_groups(void)
 	puts("PASS: settings applied without a restart: Wi-Fi, schedules, rules and DNS, in this order");
 }
 
+/* all 7 networks in NAT: the Ethernet port still gets the rules of its network */
+static void eth_port_full(void)
+{
+	static const int ids[7] = { CFG_SYS_NET1_IP, CFG_SYS_NET2_IP, CFG_SYS_NET3_IP, CFG_SYS_NET4_IP, CFG_SYS_NET5_IP, CFG_SYS_NET6_IP, CFG_SYS_NET7_IP };
+	char names[NET_EXTRA_MAX][8], text[96];
+	int n, m;
+
+	strcpy(cfg[CFG_SYS_OPMODE], "3"); /* network 1 is routed only here */
+	strcpy(cfg[CFG_WLN_ApCliEnable], "1");
+	strcpy(cfg[CFG_WLN_BssidNum], "7");
+	for (n = 1; n <= NET_EXTRA_MAX; n++)
+		snprintf(cfg[ids[n - 1]], sizeof cfg[0], "10.0.%d.1/24", n + 10);
+	assert(net_extra_ifnames(names, NET_EXTRA_MAX) == NET_EXTRA_MAX);
+	for (n = 2; n <= NET_EXTRA_MAX; n++) {
+		snprintf(cfg[CFG_SYS_ETH_NET], sizeof cfg[0], "%d", n);
+		load();
+		assert(find("pass out quick on eth1 from any to any keep state\n") >= 0);
+		for (m = 1; m <= NET_EXTRA_MAX; m++) {
+			snprintf(text, sizeof text, "block in quick on eth1 from any to 10.0.%d.0/24\n", m + 10);
+			if (m != n) assert(find(text) >= 0);
+		}
+	}
+	cfg[CFG_SYS_ETH_NET][0] = 0;
+	puts("PASS: Ethernet port isolation with all 7 networks in NAT");
+}
+
 int main(void)
 {
 	unsigned long ip, mask;
@@ -1413,5 +1439,6 @@ int main(void)
 	policy_drop();
 	tunnel_prefixes();
 	live_groups();
+	eth_port_full();
 	return 0;
 }
