@@ -1949,7 +1949,13 @@ assert '"lstate_full\\":%lu", fr_lstate_full' in source_of('websrc/cgi/cgi_v2/cg
 res = c_function(source_of('init/health.c'), 'static void health_resources(void)')
 assert 'fr_lstate_full != lstate_seen' in res and 'lstate_quiet = 10;' in res and 'health_event("State table full:' in res, 'state table pressure event, rate limited'
 # network buffer peaks and drops between two health rounds still give an event
-assert 'health_buf_peak(&buf_peak, pct, drops)' in res and 'health_event("Network buffers at %u%% peak since start, %lu times full", pct, drops);' in res
+assert 'health_buf_peak(&buf_peak, pct, drops)' in res and 'health_event("Network buffers at %u%% peak since start (%s), %lu times full", pct, pool, drops);' in res
+assert 'peak = health_buf_worst(mt, mp, ct, cp, &pool);' in res and 'pct = peak;' in res and res.count('peak, drops);') == 2, 'every buffer event carries the higher of the mbuf and cluster peaks'
+assert 'health_buf_log(cu, ct, cp, mu, mt, mp, drops, cl_drops, &ro);' in res, 'the hourly line gets the mbuf values'
+# mbuf pool of 300 KB in every configuration and in the tracked linker script (the clusters keep 2400 KB)
+for rel in ('.config', 'defconfig', 'config/ap_router/outline/config', 'config/ap_router/outline/defconfig'):
+    assert re.search(r'^CONFIG_NET_MBUF_USAGE=300$', source_of(rel), re.M), rel + ': mbuf pool size'
+assert re.search(r'^CONFIG_NET_MBUF_USAGE=300$', (repo / 'default_config/w1.config').read_text(), re.M), 'w1.config: mbuf pool size'
 assert res.count('buf_said = 1;') == 2 and 'if (buf_said)\n\t\thealth_buf_reported(&buf_peak, pct, drops);\n\telse if (health_buf_peak(&buf_peak, pct, drops))' in res, 'one buffer event a round, its values marked as reported'
 assert 'health_event("Network buffers back to %u%% (peak %u%%), %lu times full", pct,' in res, 'the recovery event carries peak and drops'
 with tempfile.TemporaryDirectory(prefix='tomada-health-peak-') as temp:
@@ -2742,7 +2748,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-frame-bounds-') as temp:
 qload_text = driver_text('ap/ap_qload.c')
 assert qload_text.count('(pAd->chipCap.hif_type != HIF_MT))\n\t{\n\t\t/* in 20MHz') == 1, 'secondary busy read skipped on HIF_MT'
 assert qload_text.count('AsicGetChBusyCnt(pAd, 1)') == 1 and 'QloadLatestChannelBusyTimeSec = 0;' in qload_text, 'secondary value is 0 on HIF_MT'
-health_ro = cut_between(source_of('init/health.c'), 'if (!wifi_ui_get_reorder(ra0_dev(), &ro)) {', 'health_buf_log(cu, ct, cp, drops, cl_drops, &ro);', 'chan_busy -1 on failed read')
+health_ro = cut_between(source_of('init/health.c'), 'if (!wifi_ui_get_reorder(ra0_dev(), &ro)) {', 'health_buf_log(cu, ct, cp, mu, mt, mp, drops, cl_drops, &ro);', 'chan_busy -1 on failed read')
 assert health_ro.count('\t\tro.chan_busy = -1;\n') == 1 and health_ro.index('ro.chan_busy = -1;') > health_ro.index('memset(&ro, 0, sizeof(ro));'), 'health.c: chan_busy -1 after memset'
 # broadcast held for sleeping clients (tools/psm_flag_test.c)
 psm_ap = driver_text('ap/ap.c')
@@ -4144,7 +4150,7 @@ def heap_layout(text):
     return end, areas
 ld = source_of('target.ld')
 end, areas = heap_layout(ld)
-assert end == '8*0x100000 - 200*1024 - 2400*1024 - 0*1024' and areas == [('net_mbufs_area', '__heap1_end'), ('net_clusters_area', 'net_mbufs_area + 200*1024'), ('net_clusters_area_4k', 'net_clusters_area + 2400*1024')]
+assert end == '8*0x100000 - 300*1024 - 2400*1024 - 0*1024' and areas == [('net_mbufs_area', '__heap1_end'), ('net_clusters_area', 'net_mbufs_area + 300*1024'), ('net_clusters_area_4k', 'net_clusters_area + 2400*1024')]
 with tempfile.TemporaryDirectory(prefix='tomada-ld-tests-') as temp:
     temp = Path(temp)
     for d in ('arch/mips', 'zload', 'init'):

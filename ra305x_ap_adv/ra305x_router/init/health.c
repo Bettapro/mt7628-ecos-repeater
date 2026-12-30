@@ -394,6 +394,18 @@ static void health_buf_reported(struct buf_peak *b, unsigned int peak, unsigned 
 	b->quiet = BUF_PEAK_QUIET;
 }
 
+/* the higher of the two peaks since start, in percent of its pool, and which pool it is:
+ * "headers" (mbufs) or "packets" (clusters), the words of the status page */
+static unsigned int health_buf_worst(unsigned int mb_total, unsigned int mb_peak,
+	unsigned int cl_total, unsigned int cl_peak, const char **pool)
+{
+	unsigned int mb = mb_total ? mb_peak * 100 / mb_total : 0;
+	unsigned int cl = cl_total ? cl_peak * 100 / cl_total : 0;
+
+	*pool = mb > cl ? "headers" : "packets";
+	return mb > cl ? mb : cl;
+}
+
 static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long drops)
 {
 	unsigned int next = b->next ? b->next : BUF_PEAK_MIN;
@@ -407,7 +419,8 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
 }
 
 /* one log line every BUF_LOG_ROUNDS rounds (1 hour) with the cluster memory in use, its peak
- * (bytes in, KB out) and the failed allocations since start (mbufs: "times full"; clusters), then the Wi-Fi frames waiting in
+ * (bytes in, KB out) and the failed allocations since start (mbufs: "times full"; clusters), the mbuf memory
+ * ("headers") in use and its peak, then the Wi-Fi frames waiting in
  * the reordering lists, the blocks left, the frames released by the timeout and whether the
  * uplink aggregates ("-": no uplink), the received frames discarded on ra0 since start, the times
  * the receive FIFO of the radio was full and the
@@ -415,8 +428,9 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
  * the channel is, to follow them over time in a downloaded log; no event */
 #define BUF_LOG_ROUNDS	120
 
-static void health_buf_log(unsigned int used, unsigned int total, unsigned int peak, unsigned long drops,
-	unsigned long cl_drops, const struct wifi_ui_reorder *r)
+static void health_buf_log(unsigned int used, unsigned int total, unsigned int peak,
+	unsigned int mb_used, unsigned int mb_total, unsigned int mb_peak,
+	unsigned long drops, unsigned long cl_drops, const struct wifi_ui_reorder *r)
 {
 	static unsigned int round;
 	unsigned long known = r->rx_dup + r->rx_unknown + r->rx_refused + r->rx_short;
@@ -425,8 +439,9 @@ static void health_buf_log(unsigned int used, unsigned int total, unsigned int p
 	if (++round < BUF_LOG_ROUNDS)
 		return;
 	round = 0;
-	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full, %lu cluster failures; reorder %u held, %u free, %u timed out, uplink BA %s; ra0 rx dropped %lu, radio rx fifo full %lu, %u stations\n",
-		used / 1024, total / 1024, peak / 1024, drops, cl_drops, r->held, r->free, r->timeout,
+	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full, %lu cluster failures; headers %u/%u KB, peak %u KB; reorder %u held, %u free, %u timed out, uplink BA %s; ra0 rx dropped %lu, radio rx fifo full %lu, %u stations\n",
+		used / 1024, total / 1024, peak / 1024, drops, cl_drops,
+		mb_used / 1024, mb_total / 1024, mb_peak / 1024, r->held, r->free, r->timeout,
 		r->uplink_ba < 0 ? "-" : r->uplink_ba ? "yes" : "no",
 		r->rx_drops, r->rx_fifo_full, r->entries);
 	if (r->chan_busy >= 0)
@@ -591,7 +606,8 @@ static void health_resources(void)
 	static char stack_warned[16][24];
 	static unsigned int stack_round;
 	struct mallinfo mi = mallinfo();
-	unsigned int mt, mu, mp, ct, cu, cp, pct;
+	unsigned int mt, mu, mp, ct, cu, cp, pct, peak;
+	const char *pool;
 	unsigned long drops, cl_drops;
 	cyg_handle_t th = 0;
 	cyg_uint16 tid = 0;
@@ -613,7 +629,8 @@ static void health_resources(void)
 		ro.uplink_ba = -1;
 		ro.chan_busy = -1;
 	}
-	health_buf_log(cu, ct, cp, drops, cl_drops, &ro);
+	health_buf_log(cu, ct, cp, mu, mt, mp, drops, cl_drops, &ro);
+	peak = health_buf_worst(mt, mp, ct, cp, &pool);
 	pct = mt ? mu * 100 / mt : 0;
 	if (ct && cu * 100 / ct > pct)
 		pct = cu * 100 / ct;
@@ -621,19 +638,19 @@ static void health_resources(void)
 		buf_high = 1;
 		buf_said = 1;
 		health_event("Network buffers at %u%% (peak %u%%), %lu times full", pct,
-			ct ? cp * 100 / ct : 0, drops);
+			peak, drops);
 	} else if (buf_high && pct < 50) {
 		buf_high = 0;
 		buf_said = 1;
 		health_event("Network buffers back to %u%% (peak %u%%), %lu times full", pct,
-			ct ? cp * 100 / ct : 0, drops);
+			peak, drops);
 	}
-	pct = ct ? cp * 100 / ct : 0;
+	pct = peak;
 	/* one buffer event a round: the check above, which carries peak and drops, or this one */
 	if (buf_said)
 		health_buf_reported(&buf_peak, pct, drops);
 	else if (health_buf_peak(&buf_peak, pct, drops))
-		health_event("Network buffers at %u%% peak since start, %lu times full", pct, drops);
+		health_event("Network buffers at %u%% peak since start (%s), %lu times full", pct, pool, drops);
 
 	/* light state table full: entries were replaced since the last round; at most one event
 	 * every 10 rounds (5 minutes) */
