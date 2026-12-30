@@ -27,6 +27,8 @@ static void diag_printf(const char *fmt, ...)
 	va_end(ap);
 }
 
+unsigned long lvwr_mc_held, lvwr_mc_held_prio;	/* bridge.c */
+
 /* IMPLEMENTATION */
 
 /* rounds with the same values; the number of events due */
@@ -91,8 +93,10 @@ int main(void)
 	/* bytes, as net_buf_stats gives them: 128 clusters of 2048 bytes */
 	ro = (struct wifi_ui_reorder){ 3, 253, 12, 0, 2500, 4 };
 	ro.rx_fifo_full = 1504;
+	lvwr_mc_held = 25;
+	lvwr_mc_held_prio = 4;
 	health_buf_log(24576, 262144, 194560, 41984, 307200, 204800, 7, 3, &ro);
-	assert(log_calls == 1 && !strcmp(log_last, "health: net buffers 24/256 KB, peak 190 KB, 7 times full, 3 cluster failures; headers 41/300 KB, peak 200 KB; reorder 3 held, 253 free, 12 timed out, uplink BA no; ra0 rx dropped 2500, radio rx fifo full 1504, 4 stations\n"));
+	assert(log_calls == 1 && !strcmp(log_last, "health: net buffers 24/256 KB, peak 190 KB, 7 times full, 3 cluster failures, 25/4 mc held; headers 41/300 KB, peak 200 KB; reorder 3 held, 253 free, 12 timed out, uplink BA no; ra0 rx dropped 2500, radio rx fifo full 1504, 4 stations\n"));
 	ro.uplink_ba = 1;
 	for (b.next = 0; b.next < 2 * BUF_LOG_ROUNDS; b.next++)
 		health_buf_log(20480, 262144, 194560, 40960, 307200, 204800, 7, 0, &ro);
@@ -135,6 +139,7 @@ int main(void)
 	ro.uplink_ba = 1;
 	ro.timeout = ro.rx_drops = ro.rx_fifo_full = 4294967295u;
 	ro.entries = 128;
+	lvwr_mc_held = lvwr_mc_held_prio = 4294967295u;
 	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
 		health_buf_log(2457600, 2457600, 2457600, 307200, 307200, 307200, 4294967295u, 4294967295u, &ro);
 	assert(strstr(log_last, "128 stations\n") && strlen(log_last) <= 300);

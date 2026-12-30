@@ -964,6 +964,36 @@ int fw_one_pass = 0;
 #endif
 
 /*
+ * LV-WR01M: group frames from a port are not repeated with too many clusters in use (rules in
+ * lvwr_mcgate.h); the protocols are looked at only above the lowest limit. The counters are for
+ * the health log and the web page: all the frames held, and the vital ones among them.
+ */
+#include <lvwr_mcgate.h>
+extern void net_cl_usage(unsigned int *used, unsigned int *total);	/* os/support.c */
+unsigned long lvwr_mc_held, lvwr_mc_held_prio;
+
+static int
+bdg_mc_held(struct mbuf *m, const struct ether_header *eh)
+{
+	unsigned char b[LVWR_MC_PEEK];
+	unsigned int used, total;
+	int len, class;
+
+	net_cl_usage(&used, &total);
+	if (!lvwr_mc_refused(used, total, LVWR_MC_REST))
+		return 0;
+	len = min(m->m_pkthdr.len, LVWR_MC_PEEK);
+	m_copydata(m, 0, len, (caddr_t)b);
+	class = lvwr_mc_class(ntohs(eh->ether_type), b, len);
+	if (!lvwr_mc_refused(used, total, class))
+		return 0;
+	lvwr_mc_held++;
+	if (class == LVWR_MC_VITAL)
+		lvwr_mc_held_prio++;
+	return 1;
+}
+
+/*
  * Speed limit per Wi-Fi client (SYS_RATE_DOWN / SYS_RATE_UP, page: Network > Wi-Fi clients).
  * The token bucket is in lvwr_ratelimit.h, shared with the Wi-Fi networks in NAT mode
  * (if_ethersubr.c). Here: towards the client when the bridge forwards a unicast frame to a raN
@@ -1223,6 +1253,10 @@ forward:
      */
     if (src != NULL)
 	real_dst = src ;
+
+    /* no copies to the ports: the local stack still gets the packet, as at the end */
+    if (src != NULL && (dst == BDG_BCAST || dst == BDG_MCAST) && bdg_mc_held(m0, &save_eh))
+	ifp = NULL ;
 
     last = NULL;
     for (;;) {

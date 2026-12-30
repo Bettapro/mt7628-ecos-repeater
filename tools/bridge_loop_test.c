@@ -91,10 +91,14 @@ void cyg_scheduler_lock(void) {}
 void cyg_scheduler_unlock(void) {}
 static int ifpromisc(struct ifnet *i, int on) { (void)i; (void)on; return 0; }
 static void if_up(struct ifnet *i) { i->if_flags |= IFF_UP; }
-static void m_freem(struct mbuf *m) { (free)(m); }
+static int live;	/* mbufs allocated and not freed */
+static void m_freem(struct mbuf *m) { live--; (free)(m); }
 static struct mbuf *m_pullup(struct mbuf *m, int n) { (void)n; return m; }
-static struct mbuf *m_copypacket(struct mbuf *m, int h) { struct mbuf *c = (calloc)(1, sizeof *c); (void)h; memcpy(c, m, sizeof *c); c->m_data = c->buf + (m->m_data - m->buf); return c; }
+static struct mbuf *m_copypacket(struct mbuf *m, int h) { struct mbuf *c = (calloc)(1, sizeof *c); (void)h; live++; memcpy(c, m, sizeof *c); c->m_data = c->buf + (m->m_data - m->buf); return c; }
 static void sent_frame(struct ifnet *to, struct mbuf *m);
+static void m_copydata(struct mbuf *m, int off, int len, char *cp) { memcpy(cp, m->m_data + off, len); }
+static unsigned int cl_used, cl_total = 600;	/* clusters in use (os/support.c) */
+void net_cl_usage(unsigned int *used, unsigned int *total) { *used = cl_used; *total = cl_total; }
 #include "../ra305x_ap_adv/ra305x_router/tcpip/include/net/bridge.h"
 #include "bridge.c"
 #undef printf
@@ -127,13 +131,14 @@ static void sent_frame(struct ifnet *to, struct mbuf *m)
 		nair++;
 	}
 	/* bdg_forward still reads it for the counters */
-	(free)(held);
+	if (held) m_freem(held);
 	held = m;
 }
 static struct mbuf *frame(const unsigned char *src, const unsigned char *dst, struct ifnet *in)
 {
 	struct mbuf *m = (calloc)(1, sizeof *m);
 	struct ether_header *eh;
+	live++;
 	m->m_data = m->buf + 32;
 	eh = (struct ether_header *)(m->m_data - ETHER_HDR_LEN);
 	memcpy(eh->ether_dhost, dst, 6); memcpy(eh->ether_shost, src, 6); eh->ether_type = htons(0x0806);
@@ -159,6 +164,40 @@ static void tx(const unsigned char *dst)
 	struct mbuf *m = frame(port[0].ac_enaddr, dst, NULL);
 	m = bdg_forward(m, (struct ether_header *)(m->m_data - ETHER_HDR_LEN), ETH);
 	if (m) m_freem(m);
+}
+/* bodies of group frames, from the byte after the Ethernet header; the ethertype goes with them */
+struct body { unsigned int etype; int len; unsigned char b[64]; };
+#define IP4_UDP(sport, dport, d0, d1, d2, d3) { ETHERTYPE_IP, 46, { 0x45, 0, 0, 46, 0, 1, 0, 0, 64, 17, 0, 0, \
+	0, 0, 0, 0, d0, d1, d2, d3, (sport) >> 8, (sport) & 0xff, (dport) >> 8, (dport) & 0xff, 0, 26 } }
+static const struct body dhcp_req = IP4_UDP(68, 67, 255, 255, 255, 255);
+static const struct body dhcp_ack = IP4_UDP(67, 68, 255, 255, 255, 255);
+static const struct body mdns = IP4_UDP(5353, 5353, 224, 0, 0, 251);
+static const struct body udp = IP4_UDP(40000, 9999, 255, 255, 255, 255);
+static const struct body arp = { 0x0806, 46, { 0, 1, 8, 0, 6, 4, 0, 1 } };
+static const struct body ns = { 0x86dd, 64, { [0] = 0x60, [5] = 24, [6] = 58, [7] = 255,
+	[8] = 0xfe, [9] = 0x80, [24] = 0xff, [25] = 0x02, [37] = 1, [38] = 0xff, [40] = 135 } };
+
+/* a group frame from port in with the clusters at used: the local stack must get it back whole.
+ * Returns the copies sent to the ports */
+static int group(struct ifnet *in, const unsigned char *dst, const struct body *body, unsigned int used)
+{
+	struct mbuf *m = frame(in == UP ? GW : in == ETH ? PC : PHONE, dst, in), *r;
+	struct ether_header *eh = (struct ether_header *)(m->m_data - ETHER_HDR_LEN);
+	struct ifnet *d;
+
+	eh->ether_type = htons(body->etype);
+	memcpy(m->m_data, body->b, body->len);
+	m->m_len = m->m_pkthdr.len = body->len;
+	cl_used = used;
+	memset(out, 0, sizeof out);
+	d = bridge_in(in, eh);
+	assert(d == BDG_BCAST || d == BDG_MCAST);
+	r = bdg_forward(m, eh, d);
+	assert(r == m && r->m_pkthdr.rcvif == TAILQ_FIRST(&ifnet));
+	assert(r->m_len == body->len && r->m_pkthdr.len == body->len && !memcmp(r->m_data, body->b, body->len));
+	m_freem(r);
+	cl_used = 0;
+	return out[0] + out[1] + out[2] + out[3];
 }
 static void clear(void) { memset(out, 0, sizeof out); drops = local = logs = 0; }
 /* the main router's switch: a frame from the cable reaches the uplink radio and the other way,
@@ -327,6 +366,51 @@ int main(void)
 	tick(6);
 	assert(!BDG_MUTED(ETH));
 
+	/* many clusters in use: group frames from a port are not repeated, the device still gets them */
+	boot(REPEATER);
+	lvwr_mc_held = lvwr_mc_held_prio = 0;
+	{
+		/* limit: clusters in use from which the frame is not repeated */
+		const struct { struct ifnet *in; const unsigned char *dst; const struct body *body; unsigned int limit; } c[] = {
+			{ RA0, bcast, &udp, 420 }, { ETH, bcast, &udp, 420 }, { UP, MCAST, &udp, 420 },
+			{ RA0, MCAST, &mdns, 510 }, { UP, MCAST, &mdns, 510 },
+			{ RA0, bcast, &dhcp_req, 570 }, { UP, bcast, &dhcp_ack, 570 }, { ETH, bcast, &dhcp_ack, 570 },
+			{ RA0, bcast, &arp, 570 }, { RA0, MCAST, &ns, 570 },
+		};
+		unsigned long held = 0, vital = 0;
+
+		for (i = 0; i < (int)(sizeof c / sizeof *c); i++) {
+			assert(group(c[i].in, c[i].dst, c[i].body, 0) == 3);
+			assert(group(c[i].in, c[i].dst, c[i].body, c[i].limit - 1) == 3);
+			assert(lvwr_mc_held == held);
+			assert(group(c[i].in, c[i].dst, c[i].body, c[i].limit) == 0);
+			assert(group(c[i].in, c[i].dst, c[i].body, 600) == 0);
+			held += 2;
+			vital += c[i].limit == 570 ? 2 : 0;
+			assert(lvwr_mc_held == held && lvwr_mc_held_prio == vital);
+		}
+	}
+	lvwr_mc_held = lvwr_mc_held_prio = 0;
+	for (i = 0; i < 200; i++)
+		assert(group(RA0, bcast, &udp, 600) == 0);
+	assert(lvwr_mc_held == 200 && !lvwr_mc_held_prio);
+	cl_total = 0;	/* unknown: repeated */
+	assert(group(RA0, bcast, &udp, 600) == 3);
+	cl_total = 600;
+	/* not limited: unicast, also to an unknown address, and the device's own frames */
+	rx(UP, GW, bcast); clear();
+	cl_used = 600;
+	rx(RA0, PHONE, GW);
+	assert(out[3] == 1 && out[0] + out[1] + out[2] == 0);
+	clear(); rx(RA0, PHONE, UNIT2);	/* never seen: to every port */
+	assert(out[0] == 1 && out[1] == 0 && out[2] == 1 && out[3] == 1);
+	clear(); tx(bcast);
+	assert(out[0] + out[1] + out[2] + out[3] == 4);
+	assert(lvwr_mc_held == 200);
+	cl_used = 0;
+	assert(live == 1);	/* only the last frame sent, kept by sent_frame */
+
+	puts("PASS: bridge: group frames not repeated with many clusters in use");
 	puts("PASS: bridge: cable on the uplink's network cut and tried again, no false alarms, muted ports, phones changing port");
 	return 0;
 }

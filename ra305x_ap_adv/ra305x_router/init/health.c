@@ -419,7 +419,8 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
 }
 
 /* one log line every BUF_LOG_ROUNDS rounds (1 hour) with the cluster memory in use, its peak
- * (bytes in, KB out) and the failed allocations since start (mbufs: "times full"; clusters), the mbuf memory
+ * (bytes in, KB out) and the failed allocations since start (mbufs: "times full"; clusters), the group frames the bridge did
+ * not repeat (all, and among them the ARP, EAPOL, DHCP and ND ones: "mc held"), the mbuf memory
  * ("headers") in use and its peak, then the Wi-Fi frames waiting in
  * the reordering lists, the blocks left, the frames released by the timeout and whether the
  * uplink aggregates ("-": no uplink), the received frames discarded on ra0 since start, the times
@@ -435,12 +436,13 @@ static void health_buf_log(unsigned int used, unsigned int total, unsigned int p
 	static unsigned int round;
 	unsigned long known = r->rx_dup + r->rx_unknown + r->rx_refused + r->rx_short;
 	char busy[32] = "";
+	extern unsigned long lvwr_mc_held, lvwr_mc_held_prio;	/* bridge.c */
 
 	if (++round < BUF_LOG_ROUNDS)
 		return;
 	round = 0;
-	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full, %lu cluster failures; headers %u/%u KB, peak %u KB; reorder %u held, %u free, %u timed out, uplink BA %s; ra0 rx dropped %lu, radio rx fifo full %lu, %u stations\n",
-		used / 1024, total / 1024, peak / 1024, drops, cl_drops,
+	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full, %lu cluster failures, %lu/%lu mc held; headers %u/%u KB, peak %u KB; reorder %u held, %u free, %u timed out, uplink BA %s; ra0 rx dropped %lu, radio rx fifo full %lu, %u stations\n",
+		used / 1024, total / 1024, peak / 1024, drops, cl_drops, lvwr_mc_held, lvwr_mc_held_prio,
 		mb_used / 1024, mb_total / 1024, mb_peak / 1024, r->held, r->free, r->timeout,
 		r->uplink_ba < 0 ? "-" : r->uplink_ba ? "yes" : "no",
 		r->rx_drops, r->rx_fifo_full, r->entries);

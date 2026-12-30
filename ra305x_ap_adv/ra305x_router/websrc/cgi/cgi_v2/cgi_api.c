@@ -9014,10 +9014,11 @@ void CGI_device_state(http_req *req)
         extern int fw_flash_usage(unsigned int *used, unsigned int *total);
         unsigned int mbt, mbu, mbp, clt, clu, clp, fu, ft;
         unsigned long drops, cl_drops;
+        extern unsigned long lvwr_mc_held;    /* bridge.c */
         net_buf_stats(&mbt, &mbu, &mbp, &clt, &clu, &clp, &drops, &cl_drops);
         /* *_free: free now; *_peak: most in use since start */
-        WEB_printf(req, ",\"net_mbuf_total\":%u,\"net_mbuf_free\":%u,\"net_mbuf_peak\":%u,\"net_cluster_total\":%u,\"net_cluster_free\":%u,\"net_cluster_peak\":%u,\"net_drops\":%lu,\"net_cluster_drops\":%lu",
-            mbt, mbt - mbu, mbp, clt, clt - clu, clp, drops, cl_drops);
+        WEB_printf(req, ",\"net_mbuf_total\":%u,\"net_mbuf_free\":%u,\"net_mbuf_peak\":%u,\"net_cluster_total\":%u,\"net_cluster_free\":%u,\"net_cluster_peak\":%u,\"net_drops\":%lu,\"net_cluster_drops\":%lu,\"net_mc_held\":%lu",
+            mbt, mbt - mbu, mbp, clt, clt - clu, clp, drops, cl_drops, lvwr_mc_held);
         WEB_printf(req, ",\"fds\":%d,\"fds_max\":%d", wifi_ui_open_fds(), CYGNUM_FILEIO_NFD);
         {
             /* times the light-state table was full (entries replaced), since start */

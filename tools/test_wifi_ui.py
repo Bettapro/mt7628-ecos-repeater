@@ -30,7 +30,7 @@ GROUPS = (
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'health_trial', 'mbuf_cluster', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
-    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'group_pull', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'frame_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
+    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'group_pull', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mcgate', 'mat_table', 'wifi_bounds', 'frame_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
     'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'assoc_dup', 'uplink_rejoin',
@@ -3635,6 +3635,15 @@ with tempfile.TemporaryDirectory(prefix='tomada-bridge-') as temp:
 bridge_in = c_function(bridge_src, 'bridge_in(struct ifnet *ifp, struct ether_header *eh)\n{')
 assert '(eh->ether_dhost[0] & 1) &&' in bridge_in and bridge_in.count('bdg_own_echo(') == 1, 'unicast frames never reach the search for own addresses'
 assert source_of('init/lan_start.c').count('net_extra_upstream_check();') == 1 and source_of('init/wan_start.c').count('net_extra_upstream_check();') == 1, 'network ranges compared at each address from the main router'
+
+# 3.6.46: limit to the repeated group frames, on the received frames before the loop over the ports
+assert ('if (src != NULL && (dst == BDG_BCAST || dst == BDG_MCAST) && bdg_mc_held(m0, &save_eh))'
+        in bridge_src[bridge_src.index('\nforward:'):bridge_src.index('for (;;) {', bridge_src.index('\nforward:'))])
+with tempfile.TemporaryDirectory(prefix='tomada-mcgate-') as temp:
+    binary = Path(temp) / 'lvwr_mcgate_test'
+    run('mcgate', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f"-I{router / 'include'}", '-o', str(binary), str(repo / 'tools/lvwr_mcgate_test.c')], check=True)
+    run('mcgate', [str(binary)], check=True)
+assert '\\"net_mc_held\\":%lu' in source_of('websrc/cgi/cgi_v2/cgi_api.c')
 
 # DNS relay: answers over 512 bytes
 relay_lib = source_of('dnsmasq/src/dnsmasq_lib.c')
