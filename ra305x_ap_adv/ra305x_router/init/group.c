@@ -2569,6 +2569,32 @@ struct group_snapshot *group_snapshot_get(void)
 	return v;
 }
 
+/* controller: what it shares, as stored now (parsed aside: other threads read g_set) */
+static void grp_load_set(void)
+{
+	struct group_set g;
+	char v[96];
+
+	v[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_SET, v, sizeof v);
+	if (group_set_parse(v, &g))
+		group_set_parse("", &g);
+	g_set = g;
+}
+
+/* member: what it accepts, as stored now */
+static void grp_load_accept(void)
+{
+	struct group_set g;
+	char v[96];
+
+	v[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_ACCEPT, v, sizeof v);
+	if (group_accept_parse(v, &g))
+		group_accept_parse("", &g);
+	g_accept = g;
+}
+
 static void grp_load_cfg(void)
 {
 	char v[96], k[65], s[33];
@@ -2590,21 +2616,16 @@ static void grp_load_cfg(void)
 		wipe(g_gid, sizeof g_gid);
 		wipe(g_salt, sizeof g_salt);
 	}
-	v[0] = 0;
 	if (g_role == GROUP_ROLE_CONTROLLER) {
-		CFG_get_strn(CFG_SYS_GROUP_SET, v, sizeof v);
-		if (group_set_parse(v, &g_set))
-			group_set_parse("", &g_set);
+		grp_load_set();
 	} else {
+		v[0] = 0;
 		CFG_get_strn(CFG_SYS_GROUP_MANAGED, v, sizeof v);
 		g_have_set = v[0] && !group_set_parse(v, &g_set);
 		if (!g_have_set)
 			g_set.cats = g_set.nets = 0;
 	}
-	v[0] = 0;
-	CFG_get_strn(CFG_SYS_GROUP_ACCEPT, v, sizeof v);
-	if (group_accept_parse(v, &g_accept))
-		group_accept_parse("", &g_accept);
+	grp_load_accept();
 	v[0] = 0;
 	CFG_get_strn(CFG_SYS_GROUP_GEN, v, sizeof v);
 	group_gen_parse(v, &g_gen, g_ctl_hash, g_ref);
@@ -2791,16 +2812,34 @@ static int grp_refresh(char *buf)
  * the change and its generation go to the flash in one save. Without this the group thread
  * published the generation later with a second save (two erases of the settings sector for one
  * change). Nothing else is done here: no flash write, no network. If the package cannot be built
- * (no memory) the group thread publishes the generation later, as before. */
+ * (no memory) the group thread publishes the generation later, as before. A new shared set being
+ * saved counts too: the group thread reads it only after the save. */
 void group_cfg_precommit(void)
 {
 	char *buf;
+	char role[16];
 
 	if (!g_started || g_role != GROUP_ROLE_CONTROLLER || !g_have_key)
 		return;
 	buf = malloc(GROUP_BLOB_MAX);
 	if (!buf)
 		return;
+	role[0] = 0;
+	CFG_get_strn(CFG_SYS_GROUP_ROLE, role, sizeof role);
+	if (!strcmp(role, "controller")) {	/* a node that leaves keeps its set */
+		struct group_set was = g_set;
+		unsigned char d[16];
+		int same;
+
+		/* with the old set: are the networks shared until now as the members have them?
+		 * A restored backup can change the set and a password in one save */
+		grp_wifi_digest(d);
+		same = g_have_wifi_ref && !memcmp(d, g_wifi_ref, 16);
+		grp_load_set();
+		/* only other networks shared, no new password: nothing to wait for */
+		if (same && (was.cats != g_set.cats || was.nets != g_set.nets))
+			g_have_wifi_ref = 0;
+	}
 	grp_refresh2(buf, 0);
 	free(buf);
 }
@@ -3647,6 +3686,8 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		diag_printf("group: package of generation %lu dropped, the role or the key changed\n", gen);
 		return;
 	}
+	/* a POST may have saved another ACCEPT during the transfer */
+	grp_load_accept();
 	g_undo_on = 1;
 	if (group_apply(blob, blen, &g_accept, grp_get, grp_set, &r)) {
 		/* nothing half-applied stays: the old values back, then no change pending for
@@ -3667,11 +3708,17 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 		 * requester, so only the per-network check applies; refused like a malformed package */
 		struct dev_ent *de = malloc(DEV_MAX * sizeof(*de));
 		char lerr[160];
-		int bad = 0;
+		const char *why = "devices list would shut out every device";
+		int bad;
 
 		if (de) {
 			bad = acl_lockout(acl_allow_nets(), de, dev_load(de), 0, NULL, lerr, sizeof lerr);
 			free(de);
+		} else {
+			/* not checked is not safe: fetched again later */
+			bad = 1;
+			why = "no memory to check the devices list";
+			snprintf(lerr, sizeof lerr, "%s", why);
 		}
 		if (bad) {
 			grp_undo_end(1);
@@ -3679,7 +3726,7 @@ static void grp_pull(struct grp_peer *ctl, char *buf)
 			group_cfg_unlock();
 			g_state = "package refused";
 			g_err = 1;
-			snprintf(g_last, sizeof g_last, "package of generation %lu refused (devices list would shut out every device)", gen);
+			snprintf(g_last, sizeof g_last, "package of generation %lu refused (%s)", gen, why);
 			diag_printf("group: package of generation %lu refused: %s\n", gen, lerr);
 			grp_run_cmd(cmd);
 			return;
