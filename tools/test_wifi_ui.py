@@ -28,7 +28,7 @@ GROUPS = (
     'cmd_boot', 'seed_renew', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'port_fwd_nat', 'static_rt', 'group', 'cfg_restore',
     'cfg_state', 'cfg_list', 'cfg_names', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'time_server', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
-    'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
+    'health_event', 'health_trial', 'mbuf_cluster', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'group_pull', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'frame_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
@@ -2723,7 +2723,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-frame-bounds-') as temp:
 qload_text = driver_text('ap/ap_qload.c')
 assert qload_text.count('(pAd->chipCap.hif_type != HIF_MT))\n\t{\n\t\t/* in 20MHz') == 1, 'secondary busy read skipped on HIF_MT'
 assert qload_text.count('AsicGetChBusyCnt(pAd, 1)') == 1 and 'QloadLatestChannelBusyTimeSec = 0;' in qload_text, 'secondary value is 0 on HIF_MT'
-health_ro = cut_between(source_of('init/health.c'), 'if (!wifi_ui_get_reorder(ra0_dev(), &ro)) {', 'health_buf_log(cu, ct, cp, drops, &ro);', 'chan_busy -1 on failed read')
+health_ro = cut_between(source_of('init/health.c'), 'if (!wifi_ui_get_reorder(ra0_dev(), &ro)) {', 'health_buf_log(cu, ct, cp, drops, cl_drops, &ro);', 'chan_busy -1 on failed read')
 assert health_ro.count('\t\tro.chan_busy = -1;\n') == 1 and health_ro.index('ro.chan_busy = -1;') > health_ro.index('memset(&ro, 0, sizeof(ro));'), 'health.c: chan_busy -1 after memset'
 # broadcast held for sleeping clients (tools/psm_flag_test.c)
 psm_ap = driver_text('ap/ap.c')
@@ -3855,6 +3855,24 @@ with tempfile.TemporaryDirectory(prefix='tomada-nat-chain-') as temp:
         .replace('/* UNLINK */', cut_between(chain_src, '\tif (natd->nat_hnext[0])\n', '\t//if (natd->nat_me', 'nat_delete unlink')))
     run('nat_rl', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('nat_rl', [str(binary)], check=True)
+
+# failed cluster allocations are counted apart from the mbuf ones, once per attempt, and reach log, CLI and page
+mbuf_h = source_of('tcpip/include/sys/mbuf.h')
+uipc_c = source_of('tcpip/sys/kern/uipc_mbuf.c')
+support_src = source_of('tcpip/os/support.c')
+with tempfile.TemporaryDirectory(prefix='tomada-mbuf-cluster-') as temp:
+    cfile, binary = Path(temp) / 'test.c', Path(temp) / 'test'
+    mclalloc = mbuf_h[mbuf_h.index('#define\tMCLALLOC(p, how)'):mbuf_h.index('#define\tMCLGET(m, how)', mbuf_h.index('#define\tMCLALLOC(p, how)'))]
+    cfile.write_text((repo / 'tools/mbuf_cluster_test.c').read_text()
+        .replace('/* MCLALLOC */', mclalloc)
+        .replace('/* IMPLEMENTATION */', c_function(uipc_c, 'int\nm_clalloc(ncl, how)') + c_function(uipc_c, 'caddr_t\nm_clalloc_wait(void)')))
+    run('mbuf_cluster', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('mbuf_cluster', [str(binary)], check=True)
+assert '*cl_drops = mbstat.m_cldrops;' in c_function(support_src, 'void net_buf_stats(')
+assert 'Failed to get a cluster %ld times' in support_src and re.search(r'mbstat\.m_drain,[^\n]*\n\s+mbstat\.m_cldrops\n', support_src)
+assert '\\"net_cluster_drops\\":%lu' in source_of('websrc/cgi/cgi_v2/cgi_api.c')
+assert "d.net_cluster_drops ? ' \u00b7 packets full '" in (router / 'websrc/web/index.js').read_text(encoding='utf-8')
+print('PASS: failed cluster allocations counted once per attempt, shown in the log line, the mbuf command and the status page')
 
 # m_pullup2 without a free cluster
 with tempfile.TemporaryDirectory(prefix='tomada-mbuf-pullup-') as temp:

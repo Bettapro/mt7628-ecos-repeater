@@ -8,7 +8,7 @@
 #include "wifi_clients.h"
 
 static int log_calls;
-static char log_last[192];
+static char log_last[256];
 
 static char log_detail[192];
 
@@ -75,20 +75,20 @@ int main(void)
 	assert(rounds(&b, 100, BUF_PEAK_MIN + 5 + BUF_PEAK_STEP, 6) == 0);
 	/* the periodic log line: one every BUF_LOG_ROUNDS rounds, with the current values */
 	for (b.next = 1; b.next < BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 153600, 2, &ro);
+		health_buf_log(20480, 262144, 153600, 2, 0, &ro);
 	assert(log_calls == 0);
 	/* bytes, as net_buf_stats gives them: 128 clusters of 2048 bytes */
 	ro = (struct wifi_ui_reorder){ 3, 253, 12, 0, 2500, 4 };
 	ro.rx_fifo_full = 1504;
-	health_buf_log(24576, 262144, 194560, 7, &ro);
-	assert(log_calls == 1 && !strcmp(log_last, "health: net buffers 24/256 KB, peak 190 KB, 7 times full; reorder 3 held, 253 free, 12 timed out, uplink BA no; ra0 rx dropped 2500, radio rx fifo full 1504, 4 stations\n"));
+	health_buf_log(24576, 262144, 194560, 7, 3, &ro);
+	assert(log_calls == 1 && !strcmp(log_last, "health: net buffers 24/256 KB, peak 190 KB, 7 times full, 3 cluster failures; reorder 3 held, 253 free, 12 timed out, uplink BA no; ra0 rx dropped 2500, radio rx fifo full 1504, 4 stations\n"));
 	ro.uplink_ba = 1;
 	for (b.next = 0; b.next < 2 * BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 194560, 7, &ro);
+		health_buf_log(20480, 262144, 194560, 7, 0, &ro);
 	assert(log_calls == 3 && strstr(log_last, "uplink BA yes; "));
 	ro.uplink_ba = -1;
 	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 194560, 7, &ro);
+		health_buf_log(20480, 262144, 194560, 7, 0, &ro);
 	assert(log_calls == 4 && strstr(log_last, "uplink BA -; "));
 	/* discarded frames by reason, and the channel: 0, half, maximum, not measured */
 	ro.rx_drops = 2500;
@@ -97,27 +97,27 @@ int main(void)
 	ro.rx_refused = 40;
 	ro.rx_short = 5;
 	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 194560, 7, &ro);
+		health_buf_log(20480, 262144, 194560, 7, 0, &ro);
 	assert(!strcmp(log_detail, "health: ra0 rx dropped detail: 2000 duplicate, 300 unknown sender, 40 refused, 5 short, 155 other; channel busy 0%\n"));
 	ro.chan_busy = 50;
 	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 194560, 7, &ro);
+		health_buf_log(20480, 262144, 194560, 7, 0, &ro);
 	assert(strstr(log_detail, "; channel busy 50%\n"));
 	ro.chan_busy = 100;
 	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 194560, 7, &ro);
+		health_buf_log(20480, 262144, 194560, 7, 0, &ro);
 	assert(strstr(log_detail, "; channel busy 100%\n"));
 	/* not measured: no channel part; a total read before its parts gives no negative rest */
 	ro.chan_busy = -1;
 	ro.rx_drops = 1;
 	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 194560, 7, &ro);
+		health_buf_log(20480, 262144, 194560, 7, 0, &ro);
 	assert(strstr(log_detail, "5 short, 0 other\n") && !strstr(log_detail, "channel"));
 	/* the longest line fits */
 	ro.rx_dup = ro.rx_unknown = ro.rx_refused = ro.rx_short = 4294967295u;
 	ro.chan_busy = 100;
 	for (b.next = 0; b.next < BUF_LOG_ROUNDS; b.next++)
-		health_buf_log(20480, 262144, 194560, 7, &ro);
+		health_buf_log(20480, 262144, 194560, 7, 0, &ro);
 	assert(strstr(log_detail, "channel busy 100%\n"));
 	puts("PASS: network buffer peak and drop events, periodic log lines");
 	return 0;

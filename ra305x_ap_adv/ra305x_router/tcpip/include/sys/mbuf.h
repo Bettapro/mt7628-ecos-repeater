@@ -248,6 +248,10 @@ struct mbstat {
 	u_quad_t m_pullup2_copy; /* # of possible m_pullup2 copies */
 	u_quad_t m_pullup2_alloc; /* # of possible m_pullup2 mallocs */
 	u_quad_t m_pullup2_fail; /* # of possible m_pullup2 failures */
+	/* cluster allocations given up (MCLALLOC left p NULL); m_drops counts only mbufs.
+	 * A M_WAIT that sleeps and then gets one is not counted, one that fails is counted
+	 * once, by the M_DONTWAIT retry in m_clalloc_wait(). */
+	u_long	m_cldrops;
 };
 
 /* flags to m_get/MGET */
@@ -542,6 +546,8 @@ union mcluster_4k {
 		(p) = _mp;						\
 		splx(_ms);						\
 	} else {							\
+		if (_mhow != M_WAIT)					\
+			mbstat.m_cldrops++;				\
 		splx(_ms);						\
 		if (_mhow == M_WAIT)					\
 			(p) = m_clalloc_wait();				\

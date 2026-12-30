@@ -36,7 +36,7 @@ extern void LAN_dhcp_watch(void);
 extern unsigned long wg_ecos_unix_time(int sync);
 extern void logbuf_set_clock(long local_base);
 extern void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
-	unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak, unsigned long *drops);
+	unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak, unsigned long *drops, unsigned long *cl_drops);
 extern void net_sock_stats(unsigned int *total, unsigned int *free_now, unsigned int *fails,
 	unsigned long *listen_drops);
 
@@ -407,7 +407,7 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
 }
 
 /* one log line every BUF_LOG_ROUNDS rounds (1 hour) with the cluster memory in use, its peak
- * (bytes in, KB out) and the failed allocations since start, then the Wi-Fi frames waiting in
+ * (bytes in, KB out) and the failed allocations since start (mbufs: "times full"; clusters), then the Wi-Fi frames waiting in
  * the reordering lists, the blocks left, the frames released by the timeout and whether the
  * uplink aggregates ("-": no uplink), the received frames discarded on ra0 since start, the times
  * the receive FIFO of the radio was full and the
@@ -416,7 +416,7 @@ static int health_buf_peak(struct buf_peak *b, unsigned int peak, unsigned long 
 #define BUF_LOG_ROUNDS	120
 
 static void health_buf_log(unsigned int used, unsigned int total, unsigned int peak, unsigned long drops,
-	const struct wifi_ui_reorder *r)
+	unsigned long cl_drops, const struct wifi_ui_reorder *r)
 {
 	static unsigned int round;
 	unsigned long known = r->rx_dup + r->rx_unknown + r->rx_refused + r->rx_short;
@@ -425,8 +425,8 @@ static void health_buf_log(unsigned int used, unsigned int total, unsigned int p
 	if (++round < BUF_LOG_ROUNDS)
 		return;
 	round = 0;
-	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full; reorder %u held, %u free, %u timed out, uplink BA %s; ra0 rx dropped %lu, radio rx fifo full %lu, %u stations\n",
-		used / 1024, total / 1024, peak / 1024, drops, r->held, r->free, r->timeout,
+	diag_printf("health: net buffers %u/%u KB, peak %u KB, %lu times full, %lu cluster failures; reorder %u held, %u free, %u timed out, uplink BA %s; ra0 rx dropped %lu, radio rx fifo full %lu, %u stations\n",
+		used / 1024, total / 1024, peak / 1024, drops, cl_drops, r->held, r->free, r->timeout,
 		r->uplink_ba < 0 ? "-" : r->uplink_ba ? "yes" : "no",
 		r->rx_drops, r->rx_fifo_full, r->entries);
 	if (r->chan_busy >= 0)
@@ -592,7 +592,7 @@ static void health_resources(void)
 	static unsigned int stack_round;
 	struct mallinfo mi = mallinfo();
 	unsigned int mt, mu, mp, ct, cu, cp, pct;
-	unsigned long drops;
+	unsigned long drops, cl_drops;
 	cyg_handle_t th = 0;
 	cyg_uint16 tid = 0;
 	cyg_bool_t more;
@@ -607,13 +607,13 @@ static void health_resources(void)
 	}
 
 	/* network buffers in use now (not the maximum since start) */
-	net_buf_stats(&mt, &mu, &mp, &ct, &cu, &cp, &drops);
+	net_buf_stats(&mt, &mu, &mp, &ct, &cu, &cp, &drops, &cl_drops);
 	if (!wifi_ui_get_reorder(ra0_dev(), &ro)) {
 		memset(&ro, 0, sizeof(ro));
 		ro.uplink_ba = -1;
 		ro.chan_busy = -1;
 	}
-	health_buf_log(cu, ct, cp, drops, &ro);
+	health_buf_log(cu, ct, cp, drops, cl_drops, &ro);
 	pct = mt ? mu * 100 / mt : 0;
 	if (ct && cu * 100 / ct > pct)
 		pct = cu * 100 / ct;

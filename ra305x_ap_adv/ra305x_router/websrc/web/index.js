@@ -1318,7 +1318,7 @@ function devLoad() {
       $('dev-net').value = Math.max(cl, mb);
       $('dev-net-v').textContent = Math.max(cl, mb) + '%'; $('dev-net-v').className = 't-value ' + lvl(Math.max(cl, mb), 70, 90);
       var peak = Math.max(d.net_cluster_peak ? Math.round(d.net_cluster_peak * 100 / d.net_cluster_total) : 0, d.net_mbuf_total && d.net_mbuf_peak ? Math.round(d.net_mbuf_peak * 100 / d.net_mbuf_total) : 0);
-      $('dev-net-txt').textContent = 'packets ' + cl + '% · headers ' + mb + '%' + (peak ? ' · peak ' + peak + '%' : '') + (d.net_drops ? ' · ' + d.net_drops + '× full' : '');
+      $('dev-net-txt').textContent = 'packets ' + cl + '% · headers ' + mb + '%' + (peak ? ' · peak ' + peak + '%' : '') + (d.net_drops ? ' · headers full ' + d.net_drops + '×' : '') + (d.net_cluster_drops ? ' · packets full ' + d.net_cluster_drops + '×' : '');
     }
     if (d.fds_max) {
       $('dev-fds').value = Math.round(d.fds * 100 / d.fds_max);

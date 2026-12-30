@@ -506,10 +506,12 @@ void cyg_kmem_print_stats( void )
         );
     diag_printf( "   Failed to get %ld times\n"
                  "   Waited to get %ld times\n"
-                 "   Drained queues to get %ld times\n",
+                 "   Drained queues to get %ld times\n"
+                 "   Failed to get a cluster %ld times\n",
                  mbstat.m_drops,	/* times failed to find space */
                  mbstat.m_wait, 	/* times waited for space */
-                 mbstat.m_drain         /* times drained protocols for space */
+                 mbstat.m_drain,         /* times drained protocols for space */
+                 mbstat.m_cldrops
                  /* mbstat.m_mtypes[256]; type specific mbuf allocations */
         );
 
@@ -560,11 +562,11 @@ void cyg_kmem_print_stats( void )
  * on its free lists (mmbfree, mclfree): the space taken from the pool is therefore the
  * maximum reached since start (peak), which never goes down. Current use comes from
  * the stack counters: taken from the pool minus those on the free lists.
- * drops: how many times a buffer could not be obtained.
+ * drops: how many times an mbuf could not be obtained; cl_drops: the same for a cluster.
  */
 void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *mb_peak,
                    unsigned int *cl_total, unsigned int *cl_used, unsigned int *cl_peak,
-                   unsigned long *drops)
+                   unsigned long *drops, unsigned long *cl_drops)
 {
     cyg_mempool_info info;
     unsigned long mb, mbf, cl, clf;
@@ -574,6 +576,7 @@ void net_buf_stats(unsigned int *mb_total, unsigned int *mb_used, unsigned int *
     mb = mbstat.m_mbufs; mbf = mbtypes[MT_FREE];
     cl = mbstat.m_clusters; clf = mbstat.m_clfree;
     *drops = mbstat.m_drops;
+    *cl_drops = mbstat.m_cldrops;
     splx(s);
     cyg_mempool_fix_get_info( net_mbufs, &info );
     *mb_total = info.totalmem;
