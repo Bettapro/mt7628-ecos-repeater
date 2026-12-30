@@ -162,6 +162,8 @@ Known and accepted, no work planned (others are in the version notes).
 - **Speed limit on NAT networks:** DOWN also counts the device's own traffic to the client; UP counts IP only; traffic between NAT networks is counted twice; above 64 active clients an entry is evicted and its limit is lost.
 - **Devices list in a group:** a member with an older firmware silently drops the new entries: update all members together.
 - **DNS per NAT network:** decided not to add lease time, on/off switch for networks 2-7, domain name, NTP option, more than 64 leases per network.
+- **Wi-Fi passwords in the log at the Trace level (BS165):** at the Trace level the log shows the Wi-Fi passwords, and without an admin password anyone on the network can read it. Accepted, because a user who sets no admin password takes responsibility for the data.
+- **Different answer to a right and a wrong password with automatic logout on (BS166):** with automatic logout on (off by default) and an admin session open, a second client gets a different answer to a right and a wrong password. Accepted, because the same answer would refuse the right password of the owner without a reason and count it towards the login limit.
 
 ## Not verified
 
