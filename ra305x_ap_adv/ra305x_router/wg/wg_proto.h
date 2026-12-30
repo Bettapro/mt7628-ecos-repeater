@@ -27,6 +27,14 @@ typedef struct {
 	uint8_t send_key[32], recv_key[32];
 	uint64_t send_counter, recv_max;
 	uint32_t replay[WG_REPLAY_BITS / 32];
+	long born; /* time of the current session, set by the caller after wg_consume_response */
+	/* previous session, only to receive what the peer sent before the rekey */
+	int have_prev;
+	uint32_t prev_index;
+	uint8_t prev_key[32];
+	uint64_t prev_max;
+	uint32_t prev_replay[WG_REPLAY_BITS / 32];
+	long prev_born;
 } wg_state;
 
 /* priv: our private key; peer: responder public key; psk: may be NULL */
@@ -46,6 +54,10 @@ size_t wg_encrypt(wg_state *s, const uint8_t *in, size_t len, uint8_t *out);
 /* Decrypts a transport datagram in place into out; returns plaintext length
  * (may include zero padding; 0 = keepalive), or -1. */
 long wg_decrypt(wg_state *s, const uint8_t *msg, size_t len, uint8_t *out);
+
+/* Wipes the previous receive key once its session is reject_after old; now and
+ * reject_after are in the unit of born. Call it before wg_decrypt. */
+void wg_expire(wg_state *s, long now, long reject_after);
 
 /* Message type of a received datagram (1..4) or 0 */
 int wg_msg_type(const uint8_t *msg, size_t len);

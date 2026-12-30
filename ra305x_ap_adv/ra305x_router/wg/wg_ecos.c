@@ -675,11 +675,13 @@ static void rx_thread(cyg_addrword_t arg)
 		}
 		now = uptime();
 		cyg_mutex_lock(&lock);
+		wg_expire(&wg, now, REJECT_AFTER);
 		if (n > 0) {
 			switch (wg_msg_type(io->rx_buf, (size_t)n)) {
 			case 2:
 				if (!wg_consume_response(&wg, io->rx_buf, (size_t)n)) {
 					sess_time = now;
+					wg.born = now;
 					init_time = -1;
 					new_path = 0;
 					good = 1;

@@ -14,6 +14,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "wg_proto.h"
+#include "aead.h"
+#include "blake2s.h"
+#include "c25519.h"
 
 static int b64dec(uint8_t out[32], const char *s)
 {
@@ -57,6 +60,127 @@ static size_t icmp_echo(uint8_t *pkt, uint32_t src, uint32_t dst, uint16_t seq)
 	return n;
 }
 
+/* Minimal responder for the self-test, enough to give the initiator a session */
+static void t_hash(uint8_t out[32], const void *a, size_t al, const void *b, size_t bl)
+{
+	blake2s_ctx x;
+	blake2s_init(&x);
+	blake2s_update(&x, a, al);
+	if (bl) blake2s_update(&x, b, bl);
+	blake2s_final(&x, out);
+}
+
+static void t_hmac(uint8_t out[32], const uint8_t key[32], const uint8_t *in, size_t len)
+{
+	uint8_t pad[64], inner[32];
+	for (int i = 0; i < 64; i++) pad[i] = (i < 32 ? key[i] : 0) ^ 0x36;
+	t_hash(inner, pad, 64, in, len);
+	for (int i = 0; i < 64; i++) pad[i] ^= 0x36 ^ 0x5c;
+	t_hash(out, pad, 64, inner, 32);
+}
+
+/* out: n blocks of 32 bytes (1..3) */
+static void t_kdf(uint8_t *out, int n, const uint8_t ck[32], const uint8_t *in, size_t len)
+{
+	uint8_t t0[32], t[33];
+	t_hmac(t0, ck, in, len);
+	for (int i = 0; i < n; i++) {
+		if (i) memcpy(t, out + 32 * (i - 1), 32);
+		t[i ? 32 : 0] = (uint8_t)(i + 1);
+		t_hmac(out + 32 * i, t0, t, i ? 33 : 1);
+	}
+}
+
+/* Starts a handshake, answers it and returns the key the responder sends with */
+static int t_session(wg_state *s, uint32_t index, uint8_t send_key[32])
+{
+	uint8_t init[WG_INIT_LEN], r[WG_RESP_LEN] = { 2 }, rnd[32], ts[12] = { 0 };
+	uint8_t e_priv[32], dh[32], ck[32], h[32], k[96], keys[64], mac_key[32], zero[1] = { 0 };
+	uint8_t nonce[12] = { 0 };
+
+	memset(rnd, (int)index, 32);
+	wg_make_initiation(s, init, rnd, index, ts);
+	memset(e_priv, (int)index + 100, 32);
+	for (int i = 0; i < 4; i++) r[8 + i] = (uint8_t)(index >> (8 * i));
+	x25519_base(r + 12, e_priv);
+
+	t_kdf(ck, 1, s->ck, r + 12, 32);
+	t_hash(h, s->h, 32, r + 12, 32);
+	x25519(dh, e_priv, init + 8);		/* ee */
+	t_kdf(ck, 1, ck, dh, 32);
+	x25519(dh, e_priv, s->pub);		/* se */
+	t_kdf(ck, 1, ck, dh, 32);
+	t_kdf(k, 3, ck, s->psk, 32);
+	memcpy(ck, k, 32);
+	t_hash(h, h, 32, k + 32, 32);
+	aead_seal(r + 44, k + 64, nonce, h, 32, zero, 0);
+	t_hash(mac_key, "mac1----", 8, s->pub, 32);
+	wg_blake2s_keyed(r + 60, 16, mac_key, 32, r, 60);
+	if (wg_consume_response(s, r, sizeof r)) return -1;
+	t_kdf(keys, 2, ck, zero, 0);
+	memcpy(send_key, keys + 32, 32);
+	return 0;
+}
+
+/* a keepalive-sized datagram of the responder; 1 if the initiator takes it */
+static int t_recv(wg_state *s, uint32_t index, const uint8_t key[32], uint64_t counter)
+{
+	static wg_state peer;
+	uint8_t pkt[16] = { 0x45 }, msg[64], out[64];
+
+	memset(&peer, 0, sizeof peer);
+	peer.peer_index = index;
+	memcpy(peer.send_key, key, 32);
+	peer.send_counter = counter;
+	size_t n = wg_encrypt(&peer, pkt, sizeof pkt, msg);
+	return wg_decrypt(s, msg, n, out) == sizeof pkt;
+}
+
+#define CHECK(c) do { if (!(c)) { printf("FAIL: line %d: %s\n", __LINE__, #c); return 1; } } while (0)
+
+static int rekey_test(void)
+{
+	static wg_state s;
+	uint8_t priv[32], peer_priv[32], peer[32], k1[32], k2[32], k3[32], zero[32] = { 0 };
+
+	memset(priv, 1, 32);
+	memset(peer_priv, 2, 32);
+	x25519_base(peer, peer_priv);
+	wg_init(&s, priv, peer, 0);
+
+	CHECK(!t_session(&s, 1, k1));
+	s.born = 1000;
+	CHECK(t_recv(&s, 1, k1, 0) && t_recv(&s, 1, k1, 5));
+
+	CHECK(!t_session(&s, 2, k2));
+	s.born = 1120;
+	wg_expire(&s, 1121, 180);
+	CHECK(t_recv(&s, 2, k2, 0));
+	CHECK(t_recv(&s, 1, k1, 3));		/* sent before the rekey, late */
+	CHECK(!t_recv(&s, 1, k1, 3));		/* replays of both sessions */
+	CHECK(!t_recv(&s, 1, k1, 5));
+	CHECK(!t_recv(&s, 2, k2, 0));
+	CHECK(t_recv(&s, 2, k2, 3));		/* each session has its own window */
+	CHECK(!t_recv(&s, 1, k2, 7));		/* index and key belong together */
+
+	wg_expire(&s, 1179, 180);
+	CHECK(t_recv(&s, 1, k1, 6));
+	wg_expire(&s, 1180, 180);
+	CHECK(!t_recv(&s, 1, k1, 7));
+	CHECK(!s.have_prev && !memcmp(s.prev_key, zero, 32));
+	CHECK(t_recv(&s, 2, k2, 4));
+
+	/* only one previous session is kept */
+	CHECK(!t_session(&s, 3, k3));
+	s.born = 1240;
+	CHECK(t_recv(&s, 2, k2, 6) && t_recv(&s, 3, k3, 0) && !t_recv(&s, 1, k1, 8));
+
+	wg_init(&s, priv, peer, 0);
+	CHECK(!s.have_prev && !memcmp(s.prev_key, zero, 32) && !t_recv(&s, 2, k2, 9));
+	puts("PASS: previous receive key at rekey (replay window, expiry, wipe)");
+	return 0;
+}
+
 static int selftest(void)
 {
 	/* BLAKE2s keyed KAT (blake2s-kat.txt): key 00..1f, empty input */
@@ -72,7 +196,7 @@ static int selftest(void)
 	wg_tai64n(t, 0, 1);
 	if (t[0] != 0x40 || t[7] != 0x0a || t[11] != 1) { puts("FAIL: TAI64N"); return 1; }
 	puts("PASS: keyed BLAKE2s KAT and TAI64N");
-	return 0;
+	return rekey_test();
 }
 
 int main(int argc, char **argv)

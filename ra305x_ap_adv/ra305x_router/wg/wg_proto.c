@@ -179,6 +179,14 @@ int wg_consume_response(wg_state *s, const uint8_t *m, size_t len)
 
 	/* initiator: (send, recv) = KDF2(C, empty) */
 	kdf(send_key, recv_key, 0, ck, 0, 0);
+	if (s->have_session) {
+		s->have_prev = 1;
+		s->prev_index = s->sess_index;
+		memcpy(s->prev_key, s->recv_key, 32);
+		s->prev_max = s->recv_max;
+		memcpy(s->prev_replay, s->replay, sizeof s->replay);
+		s->prev_born = s->born;
+	}
 	memcpy(s->send_key, send_key, 32);
 	memcpy(s->recv_key, recv_key, 32);
 	s->peer_index = get32le(m + 4);
@@ -209,37 +217,54 @@ size_t wg_encrypt(wg_state *s, const uint8_t *in, size_t len, uint8_t *out)
 }
 
 /* Sliding window of WG_REPLAY_BITS counters (RFC 6479 style, simplified) */
-static int replay_check(wg_state *s, uint64_t c)
+static int replay_check(uint64_t max, const uint32_t *replay, uint64_t c)
 {
-	if (c + WG_REPLAY_BITS <= s->recv_max) return -1;
-	if (c > s->recv_max) return 0;
-	return (s->replay[(c / 32) % (WG_REPLAY_BITS / 32)] >> (c % 32)) & 1 ? -1 : 0;
+	if (c + WG_REPLAY_BITS <= max) return -1;
+	if (c > max) return 0;
+	return (replay[(c / 32) % (WG_REPLAY_BITS / 32)] >> (c % 32)) & 1 ? -1 : 0;
 }
 
-static void replay_mark(wg_state *s, uint64_t c)
+static void replay_mark(uint64_t *max, uint32_t *replay, uint64_t c)
 {
-	if (c > s->recv_max) {
+	if (c > *max) {
 		uint64_t i;
-		uint64_t gap = c - s->recv_max;
-		if (gap >= WG_REPLAY_BITS) memset(s->replay, 0, sizeof s->replay);
-		else for (i = s->recv_max + 1; i < c; i++) s->replay[(i / 32) % (WG_REPLAY_BITS / 32)] &= ~(1u << (i % 32));
-		s->recv_max = c;
+		uint64_t gap = c - *max;
+		if (gap >= WG_REPLAY_BITS) memset(replay, 0, WG_REPLAY_BITS / 8);
+		else for (i = *max + 1; i < c; i++) replay[(i / 32) % (WG_REPLAY_BITS / 32)] &= ~(1u << (i % 32));
+		*max = c;
 	}
-	s->replay[(c / 32) % (WG_REPLAY_BITS / 32)] |= 1u << (c % 32);
+	replay[(c / 32) % (WG_REPLAY_BITS / 32)] |= 1u << (c % 32);
 }
 
 long wg_decrypt(wg_state *s, const uint8_t *m, size_t len, uint8_t *out)
 {
 	uint8_t n[12];
-	uint64_t c;
+	uint64_t c, *max;
+	uint32_t *replay;
+	const uint8_t *key;
 	if (!s->have_session || len < WG_DATA_HDR + WG_TAG || m[0] != 4) return -1;
-	if (get32le(m + 4) != s->sess_index) return -1;
+	if (get32le(m + 4) == s->sess_index) {
+		key = s->recv_key; max = &s->recv_max; replay = s->replay;
+	} else if (s->have_prev && get32le(m + 4) == s->prev_index) {
+		key = s->prev_key; max = &s->prev_max; replay = s->prev_replay;
+	} else
+		return -1;
 	c = get64le(m + 8);
-	if (replay_check(s, c)) return -1;
+	if (replay_check(*max, replay, c)) return -1;
 	nonce_ctr(n, c);
-	if (aead_open(out, s->recv_key, n, 0, 0, m + WG_DATA_HDR, len - WG_DATA_HDR)) return -1;
-	replay_mark(s, c);
+	if (aead_open(out, key, n, 0, 0, m + WG_DATA_HDR, len - WG_DATA_HDR)) return -1;
+	replay_mark(max, replay, c);
 	return (long)(len - WG_DATA_HDR - WG_TAG);
+}
+
+void wg_expire(wg_state *s, long now, long reject_after)
+{
+	if (!s->have_prev || now - s->prev_born < reject_after) return;
+	s->have_prev = 0;
+	s->prev_index = 0;
+	s->prev_max = 0;
+	wipe(s->prev_key, sizeof s->prev_key);
+	memset(s->prev_replay, 0, sizeof s->prev_replay);
 }
 
 int wg_msg_type(const uint8_t *m, size_t len)

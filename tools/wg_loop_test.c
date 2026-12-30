@@ -59,7 +59,7 @@ static int wd_minutes, wd_fired;
 static unsigned keepalive;
 static struct sockaddr_in peer_addr;
 static char peer_host[80] = "peer.example";
-static struct { int have_session; } wg;
+static struct { int have_session; long born; } wg;
 static struct { unsigned char rx_buf[64], rx_plain[64], tx_plain[64], tx_buf[64]; } iobuf, *io = &iobuf;
 static const char *wss_why = "";
 
@@ -102,7 +102,16 @@ static void send_initiation(void)
 	pending = 1;
 }
 static void send_raw(const unsigned char *b, size_t n) { (void)b; (void)n; }
-static int wg_msg_type(const unsigned char *b, size_t n) { (void)b; (void)n; return 2; }
+/* expiry of the previous receive key (wg_proto.c, tested by wg_host_test.c) */
+static int expiries;
+static long expired_at;
+static void wg_expire(void *w, long now, long reject_after)
+{
+	assert(w == &wg && locked && now == clock_s && reject_after == REJECT_AFTER);
+	expiries++; expired_at = now;
+}
+/* a datagram is looked at only after the expiry of the same turn */
+static int wg_msg_type(const unsigned char *b, size_t n) { (void)b; (void)n; assert(expired_at == clock_s); return 2; }
 /* the reply of a peer: a new session */
 static int wg_consume_response(void *w, const unsigned char *b, size_t n) { (void)b; (void)n; *(int *)w = 1; return 0; }
 static size_t wg_encrypt(void *w, const unsigned char *p, size_t n, unsigned char *o) { (void)w; (void)p; (void)o; return n; }
@@ -121,7 +130,7 @@ static void reset(int use_wss, int minutes)
 {
 	clock_s = 10000; clock_base_unix = 1; wss = use_wss; wd_minutes = minutes; wd_fired = 0; wd_ok = clock_s;
 	reboots = reason = detail = lookups = dns_fails = locked = usable = 0;
-	peer_ok = peer_tried = 0; init_time = -1; unanswered = -1; sess_time = -1; wg.have_session = 0; inits = 0; state = WG_HANDSHAKE;
+	peer_ok = peer_tried = 0; init_time = -1; unanswered = -1; sess_time = -1; wg.have_session = 0; wg.born = 0; expiries = 0; expired_at = 0; inits = 0; state = WG_HANDSHAKE;
 	peer_addr.sin_addr.s_addr = inet_addr("198.51.100.1");
 	memcpy(dns_ip, &peer_addr.sin_addr, 4);
 	ws = use_wss ? &ws_buf : 0; wss_fd = -1; wss_fails = 0; wss_up = 0;
@@ -329,6 +338,16 @@ int main(void)
 	wg.have_session = usable = 1; sess_time = clock_s + 1000; unanswered = clock_s - 200;
 	run_until(10000 + 100);
 	assert(!inits);
+
+	/* the previous key expires also with nothing received: once every turn */
+	reset(0, 0);
+	run_until(10000 + 100);
+	assert(expiries == 100);
+	/* the new session carries the time it was made, for that expiry */
+	reset(0, 0);
+	uplink = 1;
+	run_until(10000 + 10);
+	assert(wg.have_session && sess_time >= 10000 && wg.born == sess_time);
 
 	transports();
 	reconnections();
