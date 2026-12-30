@@ -61,6 +61,7 @@ extern void CFG_save_before_reboot(void);
 extern void CFG_save_reboot_cancel(void);
 extern int ramboot_flash_busy(void);
 extern int ramboot_fw_incomplete(void);
+extern int ramboot_cal_incomplete(void);
 extern void health_event(const char *fmt, ...);
 extern void sched_reboot_refused(void);
 extern int ifr_link_check(char * ifn);
@@ -165,10 +166,15 @@ static int mon_reboot_allowed(void)
 		}
 	}
 	if (ramboot_fw_incomplete()) {
-		diag_printf("Restart refused: the firmware install did not complete; install the firmware again\n");
+		int cal = ramboot_cal_incomplete();
+		diag_printf(cal ? "Restart refused: the calibration restore did not complete; run ramboot cal-restore again\n" :
+			"Restart refused: the firmware install did not complete; install the firmware again\n");
 		/* a scheduled restart (init/sched.c) may be sent again at its next due time */
 		sched_reboot_refused();
-		health_event("Restart refused: firmware install incomplete");
+		if (cal)
+			health_event("Restart refused: calibration restore incomplete");
+		else
+			health_event("Restart refused: firmware install incomplete");
 		return 0;
 	}
 	return 1;

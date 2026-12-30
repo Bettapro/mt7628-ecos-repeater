@@ -75,6 +75,10 @@ python _misc/tools/verify_backup.py <backup dir>/DEVICE2/flash_full.bin
 
 It must end with `BACKUP VALID`. Keep the file together with `flash_full.bin.verified`, written by the dump next to it (without it the calibration cannot be verified), and note the MAC address the script prints.
 
+On a unit that already runs this firmware, the Wi-Fi calibration alone can be copied without opening it: enable Telnet, start `python _misc/tools/devproxy.py <device-ip>` and, in another terminal, run `python _misc/tools/dump.py <backup dir>/DEVICE2/calibration.bin 40000 50000 --proxy 8765` (about 2 minutes; the output overwrites the older lines of the console log).
+
+Check it with `python _misc/tools/verify_backup.py <backup dir>/DEVICE2/calibration.bin`: it must end with `CALIBRATION BACKUP VALID`. Keep the `.verified` file with it.
+
 ## 4. Prepare the PC network
 
 1. On the Ethernet adapter connected to the repeater, set the fixed IP **192.168.11.100**, netmask **255.255.255.0**, no gateway.
@@ -175,6 +179,32 @@ To get the original settings back as well, the configuration sector (0x30000–0
 
 If the new firmware in flash does not start, U-Boot is still intact: repeat step 5 and then use the command above.
 Last resort: an SPI programmer (CH341A with a SOIC8 clip) and the `flash_full.bin` file **of the same device**.
+
+## Restoring the Wi-Fi calibration
+
+Only if the calibration in flash is damaged, and only with the authorization of the device's owner: this writes the sector 0x40000-0x50000. The copy (`calibration.bin`, 65536 bytes, step 3) is valid **only for the unit it was read from**. The unit must run this firmware.
+
+1. On the PC, serve the folder that holds the copy (network as in step 4):
+
+```bash
+python _misc/tools/tftpd.py <backup dir>/DEVICE2 0.0.0.0
+```
+
+2. Check the file; nothing is written:
+
+```bash
+python _misc/tools/sercmd.py "ramboot cal-check 192.168.11.100 calibration.bin" 30
+```
+
+3. Restore it:
+
+```bash
+python _misc/tools/sercmd.py "ramboot cal-restore 192.168.11.100 calibration.bin CONFIRM-CALIBRATION" 60
+```
+
+If the MAC addresses in flash are damaged or differ from the file, both commands ask for the Wi-Fi MAC of the unit as a last argument (`aa:bb:cc:dd:ee:ff`): take it from the device label or your notes, not from the file.
+
+4. **Do not power off** until the console says `calibration in flash verified`, then restart the device. If it says `the calibration in flash is unchanged`, the write failed but the sector is as before. If it says `CALIBRATION INCOMPLETE`, do not restart or power off: run `cal-restore` again. If it says that the firmware install is incomplete, install the firmware before restarting.
 
 ## References
 

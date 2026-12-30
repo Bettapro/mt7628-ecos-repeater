@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <errno.h>
 #include <restart_reason.h>
+#include <cal_policy.h>
 
 #define RB_MAX_PAYLOAD (1024U * 1024U)
 #define RB_LOAD 0x80500000U
@@ -56,6 +57,14 @@ static int rb_reboot_after;
 static char rb_file[128];
 static int rb_boot;
 static int rb_install, rb_install_check;
+/* Calibration restore (ramboot_cal.h): requested operation, MAC typed by the user, and after a
+ * failed write the good copy still in RAM */
+#define RB_CAL_CHECK 1
+#define RB_CAL_RESTORE 2
+static int rb_cal, rb_cal_has_mac;
+static unsigned char rb_cal_mac[6];
+static unsigned char *rb_cal_keep;
+static volatile int rb_cal_incomplete, rb_cal_fw_before;
 
 static unsigned int rb_be32(const unsigned char *p)
 {
@@ -158,8 +167,12 @@ static int rb_fetch(unsigned char **result, unsigned int *result_size)
         if (!connected) { peer = from; connected = 1; }
         retries = 0;
         if (block == 1) {
-            if (n < 68) { rb_error = "truncated image header"; goto fail; }
-            if (rb_header(packet + 4, &expected) < 0) goto fail;
+            if (rb_cal) {
+                expected = CAL_SIZE;
+            } else {
+                if (n < 68) { rb_error = "truncated image header"; goto fail; }
+                if (rb_header(packet + 4, &expected) < 0) goto fail;
+            }
             image = malloc(expected);
             if (!image) { rb_error = "not enough contiguous RAM"; goto fail; }
             diag_printf("ramboot: receiving %u bytes\n", expected);
@@ -175,8 +188,9 @@ static int rb_fetch(unsigned char **result, unsigned int *result_size)
         sendto(fd, last, last_size, 0, (struct sockaddr *)&peer, sizeof(peer));
         block++;
         if (n < 516) {
-            if (used != expected) { rb_error = "truncated image"; goto fail; }
+            if (used != expected) { rb_error = rb_cal ? "file is not 65536 bytes" : "truncated image"; goto fail; }
             close(fd);
+            if (rb_cal) { *result = image; *result_size = used; return 0; }
             if (rb_crc32(image + 64, used - 64) != rb_be32(image + 24)) {
                 rb_error = "payload CRC mismatch";
                 free(image); return -1;
@@ -398,6 +412,8 @@ static int rb_flash_info(void)
     return 0;
 }
 
+#include "ramboot_cal.h"
+
 static int rb_flash_read_config(const char *start,const char *count)
 {
     unsigned char buf[256];
@@ -423,14 +439,21 @@ static void rb_worker(cyg_addrword_t unused)
         from_buffer = rb_buf != NULL;
         if (from_buffer) { image = rb_buf; size = rb_buf_size; rb_buf = NULL; }
         rb_state = from_buffer ? "checking" : "downloading";
-        if (!from_buffer && rb_fetch(&image, &size) < 0) {
+        if (!from_buffer && rb_cal) {
+            if (rb_fetch(&image, &size) < 0) image = NULL;
+            rb_cal_job(image, size);
+        } else if (!from_buffer && rb_fetch(&image, &size) < 0) {
             rb_state = "failed";
             diag_printf("ramboot: refused: %s\n", rb_error);
         } else {
             rb_state = "checked";
             diag_printf("ramboot: image validated (%u bytes), mode=%s\n", size,
                         rb_boot ? "boot" : "check only");
-            if (rb_install || rb_install_check) {
+            if (rb_cal_incomplete && (rb_boot || rb_install)) {
+                /* either one restarts the device and loses the copy kept in RAM */
+                rb_state = "failed"; rb_error = "calibration restore incomplete";
+                diag_printf("ramboot: refused: %s; run ramboot cal-restore again\n", rb_error);
+            } else if (rb_install || rb_install_check) {
                 int bad;
                 rb_flashing = rb_install;
                 bad = rb_flash_geometry(size,0) || (rb_install && rb_flash_install(image,size));
@@ -521,6 +544,7 @@ int ramboot_web(unsigned char *image, unsigned int size, int mode,
     if (rb_start_worker()) {
         *err = rb_error; rb_state = "failed"; rb_busy = 0; if (release) release(owner); return -1;
     }
+    rb_cal = 0;
     rb_buf = image; rb_buf_size = size; rb_buf_owner = owner; rb_buf_release = release;
     rb_boot = mode == 1;
     rb_install = mode == 2;
@@ -537,9 +561,45 @@ const char *ramboot_web_error(void) { return rb_error; }
 int ramboot_web_busy(void) { return rb_busy; }
 int ramboot_flash_busy(void) { return rb_flashing; }
 int ramboot_fw_incomplete(void) { return rb_fw_incomplete; }
+/* 1: the refusals of ramboot_fw_incomplete() are due to a calibration restore, repeat that */
+int ramboot_cal_incomplete(void) { return rb_cal_incomplete; }
+
+/* ramboot cal-check <ip> <file> [MAC] | cal-restore <ip> <file> CONFIRM-CALIBRATION [MAC] */
+static int rb_cal_cmd(int argc, char **argv)
+{
+    int restore = !strcmp(argv[0],"cal-restore");
+    int fixed = restore ? 4 : 3;
+    unsigned char mac[6];
+    if ((argc != fixed && argc != fixed+1) || (restore && strcmp(argv[3],"CONFIRM-CALIBRATION"))) {
+        diag_printf("ramboot cal-check <TFTP-IP> <file> [MAC]\n"
+                    "ramboot cal-restore <TFTP-IP> <file> CONFIRM-CALIBRATION [MAC]\n");
+        return -1;
+    }
+    if (argc > fixed && cal_parse_mac(argv[fixed],mac)) {
+        diag_printf("ramboot: invalid MAC (aa:bb:cc:dd:ee:ff)\n"); return -1;
+    }
+    if (!rb_claim()) { diag_printf("ramboot: busy\n"); return -1; }
+    if (strlen(argv[2]) == 0 || strlen(argv[2]) >= sizeof(rb_file)) { rb_busy = 0; return -1; }
+    if (rb_start_worker()) { diag_printf("ramboot: %s\n", rb_error); rb_busy = 0; return -1; }
+    rb_server.s_addr = inet_addr(argv[1]);
+    if (rb_server.s_addr == INADDR_NONE || rb_server.s_addr == 0) {
+        diag_printf("ramboot: invalid TFTP IPv4 address\n"); rb_busy = 0; return -1;
+    }
+    strcpy(rb_file, argv[2]);
+    rb_boot = rb_install = rb_install_check = 0;
+    rb_cal = restore ? RB_CAL_RESTORE : RB_CAL_CHECK;
+    rb_cal_has_mac = argc > fixed;
+    if (rb_cal_has_mac) memcpy(rb_cal_mac, mac, sizeof(rb_cal_mac));
+    rb_received = 0; rb_error = "none"; rb_state = "queued";
+    cyg_semaphore_post(&rb_sem);
+    diag_printf("ramboot: queued %s from %s (%s)\n", rb_file, argv[1], argv[0]);
+    return 0;
+}
 
 int cmd_ramboot(int argc, char **argv)
 {
+    if (argc >= 1 && (!strcmp(argv[0],"cal-check") || !strcmp(argv[0],"cal-restore")))
+        return rb_cal_cmd(argc,argv);
     if (argc == 1 && !strcmp(argv[0],"flash-info")) return rb_flash_info();
     if (argc == 3 && !strcmp(argv[0],"flash-read")) return rb_flash_read_config(argv[1],argv[2]);
     if (argc == 1 && !strcmp(argv[0], "status")) {
@@ -556,7 +616,8 @@ int cmd_ramboot(int argc, char **argv)
             return -1;
         }
         if (rb_fw_incomplete) {
-            diag_printf("ramboot: watchdog-test refused: the firmware install did not complete; install the firmware again\n");
+            diag_printf(rb_cal_incomplete ? "ramboot: watchdog-test refused: the calibration restore did not complete; run ramboot cal-restore again\n" :
+                "ramboot: watchdog-test refused: the firmware install did not complete; install the firmware again\n");
             return -1;
         }
         Watchdog_network_test();
@@ -583,7 +644,9 @@ int cmd_ramboot(int argc, char **argv)
         diag_printf("ramboot status | dma-check | watchdog-test | flash-info\n"
                     "ramboot check|boot|install-check <TFTP-IP> <uImage-file>\n"
                     "ramboot install <TFTP-IP> <uImage-file> CONFIRM-FLASH\n"
-                    "ramboot flash-read <config-sector-offset> <1..256-bytes>\n");
+                    "ramboot flash-read <config-sector-offset> <1..256-bytes>\n"
+                    "ramboot cal-check <TFTP-IP> <calibration-file> [MAC]\n"
+                    "ramboot cal-restore <TFTP-IP> <calibration-file> CONFIRM-CALIBRATION [MAC]\n");
         return -1;
     }
     if (!rb_claim()) { diag_printf("ramboot: busy\n"); return -1; }
@@ -594,6 +657,7 @@ int cmd_ramboot(int argc, char **argv)
         diag_printf("ramboot: invalid TFTP IPv4 address\n"); rb_busy = 0; return -1;
     }
     strcpy(rb_file, argv[2]);
+    rb_cal = 0;
     rb_boot = !strcmp(argv[0], "boot");
     rb_install=!strcmp(argv[0],"install");
     rb_install_check=!strcmp(argv[0],"install-check");

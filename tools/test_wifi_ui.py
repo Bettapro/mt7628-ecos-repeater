@@ -23,7 +23,7 @@ import urllib.parse
 
 # one group per host test: its gcc build and run, or its Node script (wifi_ui has both)
 GROUPS = (
-    'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'ramboot_busy', 'dhcp', 'wg', 'mdns',
+    'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'ramboot_busy', 'ramboot_cal', 'dhcp', 'wg', 'mdns',
     'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
     'cmd_boot', 'seed_renew', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'port_fwd_nat', 'static_rt', 'group', 'cfg_restore',
     'cfg_state', 'cfg_list', 'cfg_names', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'time_server', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
@@ -366,6 +366,25 @@ with tempfile.TemporaryDirectory(prefix='tomada-busy-tests-') as temp:
     cfile.write_text((repo / 'tools/ramboot_busy_test.c').read_text().replace('/* IMPLEMENTATION */', flash_source[busy_start:]))
     run('ramboot_busy', ['gcc', '-std=gnu99', '-w', str(cfile), '-o', str(binary)], check=True)
     run('ramboot_busy', [str(binary)], check=True)
+
+# Restore of the Wi-Fi calibration sector (ramboot cal-check / cal-restore) on a flash model.
+cal_policy = (repo / 'ra305x_ap_adv/ra305x_router/include/cal_policy.h').read_text().replace('#include <flash_policy.h>', '')
+cal_engine = (repo / 'ra305x_ap_adv/ra305x_router/cli/ramboot_cal.h').read_text()
+cal_fetch = flash_source[flash_source.index('static unsigned int rb_be32('):flash_source.index('/* Called with interrupts disabled')]
+cal_cmd = flash_source[flash_source.index('/* ramboot cal-check <ip>'):flash_source.index('int cmd_ramboot(')]
+cal_flash = fragment
+cal_worker = flash_source[flash_source.index('static void rb_worker('):flash_source.index('/* Takes the loader for one request')]
+cal_getter = re.search(r'int ramboot_cal_incomplete\(void\) \{[^\n]*\n', flash_source).group(0)
+with tempfile.TemporaryDirectory(prefix='tomada-cal-tests-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/ramboot_cal_test.c').read_text().replace('/* IMPLEMENTATION */', policy + cal_policy + cal_fetch + cal_flash + cal_engine + cal_worker + cal_getter + cal_cmd))
+    run('ramboot_cal', ['gcc', '-std=gnu99', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('ramboot_cal', [str(binary)], check=True)
+# every refusal names the remedy of the case that is active
+for name in ('init/mon_task.c', 'cli/cmd_dbg.c', 'cli/cmd_cfg.c', 'drivers/swrst.c', 'init/btn_func.c', 'init/sched.c', 'watchdog/watchdog_main.c'):
+    text = (repo / 'ra305x_ap_adv/ra305x_router' / name).read_bytes().decode('latin1')
+    assert 'ramboot_cal_incomplete()' in text and 'ramboot cal-restore again' in text, name + ': refusal during an incomplete calibration restore'
 
 # Reproduce the cold-boot regression with a legacy static-IP profile.
 lan_source = (repo / 'ra305x_ap_adv/ra305x_router/init/lan_start.c').read_bytes().decode('latin1')
@@ -2024,7 +2043,7 @@ final_reboot = mon_src[mon_src.index('if (cmd & MON_CMD_REBOOT)\n'):]
 final_reboot = final_reboot[:final_reboot.index('sys_reboot();')]
 assert final_reboot.index('mon_reboot_allowed()') < final_reboot.index('continue;') < final_reboot.index('CFG_save_before_reboot();') < final_reboot.index('0xb0000034'), 'checked again before the reset'
 api_src = source_of('websrc/cgi/cgi_v2/cgi_api.c')
-assert 'WEB_printf(req, ",\\"incomplete\\":%d}}", ramboot_fw_incomplete());' in api_src and 'extern int ramboot_fw_incomplete(void);' in api_src, 'wifi_state firmware.incomplete'
+assert 'WEB_printf(req, ",\\"incomplete\\":%d,\\"cal_incomplete\\":%d}}", ramboot_fw_incomplete(), ramboot_cal_incomplete());' in api_src and 'extern int ramboot_fw_incomplete(void);' in api_src, 'wifi_state firmware.incomplete'
 assert 'state.firmware && state.firmware.incomplete' in js_all and 'The firmware install did not complete' in js_all and "'bad')" in js_all[js_all.index('state.firmware.incomplete'):][:420], 'red message on the status page'
 llms_src = source_of('websrc/web/llms.txt')
 assert 'incomplete (1 when an installation started erasing' in llms_src and 'firmware.incomplete stays 1' in llms_src
@@ -3994,6 +4013,12 @@ with tempfile.TemporaryDirectory() as temp:
     cfile.write_text(harness, encoding='latin1')
     run('seed_save', ['gcc', '-std=gnu99', '-Wall', str(cfile), '-o', str(binary)], check=True)
     run('seed_save', [str(binary)], check=True)
+
+# Factory radio test (ATE/QA) left out of the build: one switch for the daemon and the driver
+assert '\n# CONFIG_ATE_DAEMON is not set\n' in (router / '.config').read_text(encoding='latin-1')
+ate_mk = (repo / 'ra305x_drivers/Jedi_7628/embedded/os/ecos/config.mk').read_text(encoding='latin-1')
+assert "ifeq ($(shell grep -s '^CONFIG_ATE_DAEMON=y' $(TOPDIR)/.config),CONFIG_ATE_DAEMON=y)\nHAS_ATE=y\nelse\nHAS_ATE=n\nendif\n" in ate_mk
+assert re.findall(r'^HAS_(?:ATE|QA_SUPPORT)=.*$', ate_mk, re.M) == ['HAS_ATE=y', 'HAS_ATE=n', 'HAS_QA_SUPPORT=$(HAS_ATE)']
 
 # 802.1X/RADIUS left out of the build: one switch, sources kept, Enterprise modes never open
 assert '\n# CONFIG_80211X_DAEMON is not set\n' in (router / '.config').read_text(encoding='latin-1')

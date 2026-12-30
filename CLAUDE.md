@@ -31,7 +31,7 @@ They take precedence over the general AZ guidelines.
 ### Device safety
 There is only one device, and a flash error can make it unusable.
 - **Never write the flash** (`ramboot install`, direct writes) without explicit authorization from the owner.
-- **Wi-Fi calibration (0x40000) and bootloader (0x00000):** must never be touched.
+- **Wi-Fi calibration (0x40000) and bootloader (0x00000):** must never be touched. Only exception: `ramboot cal-restore`, for the calibration alone, with explicit authorization from the owner.
 - **New firmware of doubtful reliability:** first "Test in RAM" (from the page) or `_misc/tools/ramtest2.py` via U-Boot.
 - **Devices:** production units A and B; the test unit (also `192.168.11.1`, where Telnet is disabled; serial on COM5), all in repeater mode (the test unit with MAT "one MAC per client"). Tests are done on the test unit. The real addresses of the three devices are in `CLAUDE.local.md` (ignored by git).
 - **Test in RAM via HTTP:**

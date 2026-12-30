@@ -192,8 +192,10 @@ show_usage:
     if (!strcmp(argv[0],"init"))    //reset to default
     {
         extern int ramboot_fw_incomplete(void);
+        extern int ramboot_cal_incomplete(void);
         if (ramboot_fw_incomplete())
-            printf("refused: the firmware install did not complete; install the firmware again\n");
+            printf(ramboot_cal_incomplete() ? "refused: the calibration restore did not complete; run ramboot cal-restore again\n" :
+                "refused: the firmware install did not complete; install the firmware again\n");
         else
             CFG_reset_default();
     }

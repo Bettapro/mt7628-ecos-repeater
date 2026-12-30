@@ -176,9 +176,11 @@ void swrst_chk(void)
 				diag_printf("SW RESET -> reboot!\n");
 			} else {
 				extern int ramboot_fw_incomplete(void);
+				extern int ramboot_cal_incomplete(void);
 				if (ramboot_fw_incomplete()) {
 					/* the restart would be refused: keep the settings */
-					diag_printf("SW RESET: factory defaults refused, the firmware install did not complete; settings kept\n");
+					diag_printf(ramboot_cal_incomplete() ? "SW RESET: factory defaults refused, the calibration restore did not complete (run ramboot cal-restore again); settings kept\n" :
+						"SW RESET: factory defaults refused, the firmware install did not complete; settings kept\n");
 					pressed_time = 0;
 					return;
 				}

@@ -44,6 +44,7 @@ static const char *const wd_names[WD_NUM] = { "httpd", "mon", "sched", "Network 
 static int wd_tripped;
 static int wd_refused;
 extern int ramboot_fw_incomplete(void);
+extern int ramboot_cal_incomplete(void);
 
 void wd_alive(int id)
 {
@@ -81,7 +82,8 @@ static int wd_check(void)
 		 * hardware watchdog, log once and check again */
 		if (!wd_refused) {
 			wd_refused = 1;
-			diag_printf("watchdog: thread not responding (%s): restart refused, the firmware install did not complete\n", who);
+			diag_printf(ramboot_cal_incomplete() ? "watchdog: thread not responding (%s): restart refused, the calibration restore did not complete (run ramboot cal-restore again)\n" :
+				"watchdog: thread not responding (%s): restart refused, the firmware install did not complete\n", who);
 		}
 		return 0;
 	}

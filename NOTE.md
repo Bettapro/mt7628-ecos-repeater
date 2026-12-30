@@ -122,7 +122,11 @@ Available U-Boot commands: no `cp.b`; `cp` accepts only the basic form. Default 
 ramboot status | dma-check | watchdog-test | flash-info
 ramboot check|boot|install-check <TFTP-IP> <uImage-file>
 ramboot install <TFTP-IP> <uImage-file> CONFIRM-FLASH
+ramboot cal-check <TFTP-IP> <calibration-file> [MAC]
+ramboot cal-restore <TFTP-IP> <calibration-file> CONFIRM-CALIBRATION [MAC]
 ```
+
+`cal-restore` is the only exception to the rule that the Wi-Fi calibration is never written, and needs the owner's authorization (procedure in [HOW_TO_INSTALL.md](HOW_TO_INSTALL.md)). `cal-check` runs the same checks without writing.
 
 ## Firmware update from the PC (curl), also when the page does not open
 
@@ -149,7 +153,7 @@ Short summary of the causes that cost the most time; the full account is in the 
 - **Unaligned access (3.5.15, 3.5.16).** The MIPS 24KEc refuses unaligned loads and stores with an exception, and the device restarts. A one-byte field added to `pinger_t` in 3.5.4 moved the packet buffer `outpack` to an odd offset, so building a ping or traceroute request restarted the device (found only in 3.5.16, after the first fix in 3.5.15 was not enough). Fields added to structures that contain packet buffers must keep the buffer aligned; `lib/ping.c` has a compile-time check.
 - **DMA alignment and `TxCoherent` (3.5.12).** The DMA descriptor areas of the vendor driver (`DescMBuf`, `FirstTx_SIZE`) were not aligned to the 32-byte cache lines and shared a line with ordinary variables; the write-back of that line overwrote the first descriptor of the AC_BE ring and the Wi-Fi hung under load (`>>>TxCoherent<<<` flooding the console). DMA areas must be aligned to 32 bytes.
 - **Cause of the "memory corruption" (3.3.5).** Not a memory corruption: `rt_convert_sglist_to_mbuf()` (`os/ecos/rbus_main_end.c`) copied the Ethernet/IP/TCP headers in front of the data inside a cluster that TCP shares with the socket send buffer, so the data of a retransmission or a later send was damaged. It affected only what the device sends over TCP on Wi-Fi (pages, downloaded log and settings, telnet). The shortcut is now used only when the cluster is not shared.
-- **Flash safety (3.6.10).** The bootloader (0x00000) and the Wi-Fi calibration (0x40000) must never be touched. The console commands `os spi wr` and `os spi er`, which wrote any address, are refused; firmware goes through `ramboot install` and settings through the configuration. A restart waits for a firmware install in progress and for the pending configuration save. New or doubtful firmware is tried first with "Test in RAM" (or `tools/ramtest2.py` via U-Boot): a restart returns to the firmware in flash.
+- **Flash safety (3.6.10).** The bootloader (0x00000) and the Wi-Fi calibration (0x40000) must never be touched (only exception for the calibration: `ramboot cal-restore`, with the owner's authorization). The console commands `os spi wr` and `os spi er`, which wrote any address, are refused; firmware goes through `ramboot install` and settings through the configuration. A restart waits for a firmware install in progress and for the pending configuration save. New or doubtful firmware is tried first with "Test in RAM" (or `tools/ramtest2.py` via U-Boot): a restart returns to the firmware in flash.
 
 ## Accepted limits
 

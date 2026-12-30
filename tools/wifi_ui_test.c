@@ -202,6 +202,7 @@ const char *ramboot_web_state(void) { return "idle"; }
 const char *ramboot_web_error(void) { return "none"; }
 int ramboot_web_busy(void) { return 0; }
 int ramboot_fw_incomplete(void) { return 0; }
+int ramboot_cal_incomplete(void) { return 0; }
 /* logging options (init/logbuf.c, Wi-Fi driver level) */
 int logbuf_serial_quiet_get(void) { return 0; }
 int logbuf_serial_sleeping(void) { return 0; }
@@ -572,7 +573,7 @@ int main(void) {
  NETSETUP();strcpy(cfg[CFG_WLN_BssidNum],"2");strcpy(cfg[CFG_WLN_SSID2],"guest");strcpy(cfg[CFG_SYS_NET2_IP],"10.0.2.1/24");strcpy(cfg[CFG_SYS_NET2_INTERNET],"1");strcpy(cfg[CFG_LAN_DHCPD_EN],"1");strcpy(cfg[CFG_WLN_WPAPSK2],"secret-net-key");
  CGI_wifi_state(&post);assert(strstr(output,"\"mode\":\"router\""));assert(strstr(output,"\"lan\":{\"address\":\"10.0.1.1/24\",\"dhcp\":1}"));
  assert(strstr(output,"{\"id\":2,\"enabled\":1,\"ssid\":\"guest\",\"security\":\"open\",\"isolate\":0,\"hidden\":0,\"type\":\"nat\",\"address\":\"10.0.2.1/24\""));assert(strstr(output,"{\"id\":3,\"enabled\":0"));assert(strstr(output,"\"via\":\"wan\""));assert(!strstr(output,"secret-net-key"));
-  setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"firmware\":{\"busy\":0,\"state\":\"idle\",\"error\":\"none\",\"incomplete\":0}"));
+  setup("ap");CGI_wifi_state(&post);assert(strstr(output,"\"firmware\":{\"busy\":0,\"state\":\"idle\",\"error\":\"none\",\"incomplete\":0,\"cal_incomplete\":0}"));
  /* DHCP address range POOLn of a NAT network: absent keeps it, empty clears it, checked against the address sent with it */
 #define POOL_ERR "ERROR: POOL2 must be first-last inside the network"
 #define NET2(addr) do{NETSETUP();strcpy(cfg[CFG_SYS_NET2_POOL],"10.0.2.20-10.0.2.60");Q("COUNT","2");Q("SSID2","guest");Q("SECURITY2","open");Q("ADDRESS2",addr);}while(0)

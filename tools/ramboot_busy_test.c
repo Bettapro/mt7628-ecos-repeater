@@ -28,6 +28,13 @@ static void (*rb_buf_release)(void *);
 static int rb_reboot_after;
 static char rb_file[128];
 static int rb_boot, rb_install, rb_install_check;
+/* calibration commands: covered by tools/ramboot_cal_test.c */
+#define RB_CAL_CHECK 1
+#define RB_CAL_RESTORE 2
+static int rb_cal, rb_cal_has_mac;
+static unsigned char rb_cal_mac[6];
+static volatile int rb_cal_incomplete;
+static int cal_parse_mac(const char *s, unsigned char *mac) { (void)s; (void)mac; return -1; }
 
 static int locked, posted, released, no_memory, bad_header, bad_geometry;
 /* what another thread does while the current request is being prepared */

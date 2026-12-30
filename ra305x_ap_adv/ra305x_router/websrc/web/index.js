@@ -534,7 +534,8 @@ function renderStatus() {
   $('current-field').hidden = !state.admin_password_set;
   /* the last firmware install did not finish: the flash holds no complete firmware, so the
    * device refuses every restart (a power cycle would leave it without a firmware) */
-  if (state.firmware && state.firmware.incomplete) msg($('st-apply'), 'The firmware install did not complete. The device will not restart until the firmware is installed again (Firmware update). Do not power it off before that.', 'bad');
+  if (state.firmware && state.firmware.cal_incomplete) msg($('st-apply'), 'The Wi-Fi calibration restore did not complete. The device will not restart or install firmware until it does: run "ramboot cal-restore" again from Telnet or the serial console. Do not power it off before that.', 'bad');
+  else if (state.firmware && state.firmware.incomplete) msg($('st-apply'), 'The firmware install did not complete. The device will not restart until the firmware is installed again (Firmware update). Do not power it off before that.', 'bad');
   else if (state.busy) msg($('st-apply'), state.stage === 'waiting_group' ? 'Saved. Waiting for the group members before the Wi-Fi restarts…' : 'Applying settings…');
   else if (state.error) msg($('st-apply'), 'The last change failed (error ' + state.error + ').', 'bad');
   else msg($('st-apply'), netWarning(), 'bad');

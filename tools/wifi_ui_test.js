@@ -216,6 +216,14 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert(/cable is connected to the same network as the Wi-Fi uplink\. Unplug it or set the uplink to Ethernet\./.test(w.els['st-apply'].textContent) && w.els['st-apply'].className.includes('bad'));
     assert(/Network 1 \(Extender-A03E9C1D0E54\) uses the same addresses as the main router.*choose another address range/.test(w.els['st-apply'].textContent));
   }
+  /* refused restarts: each incomplete case names its own remedy */
+  {
+    const fw = c => Object.assign({}, fbase, {firmware: {busy: 0, state: 'failed', error: 'x', incomplete: 1, cal_incomplete: c}});
+    const c = await fixture(fw(1)), i = await fixture(fw(0));
+    assert(/calibration restore did not complete.*ramboot cal-restore/.test(c.els['st-apply'].textContent) && c.els['st-apply'].className.includes('bad'));
+    assert(!/installed again/.test(c.els['st-apply'].textContent));
+    assert(/firmware install did not complete.*installed again/.test(i.els['st-apply'].textContent) && !/cal-restore/.test(i.els['st-apply'].textContent));
+  }
   assert(!f.els['admin-open-warn'].hidden && /download the settings backup/.test(page) && /Wi-Fi, uplink and admin passwords/.test(page), 'no admin password: warning in Access about the backup');
   assert(f.els['st-telnet'].textContent.startsWith('Disabled'));
   assert.strictEqual(f.els['st-uptime'].textContent, '1 h 1 min');
@@ -450,7 +458,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(base); await f.els.backup.listeners.click();
   assert(!f.calls.some(c => c.url.startsWith('/config_backup.html')) && f.els['backup-msg'].textContent.includes('Set an admin password first'), 'backup without password');
   /* backup: saved only when the closing line "#END <n>" arrived whole */
-  for (const [text, saved] of [['#PROFILE\n#VER_2_1\nA=1\n#END 1\n', 1], ['#PROFILE\n#VER_2_1\nA=1\n', 0],
+  for (const [text, saved] of [['#PROFILE\n#VER_2_1\nA=1\n#END 1\n', 1], ['#PROFILE\n#VER_2_1\nA=1\n#END 1\n\n', 1], ['#PROFILE\n#VER_2_1\nA=1\n', 0],
     ['#PROFILE\n#VER_2_1\nA=1\n#END 1', 0], ['#PROFILE\n#VER_2_1\nA=1\n#EN', 0], ['ERROR: set an admin password before downloading the settings', -1]]) {
     const b = await fixture(Object.assign({}, base, {admin_password_set: 1})), blobs = [];
     b.ctx.fetch = async () => ({async text() { return text; }});

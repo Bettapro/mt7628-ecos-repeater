@@ -69,6 +69,7 @@ extern int watchdog_cmd(int argc,char** argv);
 extern void sys_reboot(void);
 extern int ramboot_flash_busy(void);
 extern int ramboot_fw_incomplete(void);
+extern int ramboot_cal_incomplete(void);
 static int sys_rst_cmd(int argc, char* argv[]);
 #ifdef SUPPORT_BREAKP_CMD
 static int sys_breakp( int argc, char* argv[]);
@@ -593,7 +594,8 @@ static int sys_rst_cmd(int argc, char* argv[])
         return 0;
     }
     if (ramboot_fw_incomplete()) {
-        diag_printf("rst refused: firmware install incomplete\n");
+        diag_printf(ramboot_cal_incomplete() ? "rst refused: calibration restore incomplete; run ramboot cal-restore again\n" :
+            "rst refused: firmware install incomplete\n");
         return 0;
     }
     restart_reason_set(RR_REQUESTED, 0);

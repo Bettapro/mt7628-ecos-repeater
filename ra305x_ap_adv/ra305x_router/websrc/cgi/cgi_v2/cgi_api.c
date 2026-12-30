@@ -238,6 +238,7 @@ extern const char *ramboot_web_state(void);
 extern const char *ramboot_web_error(void);
 extern int ramboot_web_busy(void);
 extern int ramboot_fw_incomplete(void);
+extern int ramboot_cal_incomplete(void);
 
 /* a group controller waiting for its members: a second change of what they need to reach it
  * would leave behind the ones that already restarted with the first */
@@ -718,7 +719,7 @@ void CGI_wifi_state(http_req *req)
     wifi_ui_json(req, ramboot_web_state());
     WEB_printf(req, ",\"error\":");
     wifi_ui_json(req, ramboot_web_error());
-    WEB_printf(req, ",\"incomplete\":%d}}", ramboot_fw_incomplete());
+    WEB_printf(req, ",\"incomplete\":%d,\"cal_incomplete\":%d}}", ramboot_fw_incomplete(), ramboot_cal_incomplete());
 }
 
 /* append s to out (size bytes), cut at the end of out */

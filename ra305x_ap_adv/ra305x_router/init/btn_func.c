@@ -195,6 +195,7 @@ extern int CFG_get_str(int id, char *val);
 extern void CFG_reset_default(void);
 extern int mon_snd_cmd(int cmd);
 extern int ramboot_fw_incomplete(void);
+extern int ramboot_cal_incomplete(void);
 extern int IS_SWRST_ON(void);
 extern void health_event(const char *fmt, ...);
 extern void sched_led_toggle(void);
@@ -375,8 +376,11 @@ static void btn_thread(cyg_addrword_t arg)
 			diag_printf("Factory default! Release the button to reset.\n");
 		else if (ev == BTN_EV_LONG) {
 			if (!btn_factory_reset(ramboot_fw_incomplete(), CFG_reset_default)) {
-				health_event("Reset button: factory defaults refused, firmware install incomplete");
-				diag_printf("button: factory defaults refused: the firmware install did not complete; settings kept, install the firmware again\n");
+				int cal = ramboot_cal_incomplete();
+				health_event(cal ? "Reset button: factory defaults refused, calibration restore incomplete" :
+					"Reset button: factory defaults refused, firmware install incomplete");
+				diag_printf(cal ? "button: factory defaults refused: the calibration restore did not complete; settings kept, run ramboot cal-restore again\n" :
+					"button: factory defaults refused: the firmware install did not complete; settings kept, install the firmware again\n");
 			} else {
 				health_event("Reset button: factory defaults");
 				diag_printf("button: reset button held 5 s -> factory defaults\n");

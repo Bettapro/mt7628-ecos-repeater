@@ -398,11 +398,13 @@ static void sched_thread(cyg_addrword_t arg)
 				at = (at + group_reboot_minutes()) % 1440;
 			if (sched_reboot_due(last_min, now, at)) {
 				extern int ramboot_fw_incomplete(void);
+				extern int ramboot_cal_incomplete(void);
 				if (ramboot_fw_incomplete()) {
 					/* the mon thread refuses a restart while the firmware install is incomplete
 					 * (init/mon_task.c): not marked as sent, so the next day tries again
 					 * (sched_due is true once per day, never twice in the same minute) */
-					diag_printf("sched: scheduled restart refused (firmware install incomplete)\n");
+					diag_printf(ramboot_cal_incomplete() ? "sched: scheduled restart refused (calibration restore incomplete; run ramboot cal-restore again)\n" :
+						"sched: scheduled restart refused (firmware install incomplete)\n");
 				} else {
 					diag_printf("sched: scheduled restart (%s local)\n", v);
 					/* once, until mon refuses it (an install may fail after this check) */
