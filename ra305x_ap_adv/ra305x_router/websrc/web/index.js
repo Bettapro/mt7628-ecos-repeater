@@ -34,7 +34,7 @@ glob.fetch = function (url, opt) {
     return r;
   });
 };
-$('session-reload').addEventListener('click', function () { location.reload(); });
+$('session-reload').addEventListener('click', function () { reloadPage(); });
 /* The page is static (cached by the browser, revalidated at every load); the settings come
  * from /wifi_state.html (stateInit). Until they arrive the forms hold defaults, not the
  * device's values: the settings tabs are inert and no form is sent. The forms of the tabs
@@ -572,10 +572,77 @@ function paneAttention() {
   Object.keys(need).forEach(function (id) { var d = pane(id); if (need[id] && d) d.open = true; });
 }
 
+/* The browser asks before a reload or a close when something would be lost: unsaved changes, or a
+ * save or an upload in progress. The fields edited by the user are noted until the save that sends
+ * them answers OK. The cards, lists and add forms of the modules tell by P.unsaved(). */
+var GRP_FIELDS = /^grp-(role|key|[ca]-.*|restart-when)$/;	/* both Save buttons of the group send them all */
+var UNSAVED = {
+  'radio-save': /^(channel|radio-(power|bw|mode|prot|gi))$/, 'addr-save': /^addr-(mode|ip|mask|gw|dns)$/, 'rescue-save': /^rescue-(addr|wait)$/,
+  'acl-save': /^acl-net\d+$/, 'dv-save': /^dv-(mac|name|ip|access|new-.*)$/, 'climits-save': /^cl-(down|up)$/,
+  'fwr-save': /^fwr-(name|proto|action|src|src-ip|src-port|dest|dest-ip|dest-port|from|to|day\d)$/, 'pf-save': /^pf-(name|proto|ext|ip|int|wg|net.*)$/,
+  'rt-save': /^rt-(dest|gw)$/, 'wg-form': /^wg-(enabled|address|peer|endpoint|port|keepalive|watchdog|dns|psk|psk-remove|wss|wss-(path|name|key))$/,
+  'grp-share-save': GRP_FIELDS, 'grp-form': GRP_FIELDS, 'reboot-save': /^reboot-(mode|time)$/, 'uplink-wd-save': /^uplink-wd$/,
+  'logging-save': /^(serial-quiet|drv-log)$/, 'log-save': /^log-server$/, 'admin-form': /^admin-(user|current|password|confirm)$/, 'token-form': /^token-name$/,
+  'telnet-save': /^telnet-mode$/, 'tz-save': /^(tz-offset|time-server)$/, 'mdns-save': /^device-name$/, 'region-save': /^region$/,
+  'led-save': /^led(-mode|-from|-to|-add|\d-(pin|level|func|remove))$/, 'btn-save': /^btn(-rst|-add|\d-(pin|level|short|long|remove))$/,
+  'startup-form': /^startup-script$/
+};
+var SAVE_FORM = {'wg-save': 'wg-form', 'grp-save': 'grp-form', 'token-create': 'token-form'};
+var edited = {}, editSeq = 0, saveKey = '', working = 0, leaving = false, unsavedHooks = [];
+function noteEdit(id) {
+  if (Object.keys(UNSAVED).some(function (k) { return UNSAVED[k].test(id); })) edited[id] = ++editSeq;
+}
+function dropEdits(key, upTo) {
+  if (UNSAVED.hasOwnProperty(key)) Object.keys(edited).forEach(function (id) { if (edited[id] <= upTo && UNSAVED[key].test(id)) delete edited[id]; });
+}
+/* called when a save starts; the function returned, when it succeeds: what was edited meanwhile stays */
+function saveStarted() {
+  var key = saveKey, upTo = editSeq;
+  return function () { dropEdits(key, upTo); };
+}
+/* p is a save or an upload in progress */
+function busyWith(p) {
+  function end() { working--; }
+  working++;
+  p.then(end, end);
+  return p;
+}
+function reloadPage() {
+  leaving = true;
+  if (typeof location.reload === 'function') location.reload();
+}
+/* true when the page can be left without asking: it is reloading itself, the restart it waits for
+ * has reached the device, or there is nothing to lose */
+function mayLeave() {
+  if (leaving || (restarting && restartTaken)) return true;
+  return !working && !Object.keys(edited).length && !unsavedHooks.some(function (fn) { return fn(); });
+}
+if (document.addEventListener) {
+  ['input', 'change'].forEach(function (type) {
+    document.addEventListener(type, function (e) { if (e.target && e.target.id) noteEdit(e.target.id); }, true);
+  });
+  /* which save the user pressed; the buttons of the confirmation dialog leave it as it is */
+  document.addEventListener('click', function (e) {
+    var b = e.target && ((e.target.closest && e.target.closest('button')) || e.target), id = (b && b.id) || '';
+    if (/^ask-/.test(id)) return;
+    var cancel = /^(dv|pf|rt|fwr)-cancel$/.exec(id);
+    if (cancel) dropEdits(cancel[1] + '-save', editSeq);
+    if (/^(led|btn)(-add|\d-remove)$/.test(id)) noteEdit(id);
+    else saveKey = SAVE_FORM[id] || id;
+  }, true);
+  document.addEventListener('submit', function (e) { if (e.target && UNSAVED.hasOwnProperty(e.target.id)) saveKey = e.target.id; }, true);
+}
+if (window.addEventListener) window.addEventListener('beforeunload', function (e) {
+  if (mayLeave()) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+
 function post(url, body, timeout) {
-  var guard = grpGuard(url, body);
-  if (!guard) return send(url, body, timeout);
-  return guard.then(function (ok) { return ok ? send(url, body, timeout) : 'ERROR: Not saved.'; });
+  var guard = grpGuard(url, body), saved = savesSettings(url, body) ? saveStarted() : null;
+  var p = !guard ? send(url, body, timeout) : guard.then(function (ok) { return ok ? send(url, body, timeout) : 'ERROR: Not saved.'; });
+  if (saved) p.then(function (text) { if (/^(OK|\{"ok":true)/.test(text)) saved(); }, function () {});
+  return saved ? busyWith(p) : p;
 }
 /* The revision of the settings the forms were filled from (settings_rev of the first
  * /wifi_state.html: a refresh never updates it). A save sends it and the device refuses it if
@@ -676,6 +743,7 @@ function fin(p, f) { return p.then(function (v) { f(); return v; }, function (e)
  * restarts, or the request times out), so after a network failure the uptime of
  * /device_state.html tells whether the device really restarted. */
 var restarting = false, restartOps = 0;	/* restarts being waited for: a save that ends must not clear the flag of another */
+var restartTaken = false;	/* the device answered OK, went away or is holding its restart back */
 function netError(err) { return err.name === 'TimeoutError' || err.name === 'TypeError' || err.name === 'AbortError'; }
 /* uptime in seconds; false if the device does not answer, Infinity if it gives none */
 function devUptime() {
@@ -697,6 +765,7 @@ function waitRestart(base, probing, moved, waiting) {
     if (!(i < 60 && Date.now() - t0 < 150000)) return Promise.resolve(down ? 'down' : 'unchanged');
     return delay(2000).then(devUptime).then(function (up) {
       var k = i++;
+      if (up === false || groupWait > 0) restartTaken = true;
       if (up === false) { down = true; if (moved) return 'down'; }
       else if (down || (base !== false && up < base)) return 'back';
       else if (groupWait > 0) {	/* not restarting yet: the limits count from the end of the wait */
@@ -714,6 +783,7 @@ function waitRestart(base, probing, moved, waiting) {
 function restartDone(out, sent, base, o) {
   var wait = Promise.resolve('down'), held = '';
   restarting = true; restartOps++;
+  if (sent) restartTaken = true;
   devPrev = null; clPrev = null;	/* the counters start again with the restart */
   if (!o.moved || !sent) {
     msg(out, o.text + ' Waiting for the device… keep this page open.');
@@ -724,7 +794,7 @@ function restartDone(out, sent, base, o) {
       return 'down';
     });
   }
-  return fin(wait, function () { restarting = --restartOps > 0; }).then(function (res) {
+  return fin(wait, function () { restarting = --restartOps > 0; if (!restarting) restartTaken = false; }).then(function (res) {
     if (res === 'unchanged' && !sent) {
       msg(out, 'Not confirmed: the device did not restart. ' + (o.bad || 'The change was probably not saved: reload this page and check.'), 'bad');
       return false;
@@ -733,7 +803,7 @@ function restartDone(out, sent, base, o) {
     if (o.moved) msg(out, o.text + held + ' ' + o.moved, 'good');
     else if (res === 'back') {
       msg(out, 'The device restarted. Reloading the page…', 'good');
-      if (typeof location.reload === 'function') location.reload();
+      reloadPage();
     } else if (res === 'down') msg(out, o.text + ' The device is not answering yet: reconnect to its network, then reload this page.', sent ? 'good' : '');
     else msg(out, o.text + ' The device has not gone offline yet: reload this page in about a minute.', 'good');
     return true;
@@ -741,21 +811,21 @@ function restartDone(out, sent, base, o) {
 }
 /* POST that restarts the device: btn is disabled until the end. url/body/ms as post(). */
 function saveRestart(out, btn, url, body, o) {
-  var base, sent = false, focused = document.activeElement === btn;
+  var base, sent = false, focused = document.activeElement === btn, saved = saveStarted();
   btn.disabled = true;
-  return fin(devUptime().then(function (b) {
+  return busyWith(fin(devUptime().then(function (b) {
     base = b;
     return postOK(url, body, o.ms || 5000).then(function () { sent = true; }, function (err) {
       if (!netError(err)) { msg(out, err.message || 'Could not save.', 'bad'); if (o.failed) o.failed(err.message); return 'stop'; }
     });
   }).then(function (stop) {
     if (stop === 'stop') return false;
-    return restartDone(out, sent, base, o);
+    return restartDone(out, sent, base, o).then(function (done) { if (done) saved(); return done; });
   }), function () {
     btn.disabled = false;
     /* disabling the button dropped the focus on the body */
     if (focused && (!document.activeElement || document.activeElement === document.body)) btn.focus();
-  });
+  }));
 }
 
 function copyText(text) {
@@ -1597,7 +1667,7 @@ function grpTab() {
     grpLoading = false;
     grp = glob.groupTab({$: $, msg: msg, badField: badField, unbad: unbad, post: post, getJSON: getJSON, delay: delay, asciiKey: asciiKey, copyText: copyText, pane: pane,
       ask: ask, asking: asking, parse: grpParse, nets: grpNets, describe: grpDescribe, banners: grpBanners, names: GRP_NAMES, cats: GRP_CATS,
-      saveRestart: saveRestart, state: function () { return state; }, visible: function () { return currentTab === 'group' && stateReady; }});
+      saveRestart: saveRestart, busyWith: busyWith, state: function () { return state; }, visible: function () { return currentTab === 'group' && stateReady; }});
     grp.tab();
   };
   s.onerror = failed;
@@ -1879,6 +1949,7 @@ var P = {
   badField: badField, unbad: unbad, replyField: replyField,
   post: post, postOK: postOK, refresh: refresh, renderStatus: renderStatus,
   restartDone: restartDone, reveal: reveal, saveRestart: saveRestart, securityName: securityName,
-  ssidOK: ssidOK
+  ssidOK: ssidOK,
+  busyWith: busyWith, unsaved: function (fn) { unsavedHooks.push(fn); }
 };
 }());

@@ -91,7 +91,7 @@ function upload(action, f, out) {
   function lock(on) { btns.forEach(function (id) { $(id).disabled = on; }); }
   lock(true);
   msg(out, 'Uploading ' + f.name + '…');
-  return fin(devUptime().then(function (b) {
+  return P.busyWith(fin(devUptime().then(function (b) {
     base = b;
     return postOK('/firmware_apply.html?ACTION=' + action, body, 60000).then(function () { sent = true; }, function (err) {
       /* Test and Install restart the device before it answers: a network failure is then
@@ -119,7 +119,7 @@ function upload(action, f, out) {
       if (failed) return;
       return restartDone(out, sent, base, {text: sent ? 'Installed. Restarting…' : 'Installing…', bad: 'The image did not reach the device: nothing was installed.'});
     });
-  }), function () { lock(false); });
+  }), function () { lock(false); }));
 }
 $('fw-check').addEventListener('click', function () { return firmware('check'); });
 $('fw-test').addEventListener('click', function () { return firmware('test'); });

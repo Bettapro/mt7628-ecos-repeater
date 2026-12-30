@@ -112,7 +112,7 @@ async function fixture(state, opts = {}) {
    * held until f.release(url); opts.modPatch: {url: fn}, rewrites the source of a module */
   const scriptSrc = Object.assign({'/group.js': groupCode, '/qr.js': qrCode}, modSrc), stateAt = [], held = {}, failLeft = Object.assign({}, opts.loadFail);
   let stateOk = 0;
-  const docL = {}, timers = [];
+  const docL = {}, winL = {}, timers = [];
   const navTabs = ['status', 'network', 'vpn', 'group', 'maintenance', 'system'].map(n => {
     const b = element('button'); b.setAttribute('data-tab', n); b.getAttribute = k => k in b.attrs ? b.attrs[k] : null; return b;
   });
@@ -129,7 +129,7 @@ async function fixture(state, opts = {}) {
   let current = Object.assign({}, state), stateFails = opts.stateFails || 0;
   const context = {TextEncoder, TextDecoder, URLSearchParams, Uint8Array, AbortSignal: opts.noTimeout ? {} : AbortSignal, AbortController, navigator: opts.navigator || {}, FormData: class { append(k, v) { this[k] = v; } }, console, Promise, Object, Math, Date, JSON,
     setTimeout(fn, ms) { if (opts.manualTimers && ms >= 400) { timers.push({fn, ms}); return timers.length; } fn(); }, clearTimeout(id) { if (timers[id - 1]) timers[id - 1].dead = true; }, setInterval(fn) { if (opts.intervals) opts.intervals.push(fn); }, clearInterval() {},
-    window: {confirm(q) { if (opts.confirms) opts.confirms.push(q); return opts.confirm !== false; }, prompt(q, d) { if (opts.prompts) opts.prompts.push([q, d]); return opts.promptReply === undefined ? null : opts.promptReply; }, getSelection: opts.getSelection},
+    window: {addEventListener(type, fn) { winL[type] = fn; }, confirm(q) { if (opts.confirms) opts.confirms.push(q); return opts.confirm !== false; }, prompt(q, d) { if (opts.prompts) opts.prompts.push([q, d]); return opts.promptReply === undefined ? null : opts.promptReply; }, getSelection: opts.getSelection},
     location: loc, history: {replaceState() {}},
     document: {hidden: false, body, addEventListener(type, fn) { (docL[type] = docL[type] || []).push(fn); }, execCommand(c) { copied.push(c); return opts.copyOk !== false; }, getElementById(id) { return els[id]; }, createElement(tag) { return element(tag); }, createTextNode(t) { return {textContent: t}; },
       querySelectorAll(sel) { return sel === 'details.pane' ? paneEls : sel === 'nav.tabs button' ? navTabs : []; }},
@@ -168,6 +168,8 @@ async function fixture(state, opts = {}) {
     /* the user clicks the title of a pane: click (before), then the browser toggles it */
     toggle(h) { const d = pane(h); d.summary.listeners.click(); d.open = !d.open; if (d.listeners.toggle) d.listeners.toggle(); },
     fireDoc(type, target) { (docL[type] || []).forEach(fn => fn({type, target})); },
+    /* a reload or close of the tab: true when the browser would ask before leaving */
+    warns() { let asked = false; if (winL.beforeunload) winL.beforeunload({preventDefault() { asked = true; }}); return asked; },
     /* the user clicks a tab button (the page shows the tab, and loads its module the first time) */
     async tab(name) { navTabs.find(b => b.attrs['data-tab'] === name).listeners.click(); await settle(); await settle(); },
     /* a submit event as the browser sends it: the capture listeners of the document first (the page's guard),
@@ -3589,11 +3591,14 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
               if (!log.includes(n)) log.push(n);
               Object.assign(nodes[n], {cmd: 'restart', cmd_state: 'taken', cmd_age: 100}, opts.after ? opts.after(n, g2) : {uptime: 30, age: 3});
             }
-            if (opts.read) opts.read(nodes, log);
+            if (opts.read) opts.read(nodes, log, g2);
           }
           return state([me(), nodes[2], nodes[3], nodes[4]]);
         },
-        '/device_state.html': () => ({uptime: up++ ? 10 : 90000})
+        '/device_state.html': () => {
+          if (g2 && opts.own && g2.posts().some(p => p.options.body.get('ACTION') === 'reboot')) opts.own(g2);
+          return {uptime: up++ ? 10 : 90000};
+        }
       };
       g2 = await show(json['/group_state.html'], {confirms: asked, confirm: opts.confirm, json});
       await g2.els['grp-restart-all'].listeners.click();
@@ -3662,6 +3667,25 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
       r = await restartAll({sleep: (n, log) => { if (slept || !log.length && n < 2) return 0; slept = true; return ms; }, after: () => ({uptime: 30, age: 3})});
       if (stops) assert(/this page was suspended for more than 3 minutes/.test(r.msg) && r.posts.length < 2 && !r.g.loc.reloads, r.msg);
       else assert.deepStrictEqual(r.posts, ['restart', 'restart', 'reboot'], r.msg);
+    }
+    /* leaving the page stops the sequence: asked while devices are still to be restarted */
+    for (const [name, after, posts] of [
+      ['all back', undefined, 3],
+      ['a member not in sync', () => ({uptime: 30, age: 3, state: 'error'}), 1],
+      ['a member that does not come back', () => ({}), 1]]) {
+      const during = [], own = [];
+      r = await restartAll({after, read: (nodes, log, g) => { if (log.length) during.push(g.warns()); }, own: g => own.push(g.warns())});
+      assert.strictEqual(r.posts.length, posts, name + ': ' + r.msg);
+      assert(during.length && during.every(Boolean), name + ': asked while the members are restarting');
+      assert(!r.g.warns(), name + ': not once the sequence is over');
+      if (posts === 3) assert(own.length && !own[own.length - 1] && r.g.loc.reloads === 1, 'not while waiting for the restart of this device');
+    }
+    {
+      const during = [];
+      let n = 0;
+      r = await restartAll({after: (k, g) => { g.els['grp-restart-cancel'].listeners.click(); return {}; },
+        read: (nodes, log, g) => { if (log.length && ++n > 1) during.push(g.warns()); }});
+      assert(during.length > 1 && !during.some(Boolean), 'cancelled: no further device to restart, not asked while the last one restarts');
     }
     /* Overview */
     g = await fixture(Object.assign({}, admin, {group_offline: 2, group_no_controller: 0}));
@@ -4074,4 +4098,104 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
     assert.strictEqual(open.els['token-list'].children[0].textContent, 'No tokens.');
   }
   console.log('PASS: API tokens (list, creation, copy, limit of 3, revoke, device errors, settings revision, no admin password)');
+
+  /* Unsaved changes: the browser asks before leaving only with them, never during a save or an upload */
+  {
+    let answer = 'OK';
+    const f = await fixture(Object.assign({}, fbase, {admin_password_set: 1}), {reply: () => answer}), el = f.els, flush = () => new Promise(r => setImmediate(r));
+    const type = (id, value, ev = 'input') => { el[id].value = value; f.fireDoc(ev, el[id]); };
+    const press = id => { f.fireDoc('click', el[id]); return el[id].listeners.click(); };
+    assert(!f.warns(), 'nothing changed');
+    type('log-filter', 'x'); type('diag-host', 'example.org'); assert(!f.warns(), 'fields that are no settings');
+
+    /* a card saved by its own button */
+    type('tz-offset', '60', 'change'); el['time-server'].value = 'pool.ntp.org'; assert(f.warns(), 'an edited setting');
+    answer = 'ERROR: no'; await press('tz-save'); await flush(); assert(f.warns(), 'a refused save keeps the change');
+    let done; answer = new Promise(r => { done = r; });
+    let saving = press('tz-save'); await flush(); assert(f.warns(), 'asked while saving');
+    type('telnet-mode', '1', 'change');
+    done('OK'); await saving; await flush();
+    assert(f.warns(), 'a field of another card, edited meanwhile, is still unsaved');
+    answer = 'OK'; await press('telnet-save'); await flush(); assert(!f.warns(), 'all saved');
+
+    /* the networks card: its button tells */
+    const ssid = el['net1-ssid'].value, typeNet = v => { el['net1-ssid'].value = v; el['setup-form'].listeners.input({target: el['net1-ssid']}); };
+    typeNet('Other'); assert(!el.apply.disabled && f.warns(), 'a changed network');
+    typeNet(ssid); assert(el.apply.disabled && !f.warns(), 'put back');
+
+    /* a list kept in the page, and an add form closed with Cancel */
+    type('dv-mac', '02:11:22:33:44:55'); assert(f.warns()); f.fireDoc('click', el['dv-cancel']); assert(!f.warns(), 'Cancel drops what was typed');
+    el['dv-mac'].value = '02:11:22:33:44:55'; el['dv-scope'].value = 'all'; el['dv-access'].value = 'block';
+    press('dv-add'); assert(f.warns(), 'a device added to the list and not saved');
+    await press('dv-save'); await flush(); assert(!f.warns(), 'list saved');
+
+    /* a firmware upload */
+    type('tz-offset', '120', 'change'); await press('tz-save'); await flush();
+    type('radio-power', '50', 'change'); assert(f.warns());
+    answer = new Promise(r => { done = r; });
+    el['fw-file'].files = [{name: 'x.img', size: 900000}];
+    saving = press('fw-check'); await flush(); await flush();
+    assert(f.posts().some(c => c.url.startsWith('/firmware_apply.html')) && f.warns(), 'asked while uploading');
+    done('OK'); await saving; await flush(); assert(f.warns(), 'the upload saves no setting');
+  }
+  /* leaving while something would be lost, and after the page's own reloads */
+  {
+    const flush = () => new Promise(r => setImmediate(r)), admin = Object.assign({}, fbase, {admin_password_set: 1});
+    let f, seen = [], gone = 0;
+    const uptime = () => { seen.push(f.warns()); if (gone-- > 0) throw new TypeError('offline'); return {uptime: 100}; };
+    const opts = {json: {'/device_state.html': uptime}};
+
+    /* a test in RAM: asked until the request reaches the device, answered or seen going away */
+    for (const lost of [false, true]) {
+      f = await fixture(admin, Object.assign({postFail: () => lost && Object.assign(new Error('x'), {name: 'TypeError'})}, opts));
+      seen = []; gone = 0;
+      if (lost) opts.json['/device_state.html'] = () => { seen.push(f.warns()); return seen.length === 2 ? Promise.reject(new TypeError('offline')) : {uptime: 100}; };
+      f.els['fw-file'].files = [{name: 'x.img', size: 900000}];
+      await f.els['fw-test'].listeners.click(); await flush(); await flush();
+      assert(seen.length > 2 && seen[0], 'asked while the image is being sent');
+      assert.strictEqual(seen[seen.length - 1], false, 'not while waiting for the restart the device has started');
+      if (lost) assert(seen[1], 'asked until the device is seen going away');
+    }
+
+    /* the page's own reload */
+    f = await fixture(admin);
+    f.fireDoc('input', {id: 'tz-offset'}); assert(f.warns());
+    f.els['session-reload'].listeners.click(); assert.strictEqual(f.loc.reloads, 1); assert(!f.warns(), 'not for the reload of the page itself');
+
+    /* both Save buttons of the group send the whole choice */
+    for (const button of ['grp-save', 'grp-share-save']) {
+      f = await fixture(admin);
+      await f.tab('group'); f.els['grp-role'].value = 'off';
+      ['grp-role', 'grp-c-wifi', 'grp-a-wifi', 'grp-restart-when'].forEach(id => f.fireDoc('change', {id}));
+      f.fireDoc('click', f.els[button]); await f.els[button].listeners.click(); await flush();
+      assert(f.posts().some(c => c.url === '/group_apply.html'));
+      assert(!f.warns(), button + ' leaves nothing unsaved');
+    }
+
+    /* the networks saved with a restart, the page staying open at the old address */
+    f = await fixture(admin, {json: {'/device_state.html': () => ({uptime: 100})}});
+    f.els['net1-address'].value = '192.168.12.1/24'; f.els['setup-form'].listeners.input({target: f.els['net1-address']}); assert(f.warns());
+    await f.els['setup-form'].listeners.submit({preventDefault() {}}); await flush(); await flush();
+    assert(f.posts().some(c => c.url === '/setup_apply.html') && !f.loc.reloads);
+    assert(!f.warns() && f.els.apply.disabled, 'saved: nothing left to lose');
+
+    /* settings of network 1 that the next save clears are no change of the user */
+    const nets = fnets.map(x => Object.assign({}, x));
+    nets[0] = Object.assign({}, nets[0], {internet: 0, reach: 'lan'});
+    nets[1] = {id: 2, enabled: 1, ssid: 'lab', security: 'open', isolate: 0, type: 'nat', address: '10.0.2.1/24', reach: '', internet: 1, via: 'wan'};
+    f = await fixture(Object.assign({}, admin, {mode: 'router', networks: nets}));
+    assert(!f.els.apply.disabled && !f.warns(), 'nothing edited');
+
+    /* the device list changed on the device by others, and read again by a refresh */
+    const timers = [], nas = {mac: '02:11:22:33:44:55', name: 'nas', acc: ''};
+    let now = Object.assign({}, admin, {devices: [nas]}), reads = 0;
+    f = await fixture(now, {intervals: timers, json: {'/wifi_state.html': () => { reads++; return now; }}});
+    await f.tab('network'); assert(!f.warns());
+    await f.tab('status'); now = Object.assign({}, admin, {devices: []});
+    const before = reads;
+    timers.filter(x => /refresh\(\)/.test(String(x))).forEach(x => x()); await flush(); await flush();
+    assert(reads > before && !f.warns(), 'the list was not edited here');
+  }
+  assert(/<p id="scan-msg"[^>]*role="status"/.test(page) && /<p id="session-banner"[^>]*role="alert"/.test(page), 'messages announced by screen readers');
+  console.log('PASS: unsaved changes (asked only when something would be lost), messages for screen readers');
 })().catch(e => { console.error(e); process.exitCode = 1; });

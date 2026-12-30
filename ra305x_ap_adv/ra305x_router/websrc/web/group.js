@@ -190,6 +190,7 @@ function outcome(p) {
 /* one card per device, kept from one reading to the next: an open "Details", the focused button and
  * the button a question came from stay as they are */
 var cards = {}, order = '', running = false, stopAsked = false;
+var release;	/* ends the "busy" state of Restart all */
 function pair(dl, label) {
   var box = el('div'), dd = el('dd');
   box.appendChild(el('dt', '', label));
@@ -453,7 +454,13 @@ function restartSequence(members, skipped) {
     return ui.saveRestart(out, $('grp-restart-all'), '/system_apply.html', body, {text: (tail() + ' Restarting this device…').slice(1)})
       .then(function () { running = false; if (data) renderCards(data); });
   }
-  return next();
+  var run = next();
+  /* leaving the page stops the sequence: the browser asks until it ends or is cancelled */
+  ui.busyWith(new Promise(function (resolve) {
+    release = resolve;
+    run.then(resolve, resolve);
+  }));
+  return run;
 }
 $('grp-restart-all').addEventListener('click', function () {
   var b = $('grp-restart-all'), out = $('grp-all-msg');
@@ -477,6 +484,7 @@ $('grp-restart-all').addEventListener('click', function () {
 });
 $('grp-restart-cancel').addEventListener('click', function () {
   stopAsked = true;
+  release();	/* no further device is sent the command: nothing to lose by leaving */
   $('grp-restart-cancel').disabled = true;
   msg($('grp-all-msg'), 'Cancelling: no further device is restarted after the one now restarting.');
 });

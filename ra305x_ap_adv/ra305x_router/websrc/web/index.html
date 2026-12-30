@@ -29,7 +29,7 @@
 </aside>
 <p id="mod-msg" class="msg" role="status"></p>
 
-<p id="session-banner" class="banner" hidden><span id="session-text">You are signed out of this page.</span><button type="button" id="session-reload" class="secondary">Sign in again</button></p>
+<p id="session-banner" class="banner" role="alert" hidden><span id="session-text">You are signed out of this page.</span><button type="button" id="session-reload" class="secondary">Sign in again</button></p>
 <p id="admin-banner" class="banner" hidden>No admin password is set: anyone connected to this device can change its settings. <a href="#admin">Set one now</a>.</p>
 
 <!-- ============================== Status ============================== -->
@@ -175,7 +175,7 @@
 <div id="uplink-fields" hidden>
 <div class="row"><button type="button" id="scan" class="secondary">Scan for networks</button></div>
 <small>Scanning pauses the traffic for a few seconds.</small>
-<p id="scan-msg" class="msg"></p>
+<p id="scan-msg" class="msg" role="status"></p>
 <table id="scan-table" hidden><thead><tr><th>Network</th><th>Signal</th><th>Ch</th><th>Security</th></tr></thead><tbody></tbody></table>
 <label for="uplink">Network name (SSID)</label>
 <input id="uplink" maxlength="32" autocomplete="off" spellcheck="false">

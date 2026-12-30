@@ -730,6 +730,8 @@ var LIVE_FIELDS = ['RSSI', 'SCHED', 'HIDDEN', 'ISOLATE', 'INTERNET', 'REACH'];
 /* setupSent: what the form would send as last filled or saved; setupRefused: changes the device
  * answered "restart needed" to */
 var setupSent = {}, setupRefused = null, setupSaving = false, limitsSending = false;
+var setupDirty = false;	/* the user has changes to save in the card */
+P.unsaved(function () { return setupDirty; });
 
 /* the data of the setup form as it is now; bad(field, text) is told every wrong field */
 function setupBody(bad) {
@@ -819,6 +821,8 @@ function setupButton() {
   var now = sentMap(setupBody(function () {})), list = setupChanges(now), b = $('apply');
   b.textContent = setupLive(list, now) ? 'Save (no restart)' : 'Save & restart';
   b.disabled = setupSaving || limitsSending || !list.length;
+  /* NET1LAN alone is no change of the user: nothing is lost by leaving */
+  setupDirty = list.some(function (k) { return k !== 'NET1LAN'; });
 }
 /* a wrong field opens its box and gets the focus */
 function setupBad(field, text) {
@@ -913,6 +917,8 @@ setupForm.addEventListener('submit', function (e) {
     after: function () {
       $('uplink-password').value = '';
       for (var k = 1; k <= NET_MAX; k++) { $('net' + k + '-password').value = ''; pwShow(k, false); }
+      /* saved: the page may stay open (address changed, device not back yet) */
+      setupSent = sentMap(setupBody(function () {})); setupRefused = null;
     }
   }), function () { setupSaving = false; setupButton(); }); });
 });
@@ -1156,6 +1162,7 @@ pane('h-routes').addEventListener('toggle', function () { if (pane('h-routes').o
  * Save (ACTION=devices); the Status tab changes one device at once (ACTION=client). In the edited list
  * ip['?'] is an address that is in none of the networks. */
 var dvList = [], dvGone = {}, dvOpen = {};	/* dvGone: devices removed, not saved yet; dvOpen: rows shown per network */
+var dvBase = [];	/* what dvList is compared with: the list as filled or saved */
 var DV_ACCESS = [['default', 'Default'], ['allow', 'Allow'], ['block', 'Block']];
 var DV_LETTER = {'default': 'D', allow: 'A', block: 'B'};
 function dvActive() { var a = []; (state.networks || []).forEach(function (x, i) { if (x.enabled) a.push(i + 1); }); return a; }
@@ -1384,6 +1391,7 @@ function dvUse() {
 }
 function dvFill() {
   dvList = (state.devices || []).map(dvNorm);
+  dvBase = dvList.map(dvNorm);
   dvGone = {}; dvOpen = {};
   dvRender();
   if (!dvNew) dvNewReset();
@@ -1392,6 +1400,7 @@ function dvFill() {
 /* one device changed by the Status tab: the core has merged it in state.devices (dvMergeState); the list being edited gets the same change */
 P.on('devices', function (op, mac, name, ip, net, acc) {
   dvOne(dvList, !dvGone[mac], op, mac, name, ip, net, acc);
+  dvOne(dvBase, true, op, mac, name, ip, net, acc);
   dvRender();
 });
 $('dv-scope').addEventListener('change', function () {
@@ -1419,6 +1428,11 @@ function dvItem(d) {
   var addr = dvKeys(d.ip).map(function (n) { return n + '=' + d.ip[n]; }).concat(dvKeys(d.off).map(function (n) { return n + '=*'; }));
   return [d.mac, d.name, dvAll(d.acc) === 'mixed' ? d.acc : dvAll(d.acc), addr.join(',')].join('|');
 }
+/* changes of the lists kept here and not saved yet: port forwards, routes, devices */
+P.unsaved(function () {
+  var text = function (list) { return list.map(dvNorm).map(dvItem).join(';'); };
+  return pfDirty || rtDirty || text(dvList) !== text(dvBase);
+});
 $('dv-save').addEventListener('click', function () {
   if (dvForm.pending()) return;
   var out = $('dv-msg'), list = dvList.map(dvNorm), body = new URLSearchParams(), err = dvCheck(list);
@@ -1437,7 +1451,7 @@ $('dv-save').addEventListener('click', function () {
   body.set('LIST', list.map(dvItem).join(';'));
   return postOK('/system_apply.html', body).then(function () {
     list.forEach(function (d) { delete d.lost; });
-    dvList = list; dvGone = {}; state.devices = list.map(dvNorm); delete state.devices_space; dvRender();
+    dvList = list; dvGone = {}; dvBase = list.map(dvNorm); state.devices = list.map(dvNorm); delete state.devices_space; dvRender();
     msg(out, list.length ? 'Saved: ' + list.length + (list.length === 1 ? ' device' : ' devices') + '. A fixed address is given at the next request of the device (reconnect it to apply at once).' : 'Saved: no devices.', 'good');
   }).then(null, function (err2) { msg(out, err2.message || 'Could not save the devices.', 'bad'); });
 });
