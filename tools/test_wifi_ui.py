@@ -30,7 +30,7 @@ GROUPS = (
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'health_trial', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
-    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'frame_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
+    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'group_pull', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mat_table', 'wifi_bounds', 'frame_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
     'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'assoc_dup', 'uplink_rejoin',
@@ -419,6 +419,9 @@ with tempfile.TemporaryDirectory(prefix='tomada-wg-tests-') as temp:
     run('wg', ['gcc', '-O2', '-std=gnu99', '-Wall', f'-I{router}/crypto', f'-I{router}/wg', '-o', str(binary)] + [str(f) for f in sources], check=True)
     run('wg', [str(binary), '--selftest'], check=True)
 
+wg_ecos_src = (router / 'wg/wg_ecos.c').read_text(encoding='latin1')
+assert 'wg.born = now;' in wg_ecos_src and 'wg_expire(&wg, now, REJECT_AFTER);' in wg_ecos_src, 'the previous WireGuard key expires'
+
 # mDNS responder parsing and answers (init/mdns.c)
 with tempfile.TemporaryDirectory(prefix='tomada-mdns-tests-') as temp:
     binary = Path(temp) / 'mdns_test'
@@ -708,6 +711,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-net-tests-') as temp:
     binary = Path(temp) / 'net_extra_test'
     run('net_extra', ['gcc', '-std=gnu99', '-DNET_EXTRA_HOST_TEST', f'-I{router}/init', f'-I{router}/include', '-o', str(binary), str(repo / 'tools/net_extra_test.c')], check=True)
     run('net_extra', [str(binary)], check=True, stdout=subprocess.PIPE)
+    print('PASS: Ethernet port isolation with all 7 networks in NAT')
     print('PASS: routed networks, address parsing and isolation rules (reach list, Internet, device access, via WireGuard, network 1 in bridge setups)')
     print('PASS: tunnel address /32 and /31 (wg0 as written, /24 for rules and forwarded packets)')
 
@@ -1441,6 +1445,20 @@ with tempfile.TemporaryDirectory(prefix='tomada-group-wait-') as temp:
     run('group_wait', ['gcc', '-std=gnu99', '-w', '-DGROUP_HOST_TEST', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/init', f'-I{router}/include',
                        f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
     run('group_wait', [str(binary)], check=True)
+# a member's fetch, and the shared set saved by a controller with its generation
+pull_code = ''.join(c_function(cmd_src, sig) for sig in (
+    'static void grp_load_set(void)\n{', 'static void grp_load_accept(void)\n{', 'static int grp_package(char *buf)',
+    'static void grp_wifi_digest(unsigned char out[16])', 'static void grp_wait_track(int save)',
+    'static int grp_refresh2(char *buf, int save)', 'void group_cfg_precommit(void)\n{',
+    'static int grp_still_member(void)', 'static void grp_pull(struct grp_peer *ctl, char *buf)'))
+with tempfile.TemporaryDirectory(prefix='tomada-group-pull-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_bytes((repo / 'tools/group_pull_test.c').read_text().replace('/* IMPLEMENTATION */', pull_code).encode('latin1'))
+    run('group_pull', ['gcc', '-std=gnu99', '-w', '-DGROUP_HOST_TEST', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{router}/init', f'-I{router}/include',
+                       f'-I{router}/crypto', '-o', str(binary), str(cfile), str(router / 'crypto/aead.c'), str(router / 'crypto/blake2s.c'), str(router / 'crypto/sha2.c')], check=True)
+    run('group_pull', [str(binary)], check=True)
+
 assert 'grp_page_hashes(self.hash, ctl_hash, ctl != NULL, g_have_set, g_retry.pending);' in c_function(cmd_src, 'int group_state_json(char *buf, int size)'), 'the card of a member uses the hashes of grp_page_hashes'
 announce_src = c_function(cmd_src, 'static void grp_announce(int s)')
 assert 'g_retry.pending' in announce_src and 'memset(a.hash, 0, 16);' in announce_src, 'a member does not announce a package it has not saved'
@@ -4040,6 +4058,7 @@ wpa_src = (repo / 'ra305x_drivers/Jedi_7628/embedded/common/cmm_wpa.c').read_tex
 mac_fmt = r' (client %02x:%02x:%02x:%02x:%02x:%02x)\n", '
 assert 'MIC Different in pairwise msg %d of 4-way handshake!' + mac_fmt + 'MsgType, PRINT_MAC(pEntry->Addr)));' in wpa_src, 'pairwise MIC error names the client'
 assert 'MIC Different in group msg %d of 2-way handshake!' + mac_fmt + '(MsgType - EAPOL_PAIR_MSG_4), PRINT_MAC(pEntry->Addr)));' in wpa_src, 'group MIC error names the client'
+assert 'MsgType, PRINT_MAC(pEntry->Addr), wf_accepted - 1));' in wpa_src, 'pairwise MIC error reports the lines left out'
 print('PASS: MIC error lines name the client')
 hs_start = c_function(wpa_src, 'VOID WPAStart4WayHS(')
 assert 'if (!repeat)\n\t\tGenRandom(pAd, (UCHAR *)pBssid, pEntry->ANonce);' in hs_start, 'ANonce once for each handshake'
