@@ -64,9 +64,25 @@ int main(void)
 		wf_host_ticks += 100ULL * 30;
 		assert(wpa_fail_report(m, 1) == 0); /* same client within 60 s */
 		wf_host_ticks += 100ULL * 31;
-		assert(wpa_fail_report(m, 1) == 1); /* 61 s later */
+		assert(wpa_fail_report(m, 1) == 2); /* 61 s later, with the one left out */
 		wf_host_ticks += 100ULL * WF_SETTLE;
 		assert(wpa_fail_take(mac, &bss) && !memcmp(mac, m, 6) && bss == 1);
+	}
+
+	/* the next accepted report carries the number of the refused ones, once */
+	{
+		unsigned char m[6] = { 9, 0, 0, 0, 0, 1 }, o[6] = { 9, 0, 0, 0, 0, 2 };
+		while (wpa_fail_take(mac, &bss)) ;
+		wf_host_ticks = 100ULL * 15000;
+		assert(wpa_fail_report(m, 0) == 1);
+		for (i = 0; i < 3; i++) assert(wpa_fail_report(m, 0) == 0);
+		assert(wpa_fail_report(o, 0) == 0);
+		wf_host_ticks += 100ULL * WF_GLOBAL_HOLD;
+		assert(wpa_fail_report(o, 0) == 5);
+		wf_host_ticks += 100ULL * WF_MAC_HOLD;
+		assert(wpa_fail_report(o, 0) == 1);
+		wf_host_ticks += 100ULL * WF_SETTLE;
+		while (wpa_fail_take(mac, &bss)) ;
 	}
 
 	/* a report waits WF_SETTLE seconds; a client that gets in meanwhile is not reported */

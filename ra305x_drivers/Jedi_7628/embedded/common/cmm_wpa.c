@@ -761,11 +761,13 @@ BOOLEAN PeerWpaMessageSanity(
 				{
 					/* the client derived its keys from another passphrase: router/init/wpa_fail.c
 					 * rate limits the reports (once per client per minute), shows one in the
-					 * recent events and tells whether this one was accepted */
+					 * recent events; 0 if this one was not accepted, else 1 + those left out before it */
 					extern int wpa_fail_report(const unsigned char *mac, int bss);
 					wf_accepted = wpa_fail_report(pEntry->Addr, pEntry->func_tb_idx);
 				}
-				if (wf_accepted)
+				if (wf_accepted > 1) {
+					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("MIC Different in pairwise msg %d of 4-way handshake! (client %02x:%02x:%02x:%02x:%02x:%02x), %d more not logged\n", MsgType, PRINT_MAC(pEntry->Addr), wf_accepted - 1));
+				} else if (wf_accepted)
 					MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("MIC Different in pairwise msg %d of 4-way handshake! (client %02x:%02x:%02x:%02x:%02x:%02x)\n", MsgType, PRINT_MAC(pEntry->Addr)));
 			}
 			else

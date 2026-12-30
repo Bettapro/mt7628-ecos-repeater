@@ -48,6 +48,7 @@ static struct wf_report wf_queue[WF_QUEUE];
 static int wf_head, wf_count;
 static int wf_global_used;
 static unsigned long wf_global_last;
+static int wf_suppressed;	/* reports refused since the last accepted one */
 
 /* 1 if the report was queued, 0 if rate limited or the queue is full; now in seconds */
 int wpa_fail_note(const unsigned char *mac, int bss, unsigned long now)
@@ -138,9 +139,18 @@ void wpa_fail_forget(const unsigned char *mac)
 
 /* called by the Wi-Fi driver (common/cmm_wpa.c, WPAMsgSanity) when the MIC of
  * pairwise message 2 is wrong; bss is the 0-based BSS index of the client.
- * Returns 1 if the report was accepted (not rate limited), so the driver
- * prints its own message only for the reports that are accepted. */
+ * Returns 0 if the report was not accepted, so the driver prints nothing; otherwise
+ * 1 plus the reports refused since the last accepted one, for the driver's message. */
 int wpa_fail_report(const unsigned char *mac, int bss)
 {
-	return wpa_fail_note(mac, bss, (unsigned long)(cyg_current_time() / 100));
+	int ret = 0;
+
+	WF_LOCK();
+	if (wpa_fail_note(mac, bss, (unsigned long)(cyg_current_time() / 100))) {
+		ret = 1 + wf_suppressed;
+		wf_suppressed = 0;
+	} else
+		wf_suppressed++;
+	WF_UNLOCK();
+	return ret;
 }
