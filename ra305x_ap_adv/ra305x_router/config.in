@@ -285,6 +285,7 @@ mainmenu_option next_comment
 	comment 'Wireless Feature Configuration'
 	bool 'Enable Wireless driver'  CONFIG_WIRELESS
 	bool 'Enable 802.11X Daemon'  CONFIG_80211X_DAEMON
+	# factory radio test: ATE daemon and the ATE/QA code of the Wi-Fi driver (test benches only)
 	bool 'Enable ATE Daemon'  CONFIG_ATE_DAEMON
 	bool 'Enable Sniffer Daemon'  CONFIG_SNIFFER_DAEMON
 endmenu

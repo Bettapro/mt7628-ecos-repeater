@@ -1,7 +1,13 @@
 # Support Multiple Interface within single driver
 HAS_MULTI_INF=n
 # Support ATE function
+# Factory radio test (ATE daemon, ATE commands, QA tool): off unless CONFIG_ATE_DAEMON=y in the
+# router .config. Calibration loading and the run time compensations do not depend on it.
+ifeq ($(shell grep -s '^CONFIG_ATE_DAEMON=y' $(TOPDIR)/.config),CONFIG_ATE_DAEMON=y)
 HAS_ATE=y
+else
+HAS_ATE=n
+endif
 
 # Support SNIFFER function
 HAS_SNIFFER_SUPPORT=n
@@ -19,7 +25,7 @@ HAS_RT2860V2_MCAST_RATE_SPECIFIC=n
 HAS_NEW_TXCONT=n
 
 # Support QA ATE function
-HAS_QA_SUPPORT=y
+HAS_QA_SUPPORT=$(HAS_ATE)
 
 HAS_RSSI_FEEDBACK=n
 
