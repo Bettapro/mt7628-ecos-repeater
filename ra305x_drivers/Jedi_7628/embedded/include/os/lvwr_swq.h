@@ -13,6 +13,8 @@
 #define LVWR_SWQ_IDS			128	/* a FIFO slot holds a wcid 1..127 */
 #define LVWR_SWQ_QUOTA			32	/* slots of one station while the FIFO is crowded */
 #define LVWR_SWQ_QUOTA_UPLINK	64	/* the uplink entry carries many clients */
+#define LVWR_SWQ_RESERVE		16	/* last free slots, kept for stations holding few */
+#define LVWR_SWQ_FEW			8	/* below this a station may use the reserve */
 #define LVWR_SWQ_PRIO_UP		6	/* user priority of the protocol frames (AC_VO) */
 
 struct lvwr_swq_use {
@@ -22,7 +24,7 @@ struct lvwr_swq_use {
 
 struct lvwr_tx_stat {
 	unsigned long full[LVWR_SWQ_QUEUES];	/* refused: no free slot */
-	unsigned long quota[LVWR_SWQ_QUEUES];	/* refused: station over its quota */
+	unsigned long quota[LVWR_SWQ_QUEUES];	/* refused: station over its quota or in the reserve */
 	unsigned long prio;						/* EAPOL, DHCP and ARP among the refused */
 	unsigned short peak[LVWR_SWQ_QUEUES];	/* most slots in use */
 };
@@ -45,14 +47,23 @@ static inline void lvwr_swq_take(struct lvwr_swq_use *u, unsigned int q, unsigne
 	u->used[q]--;
 }
 
-/* 1: a data frame of this station must be refused. Only with more than half of the len slots
- * in use and some of them held by others, so a station alone can fill the whole FIFO */
+/* 1: a data frame of this station must be refused.
+ * Reserve: with LVWR_SWQ_RESERVE slots or less free, only a station holding less than
+ * LVWR_SWQ_FEW gets in, so one station alone stops at len - LVWR_SWQ_RESERVE.
+ * Quota: with more than half of the len slots in use, the share of a station shrinks from there
+ * by 4 slots for each slot held by the others, down to quota */
 static inline int lvwr_swq_over_quota(const struct lvwr_swq_use *u, unsigned int q, unsigned int wcid,
 	unsigned int quota, unsigned int len)
 {
+	unsigned int held, others;
+
 	if (q >= LVWR_SWQ_QUEUES || wcid >= LVWR_SWQ_IDS)
 		return 0;
-	return u->used[q] > len / 2 && u->held[q][wcid] >= quota && u->used[q] > u->held[q][wcid];
+	held = u->held[q][wcid];
+	if (u->used[q] >= len - LVWR_SWQ_RESERVE && held >= LVWR_SWQ_FEW)
+		return 1;
+	others = u->used[q] - held;
+	return u->used[q] > len / 2 && others > 0 && held >= quota && held + (others << 2) >= len - LVWR_SWQ_RESERVE;
 }
 
 /* quota of an entry: a repeater entry towards the uplink carries one client only */
