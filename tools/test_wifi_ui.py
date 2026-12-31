@@ -30,7 +30,7 @@ GROUPS = (
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'health_trial', 'mbuf_cluster', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
     'smoke', 'health_diag', 'devproxy', 'dump', 'image_check',
-    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'group_pull', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mcgate', 'mat_table', 'wifi_bounds', 'frame_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
+    'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'group_pull', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mcgate', 'mat_table', 'wifi_bounds', 'frame_bounds', 'uplink_group', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
     'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'uplink_key', 'assoc_dup', 'uplink_rejoin',
@@ -3289,6 +3289,132 @@ with tempfile.TemporaryDirectory(prefix='tomada-uplink-key-') as temp:
     cfile.write_bytes((repo / 'tools/uplink_key_test.c').read_text().replace('/* IMPLEMENTATION */', up_parts).encode('latin1'))
     run('uplink_key', ['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-sign', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
     run('uplink_key', [str(binary)], check=True)
+
+# group frames of the main router lost: probes, then a new connection (include/os/lvwr_uplink_group.h)
+with tempfile.TemporaryDirectory(prefix='tomada-uplink-group-') as temp:
+    binary = Path(temp) / 'uplink_group_test'
+    run('uplink_group', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                         '-I', str(repo / 'ra305x_drivers/Jedi_7628/embedded/include'),
+                         '-o', str(binary), str(repo / 'tools/uplink_group_test.c')], check=True)
+    run('uplink_group', [str(binary)], check=True)
+ug_rx = c_function(drv_source('tx_rx/wdev_rx.c'), 'VOID dev_rx_data_frm(')
+assert ug_rx.index('lvwr_uplink_group_rx(') < ug_rx.index('rx_data_frm_announce('), 'group frames counted before anything above the driver sees them'
+assert '!RX_BLK_TEST_FLAG(pRxBlk, fRX_CM))\n\t\tlvwr_uplink_group_rx(' in ug_rx, 'only decrypted frames count'
+ug_monitor = c_function(up_apcli, 'VOID ApCliIfMonitor(')
+assert 'lvwr_uplink_group_tick(' in ug_monitor and 'apcli_group_probe(' in ug_monitor and 'why = 3;' in ug_monitor
+assert up_apcli.count('apcli_group_probe(') == 2 and 'apcli_group_probe' not in ug_rx, 'probes from the periodic check only'
+ug_wpa = drv_source('common/cmm_wpa.c')
+ug_parse = c_function(ug_wpa, 'BOOLEAN RTMPParseEapolKeyData(')
+ug_install = ug_parse[ug_parse.index('else if ((pAd->chipCap.hif_type == HIF_MT) && IS_ENTRY_APCLI(pEntry))'):]
+assert ug_install.index('not installed') < ug_install.index('return FALSE;') < ug_install.index('WPAInstallSharedKey(pAd,') < ug_install.index('of the main router installed'), 'no answer without the key of the router'
+assert 'wpa: group key msg 1 dropped: invalid EAPOL length' in ug_wpa
+ug_noise = re.search(r'var logNoise = /(.*)/;', source_of('websrc/web/maint.js')).group(1)
+for line in ('wpa: group key 2 of the main router installed (renewal)', 'uplink: apcli0 dropped by the repeater: no group frame',
+             'wpa: group key msg 1 dropped: invalid EAPOL length (client -1)'):
+    assert not re.search(ug_noise, line), line
+# the unit can switch the recovery off: the router tells the driver at start, and the driver then
+# neither probes nor connects again. The router function, the command and the check as written
+ug_lan = source_of('init/lan_start.c')
+assert c_function(ug_lan, 'int Wireless_start()').count('wlan_uplink_rejoin();') == 1
+assert re.search(r'\{"UplinkRejoin",\s*Set_UplinkRejoin_Proc\}', drv_source('ap/ap_cfg.c'))
+ug_off = c_function(up_apcli, 'INT Set_UplinkRejoin_Proc(')
+ug_gate = cut_between(ug_monitor, '\t\t\tif ((bForceBrocken == FALSE)\n\t\t\t\t&& !lvwr_upgroup_off', '\t\t\trssi = pMacEntry', 'group frames check')
+with tempfile.TemporaryDirectory(prefix='tomada-uplink-rejoin-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text(r"""
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+#include "os/lvwr_uplink_group.h"
+#define TRUE 1
+#define FALSE 0
+#define INT int
+#define BOOLEAN unsigned char
+#define RTMP_STRING char
+#define OS_HZ 100
+#define WPA 4
+#define SECURED 1
+#define Ndis802_11AuthModeWPA WPA
+#define WPA_802_1X_PORT_SECURED SECURED
+#define simple_strtol strtol
+#define CFG_STR_MAX_SZ 255
+#define CFG_WAN_UPLINK_REJOIN 27
+typedef struct { struct { unsigned int Now32; } Mlme; } RTMP_ADAPTER;
+static BOOLEAN lvwr_upgroup_off;
+static const char *saved;
+static char sent[64];
+static void CFG_get_str(int id, char *v) { assert(id == CFG_WAN_UPLINK_REJOIN); strcpy(v, saved); }
+static int ApScanRunning(RTMP_ADAPTER *pAd) { return 0; }
+static struct lvwr_uplink_group lvwr_upgroup[1];
+static int probes, rejoins;
+static void apcli_group_probe(void) { probes++; }
+#define apcli_group_probe(a, b, c) apcli_group_probe()
+""" + ug_off + r"""
+static int wlan_drv_set(const char *ifn, const char *cmd)
+{
+	assert(!strcmp(ifn, "ra0") && !strncmp(cmd, "UplinkRejoin=", 13));
+	strcpy(sent, cmd);
+	return Set_UplinkRejoin_Proc(NULL, (char *)cmd + 13) == TRUE ? 0 : -1;
+}
+""" + c_function(ug_lan, 'static void wlan_uplink_rejoin(void)') + r"""
+static void check(RTMP_ADAPTER *pAd)
+{
+	struct { int AuthMode; } mac = {WPA}, *pMacEntry = &mac;
+	struct { int PortSecured; } tr = {SECURED}, *tr_entry = &tr;
+	struct { unsigned int ApCliLinkUpTime; struct { unsigned char if_addr[6]; } wdev; } apcli = {0}, *pApCliEntry = &apcli;
+	BOOLEAN bForceBrocken = FALSE;
+	int why = 0, index = 0;
+""" + ug_gate + r"""
+	if (bForceBrocken) { assert(why == 3); rejoins++; }
+}
+/* 20 minutes of a main router that answers in unicast and never sends a group frame back */
+static void run(const char *value, const char *want, int on)
+{
+	RTMP_ADAPTER ad = {{0}};
+	unsigned int s;
+
+	saved = value;
+	wlan_uplink_rejoin();
+	assert(!strcmp(sent, want));
+	memset(lvwr_upgroup, 0, sizeof(lvwr_upgroup));
+	probes = rejoins = 0;
+	for (s = 1; s <= 1200; s++) {
+		ad.Mlme.Now32 = s * OS_HZ;
+		lvwr_uplink_group_rx(&lvwr_upgroup[0], 0);
+		check(&ad);
+	}
+	assert(on ? probes >= 6 && rejoins == 1 : !probes && !rejoins);
+}
+int main(void)
+{
+	run("", "UplinkRejoin=1", 1);
+	run("0", "UplinkRejoin=0", 0);
+	run("1", "UplinkRejoin=1", 1);
+	return 0;
+}
+""")
+    run('uplink_group', ['gcc', '-std=gnu99', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                         '-I', str(repo / 'ra305x_drivers/Jedi_7628/embedded/include'), str(cfile), '-o', str(binary)], check=True)
+    run('uplink_group', [str(binary)], check=True)
+print('PASS: uplink reconnection switched off: no probe, no new connection')
+# the fault simulator is compiled only on request: nothing of it is left in the normal build
+def without_grp_sim(text):
+    return re.sub(r'^#if(?:def LVWR_GRP_SIM| defined\(LVWR_GRP_SIM\)[^\n]*)\n.*?^#endif /\* LVWR_GRP_SIM[^\n]*\n', '', text, flags=re.M | re.S)
+for ug_file in ('hw_ctrl/cmm_asic_mt.c', 'embedded/os/ecos/ap_ioctl.c'):
+    ug_text = (repo / 'ra305x_drivers/Jedi_7628' / ug_file).read_bytes().decode('latin1')
+    assert 'grp_sim' in ug_text and 'grp_sim' not in without_grp_sim(ug_text), ug_file
+ug_sim = (repo / 'ra305x_drivers/Jedi_7628/hw_ctrl/cmm_asic_mt.c').read_bytes().decode('latin1')
+ug_sim = ug_sim[ug_sim.index('VOID lvwr_grp_sim('):]
+assert ug_sim.index('CmdProcAddRemoveKey(') < ug_sim.index('lvwr_upkey_forget(APCLI_MCAST_WCID);'), 'the right key is written again'
+assert re.findall(r'diag_printf\("[^\n]*', ug_sim) and 'Key[' not in ''.join(re.findall(r'diag_printf\([^;]*;', ug_sim)), 'no key printed'
+ug_make = drv_source('os/ecos/Makefile')
+assert re.findall(r'^.*-DLVWR_GRP_SIM.*$', ug_make, re.M) == ['EXTRA_CFLAGS += -DLVWR_GRP_SIM'] and 'ifeq ($(LVWR_GRP_SIM),1)\nEXTRA_CFLAGS += -DLVWR_GRP_SIM\nendif' in ug_make
+ug_root = repo / 'ra305x_drivers/Jedi_7628'
+for f in [*ug_root.rglob('*.h'), *ug_root.rglob('*.mk'), *ug_root.rglob('Makefile*'), repo / '_misc/tools/build.sh']:
+    if f.is_file():
+        assert not re.search(r'#\s*define\s+LVWR_GRP_SIM\b|^\s*(export\s+)?LVWR_GRP_SIM\s*[:?+]?=', f.read_text(encoding='latin1'), re.M), f'simulator switched on in {f}'
+print('PASS: group frames of the main router (probes, new connection with brake, key install result and log lines, simulator off)')
 
 # repeated (re)association requests (include/os/lvwr_assoc_dup.h)
 with tempfile.TemporaryDirectory(prefix='tomada-assoc-dup-') as temp:

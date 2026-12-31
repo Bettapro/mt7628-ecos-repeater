@@ -225,7 +225,8 @@ Host tests only. To watch:
 - `RxDropCount` with A-MSDU traffic from the main router and from the clients: it must not climb;
 - the log line `waits on the MCU answer thread`: it must never appear;
 - an image built for another board: refused by the check;
-- the restart reason after a change of version.
+- the restart reason after a change of version;
+- the group frames of the main router: deafness seen on a unit, watched and recovered from 3.6.49, see [BW175](_misc/backlog/BW175.md).
 
 ### Wi-Fi: open causes
 
