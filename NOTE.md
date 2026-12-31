@@ -90,8 +90,24 @@ The code of these two features stays in the repository, but the normal build lea
 | **802.1X/RADIUS** (WPA2-Enterprise) | `CONFIG_80211X_DAEMON` in `ra305x_ap_adv/ra305x_router/.config` (`=y` to compile it; `DOT1X_SUPPORT` of the Wi-Fi driver follows it) | image +25 KB, code about +75 KB |
 | **WPS** | `HAS_WSC` and `HAS_WSC_V2` in `ra305x_drivers/Jedi_7628/embedded/os/ecos/config.mk` (`=y` to compile it) | image +59 KB, code about +195 KB, heap about 11 KB per network |
 
-- **802.1X/RADIUS:** the daemon (`ra305x_drivers/wireless_rtdot1x/`) and the driver side (one PMK per client, EAPOL frames of bridged networks) were corrected; a host test (`tools/dot1x_test.c`) runs at every build, and the firmware builds with the switch on. It was never tried with a real RADIUS server. Before use: a test in RAM with a real server, then the page and its CGI. With the feature left out, a network saved in Enterprise mode does not become an open network.
-- **WPS:** it compiles, but it must not be turned on as it is: predictable random numbers, parsers without length checks, WPS always advertised on every network as an unconfigured AP, no action on the button (GPIO45). If it is ever needed: push button only (never the PIN), a 2-minute window, one network. The QR code of the page covers phones and tablets, which no longer offer WPS.
+- **802.1X/RADIUS:** the daemon (`ra305x_drivers/wireless_rtdot1x/`) and the driver side (one PMK per client, EAPOL frames of bridged networks) were corrected; a host test (`tools/dot1x_test.c`) runs at every build, and the firmware builds with the switch on. With the feature left out, a network saved in Enterprise mode does not become an open network. Open points (EW170, from reading the code), to close before use:
+  - never tried with a real RADIUS server: first a test in RAM with one (two clients joining together, wrong password, server off and on again, uplink off at start, a NAT network, buffers, and no secret in the log);
+  - page and CGI do not support it: a network in Enterprise mode is shown as open, and a save would rewrite it;
+  - the page should offer WPA2/AES only: WPA1 Enterprise still uses one key per network, not per client;
+  - **security:** replies without EAP are accepted without a Message-Authenticator: require it, once checked that the server sends it;
+  - a client that joined with the PMKID cache may not answer a new authentication started by the server (try with a short Session-Timeout);
+  - the key of a client stays in memory after it leaves, until the entry is used again;
+  - with the feature left out, a network set by hand for dynamic WEP is treated as static WEP;
+  - `.config.old` and the `config/ap_router/outline/` configuration files still turn the daemon on: a regenerated `.config` would compile it.
+- **WPS:** it compiles, but **it must not be turned on as it is**. Security defects (EW171, from reading the code, nothing run):
+  - predictable random numbers for keys and nonces;
+  - parsers of received messages without length checks, and unaligned accesses (an unaligned access restarts the device);
+  - always advertised on every network as an unconfigured access point;
+  - not limited to push button: the PIN and the external registrar role stay possible, and the window does not close completely;
+  - no action on the button (GPIO45);
+  - one WPS structure for every possible network, about 180 KB of heap: reduce to one.
+
+  If it is ever needed: push button only (never the PIN), a 2-minute window, one network. The QR code of the page covers phones and tablets, which no longer offer WPS.
 
 ## Booting from RAM via U-Boot (without touching the flash)
 
@@ -168,6 +184,14 @@ Known and accepted, no work planned (others are in the version notes).
 - **DNS per NAT network:** decided not to add lease time, on/off switch for networks 2-7, domain name, NTP option, more than 64 leases per network.
 - **Wi-Fi passwords in the log at the Trace level (BS165):** at the Trace level the log shows the Wi-Fi passwords, and without an admin password anyone on the network can read it. Accepted, because a user who sets no admin password takes responsibility for the data.
 - **Different answer to a right and a wrong password with automatic logout on (BS166):** with automatic logout on (off by default) and an admin session open, a second client gets a different answer to a right and a wrong password. Accepted, because the same answer would refuse the right password of the owner without a reason and count it towards the login limit.
+- **Group, request of a member (BG159):** it carries no proof of the group key (no HMAC), so a pending command (restart, sync, identify) can fail to reach its member. Not done by the owner's decision.
+- **Group key of a network (EW173):** it is renewed only by a restart (`WLN_RekeyMethod=DISABLE` by default). The renewal of the driver changes only the nonce, not the group master key made at start; a periodic renewal was never tried with clients in power save.
+- **Radio optimizations (EW150):** never tried and not planned: multicast faster than 1 Mbps, more retries at low rates, a lower RTS threshold, g/n without 802.11b (already in the radio page), check of silent clients (`StationKeepAlive`).
+- **Firmware size (ES151):** WireGuard, DNS relay, `llms.txt` and the Trace and Info messages of the Wi-Fi driver are kept; the factory radio test (ATE/QA) is left out of the build.
+- **README screenshot (EU163):** `_misc/images/network.png` is older than the single card of the Network tab.
+- **Restart reason after a change of version (BS152):** it is still lost once when the BSS of the new version grows past a 16 KB boundary.
+- **WEP and 802.11h (BW168, BW169):** WEP is refused for clients and for the link to the main router, but is still possible on WDS links; 802.11h can still be turned on, only from the console.
+- **Refused A-MSDU (BW149):** if its first piece is lost, the following pieces get through.
 
 ## Not verified
 
@@ -175,7 +199,7 @@ The backlog was closed on 26/12/2026 by the owner's decision. What follows was *
 
 ### Closed on 29/12/2026, never verified in full
 
-BG146, IW148, EU153, BW154 and BN155 were closed by the owner's decision with only tests left: **not because they passed**. Full text of the items: commit `02c0000`, `_misc/backlog/`. BW095 stays open.
+BG146, IW148, EU153, BW154 and BN155 were closed by the owner's decision with only tests left: **not because they passed**. Full text of the items: commit `02c0000`, `_misc/backlog/`. BW095 stayed open until 31/12/2026 (below).
 
 - **BG146, extra rows with translated MACs in the group view** (filter in 3.6.33): never tried on a chain. To try: two repeaters in a chain with MAT "one MAC per client", one Wi-Fi and one wired client on the downstream one; in `/group_clients.html` and in "Whole group" the Wi-Fi client appears once, on the downstream node, and `node` follows it within about 10 s when it moves. Deduced from the code, not tried: the upstream node applies its access lists to the translated MAC, so "Allow only" there may refuse the clients of the downstream repeater.
 - **IW148, received frames with the cipher mismatch bit** (dropped since 3.6.35): normal WPA2 traffic is not affected (read on both production units). Not tried: a group key renewal, a client that leaves and comes back, an open network, MAT "one MAC per client" on purpose, some hours of use. If the traffic of a client stops: `iwpriv ra0 show stat`, line `RxCipherMismatch = N (dropped M)`.
@@ -191,17 +215,35 @@ Tried in RAM on 29/12/2026: the owner reported that everything went well, with n
 
 Tried in RAM on 29/12/2026 with a trial build of the same source files: the owner reported that everything went well, with no result recorded for each check ([`3.6.41.md`](_misc/notes/3.6.41.md)). Not tried: the image in flash, a long series of password attempts from many addresses on the device.
 
+### 3.6.48, not verified on the device
+
+Host tests only. To watch:
+
+- association to the main router, and of WPA2 clients;
+- a group key renewal, with ARP and DHCP still working;
+- a restart of the main router: the link comes back and traffic flows;
+- `RxDropCount` with A-MSDU traffic from the main router and from the clients: it must not climb;
+- the log line `waits on the MCU answer thread`: it must never appear;
+- an image built for another board: refused by the check;
+- the restart reason after a change of version.
+
 ### Wi-Fi: open causes
 
-**BW095, Wi-Fi TX engine wedged at cold boot, sensitive to init timing. Cause unknown; to observe.** **Reopened on 26/12/2026 after a case on a production unit: see [`_misc/backlog/BW095.md`](_misc/backlog/BW095.md).** Two symptoms, maybe different defects:
+**BW095, Wi-Fi TX engine wedged (blocked transmission). Cause never found. Closed on 31/12/2026 by the owner's decision because it did not show up again; not proved fixed.** Full text of the item: commit `7e69408`, `_misc/backlog/BW095.md`.
 
-- Wedge (18/12/2026, test unit, flash, build `5edaf2f` = 3.6.23 + an earlier health start, one shared MAC, bridge + NAT guest network): 3 cold boots of 3 failed, hundreds of `BcnPkt not idle(3) - 8` (mostly BSS1), `MgmtRingFull`, uplink up after minutes, no HTTP; recovery by itself after 5-20 minutes. Clean: same image with Test in RAM (warm), 3.6.23 from flash, the build without that change (reverted). No cause found by reading the code. Logs `extender-log (16..22).txt` (local archive); image and map `eCos_root_5edaf2f.img`, `xrouter_5edaf2f.elf` in `_misc/build/`.
-- Stall at a cold start (25/12/2026, 3.6.26 from flash, test unit): two power-ons stopped at `AndesSendCmdMsg: Could not send in band command` (`3.6.26.md`).
-- Seen since: beacon queue flushes, mostly network 2, in the first minute with 4 networks, and once 7 on a unit with 3.6.24. On a production unit with 3.6.27 (25/12/2026 22:50), about 14 h after boot, 13 flushes in 5 minutes (net1 5, net2 8), no radio reset. No effect noticed; not known to be a mild form of the same block.
-- Code up to 3.6.31, changed in 3.6.32 (`ra305x_drivers/Jedi_7628/`): `APCheckBcnQHandler` (`hw_ctrl/cmm_chip_mt.c:81`) reaches `PSEResetAndRecovery` only from BSS0, so a wedged BSS1 causes no PSE reset; `PSEWatchDog` does not watch the management and beacon rings. After a reset, BSS1 silence is not proof of recovery. "Wi-Fi radio recoveries" (Status > Device) does not see a network stuck in `BCN_TX_WRITE_TO_DMA`.
-- Look at: "Wi-Fi radio recoveries", the event "Wi-Fi radio reset", the lines `BcnPkt not idle`, `MgmtRingFull`.
-- Never done: 6 cold starts of the installed image with the serial port recorded (one after hours without power); 20 starts with one network and 20 with two, comparing flush counts.
-- To reproduce: after a power cycle stop at U-Boot and load with `_misc/tools/ramtest2.py`, networks on, `eCos_root_5edaf2f.img` then the new build, 3 rounds each (not confirmed that the chip is then cold); else only an authorized flash on the test unit, serial connected, 3-5 cold boots. Only after a reproduction: a 4 ms delay at the same point of `main()`, `iwpriv ra0 set bcn_dbg=1`, count the recovery cycles of every BSS.
+- **Symptoms:** 18/12/2026 (production unit B, 3.6.23 with an earlier health start, 3 cold boots of 3; once also after a software restart) and 26/12/2026 (same unit, 3.6.31, after a power-on): the unit receives well but hardly transmits, 70-83% of the pings lost, page not loading, uplink up only after minutes, clients dropping. It ended by itself after 5-20 minutes, or with a restart from software. Also seen: two power-ons of the test unit (3.6.26) stopped at `AndesSendCmdMsg: Could not send in band command`, not explained.
+- **Log lines:** hundreds of `BcnPkt not idle(3) - 8` or beacon queue flushes, `MgmtRingFull`; from 3.6.32 `beacon stall:` and, from 3.6.33, `beacon stall data:`. A few flushes with no visible effect were also seen on healthy units.
+- **Facts read in the code and on the units:** state 3 (`BCN_TX_DMA_DONE`) means the beacon reached the chip but its transmit status did not come back; during the stall the frames stayed in the chip (register `0x4654`: 202 of 648 pages, 2-4 when healthy). Leads, not proved: energy detect (EDCCA, on with country IT) holding the transmitter; bit 30 of `ARB_SCR` never cleared up to 3.6.31.
+- **Changes made for it:** 3.6.32 and 3.6.33 (bit 30 cleared, stall detected on every network, radio reset with MAC and DMA stopped, restart if two resets have no effect). The real stall was never reproduced, so detection and recovery were never tried against it. A simulator exists only in test builds run from RAM (`make module LVWR_BCN_SIM=1`, `iwpriv ra0 set bcn_sim=N`), never run.
+- **If it comes back:** save the log (`beacon stall` lines, `health: ra0 rx dropped detail:` lines, `restart reason` of the next start). Before any restart, on Telnet (`os`):
+  1. `iwpriv ra0 set ed_stat=1` (prints only). `SilentCnt` close to uptime x 10: energy detect is not the cause; small `SilentCnt`, percent near 100 or `TriggerCnt` rising: it may be.
+  2. Twice, 10 s apart (reads only; **never add `=` to `mac`, it writes**): `iwpriv ra0 mac 10618,10634,10610,10500,1050c,105a4,2169c,21480,21710`, `iwpriv ra0 set DumpTime=1`, `iwpriv ra0 show mibinfo`. `TxErrCount` rising: a transmission started and never ended; `TxRxErrCount` rising: the MAC does not start it; `BeaconTxCnt` advancing: beacons on air, only the report is lost. Healthy: `10618` = d7c87d10, `10634` = 07f92400, `21480` = b0000001, error counters 0.
+  3. Only with the owner's OK, if step 1 points to energy detect: `iwpriv ra0 set ed_chk=0` for less than a minute, then restart (`ed_chk=1` does not restore the previous state). A test, not a fix: in Europe energy detect is part of the radio rules.
+  4. Restart from software (System > Restart), not by cutting the power.
+
+**BW167, upload through the repeater slows down after hours of running. Closed on 31/12/2026: the slowdown was never confirmed.** Seen on 9/12/2026: 19.4/5.7 Mbps (download/upload) just after a restart, 2-4 Mbps upload before it. Measured on 31/12/2026, production unit B up for more than 10 hours with 3.6.47: a phone got 16/1.72 Mbps through the repeater, against 19.8/1.3 directly on the main router at 2.4 GHz. Upload was limited without the repeater too, so **the upload capacity of the unit was not measured**. If it comes back: measure against a speed test server on the main network about 10 minutes after a restart and again after 12-24 hours, with the transmit counters, `mbuf` and `cpuload`.
+
+**IW172, clients transmitting in 802.11b often miss the acknowledgement of the unit.** Measured on production unit B (3.6.41 and the code of 3.6.42): they repeat the association request many times (same sequence number, retry bit set); faster clients do not, and forcing g/n did not remove the repeats. Not known whether the acknowledgement is not sent or not heard. Since 3.6.42 the repeats no longer restart the handshake, so the effect is small. To decide it: a second Wi-Fi adapter in monitor mode near a slow client; before that, `iwpriv ra0 show pwrinfo` (read only) to compare the 802.11b transmit power.
 
 **BW144, repeater entry of the unit got no answer from the main router. Trigger unknown; to observe.** Seen once (25/12/2026, test unit, 3.6.27-rc4 from flash, "one MAC per client"): no IP connectivity of the unit until a restart. 3.6.27 makes new attempts (`ap_repeater.c` `RTMPRepeaterRetryCheck`), **not tried on a unit**. Why six authentication requests got no answer is unknown (guesses: the main router ignored the address; radio address filter written wrong; noise, less likely).
 
