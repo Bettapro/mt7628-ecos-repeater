@@ -602,6 +602,14 @@ void net_cl_usage(unsigned int *used, unsigned int *total)
     *total = cl >= clf ? nmbclusters : 0;
 }
 
+extern struct ifqueue ipintrq;	/* netinet/ip_input.c */
+
+/* LV-WR01M: frames waiting for the IP input, for the supervision (init/health.c) */
+unsigned int net_ipq_len(void)
+{
+    return ipintrq.ifq_len;
+}
+
 extern unsigned long tcp_listen_drops(void);	/* netinet/tcp_input.c */
 
 /*

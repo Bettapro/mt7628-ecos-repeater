@@ -25,7 +25,7 @@ import urllib.parse
 GROUPS = (
     'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'ramboot_busy', 'ramboot_cal', 'dhcp', 'wg', 'mdns',
     'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
-    'cmd_boot', 'seed_renew', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'port_fwd_nat', 'static_rt', 'group', 'cfg_restore',
+    'cmd_boot', 'seed_renew', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'port_fwd_nat', 'static_rt', 'group', 'cfg_restore', 'bufsnap',
     'cfg_state', 'cfg_list', 'cfg_names', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'time_server', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
     'rt_ecos', 'pbkdf2', 'auth_host', 'http_post', 'http_request', 'dhcpc_lease', 'dhcpc_link', 'health_peak', 'health_brief', 'health_flow',
     'health_event', 'health_trial', 'mbuf_cluster', 'client_watch', 'dhcps_send', 'dhcps_dns', 'dhcpd_msg', 'dhcps_assign', 'dhcps_decline', 'dhcps_pool', 'client_totals', 'wg_loop', 'ipv4_strict', 'txd_diag', 'nat_rl', 'ps_fifo', 'ba_reorder', 'apcli_link', 'apcli_auto', 'apcli_state', 'apcli_profile', 'rept_age', 'rept_retry', 'rept_index', 'dialup',
@@ -3644,6 +3644,29 @@ with tempfile.TemporaryDirectory(prefix='tomada-mcgate-') as temp:
     run('mcgate', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f"-I{router / 'include'}", '-o', str(binary), str(repo / 'tools/lvwr_mcgate_test.c')], check=True)
     run('mcgate', [str(binary)], check=True)
 assert '\\"net_mc_held\\":%lu' in source_of('websrc/cgi/cgi_v2/cgi_api.c')
+
+# 3.6.47: who holds the clusters when the pool is nearly full, read inside the allocation
+mbuf_h = source_of('tcpip/include/sys/mbuf.h')
+alloc = mbuf_h[mbuf_h.index('#define\tMCLALLOC(p, how)'):mbuf_h.index('#define\tMCLGET(m, how)')]
+assert re.search(r'm_clfree >= lvwr_bufsnap_trip\) \\\n\t+lvwr_bufsnap_alloc\(\);', alloc), 'cluster allocation trips the reading'
+free = mbuf_h[mbuf_h.rindex('#define\tMCLFREE1(p)'):mbuf_h.rindex('#define\tMCLFREE(p)')]
+assert re.search(r'm_clfree < lvwr_bufsnap_rearm\) \\\n\t+lvwr_bufsnap_release\(\);', free), 'cluster release ends the episode'
+health_c = source_of('init/health.c')
+assert 'health_bufsnap(dev, up);' in c_function(health_c, 'void health_tick(void)'), 'holders line printed by the supervision'
+assert 'lvwr_bufsnap_start(health_bufsnap_take);' in health_c
+take = c_function(health_c, 'static void health_bufsnap_take(')
+assert 'diag_printf' not in take and 'wifi_ui_get_bufhold(snap_dev, &w)' in take, 'no printing inside an allocation'
+with tempfile.TemporaryDirectory(prefix='tomada-bufsnap-') as temp:
+    binary = Path(temp) / 'lvwr_bufsnap_test'
+    # the real driver, Ethernet and supervision code, run over reduced structures
+    for name, code in (
+            ('struct', cut_between(source_of('include/wifi_clients.h'), 'struct wifi_ui_bufhold {', '\n};\n', 'bufsnap') + '\n};\n'),
+            ('drv', c_function((repo / 'ra305x_drivers/Jedi_7628/embedded/os/ecos/ap_ioctl.c').read_text(errors='replace'), 'int wifi_ui_get_bufhold(')),
+            ('eth', c_function((repo / 'ra305x_drivers/eth_ra305x/if_ra305x.c').read_text(errors='replace'), 'void lvwr_eth_get_bufhold(')),
+            ('health', cut_between(health_c, 'extern void lvwr_bufsnap_start(', '/* network buffer peaks', 'bufsnap'))):
+        (Path(temp) / f'bufsnap_{name}.inc').write_text(code)
+    run('bufsnap', ['gcc', '-std=gnu99', '-Wall', '-Wextra', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f"-I{router / 'include'}", f'-I{temp}', '-o', str(binary), str(repo / 'tools/lvwr_bufsnap_test.c')], check=True)
+    run('bufsnap', [str(binary)], check=True)
 
 # DNS relay: answers over 512 bytes
 relay_lib = source_of('dnsmasq/src/dnsmasq_lib.c')

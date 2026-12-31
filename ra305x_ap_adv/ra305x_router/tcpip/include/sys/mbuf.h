@@ -545,6 +545,8 @@ union mcluster_4k {
 		mclfree = ((union mcluster *)_mp)->mcl_next;		\
 		(p) = _mp;						\
 		splx(_ms);						\
+		if (mbstat.m_clusters - mbstat.m_clfree >= lvwr_bufsnap_trip) \
+			lvwr_bufsnap_alloc();				\
 	} else {							\
 		if (_mhow != M_WAIT)					\
 			mbstat.m_cldrops++;				\
@@ -580,6 +582,8 @@ union mcluster_4k {
 		mclfree = _mp;						\
 		mbstat.m_clfree++;					\
 		MCLWAKEUP();						\
+		if (mbstat.m_clusters - mbstat.m_clfree < lvwr_bufsnap_rearm) \
+			lvwr_bufsnap_release();				\
 	}								\
 } while (0)
 
@@ -749,6 +753,10 @@ extern	u_long		 mbtypes[MT_NTYPES]; /* per-type mbuf allocations */
 extern	int		 mbuf_wait;	/* mbuf sleep time */
 extern	struct mbuf	*mbutl;		/* virtual address of mclusters */
 extern	char		*mclrefcnt;	/* cluster reference counts */
+/* LV-WR01M: reading of who holds the clusters when they run short (lvwr_bufsnap.h) */
+extern	unsigned int	 lvwr_bufsnap_trip, lvwr_bufsnap_rearm;
+extern	void	lvwr_bufsnap_alloc(void);
+extern	void	lvwr_bufsnap_release(void);
 extern	union mcluster	*mclfree;
 extern	struct mbuf	*mmbfree;
 extern	int		 nmbclusters;

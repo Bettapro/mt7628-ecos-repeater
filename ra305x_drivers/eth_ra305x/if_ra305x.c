@@ -266,6 +266,25 @@ static bufdesc_t bufdesc_pool[NUM_TX_DESC];
 static cyg_uint32 rxbufdesc_pool[NUM_RX_DESC];
 static cyg_uint8 ucmem[UCMEM_SZ];
 
+/* LV-WR01M: for the supervision (init/health.c): posted receive buffers, transmit descriptors in
+ * use, frames waiting in eth0 and eth1. Integer reads, callable from any context */
+void lvwr_eth_get_bufhold(unsigned int *rx_ring, unsigned int *tx_busy, unsigned int *snd0,
+			  unsigned int *snd1)
+{
+	*rx_ring = *tx_busy = *snd0 = *snd1 = 0;
+	if (pra305x == NULL)
+		return;
+	*rx_ring = NUM_RX_DESC;
+	if (pra305x->tx0.num_txd >= pra305x->tx0.num_freetxd)
+		*tx_busy = pra305x->tx0.num_txd - pra305x->tx0.num_freetxd;
+#ifdef CYGPKG_DEVS_ETH_MIPS_RA305X_ETH0
+	*snd0 = ra305x_eth_sc0.sc_arpcom.ac_if.if_snd.ifq_len;
+#endif
+#ifdef CYGPKG_DEVS_ETH_MIPS_RA305X_ETH1
+	*snd1 = ra305x_eth_sc1.sc_arpcom.ac_if.if_snd.ifq_len;
+#endif
+}
+
 //Copy from eCos kernel, remove the eth_drv_send(ifp);
 static void ra305x_eth_drv_tx_done(struct eth_drv_sc *sc, CYG_ADDRESS key, int status)
 {

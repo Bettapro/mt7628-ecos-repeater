@@ -447,6 +447,86 @@ int wifi_ui_get_uplink(void *dev, struct wifi_ui_uplink *u)
 #endif
 }
 
+/* Supervision: who holds the network clusters. Called from inside a cluster allocation, in any
+ * context, with the scheduler locked: no lock, no list walk, only counters in arrays that are
+ * part of the adapter block. */
+int wifi_ui_get_bufhold(void *dev, struct wifi_ui_bufhold *h)
+{
+	RTMP_ADAPTER *pAd;
+	PNET_DEV net_dev = (PNET_DEV)dev;
+	unsigned int n, group = 0;
+	int i, q;
+
+	if (net_dev == NULL || h == NULL)
+		return 0;
+	pAd = RTMP_OS_NETDEV_GET_PRIV(net_dev);
+	/* before the start and after the stop the reordering pool is not there */
+	if (pAd == NULL || !RTMP_TEST_FLAG(pAd, fRTMP_ADAPTER_START_UP))
+		return 0;
+	NdisZeroMemory(h, sizeof(*h));
+	h->rx_ring = RX_RING_SIZE + RX1_RING_SIZE;
+#ifdef DOT11_N_SUPPORT
+	h->reorder = BaReorderHeld(pAd);
+#endif
+	for (i = 0; i < 3 && i < pAd->ApCfg.BssidNum; i++) {
+		unsigned int wcid = pAd->ApCfg.MBSSID[i].wdev.tr_tb_idx;
+		STA_TR_ENTRY *tr;
+
+		if (wcid < MAX_LEN_OF_MAC_TABLE || wcid >= MAX_LEN_OF_TR_TABLE)
+			continue;
+		tr = &pAd->MacTab.tr_entry[wcid];
+		n = tr->ps_queue.Number;
+		for (q = 0; q < WMM_QUE_NUM; q++)
+			n += tr->tx_queue[q].Number;
+		h->group[i] = n;
+		group += n;
+	}
+	/* every station entry: clients, uplink and repeater entries, group entries */
+	for (i = 0; i < MAX_LEN_OF_TR_TABLE; i++) {
+		STA_TR_ENTRY *tr = &pAd->MacTab.tr_entry[i];
+
+		n = tr->ps_queue.Number;
+		for (q = 0; q < WMM_QUE_NUM; q++)
+			n += tr->tx_queue[q].Number;
+#ifdef UAPSD_SUPPORT
+		/* frames for a sleeping U-APSD client wait in its MAC entry, not in tr_entry, and the
+		 * last one of a service period is held apart */
+		if (i < MAX_LEN_OF_MAC_TABLE) {
+			for (q = 0; q < WMM_NUM_OF_AC; q++)
+				n += pAd->MacTab.Content[i].UAPSDQueue[q].Number;
+			if (pAd->MacTab.Content[i].pUAPSDEOSPFrame != NULL)
+				n++;
+		}
+#endif /* UAPSD_SUPPORT */
+		if (n == 0)
+			continue;
+		h->awake += n;
+		if (i >= MAX_LEN_OF_MAC_TABLE)
+			continue;
+		if (IS_ENTRY_APCLI(&pAd->MacTab.Content[i])) {
+			h->uplink += n;
+		} else if (IS_ENTRY_CLIENT(&pAd->MacTab.Content[i]) && tr->PsMode == PWR_SAVE) {
+			h->asleep += n;
+			if (n > h->asleep_max)
+				h->asleep_max = n;
+		}
+	}
+	/* "awake" is what is left of the total */
+	n = group + h->uplink + h->asleep;
+	h->awake = h->awake > n ? h->awake - n : 0;
+	/* per-AC queues outside the station entries (unicast copies of IGMP snooping) */
+	for (q = 0; q < NUM_OF_TX_RING; q++)
+		h->awake += pAd->TxSwQueue[q].Number;
+	for (q = 0; q < NUM_OF_TX_RING && q < 4; q++)
+		h->radio += (pAd->TxRing[q].TxCpuIdx + TX_RING_SIZE - pAd->TxRing[q].TxSwFreeIdx) % TX_RING_SIZE;
+#ifdef MT_MAC
+	h->radio += (pAd->TxBmcRing.TxCpuIdx + TX_RING_SIZE - pAd->TxBmcRing.TxSwFreeIdx) % TX_RING_SIZE;
+#endif
+	for (q = 0; q < LVWR_SWQ_QUEUES; q++)
+		h->fifo[q] = pAd->lvwr_swq.used[q];
+	return 1;
+}
+
 /* Supervision (init/health.c): received frames waiting for a missing one, and aggregation of
  * the traffic towards the main router. */
 int wifi_ui_get_reorder(void *dev, struct wifi_ui_reorder *r)

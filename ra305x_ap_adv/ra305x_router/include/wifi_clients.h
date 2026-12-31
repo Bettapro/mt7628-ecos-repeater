@@ -103,6 +103,22 @@ struct wifi_ui_reorder {
 	unsigned long tx_ring_full;	/* times the transmit ring of the radio had no room */
 };
 
+/* Driver: what holds network clusters now, for a nearly full pool (lvwr_bufsnap.h). */
+struct wifi_ui_bufhold {
+	unsigned int rx_ring;		/* clusters posted in the receive rings */
+	unsigned int reorder;		/* frames waiting for a missing one */
+	unsigned int group[3];		/* queued for the group address of ra0, ra1, ra2 */
+	unsigned int asleep, asleep_max;	/* queued for sleeping clients: all, the fullest */
+	unsigned int uplink;		/* queued towards the main router */
+	unsigned int awake;			/* queued for anyone else */
+	unsigned int radio;			/* in the transmit rings */
+	unsigned int fifo[4];		/* software FIFO places in use: BE, BK, VI, VO */
+};
+
+/* Driver: 1 and data in *h, 0 if the radio is not running. Reads integer counters only, without
+ * lock: it is called from inside a cluster allocation. */
+int wifi_ui_get_bufhold(void *net_dev, struct wifi_ui_bufhold *h);
+
 /* Driver: 1 and data in *r, 0 if not available. */
 int wifi_ui_get_reorder(void *net_dev, struct wifi_ui_reorder *r);
 

@@ -38,6 +38,10 @@ static int tsleep(void *chan, int pri, const char *msg, int timo)
 	return 0;
 }
 
+/* the reading of the cluster holders (lvwr_bufsnap.h): only the call of MCLALLOC is checked */
+static unsigned int lvwr_bufsnap_trip = ~0u, snaps;
+static void lvwr_bufsnap_alloc(void) { snaps++; }
+
 int m_clalloc(int ncl, int how);
 caddr_t m_clalloc_wait(void);
 
@@ -67,5 +71,18 @@ int main(void)
 	/* a wait that ends without one counts once */
 	freed_in_sleep = 0;
 	assert(get(M_WAIT) == NULL && mbstat.m_cldrops == 3);
+	/* never tripped before the supervision starts; then at the level, not below it */
+	assert(snaps == 0);
+	mbstat.m_clusters = 2;
+	mbstat.m_clfree = 0;
+	lvwr_bufsnap_trip = 4;
+	pool_left = 1;
+	mclfree = NULL;
+	assert(get(M_DONTWAIT) != NULL && snaps == 0);
+	mbstat.m_clusters = 3;
+	mbstat.m_clfree = 0;
+	pool_left = 1;
+	mclfree = NULL;
+	assert(get(M_DONTWAIT) != NULL && snaps == 1);
 	return 0;
 }

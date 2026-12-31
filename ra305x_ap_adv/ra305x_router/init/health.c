@@ -25,6 +25,7 @@
 #include <cfg_id.h>
 #include <health.h>
 #include <wifi_clients.h>
+#include <lvwr_bufsnap.h>
 #include "sched.h"
 #include <restart_reason.h>
 #include <cyg/io/flash.h>
@@ -375,6 +376,82 @@ static void health_clients(void *dev)
 	static struct wifi_ui_client cur[WIFI_UI_MAX_CLIENTS];
 
 	led_clients = dev ? wifi_ui_get_clients(dev, cur, WIFI_UI_MAX_CLIENTS) : 0;
+}
+
+/* ---------------- holders of the network buffers (lvwr_bufsnap.h) ---------------- */
+
+extern void lvwr_bufsnap_start(void (*take)(unsigned int, unsigned int, unsigned int));
+extern unsigned int net_ipq_len(void);
+extern void lvwr_eth_get_bufhold(unsigned int *rx_ring, unsigned int *tx_busy, unsigned int *snd0,
+	unsigned int *snd1);
+
+static struct lvwr_bufsnap snap_kept;
+static unsigned int snap_printed;	/* episode of the last line */
+static void *snap_dev;				/* ra0, looked up by the supervision thread */
+
+/* called inside a cluster allocation with the scheduler locked: copies counters, nothing else */
+static void health_bufsnap_take(unsigned int cl, unsigned int mb, unsigned int episode)
+{
+	static struct wifi_ui_bufhold w;	/* not on the stack of the allocating thread */
+	unsigned int rx = 0;
+	int i;
+
+	if (!lvwr_snap_keep(&snap_kept, cl, episode, snap_printed))
+		return;
+	if (!wifi_ui_get_bufhold(snap_dev, &w))
+		memset(&w, 0, sizeof(w));
+	lvwr_eth_get_bufhold(&rx, &snap_kept.eth_ring, &snap_kept.eth_snd[0], &snap_kept.eth_snd[1]);
+	snap_kept.valid = 1;
+	snap_kept.episode = episode;
+	snap_kept.at = uptime_s();
+	snap_kept.cl = cl;
+	snap_kept.mb = mb;
+	snap_kept.rx = w.rx_ring + rx;
+	snap_kept.reorder = w.reorder;
+	for (i = 0; i < 3; i++)
+		snap_kept.group[i] = w.group[i];
+	snap_kept.asleep = w.asleep;
+	snap_kept.asleep_max = w.asleep_max;
+	snap_kept.uplink = w.uplink;
+	snap_kept.awake = w.awake;
+	snap_kept.radio = w.radio;
+	snap_kept.ipq = net_ipq_len();
+	for (i = 0; i < 4; i++)
+		snap_kept.fifo[i] = w.fifo[i];
+}
+
+/* every round: arms the reading at the first one, then prints what an allocation has left */
+static void health_bufsnap(void *dev, unsigned long up)
+{
+	static int armed;
+	static unsigned int lines;
+	static unsigned long last;
+	static struct lvwr_bufsnap s;
+	char line[LVWR_SNAP_LINE];
+
+	snap_dev = dev;
+	if (!armed) {
+		armed = 1;
+		lvwr_bufsnap_start(health_bufsnap_take);
+	}
+	if (!lvwr_snap_due(up, last, lines))
+		return;
+	cyg_scheduler_lock();	/* the allocations write it */
+	s = snap_kept;
+	/* the episode may still be climbing: left for a later round, where a higher one replaces it */
+	if (s.valid && uptime_s() - s.at < LVWR_SNAP_AGE_S)
+		s.valid = 0;
+	if (s.valid) {
+		snap_kept.valid = 0;
+		snap_printed = s.episode;
+	}
+	cyg_scheduler_unlock();
+	if (!s.valid)
+		return;
+	lines++;
+	last = up;
+	lvwr_snap_format(line, sizeof(line), &s, uptime_s());
+	diag_printf("%s\n", line);
 }
 
 /* network buffer peaks and drops since start, which the check of the current use (every 30 s)
@@ -986,6 +1063,7 @@ void health_tick(void)
 	health_clients(dev);
 	health_wrong_psk();
 	health_resources();
+	health_bufsnap(dev, up);
 	health_sockets(up);
 	health_nat();
 	health_radio(up);

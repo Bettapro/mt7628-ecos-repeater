@@ -58,6 +58,8 @@
 #include <sys/mbuf.h>
 #include <sys/domain.h>
 #include <sys/protosw.h>
+#include <cyg/kernel/kapi.h>
+#include <lvwr_bufsnap.h>
 
 static void mbinit __P((void *));
 SYSINIT(mbuf, SI_SUB_MBUF, SI_ORDER_FIRST, mbinit, NULL)
@@ -68,6 +70,47 @@ struct mbstat mbstat;
 u_long	mbtypes[MT_NTYPES];
 struct mbuf *mmbfree;
 union mcluster *mclfree;
+
+/* LV-WR01M: see lvwr_bufsnap.h. The scheduler lock, safe in threads and DSRs, keeps the levels
+ * and the reading whole without ever blocking the caller of MCLALLOC */
+unsigned int lvwr_bufsnap_trip = LVWR_SNAP_OFF, lvwr_bufsnap_rearm;
+static unsigned int lvwr_bufsnap_episode;
+static void (*lvwr_bufsnap_take)(unsigned int cl, unsigned int mb, unsigned int episode);
+
+void
+lvwr_bufsnap_start(void (*take)(unsigned int, unsigned int, unsigned int))
+{
+	cyg_scheduler_lock();
+	lvwr_bufsnap_take = take;
+	lvwr_bufsnap_trip = lvwr_snap_level(nmbclusters, LVWR_SNAP_HIGH_PCT);
+	cyg_scheduler_unlock();
+}
+
+void
+lvwr_bufsnap_alloc(void)
+{
+	unsigned long mb, mbf;
+	unsigned int used;
+
+	cyg_scheduler_lock();
+	used = mbstat.m_clusters - mbstat.m_clfree;
+	if (lvwr_snap_on_alloc(used, nmbclusters, &lvwr_bufsnap_trip,
+	    &lvwr_bufsnap_rearm, &lvwr_bufsnap_episode) && lvwr_bufsnap_take) {
+		mb = mbstat.m_mbufs;
+		mbf = mbtypes[MT_FREE];
+		lvwr_bufsnap_take(used, mb > mbf ? mb - mbf : 0, lvwr_bufsnap_episode);
+	}
+	cyg_scheduler_unlock();
+}
+
+void
+lvwr_bufsnap_release(void)
+{
+	cyg_scheduler_lock();
+	lvwr_snap_on_free(mbstat.m_clusters - mbstat.m_clfree, nmbclusters,
+	    &lvwr_bufsnap_trip, &lvwr_bufsnap_rearm);
+	cyg_scheduler_unlock();
+}
 int	max_linkhdr;
 int	max_protohdr;
 int	max_hdr;
