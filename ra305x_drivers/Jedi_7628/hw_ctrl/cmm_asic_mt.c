@@ -2030,6 +2030,105 @@ VOID MtAsicUpdateBASession(RTMP_ADAPTER *pAd, UCHAR wcid, UCHAR tid, UINT16 sn, 
 }
 
 
+/*
+ * Keys of the link to the main router (the repeater is the client there) as they are in the
+ * hardware. A message 3 or a group message 1 sent again asks for a key already installed:
+ * writing it again would restart its packet numbers (KRACK). Whatever clears or may lose a
+ * hardware key drops it from here, so that the next install writes it, even if unchanged.
+ */
+#define LVWR_UPKEY_WRITING	1
+#define LVWR_UPKEY_IN_HW	2
+/* the root link, its repeater clients and the group key */
+#define LVWR_UPKEY_N		(MAX_LEN_OF_MAC_TABLE - MAX_NUMBER_OF_MAC + 2)
+
+struct lvwr_upkey {
+	UCHAR state;	/* 0: free */
+	UCHAR wcid;
+	UCHAR tab;
+	UCHAR keyid;
+	UCHAR alg;
+	UCHAR len;
+	UCHAR key[32];
+};
+
+static struct lvwr_upkey lvwr_upkeys[LVWR_UPKEY_N];
+
+VOID lvwr_upkey_forget(UCHAR wcid)
+{
+	INT i;
+
+	for (i = 0; i < LVWR_UPKEY_N; i++)
+	{
+		if (wcid == WCID_ALL || lvwr_upkeys[i].wcid == wcid)
+			lvwr_upkeys[i].state = 0;
+	}
+}
+
+
+/* clients of the repeater's own networks are not concerned */
+static BOOLEAN lvwr_upkey_uplink(RTMP_ADAPTER *pAd, UCHAR wcid)
+{
+#ifdef APCLI_SUPPORT
+#ifdef MULTI_APCLI_SUPPORT
+	if (wcid == APCLI_MCAST_WCID(0) || wcid == APCLI_MCAST_WCID(1))
+		return TRUE;
+#else /* MULTI_APCLI_SUPPORT */
+	if (wcid == APCLI_MCAST_WCID)
+		return TRUE;
+#endif /* !MULTI_APCLI_SUPPORT */
+	if (wcid < MAX_LEN_OF_MAC_TABLE && IS_ENTRY_APCLI(&pAd->MacTab.Content[wcid]))
+		return TRUE;
+#endif /* APCLI_SUPPORT */
+	return FALSE;
+}
+
+
+static BOOLEAN lvwr_upkey_same(CMD_802_11_KEY *cmd)
+{
+	INT i;
+
+	for (i = 0; i < LVWR_UPKEY_N; i++)
+	{
+		struct lvwr_upkey *k = &lvwr_upkeys[i];
+
+		if (k->state == LVWR_UPKEY_IN_HW && k->wcid == cmd->ucWlanIndex &&
+			k->tab == cmd->ucKeyType && k->keyid == cmd->ucKeyId &&
+			k->alg == cmd->ucAlgorithmId && k->len == cmd->ucKeyLen &&
+			NdisEqualMemory(k->key, cmd->aucKeyMaterial, cmd->ucKeyLen))
+			return TRUE;
+	}
+
+	return FALSE;
+}
+
+
+/* taken before the registers are written: a forget during the write cancels it.
+ * NULL: no free slot, the key is written again the next time */
+static struct lvwr_upkey *lvwr_upkey_writing(CMD_802_11_KEY *cmd)
+{
+	INT i;
+
+	for (i = 0; i < LVWR_UPKEY_N; i++)
+	{
+		struct lvwr_upkey *k = &lvwr_upkeys[i];
+
+		if (k->state)
+			continue;
+
+		k->state = LVWR_UPKEY_WRITING;
+		k->wcid = cmd->ucWlanIndex;
+		k->tab = cmd->ucKeyType;
+		k->keyid = cmd->ucKeyId;
+		k->alg = cmd->ucAlgorithmId;
+		k->len = cmd->ucKeyLen;
+		NdisMoveMemory(k->key, cmd->aucKeyMaterial, sizeof(k->key));
+		return k;
+	}
+
+	return NULL;
+}
+
+
 // TODO: Shiang-usw, fix me for WCID role definition both for windows/Linux !!
 VOID MtAsicUpdateRxWCIDTable(RTMP_ADAPTER *pAd, USHORT WCID, UCHAR *pAddr)
 {
@@ -2053,6 +2152,8 @@ VOID MtAsicUpdateRxWCIDTable(RTMP_ADAPTER *pAd, USHORT WCID, UCHAR *pAddr)
 		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s():PSE not init yet!\n", __FUNCTION__));
 		return;
 	}
+
+	lvwr_upkey_forget((UCHAR)WCID);
 
 	// TODO: shiang-7603
 
@@ -2229,7 +2330,7 @@ VOID MtAsicUpdateRxWCIDTable(RTMP_ADAPTER *pAd, USHORT WCID, UCHAR *pAddr)
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s(): Previous update not applied by HW yet!(reg_val=0x%x)\n",
                         __FUNCTION__, Value));
             AsicSetMacTxRx(pAd, ASIC_MAC_TX, TRUE);
-            return;
+            goto forget;
         }
         AsicSetMacTxRx(pAd, ASIC_MAC_TX, TRUE);
 
@@ -2255,7 +2356,7 @@ VOID MtAsicUpdateRxWCIDTable(RTMP_ADAPTER *pAd, USHORT WCID, UCHAR *pAddr)
         if (WaitCnt == 100) {
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s(): Previous update not applied by HW yet!(reg_val=0x%x)\n",
                         __FUNCTION__, Value));
-            return;
+            goto forget;
         }
 
         /* TX Counter Clear */
@@ -2278,7 +2379,7 @@ VOID MtAsicUpdateRxWCIDTable(RTMP_ADAPTER *pAd, USHORT WCID, UCHAR *pAddr)
         if (WaitCnt == 100) {
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s(): Previous update not applied by HW yet!(reg_val=0x%x)\n",
                         __FUNCTION__, Value));
-            return;
+            goto forget;
         }
 
         /* Clear Cipher Key */
@@ -2305,9 +2406,13 @@ VOID MtAsicUpdateRxWCIDTable(RTMP_ADAPTER *pAd, USHORT WCID, UCHAR *pAddr)
         if (WaitCnt == 100) {
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s(): Previous update not applied by HW yet!(reg_val=0x%x)\n",
                         __FUNCTION__, Value));
-            return;
+            goto forget;
         }
     }
+
+forget:
+	/* again: a key installed while the registers were being cleared is gone too */
+	lvwr_upkey_forget((UCHAR)WCID);
 }
 
 
@@ -2368,6 +2473,8 @@ VOID MtAsicDelWcidTab(RTMP_ADAPTER *pAd, UCHAR wcid_idx)
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("%s():wcid_idx=0x%x\n",
 				__FUNCTION__, wcid_idx));
 
+	lvwr_upkey_forget(wcid_idx);
+
     if (wcid_idx == WCID_ALL) {
         cnt_s = 0;
         cnt_e = (WCID_ALL - 1);
@@ -2382,7 +2489,7 @@ VOID MtAsicDelWcidTab(RTMP_ADAPTER *pAd, UCHAR wcid_idx)
         if (mt_wtbl_get_entry234(pAd, cnt, &tb_entry) == FALSE) {
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s():Cannot found WTBL2/3/4 for WCID(%d)\n",
                         __FUNCTION__, cnt));
-            return;
+            break;
         }
 
         dw0->field.wm = 0;
@@ -2442,7 +2549,7 @@ VOID MtAsicDelWcidTab(RTMP_ADAPTER *pAd, UCHAR wcid_idx)
         if (WaitCnt == 100) {
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s(): Previous update not applied by HW yet!(reg_val=0x%x)\n",
                         __FUNCTION__, Value));
-            return;
+            break;
         }
 
         /* TX Counter Clear */
@@ -2465,7 +2572,7 @@ VOID MtAsicDelWcidTab(RTMP_ADAPTER *pAd, UCHAR wcid_idx)
         if (WaitCnt == 100) {
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s(): Previous update not applied by HW yet!(reg_val=0x%x)\n",
                         __FUNCTION__, Value));
-            return;
+            break;
         }
 
         /* Clear Cipher Key */
@@ -2492,11 +2599,14 @@ VOID MtAsicDelWcidTab(RTMP_ADAPTER *pAd, UCHAR wcid_idx)
         if (WaitCnt == 100) {
             MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s(): Previous update not applied by HW yet!(reg_val=0x%x)\n",
                         __FUNCTION__, Value));
-            return;
+            break;
         }
 
 
     }
+
+	/* again: a key installed while the registers were being cleared is gone too */
+	lvwr_upkey_forget(wcid_idx);
 }
 
 
@@ -2522,6 +2632,8 @@ VOID CmdProcAddRemoveKey(
     //union WTBL_1_DW3 *dw3 = (union WTBL_1_DW3 *)&tb_entry.wtbl_1.wtbl_1_d3.word;
     //union WTBL_1_DW4 *dw4 = (union WTBL_1_DW4 *)&tb_entry.wtbl_1.wtbl_1_d4.word;
     //struct rtmp_mac_ctrl *wtbl_ctrl = &pAd->mac_ctrl;
+	BOOLEAN uplink;
+	struct lvwr_upkey *upkey = NULL;
 	// TODO: shiang-usw, revise this function!!!
 
     memset(&CmdKey, 0x00, sizeof(CMD_802_11_KEY));
@@ -2580,6 +2692,16 @@ VOID CmdProcAddRemoveKey(
                         __FUNCTION__, __LINE__, CipherAlg));
             return;
     }
+
+	uplink = (!AddRemove && lvwr_upkey_uplink(pAd, Wcid)) ? TRUE : FALSE;
+	if (uplink && lvwr_upkey_same(&CmdKey))
+	{
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("apcli: key of wcid %d already installed, not written again\n", Wcid));
+		return;
+	}
+	lvwr_upkey_forget(Wcid);
+	if (uplink)
+		upkey = lvwr_upkey_writing(&CmdKey);
 
     /* Driver set security key */
 	if (CmdKey.ucAddRemove == 0) {
@@ -2744,6 +2866,8 @@ VOID CmdProcAddRemoveKey(
 
 	}
 
+	if (upkey && upkey->state == LVWR_UPKEY_WRITING)
+		upkey->state = LVWR_UPKEY_IN_HW;
 	//dump_wtbl_info(pAd, Wcid);
 }
 

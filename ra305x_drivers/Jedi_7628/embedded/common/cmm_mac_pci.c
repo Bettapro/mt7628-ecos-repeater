@@ -2392,6 +2392,10 @@ static VOID RadioResetAndRecovery(RTMP_ADAPTER *pAd, BOOLEAN PseReset)
 #endif
 
 	/* Enable PDMA */
+	/* keys may not survive the reset; after it, so that an install made meanwhile is not kept */
+#ifdef MT_MAC
+	lvwr_upkey_forget(WCID_ALL);
+#endif /* MT_MAC */
 	RT28XXDMAEnable(pAd);
 
 	RTMP_ASIC_INTERRUPT_ENABLE(pAd);

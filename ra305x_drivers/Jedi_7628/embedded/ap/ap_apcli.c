@@ -344,6 +344,11 @@ BOOLEAN ApCliLinkUp(RTMP_ADAPTER *pAd, UCHAR ifIndex)
 #endif /* MAC_REPEATER_SUPPORT */
 #endif /* defined(MAC_REPEATER_SUPPORT) || defined(MT_MAC) */
 
+#ifdef MT_MAC
+	/* new association: its keys are written, even if equal to earlier ones */
+	lvwr_upkey_forget(WCID_ALL);
+#endif /* MT_MAC */
+
 	do
 	{
 		if ((ifIndex < MAX_APCLI_NUM)
@@ -928,6 +933,10 @@ VOID ApCliLinkDown(RTMP_ADAPTER *pAd, UCHAR ifIndex)
 	UCHAR CliIdx = 0xFF;
 #endif /* MAC_REPEATER_SUPPORT */
 	UCHAR MacTabWCID = 0;
+
+#ifdef MT_MAC
+	lvwr_upkey_forget(WCID_ALL);
+#endif /* MT_MAC */
 
 	if ((ifIndex < MAX_APCLI_NUM)
 #ifdef MAC_REPEATER_SUPPORT

@@ -1918,6 +1918,8 @@ INT mt_wtbl_init(RTMP_ADAPTER *pAd)
 	union WTBL_1_DW3 *dw3 = (union WTBL_1_DW3 *)&tb_entry.wtbl_1.wtbl_1_d3.word;
 	union WTBL_1_DW4 *dw4 = (union WTBL_1_DW4 *)&tb_entry.wtbl_1.wtbl_1_d4.word;
 
+	lvwr_upkey_forget(WCID_ALL);
+
 #ifdef MT7615
 	// TODO: shiang-MT7615
 	if (IS_MT7615(pAd))

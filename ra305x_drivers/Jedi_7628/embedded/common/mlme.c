@@ -2345,6 +2345,9 @@ VOID BATableExit(RTMP_ADAPTER *pAd)
 
 VOID MlmeRadioOff(RTMP_ADAPTER *pAd)
 {
+#ifdef MT_MAC
+	lvwr_upkey_forget(WCID_ALL);
+#endif /* MT_MAC */
 #ifdef RTMP_MAC_PCI
 	if (IS_PCI_INF(pAd) || IS_RBUS_INF(pAd))
 		PciMlmeRadioOFF(pAd);
