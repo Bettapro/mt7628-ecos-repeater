@@ -1174,7 +1174,7 @@ static void test_not_decrypted(void)
 }
 
 /* ---- fragments ---- */
-typedef struct { int seq, frag, more, wep, to, from, room, size; } FRAG;
+typedef struct { int seq, frag, more, wep, to, from, room, size, cm; } FRAG;
 static RX_BLK last;
 
 /* returns the size of the frame when this fragment completes it, -1 when not */
@@ -1190,6 +1190,7 @@ static int fragment(FRAG f)
 	last.pData = pkt + f.room;
 	last.DataSize = f.size;
 	last.pRxPacket = pkt;
+	last.Flags = f.cm ? fRX_CM : 0;
 	last.pHeader->Sequence = f.seq;
 	last.pHeader->Frag = f.frag;
 	last.pHeader->FC.MoreFrag = f.more;
@@ -1259,6 +1260,18 @@ static void test_fragments(void)
 	assert(fragment((FRAG){ 13, 1, 0, 1, 1, 2, 30, 10 }) == -1);
 	assert(fragment((FRAG){ 14, 0, 1, 1, 1, 2, 26, 100 }) == -1);
 	assert(fragment((FRAG){ 14, 1, 0, 1, 1, 2, 26, 100 }) == 200);
+	/* one fragment not decrypted, wherever it is, marks the frame */
+	for (int bad = 0; bad < 3; bad++) {
+		assert(fragment((FRAG){ 15, 0, 1, 1, 1, 2, 26, 100, bad == 0 }) == -1);
+		assert(fragment((FRAG){ 15, 1, 1, 1, 1, 2, 26, 100, bad == 1 }) == -1);
+		assert(fragment((FRAG){ 15, 2, 0, 1, 1, 2, 26, 100, bad == 2 }) == 300);
+		assert(last.Flags & fRX_CM);
+	}
+	/* the mark does not reach the next frame */
+	assert(fragment((FRAG){ 16, 0, 1, 1, 1, 2, 26, 100, 1 }) == -1);
+	assert(fragment((FRAG){ 17, 0, 1, 1, 1, 2, 26, 100 }) == -1);
+	assert(fragment((FRAG){ 17, 1, 0, 1, 1, 2, 26, 100 }) == 200);
+	assert(!(last.Flags & fRX_CM));
 	free(ad.FragFrame.pFragPacket);
 }
 

@@ -738,6 +738,14 @@ INT32 AndesSendCmdMsg(PRTMP_ADAPTER ad, struct cmd_msg *msg)
 		return NDIS_STATUS_FAILURE;
 	}
 
+#ifdef __ECOS
+	if (need_wait && cyg_thread_self() == lvwr_mcu_rx_thread) {
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("BUG: %s waits on the MCU answer thread, command type = %x, extension = %x\n", __FUNCTION__, msg->cmd_type, msg->ext_cmd_type));
+		AndesForceFreeCmdMsg(msg);
+		return NDIS_STATUS_FAILURE;
+	}
+#endif
+
 	if(Ret != 0)
 		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("%s:(%d) RTMP_SEM_EVENT_WAIT failed!\n",__FUNCTION__,Ret));
 

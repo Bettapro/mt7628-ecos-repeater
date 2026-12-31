@@ -482,6 +482,10 @@ struct completion
 	cyg_sem_t    wait;
 };
 
+cyg_bool_t wait_for_completion_timeout(struct completion *comp, ULONG abstime);
+/* the thread that receives the MCU answers: a command with wait from it gets none */
+extern cyg_handle_t lvwr_mcu_rx_thread;
+
 #ifndef wait_event_interruptible_timeout
 #define __wait_event_interruptible_timeout(wq, condition, ret) \
 do { \

@@ -541,6 +541,13 @@ static VOID ApCliCtrlJoinReqAction(
 
 	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
 
+	if (lvwr_is_wep(&pApCliEntry->wdev))
+	{
+		/* asked again every second: at trace level only */
+		MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("apcli%d: WEP is not supported, no connection\n", ifIndex));
+		return;
+	}
+
 	NdisZeroMemory(&JoinReq, sizeof(APCLI_MLME_JOIN_REQ_STRUCT));
 
 	if (!MAC_ADDR_EQUAL(pApCliEntry->CfgApCliBssid, ZERO_MAC_ADDR))

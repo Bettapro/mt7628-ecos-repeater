@@ -74,7 +74,8 @@ struct _RTMP_ADAPTER {
 enum cmd_msg_state { tx_start, tx_retransmit, wait_cmd_out_and_ack, wait_ack, tx_kickout_fail, tx_timeout_fail, tx_done };
 enum cmd_msg_error_type { error_tx_kickout_fail, error_tx_timeout_fail, error_rx_receive_fail };
 typedef VOID (*MSG_RSP_HANDLER)(struct cmd_msg *msg, char *payload, UINT16 len);
-typedef struct { int done; } RTMP_OS_COMPLETION;
+typedef struct { int done, wait; } RTMP_OS_COMPLETION;
+typedef int cyg_bool_t, cyg_handle_t;
 struct cmd_msg {
 	MT_DL_LIST list;
 	UINT8 cmd_type, ext_cmd_type, seq;
@@ -176,7 +177,13 @@ static int waited(RTMP_OS_COMPLETION *c)
 	c->done = 0;	/* the semaphore of eCos: one post, one wait */
 	return 1;
 }
-#define RTMP_OS_WAIT_FOR_COMPLETION_TIMEOUT(c, t) ((void)(t), waited(c))
+/* eCos: the driver function returns what the semaphore says */
+#define cyg_semaphore_timed_wait(s, t) ((void)(t), waited((RTMP_OS_COMPLETION *)((char *)(s) - offsetof(RTMP_OS_COMPLETION, wait))))
+#define cyg_current_time() 0
+#define RTMP_OS_WAIT_FOR_COMPLETION_TIMEOUT(c, t) wait_for_completion_timeout(c, t)
+/* the thread that receives the MCU answers is RX */
+static cyg_handle_t lvwr_mcu_rx_thread = RX + 2;
+#define cyg_thread_self() (self + 2)
 #define RTMP_OS_COMPLETE(c) ((void)((c)->done = 1))
 #define RTMP_OS_INIT_COMPLETION(c) ((void)((c)->done = 0))
 #define RTMP_OS_EXIT_COMPLETION(c) ((void)((c)->done = 1))
@@ -290,6 +297,14 @@ static void end(const char *expected)	/* these commands were sent, nothing is le
 int main(void)
 {
 	int preempt;
+
+	/* the thread that receives the answers may not wait for one: refused at once, nothing sent */
+	begin();
+	start(RX, command, 'A');
+	assert(joined(RX) == NDIS_STATUS_FAILURE);
+	start(RX, command, 'b');
+	assert(joined(RX) == 0);
+	end("b");
 
 	/* one caller, as at the Wi-Fi start: every command is sent at once, by the caller itself */
 	begin();

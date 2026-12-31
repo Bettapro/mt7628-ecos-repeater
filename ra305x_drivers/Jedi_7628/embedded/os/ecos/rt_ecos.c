@@ -1885,10 +1885,11 @@ void complete(RTMP_OS_COMPLETION *comp )
 	cyg_semaphore_post(&comp->wait);
 	
 }
-void wait_for_completion_timeout(RTMP_OS_COMPLETION* comp,ULONG abstime )
+/* TRUE when completed, FALSE when the time ran out */
+cyg_bool_t wait_for_completion_timeout(RTMP_OS_COMPLETION* comp,ULONG abstime )
 {
 	//todo check: call in DSR.
-	cyg_semaphore_timed_wait(&comp->wait, abstime+cyg_current_time());
+	return cyg_semaphore_timed_wait(&comp->wait, abstime+cyg_current_time());
 }
 
 

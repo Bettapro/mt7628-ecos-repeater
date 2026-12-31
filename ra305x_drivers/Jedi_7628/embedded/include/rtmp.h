@@ -2456,6 +2456,7 @@ typedef struct _MAC_TABLE_ENTRY {
 	UCHAR EnqueueEapolStartTimerRunning;	/* Enqueue EAPoL-Start for triggering EAP SM */
 	RALINK_TIMER_STRUCT EnqueueStartForPSKTimer;	/* A timer which enqueue EAPoL-Start for triggering PSK SM */
 	struct lvwr_assoc_dup AssocDup;	/* (re)association request accepted from this client */
+	unsigned int AmsduBad;	/* lvwr_amsdu_refused() */
 
 
 	/* record which entry revoke MIC Failure , if it leaves the BSS itself, AP won't update aMICFailTime MIB */
@@ -6251,6 +6252,8 @@ VOID CmdProcAddRemoveKey(
 	IN	UCHAR			KeyTabFlag,
 	IN	PCIPHER_KEY		pCipherKey,
 	IN	PUCHAR			PeerAddr);
+/* a hardware key of this WCID (or WCID_ALL) is, or may be, gone */
+VOID lvwr_upkey_forget(UCHAR wcid);
 #endif
 
 #ifdef MCS_LUT_SUPPORT

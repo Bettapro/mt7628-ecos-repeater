@@ -52,6 +52,10 @@ static void *cyg_mbox_tryget(cyg_handle_t handle)
 	return item;
 }
 
+/* the thread rt_ecos_deliver() runs on */
+static cyg_handle_t lvwr_mcu_rx_thread;
+static cyg_handle_t cyg_thread_self(void) { return (cyg_handle_t)&lvwr_mcu_rx_thread; }
+
 /* IMPLEMENTATION */
 
 static COOKIE cookie;
@@ -101,6 +105,7 @@ int main(void)
 	}
 	assert(mbox_count == 2);
 	rt_ecos_deliver(&device);
+	assert(lvwr_mcu_rx_thread == cyg_thread_self());
 	assert(rx_runs == 1 && tx_runs == 1 && mbox_count == 0);
 
 	/* A request made while the task runs queues it again, once */

@@ -445,6 +445,15 @@ static VOID APPeerAuthReqAtIdleAction(RTMP_ADAPTER *pAd, MLME_QUEUE_ELEM *Elem)
 		return;
 #endif /* BAND_STEERING */
 
+	if (lvwr_is_wep(wdev))
+	{
+		if (auth_info.auth_seq == 1)
+			APPeerAuthSimpleRspGenAndSend(pAd, pRcvHdr, auth_info.auth_alg, auth_info.auth_seq + 1, MLME_UNSPECIFY_FAIL);
+		if (pEntry && IS_ENTRY_CLIENT(pEntry))
+			MacTableDeleteEntry(pAd, pEntry->wcid, pEntry->Addr);
+		return;
+	}
+
 	if ((auth_info.auth_alg == AUTH_MODE_OPEN) && 
 		(pMbss->wdev.AuthMode != Ndis802_11AuthModeShared)) 
 	{

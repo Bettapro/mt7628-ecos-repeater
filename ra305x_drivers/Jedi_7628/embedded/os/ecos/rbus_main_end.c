@@ -614,6 +614,8 @@ static void rt_ecos_recv(struct eth_drv_sc *sc,
 	return;
 } 
 
+cyg_handle_t lvwr_mcu_rx_thread;
+
 #ifdef ECOS_NETTASK_SCHDULE_NEW
 
 volatile UINT32 nettask_schedule=0;
@@ -628,6 +630,7 @@ static void rt_ecos_deliver(struct eth_drv_sc *sc)
 	unsigned long flag=0;
 	struct MCU_CTRL *ctl=NULL;
 	DBGPRINT(RT_DEBUG_INFO, ("rt_ecos_deliver()\n"));	
+	lvwr_mcu_rx_thread = cyg_thread_self();
 	pAd = (PRTMP_ADAPTER) RtmpOsGetNetDevPriv(sc);
 	if (pAd == NULL)
 	    return;
@@ -792,6 +795,7 @@ static void rt_ecos_deliver(struct eth_drv_sc *sc)
 	int i = 0;
 
 	MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_INFO, ("rt_ecos_deliver()\n"));	
+	lvwr_mcu_rx_thread = cyg_thread_self();
 	pAd = (PRTMP_ADAPTER) RtmpOsGetNetDevPriv(sc);
 	if (pAd == NULL)
 	    return;

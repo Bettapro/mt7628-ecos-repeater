@@ -542,6 +542,7 @@ PNDIS_PACKET RTMPDeFragmentDataFrame(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 			pAd->FragFrame.Sequence = pHeader->Sequence;
 			pAd->FragFrame.LastFrag = pHeader->Frag;	   /* Should be 0*/
 			ASSERT(pAd->FragFrame.LastFrag == 0);
+			pAd->FragFrame.Flags = RX_BLK_TEST_FLAG(pRxBlk, fRX_CM);
 			goto done;	/* end of processing this frame*/
 		}
 	}
@@ -589,6 +590,8 @@ PNDIS_PACKET RTMPDeFragmentDataFrame(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 		NdisMoveMemory((pFragBuffer + pAd->FragFrame.RxSize), pData, DataSize);
 		pAd->FragFrame.RxSize  += DataSize;
 		pAd->FragFrame.LastFrag = pHeader->Frag;	   /* Update fragment number*/
+		/* one fragment not decrypted marks the whole frame */
+		pAd->FragFrame.Flags |= RX_BLK_TEST_FLAG(pRxBlk, fRX_CM);
 
 		/* Last fragment*/
 		if (pHeader->FC.MoreFrag == FALSE)
@@ -616,6 +619,7 @@ done:
 		if (pNewFragPacket)
 		{
 			/* update RxBlk*/
+			pRxBlk->Flags |= pAd->FragFrame.Flags;
 			pRetPacket = pAd->FragFrame.pFragPacket;
 			pAd->FragFrame.pFragPacket = pNewFragPacket;
 			/* Fix MT5396 crash issue when Rx fragmentation frame for Wi-Fi TGn 5.2.4 & 5.2.13 test items. */
@@ -915,6 +919,10 @@ MTWF_LOG(DBG_CAT_FPGA, DBG_SUBCAT_ALL, DBG_LVL_NOISY, ("-->%s()\n", __FUNCTION__
 				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("ERROR: SW decrypt WEP data fails - the Entry is empty.\n"));
 				goto done;
 			}
+
+			/* shorter than its header: the body length would wrap */
+			if (mgmt_len < LENGTH_802_11)
+				goto done;
 
 			/* Skip 802.11 header */
 			pMgmt += LENGTH_802_11;
@@ -2068,7 +2076,31 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 	}
 #endif /* SOFT_ENCRYPT || ADHOC_WPA2PSK_SUPPORT */
 
+#ifdef DOT11_N_SUPPORT
+	/* a frame the hardware did not decrypt is dropped later: anyone can forge one, so it must not
+	 * mark a sequence number */
+	if (RX_BLK_TEST_FLAG(pRxBlk, fRX_AMSDU) &&
+		!(RX_BLK_TEST_FLAG(pRxBlk, fRX_CM) && pEntry->WepStatus != Ndis802_11WEPDisabled))
+	{
+		UINT pad = 0;
+#ifdef MT_MAC
+		if (pAd->chipCap.hif_type == HIF_MT)
+		{
+			struct rxd_base_struc *rx_base = (struct rxd_base_struc *)pRxBlk->rmac_info;
 
+			/* as in Indicate_AMSDU_Packet() */
+			if (rx_base->rxd_1.hdr_offset == 1 && rx_base->rxd_1.payload_format != 0 && rx_base->rxd_1.hdr_trans == 0)
+				pad = 2;
+		}
+#endif /* MT_MAC */
+		if (pRxBlk->DataSize >= pad && lvwr_amsdu_refused(&pEntry->AmsduBad, pHeader->Sequence, UserPriority,
+														pRxBlk->pData + pad, pRxBlk->DataSize - pad))
+		{
+			drop_why = LVWR_RXDROP_REFUSED;
+			goto drop;
+		}
+	}
+#endif /* DOT11_N_SUPPORT */
 
 #ifdef DOT11_N_SUPPORT
 // TODO: shiang@PF#2, is this atheros protection still necessary here????

@@ -243,15 +243,122 @@ static void test_fixed(void)
 		}
 		CHECK(text[0] == 0x33 && text[127] == 0x33 && info.Chtxt[127] == 0x33);
 	}
+	/* shared key, sequences 1 and 4: no challenge */
+	for (i = 1; i <= 4; i += 3)
+		for (len = 0; len <= 6; len++)
+		{
+			UCHAR b[6] = { 1, 0, i, 0, 0, 0 };
+			UCHAR *p = exact(f, mgmt(f, b, len));
+
+			CHECK(PeerAuthSanity(NULL, p, 24 + len, addr, &alg, &seq, &status, (CHAR *)text) == (len == 6));
+			CHECK(APPeerAuthSanity(NULL, p, 24 + len, &info) == (len == 6));
+			free(p);
+		}
 	/* a refusal at sequence 2 has no challenge */
 	{
 		UCHAR b[6] = { 1, 0, 2, 0, 13, 0 };
 		UCHAR *p = exact(f, full = mgmt(f, b, 6));
 
 		CHECK(PeerAuthSanity(NULL, p, full, addr, &alg, &seq, &status, (CHAR *)text) && status == 13);
+		CHECK(APPeerAuthSanity(NULL, p, full, &info) && info.auth_status == 13);
 		free(p);
 	}
 	puts("PASS: fixed fields need the frame to hold them; open and shared key authentication still pass");
+}
+
+/* a network configured for WEP in any way, never an open or a WPA one */
+static void test_wep_refused(void)
+{
+	enum { Ndis802_11AuthModeOpen, Ndis802_11AuthModeShared, Ndis802_11AuthModeAutoSwitch, Ndis802_11AuthModeWPA2PSK };
+	enum { Ndis802_11WEPEnabled, Ndis802_11WEPDisabled, Ndis802_11AESEnable, Ndis802_11TKIPEnable };
+	static const struct { int AuthMode, WepStatus, wep; } t[] = {
+		{ Ndis802_11AuthModeOpen, Ndis802_11WEPEnabled, 1 }, { Ndis802_11AuthModeShared, Ndis802_11WEPEnabled, 1 },
+		{ Ndis802_11AuthModeShared, Ndis802_11WEPDisabled, 1 }, { Ndis802_11AuthModeAutoSwitch, Ndis802_11WEPDisabled, 1 },
+		{ Ndis802_11AuthModeWPA2PSK, Ndis802_11WEPEnabled, 1 }, { Ndis802_11AuthModeOpen, Ndis802_11WEPDisabled, 0 },
+		{ Ndis802_11AuthModeWPA2PSK, Ndis802_11AESEnable, 0 }, { Ndis802_11AuthModeWPA2PSK, Ndis802_11TKIPEnable, 0 } };
+	unsigned i;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+		CHECK(!!lvwr_is_wep(&t[i]) == t[i].wep);
+	puts("PASS: WEP is recognised in every form, open and WPA networks are not touched");
+}
+
+/* A-MSDU whose first destination is the LLC/SNAP header */
+static void test_amsdu(void)
+{
+	static const UCHAR llc[14] = { 0xaa, 0xaa, 0x03, 0, 0, 0, 8, 0 }, sub[14] = { 0x02, 1, 2, 3, 4, 5 };
+	UCHAR near[6] = { 0xaa, 0xaa, 0x03, 0, 0, 1 };
+	unsigned int mark = 0, len;
+
+	for (len = 0; len <= sizeof(llc); len++)
+	{
+		UCHAR *p = exact(llc, len);
+
+		mark = 0;
+		CHECK(lvwr_amsdu_refused(&mark, 100, 0, p, len) == (len >= 6));
+		free(p);
+	}
+	mark = 0;
+	CHECK(!lvwr_amsdu_refused(&mark, 100, 0, sub, sizeof(sub)));
+	CHECK(!lvwr_amsdu_refused(&mark, 100, 0, near, sizeof(near)));
+	/* the pieces the hardware splits off a refused frame go too, also when the frame is sent again */
+	CHECK(lvwr_amsdu_refused(&mark, 4095, 7, llc, sizeof(llc)));
+	CHECK(lvwr_amsdu_refused(&mark, 4095, 7, sub, sizeof(sub)));
+	CHECK(lvwr_amsdu_refused(&mark, 4095, 7, llc, sizeof(llc)));
+	CHECK(lvwr_amsdu_refused(&mark, 4095, 7, sub, sizeof(sub)));
+	/* the next frame, or the same number in another queue, is not touched */
+	CHECK(!lvwr_amsdu_refused(&mark, 4095, 6, sub, sizeof(sub)) && !mark);
+	CHECK(lvwr_amsdu_refused(&mark, 0, 0, llc, sizeof(llc)));
+	CHECK(!lvwr_amsdu_refused(&mark, 1, 0, sub, sizeof(sub)));
+	CHECK(!lvwr_amsdu_refused(&mark, 0, 0, sub, sizeof(sub)));
+	puts("PASS: an A-MSDU that starts with the LLC header is refused with all its pieces");
+}
+
+/* the A-MSDU check of the data path, as it stands there: 1 when it drops the frame */
+#define MT_MAC
+#define HIF_MT 2
+#define fRX_AMSDU 1
+#define fRX_CM 2
+#define RX_BLK_TEST_FLAG(b, f) ((b)->flags & (f))
+#define LVWR_RXDROP_REFUSED 1
+enum { Ndis802_11WEPDisabled = 1, Ndis802_11AESEnable = 6 };
+struct rxd_base_struc { struct { unsigned int hdr_offset, payload_format, hdr_trans; } rxd_1; };
+typedef struct { int flags; UCHAR *pData; UINT DataSize; void *rmac_info; } AMSDU_BLK;
+
+static int amsdu_rx(unsigned int *mark, int WepStatus, int flags, unsigned int seq, const UCHAR *data, UINT len, int padded)
+{
+	struct { struct { int hif_type; } chipCap; } ad = { { HIF_MT } }, *pAd = &ad;
+	struct { unsigned int AmsduBad; int WepStatus; } e = { *mark, WepStatus }, *pEntry = &e;
+	struct { unsigned int Sequence; } hdr = { seq }, *pHeader = &hdr;
+	struct rxd_base_struc rxd = { { padded, padded, 0 } };
+	AMSDU_BLK blk = { flags, (UCHAR *)data, len, &rxd }, *pRxBlk = &blk;
+	UCHAR UserPriority = 0;
+	int drop_why = 0;
+
+	/* AMSDU_RX */
+drop:
+	*mark = e.AmsduBad;
+	return drop_why == LVWR_RXDROP_REFUSED;
+}
+
+static void test_amsdu_rx(void)
+{
+	static const UCHAR llc[14] = { 0xaa, 0xaa, 0x03, 0, 0, 0, 8, 0 }, sub[14] = { 0x02, 1, 2, 3, 4, 5 };
+	static const UCHAR padded[16] = { 0, 0, 0xaa, 0xaa, 0x03, 0, 0, 0, 8, 0 };
+	unsigned int mark = 0;
+
+	/* forged, not decrypted, on an encrypted link: the genuine frame with that number gets through */
+	CHECK(!amsdu_rx(&mark, Ndis802_11AESEnable, fRX_AMSDU | fRX_CM, 5, llc, sizeof(llc), 0) && !mark);
+	CHECK(!amsdu_rx(&mark, Ndis802_11AESEnable, fRX_AMSDU, 5, sub, sizeof(sub), 0));
+	CHECK(amsdu_rx(&mark, Ndis802_11AESEnable, fRX_AMSDU, 6, llc, sizeof(llc), 0));
+	CHECK(amsdu_rx(&mark, Ndis802_11AESEnable, fRX_AMSDU, 6, sub, sizeof(sub), 0));
+	/* on an open network the flag changes nothing */
+	mark = 0;
+	CHECK(amsdu_rx(&mark, Ndis802_11WEPDisabled, fRX_AMSDU | fRX_CM, 7, llc, sizeof(llc), 0));
+	/* the two bytes of padding in front of the subframe */
+	mark = 0;
+	CHECK(amsdu_rx(&mark, Ndis802_11AESEnable, fRX_AMSDU, 8, padded, sizeof(padded), 1));
+	puts("PASS: the data path refuses the A-MSDU only when the hardware decrypted it, or the network is open");
 }
 
 #define IE(b, n, eid, data) do { (b)[n] = (eid); (b)[(n) + 1] = sizeof(data) - 1; \
@@ -419,7 +526,7 @@ static void test_beacon(void)
 int main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } part[] = {
-		{ "iterator", test_iterator }, { "wep_seed", test_wep_seed }, { "wep_rx", test_wep_rx },
+		{ "iterator", test_iterator }, { "wep_seed", test_wep_seed }, { "wep_rx", test_wep_rx }, { "wep_refused", test_wep_refused }, { "amsdu", test_amsdu }, { "amsdu_rx", test_amsdu_rx },
 		{ "fixed", test_fixed }, { "assoc", test_assoc }, { "probe_req", test_probe_req },
 		{ "assoc_rsp", test_assoc_rsp }, { "beacon", test_beacon } };
 	unsigned i;

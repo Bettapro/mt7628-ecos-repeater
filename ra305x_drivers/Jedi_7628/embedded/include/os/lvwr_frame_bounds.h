@@ -23,6 +23,29 @@ static inline int lvwr_wep_rx_ok(unsigned int body_len, unsigned int key_len)
 	return (key_len <= LVWR_WEP_KEY_MAX) && (body_len > 4 + 4);
 }
 
+/* WEP, also when saved in a backup or set from the command line, is refused: no client joins such a
+ * network and the uplink does not connect with it. The network keeps its privacy bit, never open */
+#define lvwr_is_wep(wdev) ((wdev)->WepStatus == Ndis802_11WEPEnabled || \
+	(wdev)->AuthMode == Ndis802_11AuthModeShared || (wdev)->AuthMode == Ndis802_11AuthModeAutoSwitch)
+
+/* An A-MSDU whose first subframe destination is the LLC/SNAP header is an MSDU with the A-MSDU bit
+ * set on the way (802.11 injection): refused. data/len is the subframe, or one piece of it when the
+ * hardware splits the A-MSDU; mark keeps the number of the refused frame, so that the pieces after
+ * the first one are refused too */
+static inline int lvwr_amsdu_refused(unsigned int *mark, unsigned int seq, unsigned int tid,
+	const unsigned char *data, unsigned int len)
+{
+	unsigned int frame = ((seq << 4) | (tid & 0xf)) + 1;
+
+	if (*mark == frame)
+		return 1;
+	*mark = 0;
+	if (len < 6 || data[0] != 0xaa || data[1] != 0xaa || data[2] != 0x03 || data[3] || data[4] || data[5])
+		return 0;
+	*mark = frame;
+	return 1;
+}
+
 /* the information element at ie (ID, length, content) lies wholly before end */
 static inline int lvwr_ie_fits(const void *ie, const void *end)
 {

@@ -2873,19 +2873,7 @@ NDIS_STATUS	RTMPSetProfileParameters(
 		}
 #endif /* DBG_CTRL_SUPPORT */
 
-		/*IEEE80211H*/
-		if(RTMPGetKeyParameter("IEEE80211H", tmpbuf, 10, pBuffer, TRUE))
-		{
-		    for (i = 0, macptr = rstrtok(tmpbuf,";"); macptr; macptr = rstrtok(NULL,";"), i++)
-		    {
-				if(simple_strtol(macptr, 0, 10) != 0)  /*Enable*/
-					pAd->CommonCfg.bIEEE80211H = TRUE;
-				else /*Disable*/
-					pAd->CommonCfg.bIEEE80211H = FALSE;
-
-				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("IEEE80211H=%d\n", pAd->CommonCfg.bIEEE80211H));
-		    }
-		}
+		/* IEEE80211H is not read: 802.11h stays off, its frame parsers do not check lengths */
 
 #ifdef DFS_SUPPORT
 	{
