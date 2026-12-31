@@ -101,6 +101,7 @@ Not a version: [changes-from-sdk.md](changes-from-sdk.md), low-level changes not
 | [3.6.40](3.6.40.md) | 29/12/2026 | one Uplink and Wi-Fi card, saving without a restart, fixes |
 | [3.6.41](3.6.41.md) | 29/12/2026 | password attempt limit, settings backup |
 | [3.6.42](3.6.42.md) | 29/12/2026 | 3.6.42: unpredictable Wi-Fi keys, connection fixes, frame checks |
+| [3.6.49](3.6.49.md) | 31/12/2026 | network memory, multicast limit, deaf uplink recovery, calibration backup |
 
 ## Sections not tied to a version
 
