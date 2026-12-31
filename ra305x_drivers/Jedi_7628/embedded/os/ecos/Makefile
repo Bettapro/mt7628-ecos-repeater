@@ -1188,6 +1188,11 @@ ifeq ($(LVWR_BCN_SIM),1)
 EXTRA_CFLAGS += -DLVWR_BCN_SIM
 endif
 
+# wrong group key of the main router on request: test builds run from RAM only, never published
+ifeq ($(LVWR_GRP_SIM),1)
+EXTRA_CFLAGS += -DLVWR_GRP_SIM
+endif
+
 all: $(MODULE)
 
 $(MODULE): $(ALL_OBJS:.o=.d)

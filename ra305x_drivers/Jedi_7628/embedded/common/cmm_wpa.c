@@ -296,7 +296,10 @@ VOID WpaEAPOLKeyAction(
 			(eapol_len < LENGTH_EAPOL_H + MIN_LEN_OF_EAPOL_KEY_MSG) ||
 			(CONV_ARRARY_TO_UINT16(pEapol_packet->KeyDesc.KeyDataLen) > eapol_len - LENGTH_EAPOL_H - MIN_LEN_OF_EAPOL_KEY_MSG))
 		{
-			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("The length of EAPoL packet is invalid \n"));
+			if (grp_diag)
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key msg 1 dropped: invalid EAPOL length (client %d)\n", grp_cli));
+			else
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("The length of EAPoL packet is invalid \n"));
 			break;
 		}
 
@@ -3846,11 +3849,25 @@ BOOLEAN RTMPParseEapolKeyData(
         {
             UCHAR	IfIdx;
             APCLI_STRUCT *pApcli_entry;
+            const char *who = "";
 
             IfIdx = pEntry->func_tb_idx;
             ASSERT((IfIdx < MAX_APCLI_NUM));
 
             pApcli_entry = &pAd->ApCfg.ApCliTab[IfIdx];
+
+            /* WPAInstallSharedKey() returns nothing: without its key the message must not be
+             * answered, so that the router sends it again or drops the link */
+            if (!(((pApcli_entry->GroupCipher == Ndis802_11AESEnable) && (GTKLEN >= LEN_TK)) ||
+                ((pApcli_entry->GroupCipher == Ndis802_11TKIPEnable) && (GTKLEN >= LEN_TKIP_GTK)) ||
+                (((pApcli_entry->GroupCipher == Ndis802_11GroupWEP40Enabled) ||
+                (pApcli_entry->GroupCipher == Ndis802_11GroupWEP104Enabled)) &&
+                ((GTKLEN == LEN_WEP64) || (GTKLEN == LEN_WEP128)))))
+            {
+                MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key of the main router not installed: %u bytes, cipher %d\n",
+                    GTKLEN, pApcli_entry->GroupCipher));
+                return FALSE;
+            }
 
             WPAInstallSharedKey(pAd,
                 pApcli_entry->GroupCipher,
@@ -3868,6 +3885,13 @@ BOOLEAN RTMPParseEapolKeyData(
                 FALSE,
                 GTK,
                 GTKLEN);
+
+#ifdef MAC_REPEATER_SUPPORT
+            if (pEntry->bReptCli)
+                who = ", repeater client";
+#endif /* MAC_REPEATER_SUPPORT */
+            MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("wpa: group key %u of the main router installed (%s%s)\n",
+                DefaultIdx, (MsgType == EAPOL_GROUP_MSG_1) ? "renewal" : "message 3", who));
         }
 #endif /* MT_MAC */
 #endif /* APCLI_SUPPORT */

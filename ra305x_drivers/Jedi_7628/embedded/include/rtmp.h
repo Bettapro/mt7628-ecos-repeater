@@ -86,6 +86,13 @@ typedef struct _RTMP_CHIP_CAP RTMP_CHIP_CAP;
 #include "os/lvwr_swq.h"
 #include "os/lvwr_assoc_dup.h"
 #include "os/lvwr_frame_bounds.h"
+#include "os/lvwr_uplink_group.h"
+#ifdef APCLI_SUPPORT
+/* group frames of the main router, one per uplink interface (ap_apcli.c) */
+extern struct lvwr_uplink_group lvwr_upgroup[];
+struct _RTMP_ADAPTER;
+INT Set_UplinkRejoin_Proc(struct _RTMP_ADAPTER *pAd, RTMP_STRING *arg);
+#endif /* APCLI_SUPPORT */
 
 
 #ifdef CONFIG_ANDES_SUPPORT

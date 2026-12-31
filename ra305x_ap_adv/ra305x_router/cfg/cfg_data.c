@@ -369,6 +369,7 @@ struct cfgid_str_t cfgid_str_table[]=
     CFG_STR_ENTRY_( WAN_DNS_DEF ),
     CFG_STR_ENTRY_( WAN_DHCP_MAN ),
     CFG_STR_ENTRY_( WAN_PHY ),
+    CFG_STR_ENTRY_( WAN_UPLINK_REJOIN ),
     CFG_STR_ENTRY_( WAN_DNS_v6 ),
     CFG_STR_ENTRY_( WAN_GW_v6 ),
     CFG_STR_ENTRY_( WAN_IP_v6 ),

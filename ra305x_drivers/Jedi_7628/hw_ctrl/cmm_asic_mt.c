@@ -5077,3 +5077,46 @@ VOID MtAsicACQueue(RTMP_ADAPTER *pAd, UINT8 ucation, UINT8 BssidIdx, UINT32 u4Ac
 
 
 
+
+#if defined(LVWR_GRP_SIM) && defined(APCLI_SUPPORT)
+/* Simulated loss of the group frames of the main router, test builds only: iwpriv ra0 set grp_sim=N
+ * writes a wrong group key in the hardware entry of the uplink, the pairwise key is not touched.
+ * 1: under the key index in use. 2: under the other index, as with a renewal not installed. The next
+ * installation of a key, at a new connection or at a renewal, writes the right one */
+VOID lvwr_grp_sim(RTMP_ADAPTER *pAd, UINT32 Mode)
+{
+	struct wtbl_entry tb_entry;
+	union WTBL_1_DW0 dw0;
+	CIPHER_KEY key;
+	UCHAR keyid;
+	INT i;
+
+	if ((Mode != 1 && Mode != 2) || pAd->ApCfg.ApCliTab[0].Valid != TRUE)
+	{
+		diag_printf("group key simulator: not done (mode 1 or 2, uplink connected)\n");
+		return;
+	}
+
+	NdisZeroMemory(&tb_entry, sizeof(tb_entry));
+	if (mt_wtbl_get_entry234(pAd, APCLI_MCAST_WCID, &tb_entry) == FALSE)
+		return;
+	HW_IO_READ32(pAd, tb_entry.wtbl_addr[0], &dw0.word);
+	keyid = dw0.field.kid;
+
+	NdisMoveMemory(&key, &pAd->ApCfg.ApCliTab[0].SharedKey[keyid], sizeof(key));
+	if (key.KeyLen == 0)
+	{
+		diag_printf("group key simulator: no group key of the main router\n");
+		return;
+	}
+	for (i = 0; i < LEN_TK; i++)
+		key.Key[i] ^= 0x5a;
+	if (Mode == 2)
+		keyid = (keyid == 1) ? 2 : 1;
+
+	CmdProcAddRemoveKey(pAd, 0, BSS0, keyid, APCLI_MCAST_WCID, SHAREDKEYTABLE, &key, BROADCAST_ADDR);
+	/* not to be taken as installed */
+	lvwr_upkey_forget(APCLI_MCAST_WCID);
+	diag_printf("group key simulator: wrong group key written, mode %u, index %u\n", Mode, keyid);
+}
+#endif /* LVWR_GRP_SIM && APCLI_SUPPORT */

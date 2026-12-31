@@ -2076,6 +2076,13 @@ VOID dev_rx_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
 	}
 #endif /* SOFT_ENCRYPT || ADHOC_WPA2PSK_SUPPORT */
 
+#ifdef APCLI_SUPPORT
+	/* before any filter above the driver: the echo of an own broadcast counts too */
+	if (IS_ENTRY_APCLI(pEntry) && (pEntry->func_tb_idx < MAX_APCLI_NUM) &&
+		pFmeCtrl->FrDs && !pFmeCtrl->ToDs && !RX_BLK_TEST_FLAG(pRxBlk, fRX_CM))
+		lvwr_uplink_group_rx(&lvwr_upgroup[pEntry->func_tb_idx], IS_MULTICAST_MAC_ADDR(pHeader->Addr1));
+#endif /* APCLI_SUPPORT */
+
 #ifdef DOT11_N_SUPPORT
 	/* a frame the hardware did not decrypt is dropped later: anyone can forge one, so it must not
 	 * mark a sequence number */

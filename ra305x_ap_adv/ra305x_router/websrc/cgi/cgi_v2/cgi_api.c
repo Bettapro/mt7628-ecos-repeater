@@ -770,6 +770,15 @@ static int wifi_uplink_mat(void)
     return !strcmp(v, "1");
 }
 
+/* 0 = the unit does not connect again when the main router's broadcasts stop arriving */
+static int wifi_uplink_rejoin(void)
+{
+    char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
+    v[0] = 0;
+    CFG_get_str(CFG_WAN_UPLINK_REJOIN, v);
+    return strcmp(v, "0") != 0;
+}
+
 /* The UPLINK_BSSID to save. The pin belongs to one uplink SSID: when the parameter is
  * absent (sent == NULL) the saved one is kept only for the saved SSID. Empty clears it. */
 static char *wifi_uplink_bssid(char *sent, const char *ssid, char *buf, int size)
@@ -7618,8 +7627,8 @@ static void net_state(http_req *req)
             int e = net_extra_eth_net();
             char en[8];
             sprintf(en, "net%d", e);
-            WEB_printf(req, ",\"uplink_type\":\"%s\",\"ethernet\":\"%s\",\"uplink_mat\":%d", atoi(val) ? "wifi" : "cable",
-                       op == 1 ? "wan" : e ? en : op == 2 ? "net1" : "internet", wifi_uplink_mat());
+            WEB_printf(req, ",\"uplink_type\":\"%s\",\"ethernet\":\"%s\",\"uplink_mat\":%d,\"uplink_rejoin\":%d", atoi(val) ? "wifi" : "cable",
+                       op == 1 ? "wan" : e ? en : op == 2 ? "net1" : "internet", wifi_uplink_mat(), wifi_uplink_rejoin());
         }
     }
     {
@@ -7952,7 +7961,7 @@ void CGI_setup_apply(http_req *req)
 {
     extern int net_extra_parse(const char *s, unsigned long *ip, unsigned long *mask);
     extern int net_extra_pool_parse(const char *s, unsigned long ip, unsigned long mask, unsigned long *first, unsigned long *last);
-    char key[16], *v, *uplink, *upssid, *upsec, *upkey, *bssid, *channel, *eth, *dhcp1, *mat, *end;
+    char key[16], *v, *uplink, *upssid, *upsec, *upkey, *bssid, *channel, *eth, *dhcp1, *mat, *rejoin, *end;
     char *ssid[NET_MAX], *sec[NET_MAX], *pw[NET_MAX], *type[NET_MAX], *addr[NET_MAX], *inet[NET_MAX], *reach[NET_MAX], *iso[NET_MAX], *via[NET_MAX], *sched[NET_MAX], *vlan[NET_MAX], *rssi[NET_MAX], *pool[NET_MAX], *hid[NET_MAX], *dns[NET_MAX];
     unsigned long first, last;
     char hidden[256], item[NET_ITEM_SZ];
@@ -7987,6 +7996,7 @@ void CGI_setup_apply(http_req *req)
     upssid = WEB_query(req,"UPLINK_SSID"); upsec = WEB_query(req,"UPLINK_SECURITY");
     upkey = WEB_query(req,"UPLINK_PASSWORD"); bssid = WEB_query(req,"UPLINK_BSSID");
     eth = WEB_query(req,"ETHERNET"); dhcp1 = WEB_query(req,"DHCP1"); mat = WEB_query(req,"UPLINK_MAT");
+    rejoin = WEB_query(req,"UPLINK_REJOIN");
     if (wifi) {
         if (!wifi_ui_text(upssid,1,32)) { WEB_printf(req,"ERROR: UPLINK_SSID must be 1-32 bytes"); return; }
         if (!upsec || (strcmp(upsec,"open") && strcmp(upsec,"wpa2") && strcmp(upsec,"mixed"))) { WEB_printf(req,"ERROR: UPLINK_SECURITY must be wpa2, mixed or open"); return; }
@@ -8005,6 +8015,7 @@ void CGI_setup_apply(http_req *req)
     if (dhcp1 && strcmp(dhcp1,"0") && strcmp(dhcp1,"1")) { WEB_printf(req,"ERROR: DHCP1 must be 0 or 1"); return; }
     if (mat && *mat && strcmp(mat,"0") && strcmp(mat,"1")) { WEB_printf(req,"ERROR: UPLINK_MAT must be 0 (MAC repeater) or 1 (one MAC address)"); return; }
     if (mat && !*mat) mat = NULL;
+    if (rejoin && strcmp(rejoin,"0") && strcmp(rejoin,"1")) { WEB_printf(req,"ERROR: UPLINK_REJOIN must be 0 or 1"); return; }
     v = WEB_query(req, "COUNT");
     if (!v || strlen(v) != 1 || *v < '1' || *v > '0' + NET_MAX) { WEB_printf(req,"ERROR: COUNT must be 1-7"); return; }
     count = *v - '0';
@@ -8176,6 +8187,7 @@ write_settings:
     /* bridged clients behind a Wi-Fi uplink: the driver's MAC repeater (one station per
      * client) or MAT (one MAC address for all, UPLINK_MAT=1) */
     if (wifi && mat) SET(CFG_SYS_UPLINK_MAT, !strcmp(mat, "1") ? "1" : "");
+    if (wifi && rejoin) SET(CFG_WAN_UPLINK_REJOIN, !strcmp(rejoin, "0") ? "0" : "");
     /* the request's MAT, not yet saved in the first LIVE pass */
     SET(CFG_WLN_MACRepeaterEn, wifi && bridged && !(mat ? !strcmp(mat, "1") : wifi_uplink_mat()) ? "1" : "0");
     if (wifi) {

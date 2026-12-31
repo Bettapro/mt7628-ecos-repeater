@@ -193,6 +193,8 @@
 <label for="uplink-mat">Clients towards the main router</label>
 <select id="uplink-mat" aria-describedby="uplink-mat-hint"><option value="0">MAC repeater: one MAC address per client</option><option value="1">MAC translation: one shared MAC address (like relayd)</option></select>
 <small id="uplink-mat-hint">For bridged networks. With one MAC address the main router sees a single station: its periodic group key renewal no longer drops the uplink. Clients still get their own addresses from the main router's DHCP, but its MAC filters and parental controls cannot tell them apart.</small>
+<label class="check"><input type="checkbox" id="uplink-rejoin" aria-describedby="uplink-rejoin-hint" checked> Reconnect if broadcasts stop arriving</label>
+<small id="uplink-rejoin-hint">Repairs an uplink that still carries your traffic but no longer receives the main router’s broadcasts. Turn off if the main router keeps its devices isolated from each other.</small>
 <label for="ethernet">Ethernet port</label>
 <select id="ethernet" aria-describedby="ethernet-hint"><option value="net1">Part of network 1</option><option value="net2">Part of network 2</option><option value="net3">Part of network 3</option><option value="net4">Part of network 4</option><option value="net5">Part of network 5</option><option value="net6">Part of network 6</option><option value="net7">Part of network 7</option><option value="internet">Bridged with the Internet side</option></select>
 <small id="ethernet-hint">“Part of network 1” needs network 1 as NAT and no bridged network; networks 2–7 must be NAT. A device on the cable then gets that network's addresses.</small>

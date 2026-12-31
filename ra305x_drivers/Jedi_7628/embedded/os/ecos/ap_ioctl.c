@@ -195,6 +195,17 @@ INT rt28xx_ap_ioctl(
 					break;
 				}
 #endif /* LVWR_BCN_SIM */
+#ifdef LVWR_GRP_SIM
+				/* test builds only: wrong group key of the main router (cmm_asic_mt.c) */
+				char *grp_arg = (char *)wrq->u.data.pointer;
+
+				if (grp_arg && wrq->u.data.length > 8 && !strncmp(grp_arg, "grp_sim=", 8)) {
+					extern VOID lvwr_grp_sim(RTMP_ADAPTER *pAd, UINT32 Mode);
+
+					lvwr_grp_sim(pAd, (UINT32)(grp_arg[8] - '0'));
+					break;
+				}
+#endif /* LVWR_GRP_SIM */
 				retVal = RTMPAPPrivIoctlSet(pAd, wrq);
 			}
 			break;

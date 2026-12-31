@@ -372,6 +372,16 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
   f = await fixture(pbase); assert(adv(f).open, 'pinned: Advanced opened');
   f = await fixture(pbase); assert.strictEqual(f.els['uplink-bssid'].value, pin); assert.strictEqual(await sentPin(), pin);
   f = await fixture(pbase); typeIn('uplink-bssid', ''); assert.strictEqual(await sentPin(), '');
+  /* reconnection for lost broadcasts: on unless the unit has it off, sent with a Wi-Fi uplink */
+  for (const [saved, on] of [[undefined, true], [1, true], [0, false]]) {
+    f = await fixture(Object.assign({}, pbase, {uplink_rejoin: saved}));
+    assert.strictEqual(f.els['uplink-rejoin'].checked, on, 'saved ' + saved);
+    await submit(f); assert.strictEqual(f.posts()[0].options.body.get('UPLINK_REJOIN'), on ? '1' : '0');
+    f = await fixture(Object.assign({}, pbase, {uplink_rejoin: saved})); f.els['uplink-rejoin'].checked = !on;
+    await submit(f); assert.strictEqual(f.posts()[0].options.body.get('UPLINK_REJOIN'), on ? '0' : '1');
+  }
+  assert(/<input type="checkbox" id="uplink-rejoin"[^>]*> Reconnect if broadcasts stop arriving<\/label>/.test(page));
+  assert(page.indexOf('id="uplink-fields"') < page.indexOf('id="uplink-rejoin"') && page.indexOf('id="uplink-rejoin"') < page.indexOf('id="ethernet"'), 'with the uplink settings');
   f = await fixture(pbase); f.els['uplink-password'].value = 'uplink-pass-1';
   typeIn('uplink', 'Other'); assert.strictEqual(f.els['uplink-bssid'].value, '');
   typeIn('uplink', 'Home'); assert.strictEqual(f.els['uplink-bssid'].value, pin, 'back to the saved name');
@@ -1475,7 +1485,7 @@ const submit = f => f.els['setup-form'].listeners.submit({preventDefault() {}});
    * is shown; the contract is glob.lvwrMods.<name> = {api, init(P)}, init returns {fill, show} */
   /* help texts: each field names its own; numeric text fields carry a pattern that accepts what the page accepts */
   {
-    const help = {'uplink-password-hint': ['uplink-password'], 'uplink-bssid-hint': ['uplink-bssid'], 'uplink-mat-hint': ['uplink-mat'], 'ethernet-hint': ['ethernet'],
+    const help = {'uplink-password-hint': ['uplink-password'], 'uplink-bssid-hint': ['uplink-bssid'], 'uplink-mat-hint': ['uplink-mat'], 'uplink-rejoin-hint': ['uplink-rejoin'], 'ethernet-hint': ['ethernet'],
       'cl-limit-hint': ['cl-down', 'cl-up'], 'channel-hint': ['channel'], 'radio-mode-hint': ['radio-mode'], 'radio-prot-hint': ['radio-prot', 'radio-gi'],
       'addr-hint': ['addr-ip'], 'rescue-addr-hint': ['rescue-addr'], 'rescue-wait-hint': ['rescue-wait'], 'dv-ip-hint': ['dv-ip'], 'dv-scope-hint': ['dv-scope'], 'fwr-name-hint': ['fwr-name'],
       'fwr-action-hint': ['fwr-action'], 'fwr-src-note': ['fwr-src'], 'fwr-port-hint': ['fwr-src-port', 'fwr-dest-port'], 'fwr-time-hint': ['fwr-from', 'fwr-to'],

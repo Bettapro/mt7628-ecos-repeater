@@ -787,6 +787,8 @@ static struct {
 	{"ApCliAutoConnect", 			Set_ApCli_AutoConnect_Proc},
 #endif /* APCLI_AUTO_CONNECT_SUPPORT */
 
+	{"UplinkRejoin",				Set_UplinkRejoin_Proc},
+
 #ifdef MAC_REPEATER_SUPPORT
 	{"MACRepeaterEn",			Set_ReptMode_Enable_Proc},
 #endif /* MAC_REPEATER_SUPPORT */

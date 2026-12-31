@@ -392,6 +392,27 @@ static void live_tests(void) {
  live_saved(0);item("LIVE","0");item("HIDDEN2","1");CGI_setup_apply(&post);assert(!strcmp(output,"OK")&&reboots==1&&saves==1&&!lives);
  puts("PASS: setup saved without a restart (LIVE=1): live fields applied, any other refused with nothing written, same form no write");
 }
+/* the unit's "connect again for lost broadcasts": never saved = on, "0" = off */
+static void rejoin_tests(void) {
+ const char *bad[]={"","2","on","00","1 "};
+ size_t i;
+ setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");CGI_wifi_state(&post);assert(strstr(output,"\"uplink_rejoin\":1"));
+ setup("repeater");strcpy(cfg[CFG_WLN_ApCliEnable],"1");strcpy(cfg[CFG_WAN_UPLINK_REJOIN],"0");CGI_wifi_state(&post);assert(strstr(output,"\"uplink_rejoin\":0"));
+ /* not sent: never written */
+ live_saved(1);assert(!strcmp(cfg[CFG_WAN_UPLINK_REJOIN],"original"));
+ /* saved with a restart, off and on again; not sent: kept */
+ live_reset();live_form(1);item("UPLINK_REJOIN","0");CGI_setup_apply(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_WAN_UPLINK_REJOIN],"0")&&reboots==1&&saves==1);
+ live_reset();live_form(1);CGI_setup_apply(&post);assert(!strcmp(output,"OK")&&!strcmp(cfg[CFG_WAN_UPLINK_REJOIN],"0"));
+ live_reset();live_form(1);item("UPLINK_REJOIN","1");CGI_setup_apply(&post);assert(!strcmp(output,"OK")&&!cfg[CFG_WAN_UPLINK_REJOIN][0]&&reboots==1);
+ for(i=0;i<sizeof bad/sizeof *bad;i++){
+  live_reset();live_form(1);item("UPLINK_REJOIN",bad[i]);memcpy(cfg_before,cfg,sizeof cfg);CGI_setup_apply(&post);
+  assert(!strcmp(output,"ERROR: UPLINK_REJOIN must be 0 or 1")&&!sets&&!saves&&!reboots&&!memcmp(cfg,cfg_before,sizeof cfg));
+ }
+ /* the driver reads it at start only */
+ live_refused(1,"UPLINK_REJOIN","0",NULL,NULL);
+ live_saved(1);strcpy(cfg[CFG_WAN_UPLINK_REJOIN],"");item("UPLINK_REJOIN","1");live_same();
+ puts("PASS: uplink reconnection setting: on when never saved, off and on saved with a restart, other values refused");
+}
 static void rejected(void) { CGI_wifi_apply(&post);assert(!strncmp(output,"ERROR:",6));assert(sets==0); }
 int main(void) {
  int i;
@@ -1135,5 +1156,6 @@ int main(void) {
 #undef SECRETS
  }
  live_tests();
+ rejoin_tests();
  return 0;
 }

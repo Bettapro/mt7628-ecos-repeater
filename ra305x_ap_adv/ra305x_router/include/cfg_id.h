@@ -504,6 +504,7 @@
 #define CFG_WAN_MSK_v6			CFG_WAN_(24,CFG_TYPE_STR)
 #define CFG_WAN_GW_v6			CFG_WAN_(25,CFG_TYPE_STR)
 #define CFG_WAN_DNS_v6			CFG_WAN_(26,CFG_TYPE_STR)
+#define CFG_WAN_UPLINK_REJOIN	CFG_WAN_(27,CFG_TYPE_STR)	/* "0": uplink not connected again for lost broadcasts */
 #define CFG_WAN_DHCP_v6_EN		CFG_LAN_(27,CFG_TYPE_INT)
 #define CFG_WAN_DHCPV6_CDUID		CFG_LAN_(28,CFG_TYPE_INT)
 

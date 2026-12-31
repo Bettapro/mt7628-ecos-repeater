@@ -957,6 +957,17 @@ static void wlan_apply_runtime_locked(void)
 
 extern void sched_net_reset(void);
 
+/* The driver connects again to a main router whose broadcasts stop arriving, unless the unit
+ * says otherwise: a router that keeps its devices isolated never sends the probes back */
+static void wlan_uplink_rejoin(void)
+{
+	char v[CFG_STR_MAX_SZ + 1];	/* CFG_get_str copies without a limit */
+
+	v[0] = 0;
+	CFG_get_str(CFG_WAN_UPLINK_REJOIN, v);
+	wlan_drv_set("ra0", strcmp(v, "0") ? "UplinkRejoin=1" : "UplinkRejoin=0");
+}
+
 int Wireless_start()
 {
 	char str[20];
@@ -1108,6 +1119,7 @@ int Wireless_start()
         }
 	}
 
+	wlan_uplink_rejoin();
 	wlan_apply_runtime(); /* blocked devices, minimum signal, speed limit */
 	net_extra_apply(); /* addresses and DHCP of routed extra networks */
 	{

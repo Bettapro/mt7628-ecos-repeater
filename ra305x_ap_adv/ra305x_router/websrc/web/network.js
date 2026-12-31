@@ -475,6 +475,7 @@ function fillNetwork() {
   $('uplink-security').value = securityName(state.security);
   $('ethernet').value = /^(net[1-7]|internet)$/.test(state.ethernet || '') ? state.ethernet : 'net1';
   $('uplink-mat').value = state.uplink_mat ? '1' : '0';
+  $('uplink-rejoin').checked = state.uplink_rejoin !== 0;
   $('radio-mode').value = ['9', '7', '6'].indexOf(String(state.radio_mode)) >= 0 ? String(state.radio_mode) : '9';
   $('radio-prot').value = ['0', '1', '2'].indexOf(String(state.bg_protection)) >= 0 ? String(state.bg_protection) : '0';
   $('radio-gi').value = String(state.ht_gi) === '0' ? '0' : '1';
@@ -746,6 +747,7 @@ function setupBody(bad) {
   if (rep) {
     body.set('UPLINK_SSID', uplink); body.set('UPLINK_SECURITY', $('uplink-security').value); body.set('UPLINK_PASSWORD', upOpen ? '' : upPw);
     body.set('UPLINK_BSSID', bssid); body.set('ETHERNET', $('ethernet').value); body.set('UPLINK_MAT', $('uplink-mat').value);
+    body.set('UPLINK_REJOIN', $('uplink-rejoin').checked ? '1' : '0');
   }
   body.set('COUNT', String(count));
   for (var n = 1; n <= count; n++) {

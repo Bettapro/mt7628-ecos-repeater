@@ -331,6 +331,7 @@ static void station(int auth, int client)
 	sta->WpaState = AS_PTKINITDONE;
 	sta->wcid = 1;
 	sta->wdev = &ad.ApCfg.MBSSID[0].wdev;
+	ad.ApCfg.ApCliTab[0].GroupCipher = Ndis802_11AESEnable;
 }
 
 static void test_key_frames(void)
@@ -420,7 +421,8 @@ static void test_key_data(void)
 		assert(message(type, KEY_DESC_AES, 263, kde, 32) && group_key_len == 16);
 		assert(!message(type, KEY_DESC_AES, 264, kde, 32));
 		assert(!message(type, KEY_DESC_AES, 1400, kde, 32));
-		assert(message(type, KEY_DESC_AES, 16, kde, 8));
+		/* no group key in the data: not answered */
+		assert(!message(type, KEY_DESC_AES, 16, kde, 8));
 		assert(!message(type, KEY_DESC_AES, 15, kde, 8));
 		assert(!message(type, KEY_DESC_AES, 7, kde, 7));
 		/* RC4 */
@@ -465,14 +467,14 @@ static void test_group_key(void)
 	assert(parse_kde(38, 40) == 32);
 	assert(parse_kde(39, 41) == -1);
 	assert(parse_kde(253, 255) == -1);
-	assert(parse_kde(11, 13) == 5);
+	assert(parse_kde(11, 13) == -1);	/* 5 bytes: too short for the cipher */
 	assert(parse_kde(10, 12) == -1);
 	assert(parse_kde(5, 7) == -1);	/* the length minus 6 used to wrap around to 255 */
 	assert(parse_kde(4, 6) == -1);
-	/* no complete element: nothing is read past the data */
-	assert(parse_kde(0, 1) == 0);
-	assert(parse_kde(0, 2) == 0);
-	assert(parse_kde(1, 2) == 0);
+	/* no complete element: nothing is read past the data, and there is no key */
+	assert(parse_kde(0, 1) == -1);
+	assert(parse_kde(0, 2) == -1);
+	assert(parse_kde(1, 2) == -1);
 }
 
 /* ---- WPA and RSN elements ---- */

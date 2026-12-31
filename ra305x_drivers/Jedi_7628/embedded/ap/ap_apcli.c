@@ -1189,6 +1189,30 @@ static BOOLEAN apcli_ap_restart_needed(UCHAR channel, UCHAR extcha,
 
 /* end of uplink link decisions */
 
+struct lvwr_uplink_group lvwr_upgroup[MAX_APCLI_NUM];
+static BOOLEAN lvwr_upgroup_off;	/* setting of the unit: no probes, no new connection */
+
+/* "UplinkRejoin=0|1", sent by the router at start (init/lan_start.c) */
+INT Set_UplinkRejoin_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
+{
+	lvwr_upgroup_off = (simple_strtol(arg, 0, 10) == 0);
+	return TRUE;
+}
+
+/* broadcast ARP probe with null addresses: it changes no ARP table, and the main router sends it
+ * back to all its clients with the group key */
+static VOID apcli_group_probe(RTMP_ADAPTER *pAd, MAC_TABLE_ENTRY *pEntry, UCHAR *pOwnAddr)
+{
+	static UCHAR arp_type[LENGTH_802_3_TYPE] = {0x08, 0x06};
+	UCHAR header[LENGTH_802_3];
+	/* Ethernet, IPv4, address lengths 6 and 4, request */
+	UCHAR arp[28] = {0, 1, 0x08, 0, 6, 4, 0, 1};
+
+	COPY_MAC_ADDR(&arp[8], pOwnAddr);
+	MAKE_802_3_HEADER(header, BROADCAST_ADDR, pOwnAddr, arp_type);
+	RTMPToWirelessSta(pAd, pEntry, header, LENGTH_802_3, arp, sizeof(arp), FALSE);
+}
+
 #ifdef APCLI_AUTO_CONNECT_SUPPORT
 static VOID apcli_auto_watchdog(IN PRTMP_ADAPTER pAd);
 #endif /* APCLI_AUTO_CONNECT_SUPPORT */
@@ -1222,7 +1246,7 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 		PMAC_TABLE_ENTRY pMacEntry;
 		STA_TR_ENTRY *tr_entry;
 		BOOLEAN bForceBrocken = FALSE;
-		UCHAR why = 0;	/* 1: keys not completed, 2: no beacons (printed at the default level) */
+		UCHAR why = 0;	/* 1: keys not completed, 2: no beacons, 3: no group frames (printed at the default level) */
 		CHAR rssi = 0;
 		ULONG beacon_age = 0;
 
@@ -1284,6 +1308,24 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 				bForceBrocken = TRUE;
 				why = 2;
 			}
+			/* group frames of the main router lost (lvwr_uplink_group.h) */
+			if ((bForceBrocken == FALSE)
+				&& !lvwr_upgroup_off
+				&& (pMacEntry->AuthMode >= Ndis802_11AuthModeWPA)
+				&& (tr_entry->PortSecured == WPA_802_1X_PORT_SECURED)
+				&& !ApScanRunning(pAd))
+			{
+				int group = lvwr_uplink_group_tick(&lvwr_upgroup[index], pAd->Mlme.Now32,
+					pApCliEntry->ApCliLinkUpTime, OS_HZ);
+
+				if (group == LVWR_UPGROUP_PROBE)
+					apcli_group_probe(pAd, pMacEntry, pApCliEntry->wdev.if_addr);
+				else if (group == LVWR_UPGROUP_REJOIN)
+				{
+					bForceBrocken = TRUE;
+					why = 3;
+				}
+			}
 			rssi = pMacEntry->RssiSample.AvgRssi[0];
 			beacon_age = (pAd->Mlme.Now32 - pApCliEntry->ApCliRcvBeaconTime) * 1000 / OS_HZ;
 
@@ -1313,7 +1355,7 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 		{
 			/* reason of the uplink drop, at the default level (one line per drop) */
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("uplink: apcli%d dropped by the repeater: %s (last beacon %lu ms ago, rssi %d dBm)\n",
-				index, why == 2 ? "no beacon or probe response from the main router for 8 s" : why == 1 ? "WPA keys not completed 30 s after connecting" : "link check",
+				index, why == 3 ? "no group frame from the main router, not even after broadcast probes" : why == 2 ? "no beacon or probe response from the main router for 8 s" : why == 1 ? "WPA keys not completed 30 s after connecting" : "link check",
 				beacon_age, (int)rssi));
 			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("ApCliIfMonitor: Reconnect the Root-Ap again.\n"));
 
