@@ -43,9 +43,10 @@ SECTIONS
     __bss_start = .; _fbss = .; .sbss ALIGN (0x8) : { . = .; *(.dynsbss) *(.sbss) *(.sbss.*) *(.scommon) } > ram
     .bss ALIGN (0x8) : { *(.dynbss) *(.bss) *(.bss.*) *(COMMON) } > ram __bss_end = .;
     /* 64 bytes for the restart reason and crash records (init/restart_reason.c): after the BSS, so the start-up
-       code does not clear it (hal_zero_bss stops at __bss_end), and before the heap; aligned to a
-       cache line */
-    . = ALIGN (32); restart_reason_area = .; . = . + 64;
+       code does not clear them (hal_zero_bss stops at __bss_end), and before the heap. On a 16 KB boundary,
+       so that the next firmware finds them where this one wrote them: the address moves only when the end
+       of the BSS passes a boundary, and after such a change the reason is lost once */
+    . = ALIGN (0x4000); restart_reason_area = .; . = . + 64;
     __heap1 = ALIGN (0x8);
 	__heap1_end = 0x80000000 + RAM_SIZE*0x100000 - MBUF_SIZE*1024 - MCL_SIZE*1024 - MCL_4K_SIZE*1024;
     __pci_window = 0x81f00000; . = __pci_window + 0x100000;

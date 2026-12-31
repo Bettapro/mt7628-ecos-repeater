@@ -261,7 +261,10 @@ zxrouter.bin: zxrouter
 	$(XOC) -O binary $(@:.bin=) $@
 	scripts/imghdr/imghdr zxrouter.bin t.bin 0x`$(XOD) -s init/version.o | grep "data.sys_sw_version" -A 1 | tail -n 1 | cut -b7-14` $(NOW) "$(FWM_DESC)" ; rm zxrouter.bin ; mv t.bin zxrouter.bin
 #	cat zxrouter.bin scripts/zero.bin > zxrouter.pad.bin
-	scripts/mkimage -A mips -T standalone -C none -a $(CONFIG_ZLOAD_BUF) -e $(CONFIG_ZLOAD_BUF) -n "zxrouter" -d zxrouter.bin zxrouter.img
+# the image name carries the board (cli/ramboot.c refuses the image of another one)
+	board=`echo BOARD_NAME | $(XCC) $(CFLAGS) -include board_profile.h -E -P -x c - | tail -n 1 | tr -d '" '`; \
+	case "$$board" in ""|BOARD_NAME) echo "cannot read BOARD_NAME"; exit 1;; esac; \
+	scripts/mkimage -A mips -T standalone -C none -a $(CONFIG_ZLOAD_BUF) -e $(CONFIG_ZLOAD_BUF) -n "zxrouter-$$board" -d zxrouter.bin zxrouter.img
 #	$(XOD) -d xrouter > ecos.dump
 #	$(XOD) -d -S xrouter > eCosS.dump
 

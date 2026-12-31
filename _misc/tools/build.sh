@@ -158,6 +158,13 @@ if late:
           "paused container or clock step during the build, run it again" % gap)
 sys.exit(0 if all(ok) and len(d) <= limit and not late else 1)
 PYEOF
+# the firmware refuses an image whose name tells another board (rb_name, cli/ramboot.c); plain "zxrouter"
+# is the name of the older commits, which can still be built
+NAME=$(head -c 64 eCos_root.img | tail -c 32 | tr -d '\0')
+case "$NAME" in
+    zxrouter|zxrouter-LV-WR01M|zxrouter-HX7628_L2) echo "image name: $NAME" ;;
+    *) echo "BAD IMAGE NAME: '$NAME'"; exit 1 ;;
+esac
 # output named with the commit hash: image, logs and the xrouter ELF
 rm -rf "$RUN_OUT"
 mkdir -p "$RUN_OUT"

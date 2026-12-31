@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <restart_reason.h>
 #include <cal_policy.h>
+#include <board_profile.h>
 
 #define RB_MAX_PAYLOAD (1024U * 1024U)
 #define RB_LOAD 0x80500000U
@@ -84,6 +85,21 @@ static unsigned int rb_crc32(const unsigned char *p, unsigned int n)
     return ~crc;
 }
 
+/* The uImage name (32 bytes at offset 32) tells the board an image was built for: the Makefile
+ * writes "zxrouter-<BOARD_NAME>"; "zxrouter" alone is an image that does not tell and stays
+ * accepted. Any other name is refused: the reset button GPIO differs between the boards. */
+static int rb_name(const unsigned char *name)
+{
+    static const char any[] = "zxrouter", own[] = "zxrouter-" BOARD_NAME;
+    typedef char own_fits[sizeof(own) <= 32 ? 1 : -1];
+    (void)sizeof(own_fits);
+    /* the terminator is compared too, so a name with trailing text does not match */
+    if (!memcmp(name, any, sizeof(any)) || !memcmp(name, own, sizeof(own)))
+        return 0;
+    rb_error = memcmp(name, "zxrouter-", 9) ? "unknown image name" : "image built for another board";
+    return -1;
+}
+
 static int rb_header(const unsigned char *p, unsigned int *total)
 {
     unsigned char h[64];
@@ -108,6 +124,8 @@ static int rb_header(const unsigned char *p, unsigned int *total)
         rb_error = "requires MIPS standalone zxrouter at 0x80500000";
         return -1;
     }
+    if (rb_name(p + 32))
+        return -1;
     *total = size + 64;
     return 0;
 }

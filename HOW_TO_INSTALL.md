@@ -52,6 +52,8 @@ DRAM component: 64 Mbits DDR, width 16
    Image Name:   zxrouter
 ```
 
+The original firmware and the images of this project up to 3.6.47 show `Image Name: zxrouter`; later images add the board (`zxrouter-LV-WR01M`).
+
 The board must carry the silkscreen `LV-WR01M-V1.1`, the SoC `MT7628KN` and the flash `GD 25Q16CSIG`.
 If even one thing differs, **stop**: the firmware might not start or the reset button might not work.
 

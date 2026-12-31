@@ -158,6 +158,9 @@ static void cyg_thread_delay(int ticks_) { (void)ticks_; }
 int mon_snd_cmd(int cmd) { (void)cmd; reboots++; return 0; }
 static void release(void *owner) { (void)owner; released++; }
 
+/* include/board_profile.h: the image name check is part of the extracted code */
+#define BOARD_NAME "LV-WR01M"
+
 /* IMPLEMENTATION */
 
 /* a request of the web page (image already in memory): boot or install */
