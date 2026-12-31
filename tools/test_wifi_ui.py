@@ -23,7 +23,7 @@ import urllib.parse
 
 # one group per host test: its gcc build and run, or its Node script (wifi_ui has both)
 GROUPS = (
-    'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'ramboot_busy', 'ramboot_cal', 'dhcp', 'wg', 'mdns',
+    'wifi_ui', 'firewall_ui', 'ui_layout', 'js_scope', 'flash_policy', 'ramboot_blank', 'ramboot_busy', 'ramboot_cal', 'ramboot_name', 'restart_area', 'dhcp', 'wg', 'mdns',
     'logbuf', 'restart_reason', 'cfg_secret', 'wpa_fail', 'sched', 'led_func', 'btn_func', 'wifi_acl', 'rssi',
     'cmd_boot', 'seed_renew', 'telnet_auth', 'telnet_write', 'net_extra', 'fw_rules', 'port_fwd', 'port_fwd_nat', 'static_rt', 'group', 'cfg_restore', 'bufsnap',
     'cfg_state', 'cfg_list', 'cfg_names', 'http_api', 'http_unescape', 'wg_time', 'sntp_budget', 'time_server', 'httpd_date', 'httpd_mime', 'httpd_pend', 'httpd_deadline', 'tcp_orphan', 'diag',
@@ -33,7 +33,7 @@ GROUPS = (
     'cfg_save', 'reboot_guard', 'cpuload', 'lst', 'login_limit', 'group_cmd', 'group_clients', 'group_restart', 'group_wait', 'group_pull', 'wlan_profile', 'fcrecheck', 'group_member', 'minify_web', 'mcgate', 'mat_table', 'wifi_bounds', 'frame_bounds', 'ap_forward', 'dhcpd_offer', 'dhcpd_init', 'bridge_loop', 'dns_relay', 'nat_alg', 'console_list', 'phy_recover', 'site_survey', 'ws_frame', 'httpd_reconf',
     'uapsd_eosp', 'arp_hold', 'ip_reass', 'lan_rescue',
     'bcn_stall', 'psm_flag', 'dhcpc_uplink', 'ip_forward', 'net_rt_flush', 'ip_output', 'ifp_name', 'tls_close', 'page_gzip', 'net_task',
-    'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'assoc_dup', 'uplink_rejoin',
+    'lan_conflict', 'nat_age', 'dhcp_lease', 'lvwr_swq', 'wpa_hs', 'uplink_key', 'assoc_dup', 'uplink_rejoin',
     'entropy', 'seed_save', 'dot1x',
 )
 MAX_JOBS = 8
@@ -366,6 +366,24 @@ with tempfile.TemporaryDirectory(prefix='tomada-busy-tests-') as temp:
     cfile.write_text((repo / 'tools/ramboot_busy_test.c').read_text().replace('/* IMPLEMENTATION */', flash_source[busy_start:]))
     run('ramboot_busy', ['gcc', '-std=gnu99', '-w', str(cfile), '-o', str(binary)], check=True)
     run('ramboot_busy', [str(binary)], check=True)
+
+# Board in the uImage name (rb_name), for both boards; the Makefile writes it.
+name_code = (flash_source[flash_source.index('static unsigned int rb_be32('):flash_source.index('static int rb_fetch(')] +
+             flash_source[flash_source.index('/* Same checks as rb_fetch'):flash_source.index('/* Web interface: image already')])
+with tempfile.TemporaryDirectory(prefix='tomada-name-tests-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_text((repo / 'tools/ramboot_name_test.c').read_text().replace('/* IMPLEMENTATION */', name_code))
+    for board in ('1', '0'):
+        run('ramboot_name', ['gcc', '-std=gnu99', '-Wall', '-Werror=implicit-function-declaration', '-fsanitize=address,undefined',
+                             '-fno-sanitize-recover=all', '-DBOARD_LV_WR01M=' + board,
+                             '-I', str(repo / 'ra305x_ap_adv/ra305x_router/include'), str(cfile), '-o', str(binary)], check=True)
+        run('ramboot_name', [str(binary)], check=True)
+router_mk = (repo / 'ra305x_ap_adv/ra305x_router/Makefile').read_bytes().decode('latin1')
+assert '-n "zxrouter-$$board" -d zxrouter.bin' in router_mk and '-include board_profile.h -E -P' in router_mk, 'uImage name carries BOARD_NAME'
+
+# The restart record keeps its address while the BSS ends in the same 16 KB block.
+run('restart_area', [sys.executable, str(repo / 'tools/restart_area_test.py')], check=True)
 
 # Restore of the Wi-Fi calibration sector (ramboot cal-check / cal-restore) on a flash model.
 cal_policy = (repo / 'ra305x_ap_adv/ra305x_router/include/cal_policy.h').read_text().replace('#include <flash_policy.h>', '')
@@ -2131,7 +2149,7 @@ print('PASS: 3.6.14 config restore keeps the admin password unless the file has 
 # Reason for the last restart: RAM record in an area of the linker script, announced where the reason is known
 for ld_name in ('target.ld', 'arch/mips/target.ld.tmp'):	# the generated script is in the upstream tree: both are kept equal
     ld_src = source_of(ld_name)
-    assert ld_src.index('__bss_end = .;') < ld_src.index('. = ALIGN (32); restart_reason_area = .; . = . + 64;') < ld_src.index('__heap1 = ALIGN (0x8);'), f'{ld_name}: restart record after the BSS (not cleared at start-up), before the heap, on its own cache line'
+    assert ld_src.index('__bss_end = .;') < ld_src.index('. = ALIGN (0x4000); restart_reason_area = .; . = . + 64;') < ld_src.index('__heap1 = ALIGN (0x8);'), f'{ld_name}: restart record after the BSS (not cleared at start-up), before the heap, on a 16 KB boundary'
 assert 'restart_reason.o' in source_of('init/Makefile'), 'restart_reason.c is built'
 rr_src = source_of('init/restart_reason.c')
 assert '| 0x20000000U' in rr_src and 'extern unsigned char restart_reason_area[];' in rr_src, 'the record is read and written through the uncached alias of the linker area'
@@ -2721,6 +2739,8 @@ fb_parts += [c_function(fb_sanity, f'BOOLEAN {name}(') for name in (
 fb_parts += [c_function(fb_auth, f'static BOOLEAN {name}(') for name in ('PeerDeauthReqSanity', 'APPeerAuthSanity')]
 fb_parts += [c_function(fb_assoc, f'BOOLEAN {name}(') for name in ('PeerAssocReqCmmSanity', 'PeerDisassocReqSanity')]
 fb_parts += [c_function(fb_apcli, 'BOOLEAN ApCliPeerAssocRspSanity(')]
+fb_rx = c_function(driver_text('tx_rx/wdev_rx.c'), 'VOID dev_rx_data_frm(')
+fb_amsdu = cut_between(fb_rx, 'if (RX_BLK_TEST_FLAG(pRxBlk, fRX_AMSDU)', '#endif /* DOT11_N_SUPPORT */', 'A-MSDU check')
 fb_bss = c_function(fb_mlme, 'VOID BssEntrySet(')
 fb_bss = fb_bss[fb_bss.index('\t\tpEid = (PEID_STRUCT) pVIE;\n'):fb_bss.rindex('\n\t}\n}\n')]
 # the guards that sit in functions too large to build here
@@ -2735,7 +2755,7 @@ with tempfile.TemporaryDirectory(prefix='tomada-frame-bounds-') as temp:
     cfile = Path(temp) / 'test.c'
     binary = Path(temp) / 'test'
     source = (repo / 'tools/frame_bounds_test.c').read_text()
-    for mark, part in (('CONSTANTS', '\n'.join(fb_constants)), ('IMPLEMENTATION', '\n'.join(fb_parts)), ('BSS_ENTRY', fb_bss)):
+    for mark, part in (('CONSTANTS', '\n'.join(fb_constants)), ('IMPLEMENTATION', '\n'.join(fb_parts)), ('BSS_ENTRY', fb_bss), ('AMSDU_RX', fb_amsdu)):
         assert source.count(f'/* {mark} */') == 1
         source = source.replace(f'/* {mark} */', part)
     cfile.write_bytes(source.encode('latin1'))
@@ -3239,6 +3259,36 @@ with tempfile.TemporaryDirectory(prefix='tomada-wpa-hs-') as temp:
                    '-I', str(repo / 'ra305x_drivers/Jedi_7628/embedded/include'),
                    '-o', str(binary), str(repo / 'tools/wpa_hs_test.c')], check=True)
     run('wpa_hs', [str(binary)], check=True)
+
+# keys of the link to the main router written to the hardware once (tools/uplink_key_test.c)
+up_asic = (repo / 'ra305x_drivers/Jedi_7628/hw_ctrl/cmm_asic_mt.c').read_bytes().decode('latin1')
+up_parts = cut_between(drv_source('include/wpa_cmm.h'), 'typedef struct _CMD_802_11_KEY {', '} CMD_802_11_KEY', 'key command') + '} CMD_802_11_KEY;\n'
+up_parts += cut_between(up_asic, '#define LVWR_UPKEY_WRITING', '// TODO: Shiang-usw, fix me for WCID role', 'hardware keys of the uplink')
+up_parts += c_function(up_asic, 'VOID MtAsicDelWcidTab(') + c_function(up_asic, 'VOID CmdProcAddRemoveKey(')
+for up_file, up_name in (('common/cmm_wpa.c', 'VOID WPAInstallPairwiseKey('), ('common/cmm_wpa.c', 'VOID WPAInstallSharedKey('),
+                         ('ap/ap_apcli.c', 'VOID APCliInstallPairwiseKey('), ('common/mlme.c', 'VOID MlmeRadioOff(')):
+    up_parts += c_function(drv_source(up_file), up_name)
+# the other places where a hardware key is, or may be, lost
+for up_text, up_name in ((up_asic, 'VOID MtAsicUpdateRxWCIDTable('),
+                         ((repo / 'ra305x_drivers/Jedi_7628/mac/mt_mac.c').read_bytes().decode('latin1'), 'INT mt_wtbl_init('),
+                         (drv_source('common/cmm_mac_pci.c'), 'static VOID RadioResetAndRecovery(RTMP_ADAPTER *pAd, BOOLEAN PseReset)\n{'),
+                         (drv_source('ap/ap_apcli.c'), 'BOOLEAN ApCliLinkUp('), (drv_source('ap/ap_apcli.c'), 'VOID ApCliLinkDown(')):
+    assert 'lvwr_upkey_forget(' in c_function(up_text, up_name), f'hardware keys forgotten in {up_name}'
+# and where the call is: after the reset of the engine that holds the keys, and on both sides of a clearing
+up_reset = c_function(drv_source('common/cmm_mac_pci.c'), 'static VOID RadioResetAndRecovery(RTMP_ADAPTER *pAd, BOOLEAN PseReset)\n{')
+assert up_reset.index('PSECoreReset(pAd)') < up_reset.index('lvwr_upkey_forget('), 'keys forgotten after the PSE reset'
+for up_name in ('VOID MtAsicUpdateRxWCIDTable(', 'VOID MtAsicDelWcidTab('):
+    up_body = c_function(up_asic, up_name)
+    up_first = up_body.index('HW_IO_WRITE32(')
+    assert up_body.index('lvwr_upkey_forget(') < up_first, f'keys forgotten before the registers in {up_name}'
+    assert up_body.rindex('lvwr_upkey_forget(') > up_body.rindex('IO_WRITE32('), f'and after them in {up_name}'
+    assert 'return;' not in up_body[up_first:], f'no exit of {up_name} skips the second call'
+with tempfile.TemporaryDirectory(prefix='tomada-uplink-key-') as temp:
+    cfile = Path(temp) / 'test.c'
+    binary = Path(temp) / 'test'
+    cfile.write_bytes((repo / 'tools/uplink_key_test.c').read_text().replace('/* IMPLEMENTATION */', up_parts).encode('latin1'))
+    run('uplink_key', ['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-sign', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', str(cfile), '-o', str(binary)], check=True)
+    run('uplink_key', [str(binary)], check=True)
 
 # repeated (re)association requests (include/os/lvwr_assoc_dup.h)
 with tempfile.TemporaryDirectory(prefix='tomada-assoc-dup-') as temp:
@@ -3804,7 +3854,8 @@ with tempfile.TemporaryDirectory(prefix='tomada-ps-clear-') as temp:
 
 # commands to the radio processor from two threads: none lost, none freed under a waiting caller
 mcu_core_c = drv_src('mcu/andes_core.c')
-mcu_parts = ''.join(c_function(mcu_core_c, s) for s in (
+# the wait of the MCU answer is the one of rt_ecos.c: its result must reach andes_core.c
+mcu_parts = c_function(drv_src('os/ecos/rt_ecos.c'), 'cyg_bool_t wait_for_completion_timeout(') + ''.join(c_function(mcu_core_c, s) for s in (
     'VOID AndesFreeCmdMsg(', 'VOID AndesForceFreeCmdMsg(', 'VOID AndesIncErrorCount(', 'static NDIS_SPIN_LOCK *AndesGetSpinLock(',
     'static inline UCHAR AndesGetCmdMsgSeq(', 'static VOID _AndesQueueTailCmdMsg(', 'VOID AndesQueueTailCmdMsg(',
     'static VOID _AndesQueueHeadCmdMsg(', 'VOID AndesQueueHeadCmdMsg(', 'UINT32 AndesQueueLen(', 'VOID _AndesUnlinkCmdMsg(',
@@ -3817,6 +3868,19 @@ with tempfile.TemporaryDirectory(prefix='tomada-mcu-send-') as temp:
     cfile.write_bytes((repo / 'tools/mcu_send_test.c').read_text().replace('/* IMPLEMENTATION */', mcu_parts).encode('latin1'))
     run('ps_fifo', ['gcc', '-std=gnu99', '-Wall', '-Wno-pointer-sign', '-pthread', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', f'-I{drv}/include', str(cfile), '-o', str(binary)], check=True)
     run('ps_fifo', [str(binary)], check=True)
+
+# checks of the Wi-Fi driver that sit in functions too large to build here
+assert drv_src('os/ecos/rbus_main_end.c').count('lvwr_mcu_rx_thread = cyg_thread_self();') == 2, 'both delivery functions record the MCU answer thread'
+assert 'cyg_bool_t wait_for_completion_timeout(struct completion *comp, ULONG abstime);' in drv_src('include/os/rt_ecos.h')
+assert 'RTMPGetKeyParameter("IEEE80211H"' not in drv_src('common/cmm_profile.c'), '802.11h stays off'
+assert 'if (lvwr_is_wep(wdev))' in c_function(drv_src('ap/ap_auth.c'), 'static VOID APPeerAuthReqAtIdleAction('), 'no client joins a WEP network'
+checks_join = drv_src('ap/apcli_ctrl.c')
+checks_join = checks_join[checks_join.rindex('static VOID ApCliCtrlJoinReqAction('):]
+assert 'if (lvwr_is_wep(&pApCliEntry->wdev))' in checks_join[:checks_join.index('\n}\n')], 'no WEP uplink'
+checks_rx = drv_src('tx_rx/wdev_rx.c')
+assert checks_rx.index('if (mgmt_len < LENGTH_802_11)') < checks_rx.index('mgmt_len -= LENGTH_802_11;'), 'WEP body length must not wrap'
+assert 'lvwr_amsdu_refused(&pEntry->AmsduBad, pHeader->Sequence, UserPriority,' in c_function(checks_rx, 'VOID dev_rx_data_frm('), 'A-MSDU injection'
+print('PASS: MCU wait, 802.11h, WEP and A-MSDU checks are in place')
 
 # Wi-Fi scan list (common/cmm_info.c): 64 networks with long names, also with the WPS columns; caller in cgi_api.c
 survey_c = drv_src('common/cmm_info.c')
